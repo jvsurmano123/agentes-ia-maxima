@@ -35,6 +35,7 @@ export interface DiscoveredOAuthMetadata {
   authorizationEndpoint: string;
   tokenEndpoint: string;
   registrationEndpoint: string | null;
+  clientIdMetadataDocumentSupported: boolean;
   scopes: string[];
   resource: string;
 }
@@ -221,6 +222,7 @@ export async function discoverMcpOAuth(
       authorizationEndpoint: manualAuthz,
       tokenEndpoint: manualToken,
       registrationEndpoint: manualReg,
+      clientIdMetadataDocumentSupported: false,
       scopes: manualScopes,
       resource: manualResource,
     };
@@ -300,6 +302,7 @@ export async function discoverMcpOAuth(
   let authorizationEndpoint: string | null = manualAuthz;
   let tokenEndpoint: string | null = manualToken;
   let registrationEndpoint: string | null = asString(authConfig.registrationEndpoint);
+  let clientIdMetadataDocumentSupported = false;
   let asScopes: string[] = [];
 
   for (const candidate of [...new Set(asCandidates)]) {
@@ -313,6 +316,7 @@ export async function discoverMcpOAuth(
           tokenEndpoint = tokenEndpoint ?? te;
           issuer = issuer ?? asString(res.json.issuer) ?? authServerBase;
           registrationEndpoint = registrationEndpoint ?? asString(res.json.registration_endpoint);
+          clientIdMetadataDocumentSupported = res.json.client_id_metadata_document_supported === true;
           asScopes = asStringArray(res.json.scopes_supported);
           break;
         }
@@ -347,6 +351,7 @@ export async function discoverMcpOAuth(
     authorizationEndpoint,
     tokenEndpoint,
     registrationEndpoint,
+    clientIdMetadataDocumentSupported,
     scopes,
     resource: discoveredResource,
   };
@@ -373,10 +378,15 @@ export async function startMcpOAuthFlow(args: {
   const discovered = await discoverMcpOAuth(concessao.endpointUrl, existingAuth, deps);
   const scopes = input.scopes && input.scopes.length > 0 ? input.scopes : discovered.scopes;
 
-  // Resolve identidade do client: manual -> DCR (RFC 7591) -> Client Metadata URL (SEP-991).
+  // Resolve identidade do client: manual -> DCR (RFC 7591) -> Client Metadata URL (somente se SEP-991 anunciado).
   let clientId = asString(existingAuth.clientId);
+  if (clientId && input.clientMetadataUrl && clientId === input.clientMetadataUrl && !discovered.clientIdMetadataDocumentSupported) {
+    // Limpa clientMetadataUrl salvo anteriormente para provedor que não suporta SEP-991.
+    clientId = null;
+  }
   let registrationMode: "manual" | "dcr" | "client_metadata_url" = "manual";
   let issuedClientSecret: string | null = null;
+  let dcrErrorDetail: string | null = null;
 
   if (!clientId && discovered.registrationEndpoint) {
     const reg = await safeFetchJson(
@@ -399,18 +409,24 @@ export async function startMcpOAuthFlow(args: {
       clientId = registeredId;
       issuedClientSecret = asString(reg.json?.client_secret);
       registrationMode = "dcr";
+    } else {
+      dcrErrorDetail =
+        asString(reg.json?.error_description) ??
+        asString(reg.json?.error) ??
+        `HTTP ${reg.status}`;
     }
   }
 
-  if (!clientId && input.clientMetadataUrl) {
+  if (!clientId && discovered.clientIdMetadataDocumentSupported && input.clientMetadataUrl) {
     clientId = input.clientMetadataUrl;
     registrationMode = "client_metadata_url";
   }
 
   if (!clientId) {
+    const motivo = dcrErrorDetail ? ` Motivo do provedor: ${dcrErrorDetail}` : "";
     throw new GovernanceError(
       "ENTRADA_INVALIDA",
-      "Este provedor OAuth não aceita registro dinâmico automático. Cadastre um aplicativo OAuth no provedor com a Redirect URI exibida no painel e informe o Client ID em Editar concessão.",
+      `Este servidor MCP não aceita registro dinâmico (DCR) aberto nem Client ID por URL.${motivo} Crie um aplicativo OAuth no provedor usando a Redirect URI ${input.redirectUri} e informe o Client ID (e Client Secret, se exigido) em Editar concessão → Configuração manual de OAuth.`,
     );
   }
 

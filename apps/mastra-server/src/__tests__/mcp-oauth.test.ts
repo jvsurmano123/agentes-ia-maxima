@@ -198,4 +198,48 @@ describe("MCP OAuth 2.1 (RFC 9728 + RFC 8414 + RFC 7591 + PKCE + Refresh)", () =
     expect(comToken.ok).toBe(true);
     expect(seenAuth).toBe("Bearer tok_abc");
   });
+
+  it("não usa clientMetadataUrl quando o provedor recusa DCR e não anuncia client_id_metadata_document_supported", async () => {
+    const store = new InMemoryGovernanceStore({ vaultKey: MASTER_KEY });
+    const org = await store.createOrganizacao({ slug: "faz-dropbox", nome: "Fazenda Dropbox", tipo: "cliente" });
+    const concessao = await store.createConcessao(org.id, {
+      toolKey: "dropbox_mcp",
+      nome: "Dropbox MCP",
+      tipo: "mcp_http",
+      modo: "leitura",
+      minNivelPermissao: 1,
+      endpointUrl: "https://mcp.dropbox.example/mcp",
+      capabilities: [],
+      config: { auth: { tipo: "oauth2" } },
+    });
+
+    const fakeFetch = async (url: string): Promise<Response> => {
+      if (url === "https://mcp.dropbox.example/mcp") return new Response("Unauthorized", { status: 401 });
+      if (url.endsWith("/.well-known/oauth-authorization-server")) {
+        return jsonRes({
+          issuer: "https://mcp.dropbox.example",
+          authorization_endpoint: "https://mcp.dropbox.example/oauth2/authorize",
+          token_endpoint: "https://mcp.dropbox.example/oauth2/token",
+          registration_endpoint: "https://mcp.dropbox.example/oauth2/register",
+        });
+      }
+      if (url.endsWith("/oauth2/register")) {
+        return jsonRes(
+          { error: "registration_not_supported", error_description: "Only pre-registered MCP trusted partners are allowed." },
+          403,
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    };
+
+    await expect(
+      startMcpOAuthFlow({
+        store,
+        organizationId: org.id,
+        concessaoId: concessao.id,
+        input: { redirectUri: REDIRECT_URI, clientMetadataUrl: CLIENT_META_URL },
+        deps: { fetch: fakeFetch, lookup: safeLookup, encryptionKeyHex: MASTER_KEY },
+      }),
+    ).rejects.toThrow(/Only pre-registered MCP trusted partners|Client ID/);
+  });
 });
