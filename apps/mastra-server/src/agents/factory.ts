@@ -368,6 +368,17 @@ function skillMinNivel(deps: AgentFactoryDeps, def: MaximaAgentDefinition) {
   return () => min as RequestContextData["maxNivelPermissao"] | undefined;
 }
 
+function memoryConfigFor(deps: AgentFactoryDeps) {
+  const memory = deps.memory ?? null;
+  if (!memory) return {};
+  return {
+    memory: ({ requestContext }: { requestContext: RequestContext }) => {
+      const ctx = getMaximaContext(requestContext);
+      return memory.forScope(ctx ? resolveMemoryScope(ctx).escopo : "pessoa");
+    },
+  };
+}
+
 export function buildSpecialist(deps: AgentFactoryDeps, spec: EffectiveAgentSpec): Agent {
   const def = spec.def;
   const pops = def.skillIds.join(", ") || "nenhum POP vinculado (siga as instruções da Organização)";
@@ -387,6 +398,7 @@ export function buildSpecialist(deps: AgentFactoryDeps, spec: EffectiveAgentSpec
           : "",
         treino,
         REGRAS_GERAIS,
+        ANTI_CRYSTALLIZATION_INSTRUCTIONS,
         contextoTexto(getMaximaContext(requestContext)),
       ]
         .filter(Boolean)
@@ -394,6 +406,7 @@ export function buildSpecialist(deps: AgentFactoryDeps, spec: EffectiveAgentSpec
     model: modelFor(deps, spec),
     tools: async ({ requestContext }) => resolveSpecialistTools(deps, def, requestContext),
     skills: createSpecialistSkillsResolver(deps, def),
+    ...memoryConfigFor(deps),
     inputProcessors: [trailProcessor(def.id), rbacGuard(def, { skillMinNivel: skillMinNivel(deps, def) })],
   });
 }
@@ -418,6 +431,7 @@ export function buildDirector(
         ...subordinates.map((s) => `- agent-${s.def.id}: ${s.def.descricao} (Nível mínimo ${s.def.minNivelPermissao})`),
         treino,
         REGRAS_GERAIS,
+        ANTI_CRYSTALLIZATION_INSTRUCTIONS,
         contextoTexto(getMaximaContext(requestContext)),
         rotaTexto(getRunState(requestContext)),
       ]
@@ -425,6 +439,7 @@ export function buildDirector(
         .join("\n"),
     model: modelFor(deps, spec),
     agents,
+    ...memoryConfigFor(deps),
     inputProcessors: [trailProcessor(def.id), rbacGuard(def)],
   });
 }
@@ -528,6 +543,7 @@ export function buildArquiteto(deps: AgentFactoryDeps, spec: EffectiveAgentSpec)
         .join("\n"),
     model: modelFor(deps, spec),
     tools: deps.architectTools ?? {},
+    ...memoryConfigFor(deps),
     inputProcessors: [trailProcessor(def.id), rbacGuard(def)],
   });
 }

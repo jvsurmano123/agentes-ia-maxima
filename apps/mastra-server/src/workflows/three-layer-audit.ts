@@ -64,6 +64,7 @@ export const CriticalWorkflowInputSchema = z.object({
   requestedAction: AcaoIrreversivelTipoSchema.nullable().default(null),
   contexto: RequestContextDataSchema,
   useMemory: z.boolean().default(false),
+  sessionThreadId: z.string().min(1).max(160).optional(),
   /** Playground (teste direto): permite executar um agente em `sandbox`. */
   allowSandbox: z.boolean().default(false),
 });
@@ -291,7 +292,8 @@ export function createThreeLayerAuditWorkflow(deps: ThreeLayerAuditDeps) {
       const result = await runAgent(agent, inputData.prompt, {
         ctx,
         runState,
-        useMemory: inputData.useMemory && inputData.executorAgentId === "orquestrador",
+        useMemory: inputData.useMemory && inputData.executorAgentId !== "auditor-cross-model",
+        ...(inputData.sessionThreadId ? { sessionThreadId: inputData.sessionThreadId } : {}),
         ...(inputData.allowSandbox ? { extra: { [MAXIMA_PLAYGROUND_KEY]: { allowSandbox: true } } } : {}),
       });
       const safe = enforceAntiHallucination(result.text, runState.toolLog);

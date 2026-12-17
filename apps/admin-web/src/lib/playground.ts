@@ -192,6 +192,7 @@ export interface ConfiguracaoPlayground {
   texto: string;
   targetOrganizationId?: string | null;
   sessionId?: string;
+  sessionThreadId?: string;
 }
 
 export interface AplicacaoCenario {
@@ -251,6 +252,7 @@ export function montarRequisicaoSimulacao(config: ConfiguracaoPlayground): Playg
   }
   if (config.sessionId) requisicao.sessionId = config.sessionId;
   if (config.targetOrganizationId) requisicao.targetOrganizationId = config.targetOrganizationId;
+  if (config.sessionThreadId) requisicao.sessionThreadId = config.sessionThreadId;
   return requisicao;
 }
 

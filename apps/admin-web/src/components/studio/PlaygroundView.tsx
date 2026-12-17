@@ -91,6 +91,13 @@ function latenciaMs(ms: number): string {
   return Number.isFinite(ms) ? `${Math.round(ms).toLocaleString("pt-BR")} ms` : "—";
 }
 
+function novoThreadId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `pg-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 export function PlaygroundView() {
   const searchParams = useSearchParams();
   const agentIdParam = searchParams.get("agentId") ?? searchParams.get("agente");
@@ -112,6 +119,7 @@ export function PlaygroundView() {
   const [avisoCenario, setAvisoCenario] = useState<string | null>(null);
   const [erroForm, setErroForm] = useState<string | null>(null);
   const [sessoes, setSessoes] = useState<Record<string, string>>({});
+  const [threadId, setThreadId] = useState<string>(() => novoThreadId());
   const fimChatRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -239,6 +247,7 @@ export function PlaygroundView() {
         alvo,
         texto: conteudo,
         targetOrganizationId: orgAlvoCarteira || null,
+        sessionThreadId: threadId,
         ...(sessoes[chaveSessao] ? { sessionId: sessoes[chaveSessao] } : {}),
       });
     } catch (erro) {
@@ -296,6 +305,7 @@ export function PlaygroundView() {
     setTurnos([]);
     setSelecionadoId(null);
     setSessoes({});
+    setThreadId(novoThreadId());
   }
 
   const podeEnviar = Boolean(persona) && texto.trim().length > 0 && !enviando;

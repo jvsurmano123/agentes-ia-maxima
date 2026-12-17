@@ -127,8 +127,89 @@ export function buildDisambiguationPrompt(options: readonly CarteiraEntry[], use
   return (
     `${userName ? `${userName}, ` : ""}antes de consultar ou registrar qualquer dado preciso confirmar a Organização. ` +
     `Sua Carteira tem mais de uma opção — sobre qual delas é este pedido?\n${lista}\n` +
-    `Responda com o nome da Organização.`
+    `Responda com o número ou o nome da Organização.`
   );
+}
+
+// ---------------------------------------------------------------------------
+// Resposta a uma desambiguação pendente ("1", "a segunda", "Santa Luzia", "grachapada")
+// ---------------------------------------------------------------------------
+export type EscolhaDesambiguacao =
+  | {
+      status: "escolhida";
+      entry: CarteiraEntry;
+      via: "numero" | "mencao" | "aproximada";
+      /**
+       * `true` quando a mensagem é só a escolha (ex.: "1.", "Fazenda Santa Luzia"): o runtime
+       * retoma o pedido ORIGINAL. `false` quando traz um pedido novo junto ("e o GMD da Santa
+       * Luzia?"): o runtime atende a mensagem nova já na Organização escolhida.
+       */
+      somenteEscolha: boolean;
+    }
+  | { status: "fora_da_lista"; numero: number }
+  | { status: "nao_reconhecida" };
+
+const ORDINAIS: Record<string, number> = {
+  primeira: 1, primeiro: 1, um: 1, uma: 1,
+  segunda: 2, segundo: 2, dois: 2, duas: 2,
+  terceira: 3, terceiro: 3, tres: 3,
+  quarta: 4, quarto: 4, quatro: 4,
+  quinta: 5, quinto: 5, cinco: 5,
+  sexta: 6, sexto: 6, seis: 6,
+  setima: 7, setimo: 7, sete: 7,
+  oitava: 8, oitavo: 8, oito: 8,
+  nona: 9, nono: 9, nove: 9,
+  decima: 10, decimo: 10, dez: 10,
+};
+/** Palavras de preenchimento numa resposta de escolha ("quero a opção 2", "é da Santa Luzia"). */
+const PREENCHIMENTO_ESCOLHA = new Set([
+  "a", "o", "e", "eh", "da", "do", "de", "na", "no", "pra", "para", "opcao", "numero", "num", "n", "item",
+  "quero", "queria", "seria", "sera", "pode", "ser", "sobre", "essa", "esse", "ai", "mesmo", "mesma",
+  "organizacao", "org", "cliente", "fazenda", "faz", "sim", "isso", "por", "favor", "pf", "pfv", "ok",
+]);
+/** Termos genéricos de nome de Organização que não identificam nenhuma delas sozinhos. */
+const TOKENS_GENERICOS_ORG = new Set([
+  "fazenda", "agropecuaria", "agro", "grupo", "sitio", "estancia", "cliente", "pecuaria", "agronegocios",
+  "ltda", "empresa", "holding", "fabrica", "filial",
+]);
+const MAX_TOKENS_SOMENTE_ESCOLHA = 4;
+
+function tokensDistintivos(entry: CarteiraEntry): string[] {
+  const base = `${normalizeText(entry.targetOrganizationNome)} ${normalizeText(entry.targetOrganizationSlug.replace(/-/g, " "))}`;
+  return [...new Set(base.split(/\s+/).filter((t) => t.length >= 4 && !TOKENS_GENERICOS_ORG.has(t)))];
+}
+
+/**
+ * Interpreta a resposta a uma desambiguação de Carteira pendente, na ordem:
+ * 1. número/ordinal da lista apresentada ("1", "1.", "opção 2", "a segunda");
+ * 2. menção exata (nome, slug ou id — mesma regra de `findCarteiraMentions`);
+ * 3. menção aproximada ÚNICA: um termo distintivo (≥ 4 letras, não genérico) de exatamente
+ *    UMA opção aparece no texto, mesmo colado/com erro de digitação ("grachapada" → Água Chapada).
+ * Só deve ser usada com uma pendência ativa — nunca para descobrir Organização em mensagem livre.
+ */
+export function resolverEscolhaDesambiguacao(text: string, options: readonly CarteiraEntry[]): EscolhaDesambiguacao {
+  const normalized = normalizeText(text).trim();
+  const tokens = normalized.split(/\s+/).filter(Boolean);
+  const significativos = tokens.filter((t) => !PREENCHIMENTO_ESCOLHA.has(t));
+
+  if (significativos.length === 1) {
+    const unico = significativos[0]!;
+    const numero = /^\d{1,2}$/.test(unico) ? Number(unico) : ORDINAIS[unico];
+    if (numero !== undefined) {
+      const entry = options[numero - 1];
+      return entry ? { status: "escolhida", entry, via: "numero", somenteEscolha: true } : { status: "fora_da_lista", numero };
+    }
+  }
+
+  const somenteEscolha = significativos.length <= MAX_TOKENS_SOMENTE_ESCOLHA;
+  const mentions = findCarteiraMentions(text, options);
+  if (mentions.length === 1) return { status: "escolhida", entry: mentions[0]!, via: "mencao", somenteEscolha };
+  if (mentions.length > 1) return { status: "nao_reconhecida" };
+
+  const compacto = normalized.replace(/[\s-]+/g, "");
+  const aproximadas = options.filter((o) => tokensDistintivos(o).some((t) => compacto.includes(t)));
+  if (aproximadas.length === 1) return { status: "escolhida", entry: aproximadas[0]!, via: "aproximada", somenteEscolha };
+  return { status: "nao_reconhecida" };
 }
 
 export interface CarteiraCheckInput {

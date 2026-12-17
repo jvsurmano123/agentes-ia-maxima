@@ -272,6 +272,8 @@ export const PlaygroundSimulateRequestSchema = z.object({
   targetAgentId: z.string().optional(),
   /** Organização cliente alvo da Carteira (pula a desambiguação). */
   targetOrganizationId: z.string().uuid().optional(),
+  /** Identificador da conversa no Playground (isola a memória por sessão e rotaciona em "Limpar conversa"). */
+  sessionThreadId: z.string().min(1).max(160).optional(),
 });
 export type PlaygroundSimulateRequest = z.input<typeof PlaygroundSimulateRequestSchema>;
 

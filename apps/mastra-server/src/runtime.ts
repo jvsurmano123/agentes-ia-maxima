@@ -75,7 +75,8 @@ import {
   checkRbac,
   detectPromptInjection,
   enforceAntiHallucination,
-  findCarteiraMentions,
+  buildDisambiguationPrompt,
+  resolverEscolhaDesambiguacao,
   PROMPT_INJECTION_REFUSAL,
 } from "./processors/guardrails.js";
 import { CronDispatcher, createFollowUpWorkflow, FOLLOW_UP_WORKFLOW_ID, type CronJobContext } from "./scheduler/cron-dispatcher.js";
@@ -163,6 +164,8 @@ export interface HandleInboundOptions {
   targetAgentId?: string;
   /** Organização alvo da Carteira (aplicada diretamente, sem desambiguação; validada contra a Carteira). */
   targetOrganizationId?: string;
+  /** Identificador de conversa do Playground (isola memória multi-turno por sessão). */
+  sessionThreadId?: string;
 }
 
 export interface CriticalRunResult {
@@ -744,16 +747,57 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     knownOrgs.add(ctx.organizationId);
 
     // 2. Pedido pendente de desambiguação de Carteira?
+    // Suporte serverless (Vercel): além do Map em RAM, persiste e restaura via audit_logs
+    // no GovernanceStore para sobreviver entre instâncias Lambda distintas.
     let text = normalizeInboundText(msg);
-    const pendingKey = `${ctx.organizationId}:${ctx.userId}:${msg.chatId}`;
-    const pend = pending.get(pendingKey);
+    const pendingKey = `${ctx.organizationId}:${ctx.userId}:${msg.chatId}${opts.sessionThreadId ? `:${opts.sessionThreadId}` : ""}`;
+    let pend = pending.get(pendingKey);
+    if (!pend && !msg.isGroup) {
+      const [pendentes, resolvidas] = await Promise.all([
+        store.listAuditLogs(ctx.organizationId, { eventType: "desambiguacao.pendente", limit: 15 }),
+        store.listAuditLogs(ctx.organizationId, { eventType: "desambiguacao.resolvida", limit: 15 }),
+      ]);
+      const ultimoPendente = pendentes.find((log) => log.payload?.pendingKey === pendingKey);
+      if (ultimoPendente) {
+        const pendAt = Number(ultimoPendente.payload?.at ?? Date.parse(ultimoPendente.criadoEm));
+        const jaResolvido = resolvidas.some(
+          (r) => r.payload?.pendingKey === pendingKey && Number(r.payload?.at ?? Date.parse(r.criadoEm)) >= pendAt,
+        );
+        const origText = typeof ultimoPendente.payload?.originalText === "string" ? ultimoPendente.payload.originalText : null;
+        const origOptions = Array.isArray(ultimoPendente.payload?.options)
+          ? (ultimoPendente.payload.options as CarteiraEntry[])
+          : null;
+        if (!jaResolvido && origText && origOptions && origOptions.length > 0 && Date.now() - pendAt < PENDING_TTL_MS) {
+          pend = { text: origText, options: origOptions, at: pendAt };
+        }
+      }
+    }
     let forcedTarget: CarteiraEntry | null = null;
     if (pend && Date.now() - pend.at < PENDING_TTL_MS && !msg.isGroup) {
-      const mentions = findCarteiraMentions(text, pend.options);
-      if (mentions.length === 1) {
-        forcedTarget = mentions[0]!;
-        text = pend.text;
+      // Aceita número da lista ("1."), ordinal, nome/slug ou menção aproximada única.
+      const escolha = resolverEscolhaDesambiguacao(text, pend.options);
+      if (escolha.status === "escolhida") {
+        forcedTarget = escolha.entry;
+        // Só a escolha => retoma o pedido ORIGINAL (que assim chega ao agente e entra na memória).
+        if (escolha.somenteEscolha) text = pend.text;
         pending.delete(pendingKey);
+        await store.appendAuditLog(ctx.organizationId, {
+          correlationId,
+          userId: ctx.userId,
+          agentId: targetAgentId,
+          eventType: "desambiguacao.resolvida",
+          payload: { pendingKey, targetOrganizationId: escolha.entry.targetOrganizationId, at: Date.now() },
+        });
+      } else if (escolha.status === "fora_da_lista") {
+        pend.at = Date.now();
+        guard("carteiraDisambiguationGuard", targetAgentId, "opcao_inexistente");
+        return finish({
+          status: "desambiguacao",
+          resposta: `Não existe a opção ${escolha.numero}. ${buildDisambiguationPrompt(pend.options, ctx.userName)}`,
+          organizationId: ctx.organizationId,
+          effectiveOrganizationId: null,
+          routing: null,
+        });
       }
     }
 
@@ -816,7 +860,15 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
 
     const carteira = checkCarteiraDisambiguation({ ctx, text, routing, specialist: routedDef });
     if (carteira.status === "ambigua") {
-      pending.set(pendingKey, { text, options: carteira.options, at: Date.now() });
+      const pendAt = Date.now();
+      pending.set(pendingKey, { text, options: carteira.options, at: pendAt });
+      await store.appendAuditLog(ctx.organizationId, {
+        correlationId,
+        userId: ctx.userId,
+        agentId: targetAgentId,
+        eventType: "desambiguacao.pendente",
+        payload: { pendingKey, originalText: text, options: carteira.options, at: pendAt },
+      });
       guard("carteiraDisambiguationGuard", targetAgentId, "ambigua");
       return finish({
         status: "desambiguacao",
@@ -911,7 +963,8 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
           prompt: text,
           requestedAction: detectIrreversibleAction(text, criticalSpecialist.id, criticalSpecialist),
           contexto: ctx,
-          useMemory: memory !== null && mode === "orquestrador",
+          useMemory: memory !== null && targetAgentId !== "auditor-cross-model",
+          ...(opts.sessionThreadId ? { sessionThreadId: opts.sessionThreadId } : {}),
           allowSandbox,
         });
         absorb({ toolLog: crit.toolLog, ...(crit.xray ?? {}) });
@@ -955,7 +1008,8 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
       const out = await runAgent(agent, text, {
         ctx,
         runState,
-        useMemory: memory !== null && mode === "orquestrador",
+        useMemory: memory !== null && targetAgentId !== "auditor-cross-model",
+        ...(opts.sessionThreadId ? { sessionThreadId: opts.sessionThreadId } : {}),
         ...(allowSandbox ? { extra: { [MAXIMA_PLAYGROUND_KEY]: { allowSandbox: true } } } : {}),
       });
       absorb(runState);
@@ -1035,6 +1089,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
       deliver: input.deliver ?? false,
       ...(input.targetAgentId ? { targetAgentId: input.targetAgentId } : {}),
       ...(input.targetOrganizationId ? { targetOrganizationId: input.targetOrganizationId } : {}),
+      ...(input.sessionThreadId ? { sessionThreadId: input.sessionThreadId } : {}),
     });
   }
 

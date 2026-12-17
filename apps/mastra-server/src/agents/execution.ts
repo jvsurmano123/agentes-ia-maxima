@@ -22,6 +22,8 @@ export interface RunAgentOptions {
   runState: RunState;
   /** Usa a memória em 2 escopos (apenas agentes com memória configurada). */
   useMemory?: boolean;
+  /** Identificador de sessão/thread (Playground) para isolar conversas sem perder continuidade multi-turno. */
+  sessionThreadId?: string;
   maxSteps?: number;
   hitlApprovals?: HitlApproval[];
   /** Chaves extras do RequestContext fornecidas pelo servidor (ex.: flags do Playground). */
@@ -36,7 +38,7 @@ export async function runAgent(agent: Agent, prompt: string, options: RunAgentOp
       ...(options.hitlApprovals?.length ? { [MAXIMA_HITL_APPROVALS_KEY]: options.hitlApprovals } : {}),
     },
   });
-  const scope = resolveMemoryScope(options.ctx);
+  const scope = resolveMemoryScope(options.ctx, options.sessionThreadId);
   const result = await agent.generate(prompt, {
     requestContext,
     maxSteps: options.maxSteps ?? 8,

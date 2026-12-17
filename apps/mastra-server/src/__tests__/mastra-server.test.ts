@@ -415,6 +415,41 @@ describe("@maxima/mastra-server", () => {
       expect(r2.resposta).toContain("1200");
     });
 
+    it("aceita o NÚMERO da lista ('1.') e retoma o pedido original (que chega ao agente)", async () => {
+      const r = await h.runtime.handleInboundMessage(dm(PHONES.ana, "Como está o consumo do trato no confinamento?", "maxima-interno"));
+      expect(r.status).toBe("desambiguacao");
+      expect(r.resposta).toMatch(/1\. Fazenda Boa Vista/);
+      expect(r.resposta).toContain("número ou o nome");
+
+      const r2 = await h.runtime.handleInboundMessage(dm(PHONES.ana, "1.", "maxima-interno"));
+      expect(r2.status).toBe("respondido");
+      expect(r2.effectiveOrganizationId).toBe(h.fx.boaVista);
+      expect(resolvedOrgIds(h)).toEqual([h.fx.boaVista]);
+      expect(r2.resposta).toContain("1200");
+    });
+
+    it("aceita ordinal e menção aproximada com erro de digitação", async () => {
+      await h.runtime.handleInboundMessage(dm(PHONES.ana, "Como está o consumo do trato no confinamento?", "maxima-interno"));
+      const r2 = await h.runtime.handleInboundMessage(dm(PHONES.ana, "quero da santarita", "maxima-interno"));
+      expect(r2.status).not.toBe("desambiguacao");
+      expect(r2.effectiveOrganizationId).toBe(h.fx.santaRita);
+
+      await h.runtime.handleInboundMessage(dm(PHONES.ana, "Como está o consumo do trato no confinamento?", "maxima-interno"));
+      const r3 = await h.runtime.handleInboundMessage(dm(PHONES.ana, "a primeira", "maxima-interno"));
+      expect(r3.effectiveOrganizationId).toBe(h.fx.boaVista);
+    });
+
+    it("número fora da lista pergunta de novo e mantém o pedido pendente", async () => {
+      await h.runtime.handleInboundMessage(dm(PHONES.ana, "Como está o consumo do trato no confinamento?", "maxima-interno"));
+      const r2 = await h.runtime.handleInboundMessage(dm(PHONES.ana, "7", "maxima-interno"));
+      expect(r2.status).toBe("desambiguacao");
+      expect(r2.resposta).toContain("Não existe a opção 7");
+      expect(h.executorCalls).toHaveLength(0);
+
+      const r3 = await h.runtime.handleInboundMessage(dm(PHONES.ana, "2", "maxima-interno"));
+      expect(r3.effectiveOrganizationId).toBe(h.fx.santaRita);
+    });
+
     it("com alvo explícito, effectiveOrgId chega ao ToolRegistry e falta de concessão vira FERRAMENTA_NAO_CONCEDIDA", async () => {
       const r = await h.runtime.handleInboundMessage(
         dm(PHONES.ana, "Na Fazenda Santa Rita, como está o consumo do trato no confinamento?", "maxima-interno"),
