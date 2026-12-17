@@ -235,42 +235,37 @@ function contratoCrudCompleto(nome: string, obterStore: () => GovernanceStore) {
       await expectGovErr(store.deleteOrganizacao("nao-uuid"), "ENTRADA_INVALIDA");
     });
 
-    it("cliente com usuários, grupos, sessões e histórico => CONFLITO listando as contagens (nada é apagado)", async () => {
+    it("cliente com usuários, grupos, sessões, Tela Vermelha e histórico => apaga em cascata, libera vínculos e preserva outras orgs", async () => {
       const store = obterStore();
       const m = await semear(store);
       await store.appendAuditLog(m.fazA.id, { correlationId: "crud-org", eventType: "teste.historico" });
-      await expectGovErr(
-        store.deleteOrganizacao(m.fazA.id),
-        "CONFLITO",
-        /2 usuário\(s\).*1 grupo\(s\) WhatsApp.*1 sessão\(ões\) WAHA.*registro\(s\) de auditoria.*desative a Organização em vez de apagar/,
-      );
-      expect(await store.getOrganizacao(m.fazA.id)).not.toBeNull();
-      expect(await store.listUsuarios(m.fazA.id)).toHaveLength(2);
-      expect(await store.listUnidades(m.fazA.id)).toHaveLength(2);
-      expect((await store.listCarteirasDaOrg(m.maxima.id)).map((c) => c.targetOrganizationId)).toContain(m.fazA.id);
-    });
-
-    it("cada vínculo isolado bloqueia: só sessão, só audit, só Tela Vermelha pendente => CONFLITO", async () => {
-      const store = obterStore();
-      const s = sufixo();
-      const soSessao = await store.createOrganizacao({ slug: `so-sessao-${s}`, nome: "Só Sessão", tipo: "cliente" });
-      await store.registrarSessaoWaha(soSessao.id, { sessionName: `so-sessao-${s}`, riskProfile: "commercial" });
-      await expectGovErr(store.deleteOrganizacao(soSessao.id), "CONFLITO", /^(?!.*usuário).*1 sessão\(ões\) WAHA/);
-
-      const soAudit = await store.createOrganizacao({ slug: `so-audit-${s}`, nome: "Só Audit", tipo: "cliente" });
-      await store.appendAuditLog(soAudit.id, { correlationId: "crud-audit", eventType: "teste.historico" });
-      await expectGovErr(store.deleteOrganizacao(soAudit.id), "CONFLITO", /1 registro\(s\) de auditoria/);
-
-      const comTela = await store.createOrganizacao({ slug: `com-tela-${s}`, nome: "Com Tela", tipo: "cliente" });
-      await store.abrirTelaVermelha(comTela.id, {
-        workflowRunId: `run-${s}`,
+      await store.abrirTelaVermelha(m.fazA.id, {
+        workflowRunId: `run-${m.s}`,
         agentId: "fazenda-compras-cotacoes",
         motivo: "acao_irreversivel_hitl",
         acaoIrreversivel: "fechamento_compra",
         resumo: "Fechamento de compra de 300 t de milho.",
       });
-      await expectGovErr(store.deleteOrganizacao(comTela.id), "CONFLITO", /1 Tela\(s\) Vermelha\(s\) pendente\(s\)/);
-      for (const o of [soSessao, soAudit, comTela]) expect(await store.getOrganizacao(o.id)).not.toBeNull();
+      const res = await store.deleteOrganizacao(m.fazA.id);
+      expect(res.organizationId).toBe(m.fazA.id);
+      expect(res.slug).toBe(m.fazA.slug);
+      expect(res.removidos.unidades).toBe(2);
+      expect(res.removidos.papeis).toBe(2);
+
+      expect(await store.getOrganizacao(m.fazA.id)).toBeNull();
+      expect(await store.listUsuarios(m.fazA.id)).toEqual([]);
+      expect(await store.listUnidades(m.fazA.id)).toEqual([]);
+      expect(await store.listGruposWhatsapp(m.fazA.id)).toEqual([]);
+      expect(await store.listSessoesWaha(m.fazA.id)).toEqual([]);
+      expect((await store.listCarteirasDaOrg(m.maxima.id)).map((c) => c.targetOrganizationId)).not.toContain(m.fazA.id);
+      expect((await store.listCarteirasDaOrg(m.maxima.id)).map((c) => c.targetOrganizationId)).toContain(m.fazB.id);
+      // Outras Organizações continuam intactas.
+      expect(await store.getOrganizacao(m.fazB.id)).not.toBeNull();
+      expect(await store.listUsuarios(m.fazB.id)).toHaveLength(1);
+      // Telefone, grupo, sessão e slug da Organização excluída ficam liberados.
+      expect(await store.findUsuarioByTelefone(m.diretorA.telefoneWhatsapp)).toBeNull();
+      expect(await store.findGrupoByWahaGroupId(m.grupoA.wahaGroupId)).toBeNull();
+      expect(await store.findSessaoWahaByName(m.sessaoA)).toBeNull();
     });
 
     it("cliente vazia: hard delete com cascata (unidades, papéis, agendamentos, Carteira da interna) e slug liberado", async () => {

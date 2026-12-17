@@ -288,8 +288,10 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
   admin.delete("/organizacoes/:orgId", async (c) => {
     const orgId = c.req.param("orgId");
     const alvo = await requireOrg(orgId);
-    // `interna` => 422; ainda com usuários/grupos/sessões/Telas Vermelhas pendentes/auditoria => 409.
+    const sessoes = await store.listSessoesWaha(orgId);
+    // `interna` => 422; `cliente` => remove em cascata preservando `audit_logs` imutável.
     const resultado = await store.deleteOrganizacao(orgId);
+    for (const s of sessoes) runtime.unregisterWhatsappSession(s.sessionName);
     runtime.unregisterOrganization(orgId);
     // Best-effort: a trilha da exclusão vai para a Organização interna (a própria deixou de existir).
     try {

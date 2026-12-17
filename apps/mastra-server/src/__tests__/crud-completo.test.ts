@@ -148,14 +148,15 @@ describe("CRUD completo (migration 0004)", () => {
     expect(h.runtime.listOrganizationIds()).toContain(h.orgs.maxima);
   });
 
-  it("DELETE /organizacoes/:orgId: 409 com dependentes, 404 inexistente", async () => {
+  it("DELETE /organizacoes/:orgId: exclui cliente com usuários/concessões/auditoria em cascata e devolve 404 para inexistente", async () => {
+    // Organização cliente com usuários, papéis e histórico: exclui em cascata e desregistra do runtime.
     const comUsuarios = await call(h, "DELETE", org(h.orgs.luzia));
-    expect(comUsuarios.status).toBe(409);
-    expect(comUsuarios.body).toMatchObject({ error: "CONFLITO" });
-    expect((await call(h, "GET", org(h.orgs.luzia))).status).toBe(200);
+    expect(comUsuarios.status).toBe(200);
+    expect(comUsuarios.body).toMatchObject({ ok: true, organizationId: h.orgs.luzia });
+    expect((await call(h, "GET", org(h.orgs.luzia))).status).toBe(404);
+    expect(h.runtime.listOrganizationIds()).not.toContain(h.orgs.luzia);
 
-    // Organização sem usuários, mas com histórico de auditoria (append-only): criar uma
-    // Concessão registra `concessao.criada` => 409. O segredo nunca volta na resposta.
+    // Organização com concessão (e histórico `concessao.criada`): também exclui em cascata sem vazar segredo.
     const criada = await call(h, "POST", "/api/admin/organizacoes", { slug: "fazenda-auditada", nome: "Fazenda Auditada", tipo: "cliente" });
     expect(criada.status).toBe(201);
     const concessao = await call(h, "POST", org(criada.body.id, "/concessoes"), {
@@ -168,9 +169,9 @@ describe("CRUD completo (migration 0004)", () => {
     });
     expect(concessao.status).toBe(201);
     const auditada = await call(h, "DELETE", org(criada.body.id));
-    expect(auditada.status).toBe(409);
-    expect(auditada.body).toMatchObject({ error: "CONFLITO" });
-    expect((await call(h, "GET", org(criada.body.id))).status).toBe(200);
+    expect(auditada.status).toBe(200);
+    expect(JSON.stringify(auditada.body)).not.toContain(SEGREDO_CONCESSAO);
+    expect((await call(h, "GET", org(criada.body.id))).status).toBe(404);
 
     expect((await call(h, "DELETE", org(INEXISTENTE))).status).toBe(404);
   });

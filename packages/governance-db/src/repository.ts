@@ -293,10 +293,11 @@ export interface GovernanceStore {
   updateOrganizacao(organizationId: string, patch: UpdateOrganizacaoPatch): Promise<OrganizacaoRecord>;
   /**
    * Hard delete de Organização `cliente` com cascata (unidades, papéis, concessões, provedores,
-   * agendamentos, agentes/skills dinâmicos e Carteiras que apontam para ela).
+   * Exclui permanentemente uma Organização `cliente` com cascata de todos os registros
+   * operacionais (unidades, usuários, papéis, carteiras que apontam para ela, grupos WhatsApp,
+   * sessões WAHA, concessões, provedores LLM, agendamentos, Telas Vermelhas e agentes/skills
+   * dinâmicos). O histórico de auditoria (`audit_logs`) permanece preservado e imutável.
    * - `interna` => `ORGANIZACAO_INTERNA_PROTEGIDA` (também barrado pela policy RLS de DELETE).
-   * - Ainda possui usuários, grupos WhatsApp, sessões WAHA, Telas Vermelhas pendentes ou
-   *   histórico de auditoria (append-only, FK RESTRICT) => `CONFLITO` (desative em vez de apagar).
    */
   deleteOrganizacao(organizationId: string): Promise<DeleteOrganizacaoResult>;
   updateUnidade(organizationId: string, unidadeId: string, patch: UpdateUnidadePatch): Promise<UnidadeRecord>;
@@ -1094,31 +1095,6 @@ function erroInternaProtegida(): GovernanceError {
   return new GovernanceError(
     "ORGANIZACAO_INTERNA_PROTEGIDA",
     "A Organização interna não pode ser apagada: ela é a raiz das Carteiras e do acesso à plataforma.",
-  );
-}
-
-interface VinculosOrganizacao {
-  usuarios: number;
-  gruposWhatsapp: number;
-  sessoesWaha: number;
-  telasPendentes: number;
-  auditLogs: number;
-}
-
-/** Organização com vínculos vivos ou histórico => CONFLITO listando as contagens (pt-BR). */
-function assertOrganizacaoSemVinculos(v: VinculosOrganizacao): void {
-  const itens = [
-    v.usuarios > 0 ? `${v.usuarios} usuário(s)` : null,
-    v.gruposWhatsapp > 0 ? `${v.gruposWhatsapp} grupo(s) WhatsApp` : null,
-    v.sessoesWaha > 0 ? `${v.sessoesWaha} sessão(ões) WAHA` : null,
-    v.telasPendentes > 0 ? `${v.telasPendentes} Tela(s) Vermelha(s) pendente(s)` : null,
-    v.auditLogs > 0 ? `${v.auditLogs} registro(s) de auditoria` : null,
-  ].filter((x): x is string => x !== null);
-  if (itens.length === 0) return;
-  throw new GovernanceError(
-    "CONFLITO",
-    `A Organização ainda possui ${itens.join(", ")}. O histórico de auditoria nunca é apagado: ` +
-      "desative a Organização em vez de apagar.",
   );
 }
 
@@ -2664,13 +2640,6 @@ export class InMemoryGovernanceStore implements GovernanceStore {
     if (!org) throw new GovernanceError("NAO_ENCONTRADO", "Organização não encontrada.");
     if (org.tipo === "interna") throw erroInternaProtegida();
     const bucket = this.escrever(organizationId);
-    assertOrganizacaoSemVinculos({
-      usuarios: bucket.usuarios.size,
-      gruposWhatsapp: bucket.grupos.size,
-      sessoesWaha: bucket.sessoes.size,
-      telasPendentes: [...bucket.telas.values()].filter((t) => t.status === TELA_VERMELHA_PENDENTE).length,
-      auditLogs: bucket.audit.length,
-    });
     const result: DeleteOrganizacaoResult = {
       organizationId,
       slug: org.slug,
@@ -2688,7 +2657,7 @@ export class InMemoryGovernanceStore implements GovernanceStore {
     for (const outro of this.buckets.values()) {
       for (const [id, c] of outro.carteiras) if (c.targetOrganizationId === organizationId) outro.carteiras.delete(id);
     }
-    // Índices globais (defensivo: sem usuários/grupos/sessões não deveria haver entradas).
+    // Libera imediatamente telefones, grupos, sessões WAHA e authUserIds vinculados à Organização removida.
     for (const indice of [this.telefoneIndex, this.wahaGroupIndex, this.sessionIndex, this.authUserIndex]) {
       for (const [chave, ref] of indice) if (ref.organizationId === organizationId) indice.delete(chave);
     }
@@ -4554,17 +4523,6 @@ export class PostgresGovernanceStore implements GovernanceStore {
         .for("update");
       if (!org) throw new GovernanceError("NAO_ENCONTRADO", "Organização não encontrada.");
       if (org.tipo === "interna") throw erroInternaProtegida();
-      assertOrganizacaoSemVinculos({
-        usuarios: await contar(tx, usuarios, eq(usuarios.organizationId, organizationId)),
-        gruposWhatsapp: await contar(tx, gruposWhatsapp, eq(gruposWhatsapp.organizationId, organizationId)),
-        sessoesWaha: await contar(tx, sessoesWaha, eq(sessoesWaha.organizationId, organizationId)),
-        telasPendentes: await contar(
-          tx,
-          telasVermelhas,
-          and(eq(telasVermelhas.organizationId, organizationId), eq(telasVermelhas.status, TELA_VERMELHA_PENDENTE)),
-        ),
-        auditLogs: await contar(tx, auditLogs, eq(auditLogs.organizationId, organizationId)),
-      });
       const removidos: DeleteOrganizacaoResult["removidos"] = {
         unidades: await contar(tx, unidades, eq(unidades.organizationId, organizationId)),
         papeis: await contar(tx, papeis, eq(papeis.organizationId, organizationId)),
@@ -4574,6 +4532,8 @@ export class PostgresGovernanceStore implements GovernanceStore {
         agentesDinamicos: await contar(tx, agentesDinamicos, eq(agentesDinamicos.organizationId, organizationId)),
         skillsDinamicas: await contar(tx, skillsDinamicas, eq(skillsDinamicas.organizationId, organizationId)),
       };
+      // Remove grupos antes das unidades/organização para evitar qualquer conflito de ordem na cascata.
+      await tx.delete(gruposWhatsapp).where(eq(gruposWhatsapp.organizationId, organizationId));
       const apagadas = await tx
         .delete(organizacoes)
         .where(and(eq(organizacoes.id, organizationId), eq(organizacoes.tipo, "cliente")))

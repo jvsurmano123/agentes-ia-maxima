@@ -552,7 +552,7 @@ export function OrganizacoesTab() {
         titulo={apagandoOrg ? `Apagar a Organização “${apagandoOrg.nome}”?` : "Apagar Organização"}
         descricao={
           apagandoOrg
-            ? `Remove ${apagandoOrg.nome} (${apagandoOrg.slug}) e, em cascata, as Unidades, Papéis, Concessões, Provedores de IA, Rotinas, agentes e POPs dinâmicos e as Carteiras que apontam para ela.`
+            ? `Remove ${apagandoOrg.nome} (${apagandoOrg.slug}) e, em cascata, todas as Unidades, Usuários, Papéis, Carteiras vinculadas, grupos WhatsApp, sessões WAHA, Concessões, Provedores de IA, Rotinas, Telas Vermelhas, agentes e POPs dinâmicos.`
             : undefined
         }
         rotuloConfirmar="Apagar Organização"
@@ -578,8 +578,8 @@ export function OrganizacoesTab() {
         <div className="alert alert-warn">
           <AlertTriangle size={15} />
           <div className="alert-body">
-            A exclusão é recusada enquanto a Organização tiver Usuários, grupos WhatsApp, sessões WAHA, Telas Vermelhas
-            pendentes ou histórico de auditoria (append-only). Nesses casos, desative-a em Editar.
+            Todos os cadastros operacionais desta Organização cliente serão removidos em cascata. O histórico de
+            auditoria permanece preservado de forma imutável. Se quiser apenas pausar o acesso, desative em Editar.
           </div>
         </div>
         <p className="text-2 text-sm">Esta ação não pode ser desfeita.</p>

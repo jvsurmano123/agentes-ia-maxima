@@ -255,7 +255,7 @@ export const gruposWhatsapp = pgTable(
       name: "grupos_whatsapp_unidade_fk",
       columns: [t.organizationId, t.unidadeId],
       foreignColumns: [unidades.organizationId, unidades.id],
-    }),
+    }).onDelete("cascade"),
     check("grupos_whatsapp_waha_group_id_format_check", sql`${t.wahaGroupId} like '%@g.us'`),
   ],
 );
@@ -501,9 +501,8 @@ export const auditLogs = pgTable(
   "audit_logs",
   {
     id: uuid("id").primaryKey().defaultRandom(),
-    organizationId: uuid("organization_id")
-      .notNull()
-      .references(() => organizacoes.id, { onDelete: "restrict" }),
+    /** UUID da Organização (sem FK RESTRICT para permitir exclusão de clientes preservando o histórico imutável). */
+    organizationId: uuid("organization_id").notNull(),
     correlationId: text("correlation_id").notNull(),
     userId: uuid("user_id"),
     agentId: text("agent_id"),
