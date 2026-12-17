@@ -86,6 +86,8 @@ export interface MaximaMemoryOptions {
   storage?: MastraCompositeStore;
   /** Habilita Observational Memory (Observer/Reflector) — exige modelo configurado. */
   observationalMemory?: boolean;
+  /** Habilita workingMemory (ferramenta extra de LLM por turno; desabilitada por padrão para evitar latência e vazamento entre sessões). */
+  workingMemory?: boolean;
   lastMessages?: number;
 }
 
@@ -156,7 +158,7 @@ function buildMemory(storage: MastraCompositeStore, template: string, options: M
       lastMessages: options.lastMessages ?? 20,
       semanticRecall: false,
       generateTitle: false,
-      workingMemory: { enabled: true, scope: "resource", template },
+      ...(options.workingMemory ? { workingMemory: { enabled: true, scope: "thread", template } } : {}),
       ...(options.observationalMemory
         ? {
             observationalMemory: {

@@ -14,7 +14,7 @@ import { createIngestionTools } from "./adapters/ingestion.js";
 import { createPluggyTools, type PluggyClient } from "./adapters/pluggy.js";
 import { buildAuthMaterial, createRestToolFromGrant, RestAuthSchema } from "./adapters/rest-generic.js";
 import { withHitlGuard } from "./hitl.js";
-import { McpClientPool } from "./mcp-pool.js";
+import { fingerprintDefinition, McpClientPool } from "./mcp-pool.js";
 import {
   sanitizeToolId,
   type AdapterBuildResult,
@@ -525,6 +525,12 @@ export class ToolRegistry {
 
     let listed: Record<string, AnyTool>;
     const pool = this.pool();
+    const fingerprint = fingerprintDefinition(definition);
+    const cachedFailure = pool.getRecentFailure(grant.organizationId, grant.toolKey, fingerprint);
+    if (cachedFailure) {
+      skip("FERRAMENTA_INDISPONIVEL", `Servidor MCP indisponível (backoff): ${cachedFailure}`);
+      return result;
+    }
     try {
       const client = await pool.acquire(grant.organizationId, grant.toolKey, definition, {
         serverName,
@@ -532,8 +538,10 @@ export class ToolRegistry {
       });
       listed = await client.listTools();
     } catch (error) {
+      const msg = (error as Error)?.message ?? String(error);
       await pool.evict(grant.organizationId, grant.toolKey);
-      skip("FERRAMENTA_INDISPONIVEL", `Servidor MCP indisponível: ${(error as Error)?.message ?? String(error)}`);
+      pool.markFailed(grant.organizationId, grant.toolKey, fingerprint, msg);
+      skip("FERRAMENTA_INDISPONIVEL", `Servidor MCP indisponível: ${msg}`);
       return result;
     }
 

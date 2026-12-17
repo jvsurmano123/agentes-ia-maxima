@@ -88,6 +88,7 @@ export function createRouterModelResolver(models: ModelConfig, options: RouterMo
       case "auditor":
         return [models.auditor, models.auditorFallback];
       case "orquestrador":
+      case "diretor":
         return [models.router, models.executor];
       default:
         return [models.executor, models.executorFallback];

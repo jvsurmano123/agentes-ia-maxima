@@ -39,8 +39,10 @@ export interface McpClientPoolOptions {
   clientFactory?: McpClientFactory;
   /** Relógio injetável para testes determinísticos. */
   now?: () => number;
-  /** Timeout padrão repassado ao MCPClient. */
+  /** Timeout padrão repassado ao MCPClient (padrão: 3.500ms). */
   defaultTimeoutMs?: number;
+  /** Backoff em ms para evitar re-sondagens de servidores MCP inacessíveis (padrão: 30.000ms; 0 desativa). */
+  failureBackoffMs?: number;
   onError?: (error: unknown, key: string) => void;
 }
 
@@ -57,6 +59,12 @@ interface PoolEntry {
   client: McpClientLike;
   createdAt: number;
   lastUsedAt: number;
+}
+
+interface FailedEntry {
+  fingerprint: string;
+  reason: string;
+  until: number;
 }
 
 export class McpPoolCapacityError extends Error {
@@ -104,22 +112,25 @@ export function fingerprintDefinition(definition: MastraMCPServerDefinition): st
 export class McpClientPool {
   readonly ttlMs: number;
   readonly maxClients: number;
+  readonly failureBackoffMs: number;
   private readonly onCapacity: McpPoolCapacityPolicy;
   private readonly factory: McpClientFactory;
   private readonly now: () => number;
-  private readonly defaultTimeoutMs: number | undefined;
+  private readonly defaultTimeoutMs: number;
   private readonly onError: ((error: unknown, key: string) => void) | undefined;
   private readonly entries = new Map<string, PoolEntry>();
+  private readonly failed = new Map<string, FailedEntry>();
   private timer: ReturnType<typeof setInterval> | null = null;
   private disposed = false;
 
   constructor(options: McpClientPoolOptions = {}) {
     this.ttlMs = options.ttlMs ?? 5 * 60_000;
     this.maxClients = Math.max(1, options.maxClients ?? 100);
+    this.failureBackoffMs = Math.max(0, options.failureBackoffMs ?? 30_000);
     this.onCapacity = options.onCapacity ?? "evict_lru";
     this.factory = options.clientFactory ?? defaultMcpClientFactory;
     this.now = options.now ?? Date.now;
-    this.defaultTimeoutMs = options.defaultTimeoutMs;
+    this.defaultTimeoutMs = options.defaultTimeoutMs ?? 3_500;
     this.onError = options.onError;
     const interval = options.cleanupIntervalMs ?? 60_000;
     if (interval > 0) this.startCleanup(interval);
@@ -200,9 +211,31 @@ export class McpClientPool {
     return client;
   }
 
-  /** Remove um cliente específico. */
+  /** Retorna o motivo de falha recente (circuit breaker) para o mesmo fingerprint, ou `null`. */
+  getRecentFailure(organizationId: string, toolKey: string, fingerprint: string): string | null {
+    if (this.failureBackoffMs <= 0) return null;
+    const key = McpClientPool.key(organizationId, toolKey);
+    const entry = this.failed.get(key);
+    if (!entry) return null;
+    if (entry.fingerprint !== fingerprint || this.now() >= entry.until) {
+      this.failed.delete(key);
+      return null;
+    }
+    return entry.reason;
+  }
+
+  /** Registra falha de conexão para evitar re-sondagens em loop (limpa automaticamente ao mudar URL/segredo). */
+  markFailed(organizationId: string, toolKey: string, fingerprint: string, reason: string): void {
+    if (this.failureBackoffMs <= 0) return;
+    const key = McpClientPool.key(organizationId, toolKey);
+    this.failed.set(key, { fingerprint, reason, until: this.now() + this.failureBackoffMs });
+  }
+
+  /** Remove um cliente específico (e limpa eventual backoff de falha). */
   async evict(organizationId: string, toolKey: string): Promise<boolean> {
-    const entry = this.entries.get(McpClientPool.key(organizationId, toolKey));
+    const key = McpClientPool.key(organizationId, toolKey);
+    this.failed.delete(key);
+    const entry = this.entries.get(key);
     if (!entry) return false;
     await this.removeEntry(entry);
     return true;
@@ -210,6 +243,10 @@ export class McpClientPool {
 
   /** Remove todos os clientes de uma Organização (ex.: concessão revogada). */
   async evictOrganization(organizationId: string): Promise<number> {
+    const prefix = `${organizationId}:`;
+    for (const k of [...this.failed.keys()]) {
+      if (k.startsWith(prefix)) this.failed.delete(k);
+    }
     const victims = [...this.entries.values()].filter((e) => e.organizationId === organizationId);
     await Promise.all(victims.map((e) => this.removeEntry(e)));
     return victims.length;
@@ -226,6 +263,7 @@ export class McpClientPool {
   /** Desconecta tudo e para a limpeza periódica. */
   async disposeAll(): Promise<void> {
     this.stopCleanup();
+    this.failed.clear();
     const all = [...this.entries.values()];
     await Promise.all(all.map((e) => this.removeEntry(e)));
     this.disposed = true;

@@ -504,7 +504,7 @@ function buildCatalog(): MaximaAgentDefinition[] {
       subordinateIds: d.specialists.map((s) => s.id),
       descricao: d.descricao,
       minNivelPermissao: 0,
-      defaultModel: DEFAULT_EXECUTOR_MODEL,
+      defaultModel: DEFAULT_ROUTER_MODEL,
       deterministicToolIds: [],
       requiredExternalCapabilities: [],
       skillIds: [],

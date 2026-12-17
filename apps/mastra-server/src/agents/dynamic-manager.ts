@@ -231,10 +231,10 @@ export class DynamicAgentManager {
   }
 
   /** Grafo Mastra EFETIVO da Organização (construído sob demanda e mantido em cache). */
-  async getGraph(organizationId: string): Promise<OrgAgentGraph> {
-    const catalog = await this.getCatalog(organizationId);
+  async getGraph(organizationId: string, existingCatalog?: EffectiveCatalog): Promise<OrgAgentGraph> {
+    const catalog = existingCatalog ?? (await this.getCatalog(organizationId));
     const entry = this.cache.get(organizationId);
-    if (entry?.graph && entry.catalog === catalog) return entry.graph;
+    if (entry?.graph && entry.catalog.fingerprint === catalog.fingerprint) return entry.graph;
     const agents = createHierarchyAgents(this.deps.factoryDeps, {
       definitions: catalog.definitions,
       training: catalog.training,

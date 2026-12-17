@@ -831,8 +831,17 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     }
 
     // 4. Roteamento (catálogo EFETIVO da Organização) + Carteira (ANTES de qualquer ferramenta).
+    const catalogMemo = new Map<string, ReturnType<DynamicAgentManager["getCatalog"]>>();
+    const getCatalogMemo = (orgId: string) => {
+      let p = catalogMemo.get(orgId);
+      if (!p) {
+        p = agentManager.getCatalog(orgId);
+        catalogMemo.set(orgId, p);
+      }
+      return p;
+    };
     const routeFor = async (c: RequestContextData, hasTarget: boolean): Promise<{ routing: RoutingDecision; def: MaximaAgentDefinition | null }> => {
-      const cat = await agentManager.getCatalog(effectiveOrganizationId(c));
+      const cat = await getCatalogMemo(effectiveOrganizationId(c));
       if (mode === "direto") {
         const def = cat.byId.get(targetAgentId) ?? null;
         return {
@@ -903,7 +912,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
       ({ routing, def: routedDef } = await routeFor(ctx, false));
     }
     const effOrg = effectiveOrganizationId(ctx);
-    const catalog = await agentManager.getCatalog(effOrg);
+    const catalog = await getCatalogMemo(effOrg);
 
     if (mode === "direto" && !routedDef) {
       guard("catalogo", targetAgentId, "AGENTE_INEXISTENTE");
@@ -1000,7 +1009,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
         });
       }
 
-      const graph = await agentManager.getGraph(effOrg);
+      const graph = await agentManager.getGraph(effOrg, catalog);
       const agent = mode === "direto" ? graph.all[targetAgentId] : graph.orquestrador;
       if (!agent) throw new Error(`Agente '${targetAgentId}' não construído no grafo efetivo.`);
       const runState = createRunState(correlationId, routing);

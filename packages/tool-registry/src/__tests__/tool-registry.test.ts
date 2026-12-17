@@ -252,6 +252,20 @@ describe("McpClientPool", () => {
       vi.useRealTimers();
     }
   });
+
+  it("aplica backoff curto após falha de conexão e limpa ao expirar, evict ou trocar fingerprint", async () => {
+    let t = 1_000;
+    const pool = new McpClientPool({ now: () => t, failureBackoffMs: 5_000, cleanupIntervalMs: 0 });
+    pool.markFailed(ORG_A, "maxsync", "fp-1", "ENOTFOUND");
+    expect(pool.getRecentFailure(ORG_A, "maxsync", "fp-1")).toBe("ENOTFOUND");
+    expect(pool.getRecentFailure(ORG_A, "maxsync", "fp-2")).toBeNull();
+    pool.markFailed(ORG_A, "maxsync", "fp-1", "ENOTFOUND");
+    t += 5_000;
+    expect(pool.getRecentFailure(ORG_A, "maxsync", "fp-1")).toBeNull();
+    pool.markFailed(ORG_A, "maxsync", "fp-1", "ENOTFOUND");
+    await pool.evict(ORG_A, "maxsync");
+    expect(pool.getRecentFailure(ORG_A, "maxsync", "fp-1")).toBeNull();
+  });
 });
 
 // ============================================================================ ToolRegistry

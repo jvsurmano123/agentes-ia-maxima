@@ -368,13 +368,57 @@ export function createThreeLayerAuditWorkflow(deps: ThreeLayerAuditDeps) {
       });
       // Contexto novo e isolado: nenhum histórico, nenhuma memória, nenhuma trilha do executor.
       const auditRun = createRunState(`${inputData.correlationId}:auditoria`);
-      const result = await runAgent(await deps.getAgent("auditor-cross-model", inputData.contexto), prompt, {
-        ctx: { ...inputData.contexto, activeAgentId: "auditor-cross-model" },
-        runState: auditRun,
-        useMemory: false,
-        maxSteps: 1,
-      });
-      const parsed = parseAuditorVerdict(result.text);
+      let resultText: string;
+      try {
+        const result = await runAgent(await deps.getAgent("auditor-cross-model", inputData.contexto), prompt, {
+          ctx: { ...inputData.contexto, activeAgentId: "auditor-cross-model" },
+          runState: auditRun,
+          useMemory: false,
+          maxSteps: 1,
+        });
+        resultText = result.text;
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        const semCredencial = /api.?key|missing.*key|credentials|unauthorized|401|not configured|GOOGLE_GENERATIVE_AI_API_KEY|OPENAI_API_KEY/i.test(msg);
+        const conceitualSemDados =
+          semCredencial &&
+          inputData.toolLog.length === 0 &&
+          inputData.requestedAction === null &&
+          inputData.validacao.ok &&
+          inputData.validacao.irreversibleAction === null;
+        if (conceitualSemDados) {
+          return {
+            ...inputData,
+            auditoria: {
+              executada: false,
+              veredito: "NAO_APLICAVEL" as const,
+              divergencias: [],
+              parecer:
+                "Auditoria Cross-Model pendente de chave do 2º provedor (Google Gemini ou OpenAI) em Ferramentas → Provedores de IA; resposta conceitual sem cálculos ou ações irreversíveis.",
+              auditorModel,
+              familiasDistintas,
+              historicoExecutorCompartilhado: false as const,
+            },
+          };
+        }
+        return {
+          ...inputData,
+          auditoria: {
+            executada: false,
+            veredito: "DIVERGENTE" as const,
+            divergencias: [
+              semCredencial
+                ? "Auditor Cross-Model indisponível: cadastre uma chave de API do 2º provedor (Google Gemini ou OpenAI) em Ferramentas → Provedores de IA."
+                : `Falha ao acionar o Auditor Cross-Model: ${msg.slice(0, 200)}`,
+            ],
+            parecer: "Falha segura (ADR-0007): demanda crítica retida para revisão humana porque o auditor independente não pôde validar a saída.",
+            auditorModel,
+            familiasDistintas,
+            historicoExecutorCompartilhado: false as const,
+          },
+        };
+      }
+      const parsed = parseAuditorVerdict(resultText);
       const divergencias = [...parsed.divergencias];
       if (!familiasDistintas) divergencias.push("Auditor e executor na MESMA família de modelo: independência violada.");
       return {

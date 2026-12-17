@@ -167,6 +167,10 @@ function withExecutionLog(tool: AnyTool, agentId: string, organizationId: string
   }) as AnyTool;
 }
 
+/** Cache por requisição (`RunState`) para evitar re-sondagem de BD/Cofre/MCP a cada step do loop Mastra. */
+const specialistToolsCache = new WeakMap<RunState, Map<string, Promise<ToolSet>>>();
+const specialistSkillsCache = new WeakMap<RunState, Map<string, Promise<Awaited<ReturnType<AgentSkillsResolver>>>>>();
+
 export async function resolveSpecialistTools(
   deps: AgentFactoryDeps,
   def: MaximaAgentDefinition,
@@ -175,8 +179,32 @@ export async function resolveSpecialistTools(
   const ctx = getMaximaContext(requestContext);
   if (!ctx) return {};
   const run = getRunState(requestContext);
-  // Regra cross-tenant: a Organização efetiva é resolvida ANTES do ToolRegistry.
   const effOrg = effectiveOrganizationId(ctx);
+  const cacheKey = `${effOrg}:${def.id}`;
+  if (run) {
+    let perRun = specialistToolsCache.get(run);
+    if (!perRun) {
+      perRun = new Map();
+      specialistToolsCache.set(run, perRun);
+    }
+    const cached = perRun.get(cacheKey);
+    if (cached) return cached;
+    const promise = resolveSpecialistToolsUncached(deps, def, requestContext, ctx, run, effOrg);
+    perRun.set(cacheKey, promise);
+    return promise;
+  }
+  return resolveSpecialistToolsUncached(deps, def, requestContext, ctx, run, effOrg);
+}
+
+async function resolveSpecialistToolsUncached(
+  deps: AgentFactoryDeps,
+  def: MaximaAgentDefinition,
+  requestContext: RequestContext,
+  ctx: RequestContextData,
+  run: RunState | undefined,
+  effOrg: string,
+): Promise<ToolSet> {
+  // Regra cross-tenant: a Organização efetiva é resolvida ANTES do ToolRegistry.
   const targetOrg = effOrg !== ctx.organizationId ? await deps.store.getOrganizacao(effOrg) : null;
   const registryCtx = toToolRegistryContext(ctx, targetOrg ? { slug: targetOrg.slug, tipo: targetOrg.tipo } : undefined);
   const grants = await deps.store.listConcessoes(effOrg, { agentId: def.id });
@@ -261,37 +289,51 @@ export function createSpecialistSkillsResolver(deps: AgentFactoryDeps, def: Maxi
   return async ({ requestContext }) => {
     const ctx = getMaximaContext(requestContext);
     if (!ctx) return [];
-    const effOrg = effectiveOrganizationId(ctx);
-    const [org, orgDynamicSkills] = await Promise.all([
-      deps.store.getOrganizacao(effOrg),
-      orgSkillDocuments(deps.store, effOrg, def),
-    ]);
-    const resolved = resolveSkillsForContext({
-      requestContext: {
-        organizationId: effOrg,
-        organizationSlug: org?.slug ?? ctx.organizationSlug,
-        maxNivelPermissao: ctx.maxNivelPermissao,
-      },
-      agentId: def.id,
-      canonicalSkills: canonical,
-      orgDynamicSkills,
-      orgMethodologyParams: org?.parametrosMetodologia ?? {},
-    });
     const run = getRunState(requestContext);
-    if (run) {
-      for (const doc of resolved.documents) {
-        const already = run.loadedSkills.some((l) => l.name === doc.frontmatter.name && l.agentId === def.id);
-        if (!already) {
-          run.loadedSkills.push({
-            name: doc.frontmatter.name,
-            agentId: def.id,
-            version: doc.frontmatter.version,
-            source: doc.source,
-          });
+    const effOrg = effectiveOrganizationId(ctx);
+    const cacheKey = `${effOrg}:${def.id}`;
+    const load = async () => {
+      const [org, orgDynamicSkills] = await Promise.all([
+        deps.store.getOrganizacao(effOrg),
+        orgSkillDocuments(deps.store, effOrg, def),
+      ]);
+      const resolved = resolveSkillsForContext({
+        requestContext: {
+          organizationId: effOrg,
+          organizationSlug: org?.slug ?? ctx.organizationSlug,
+          maxNivelPermissao: ctx.maxNivelPermissao,
+        },
+        agentId: def.id,
+        canonicalSkills: canonical,
+        orgDynamicSkills,
+        orgMethodologyParams: org?.parametrosMetodologia ?? {},
+      });
+      if (run) {
+        for (const doc of resolved.documents) {
+          const already = run.loadedSkills.some((l) => l.name === doc.frontmatter.name && l.agentId === def.id);
+          if (!already) {
+            run.loadedSkills.push({
+              name: doc.frontmatter.name,
+              agentId: def.id,
+              version: doc.frontmatter.version,
+              source: doc.source,
+            });
+          }
         }
       }
+      return resolved.skills;
+    };
+    if (!run) return load();
+    let perRun = specialistSkillsCache.get(run);
+    if (!perRun) {
+      perRun = new Map();
+      specialistSkillsCache.set(run, perRun);
     }
-    return resolved.skills;
+    const cached = perRun.get(cacheKey);
+    if (cached) return cached;
+    const promise = load();
+    perRun.set(cacheKey, promise);
+    return promise;
   };
 }
 
@@ -426,7 +468,8 @@ export function buildDirector(
     instructions: ({ requestContext }) =>
       [
         `Você é o Diretor de Nível 1 "${def.id}" (${def.nome}). ${def.descricao}`,
-        "Você COMANDA e DELEGA: não consulte dados diretamente. Delegue ao especialista certo usando a ferramenta `agent-<id>` e consolide a resposta final de forma objetiva.",
+        "Você COMANDA e DELEGA: não consulte dados diretamente. Delegue em 1 chamada ao especialista certo usando a ferramenta `agent-<id>` e repasse a resposta técnica de forma fiel e concisa.",
+        "Se a pergunta for apenas sobre algo já dito nesta conversa (histórico recente), responda diretamente sem delegar novamente.",
         "Especialistas sob seu comando:",
         ...subordinates.map((s) => `- agent-${s.def.id}: ${s.def.descricao} (Nível mínimo ${s.def.minNivelPermissao})`),
         treino,
@@ -460,7 +503,8 @@ export function buildOrquestrador(
     instructions: ({ requestContext }) =>
       [
         "Você é o `orquestrador`, Ponto Único de Contato do Ecossistema Máxima IA no WhatsApp.",
-        "Roteie cada demanda para o Diretor de Nível 1 correto usando a ferramenta `agent-<id>`; pedidos de criação de novos agentes/POPs vão para `agent-arquiteto-agentes`.",
+        "Roteie cada demanda para o Diretor de Nível 1 correto usando a ferramenta `agent-<id>`; pedidos de criação de novos agentes/POPs vão para `agent-arquiteto-agentes`. Ao receber a resposta do Diretor, entregue-a diretamente ao usuário de forma fiel e concisa.",
+        "Se a pergunta for sobre a conversa recente já presente no histórico (ex.: relembrar um nome, pasto, decisão ou resumo), responda diretamente pelo histórico sem delegar desnecessariamente.",
         "Nunca consulte dados diretamente. Se a Organização alvo for ambígua na Carteira, pare e pergunte antes de qualquer delegação.",
         "Em grupos, a autorização é sempre do Nível de Permissão de quem perguntou.",
         "Diretores disponíveis:",
