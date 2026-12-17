@@ -62,6 +62,7 @@ import { parseSkillMarkdown, SkillParseError, validateSkillPopDocument, type Val
 import type { z } from "zod";
 import { DEFAULT_EXECUTOR_MODEL, type MaximaServerConfig } from "../config.js";
 import { AGENT_CATALOG, getAgentDefinition, type MaximaAgentDefinition } from "../hierarchy/catalog.js";
+import { defaultTrainingConfigFor } from "../hierarchy/default-training.js";
 import { roleForAgent, type ModelDescription } from "../models/model-resolver.js";
 import {
   createHierarchyAgents,
@@ -157,10 +158,20 @@ function stringArray(value: unknown): string[] {
 
 const ID_PREFIXES = /^(fazenda|max|ponte|dir)-/;
 
-function trainingOf(record: AgenteDinamicoRecord | undefined): AgentTrainingConfig {
-  if (!record?.trainingConfig) return emptyTrainingConfig();
+function trainingOf(record: AgenteDinamicoRecord | undefined, canonical?: MaximaAgentDefinition): AgentTrainingConfig {
+  const fallback = canonical ? defaultTrainingConfigFor(canonical) : emptyTrainingConfig();
+  if (!record?.trainingConfig) return fallback;
   const parsed = AgentTrainingConfigSchema.safeParse(record.trainingConfig);
-  return parsed.success ? parsed.data : emptyTrainingConfig();
+  if (!parsed.success) return fallback;
+  const data = parsed.data;
+  // Se o override salvou apenas metadados sem customizar instruções/regras, mantém o treinamento canônico visível.
+  const vazio =
+    data.systemInstructions.trim().length === 0 &&
+    data.toneRules.length === 0 &&
+    data.antiOverflowRules.length === 0 &&
+    data.fewShotExamples.length === 0 &&
+    Object.keys(data.customParameters).length === 0;
+  return vazio && canonical ? fallback : data;
 }
 
 function skillDocFromRecord(r: SkillDinamicaRecord): SkillPopDocument {
@@ -284,7 +295,7 @@ export class DynamicAgentManager {
     for (const canonical of AGENT_CATALOG) {
       if (hiddenSet.has(canonical.id)) continue;
       const rec = records.get(canonical.id);
-      const t = trainingOf(rec);
+      const t = trainingOf(rec, canonical);
       training.set(canonical.id, t);
       definitions.push(rec ? this.mergeCanonical(canonical, rec, t) : { ...canonical, subordinateIds: [...canonical.subordinateIds] });
     }

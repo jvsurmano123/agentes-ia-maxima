@@ -331,7 +331,9 @@ describe("Máxima Agent Studio", () => {
       for (const a of r.body.agentes) {
         EffectiveAgentSchema.parse(a);
         expect(a.source).toBe("canonical");
-        expect(a.trainingConfig).toMatchObject({ toneRules: [], fewShotExamples: [] });
+        expect(a.trainingConfig.systemInstructions.length).toBeGreaterThan(20);
+        expect(a.trainingConfig.toneRules.length).toBeGreaterThan(0);
+        expect(a.trainingConfig.antiOverflowRules.length).toBeGreaterThan(0);
       }
       const orq = r.body.agentes.find((a) => a.id === "orquestrador")!;
       expect(orq).toMatchObject({ isStructural: true, deletable: false });
@@ -402,7 +404,8 @@ describe("Máxima Agent Studio", () => {
       expect(antes.status).toBe("respondido");
       expect(antes.loadedSkills.map((s) => s.agentId)).toContain("fazenda-pastagem-solo");
       const sysAntes = h.executorCalls.filter((c) => c.system.includes('"fazenda-pastagem-solo"')).at(-1)!.system;
-      expect(sysAntes).not.toContain("REGRAS DE TOM");
+      expect(sysAntes).toContain("REGRAS DE TOM");
+      expect(sysAntes).not.toContain("Fale como um peão experiente");
 
       const put = await call<EffectiveAgent>(h, "PUT", orgPath(h.fx.aguaChapada, "/agentes/fazenda-pastagem-solo"), {
         trainingConfig: {

@@ -121,10 +121,28 @@ export function SkillsPanel({ orgId, agente }: { orgId: string; agente: Effectiv
     };
   }, [orgId, refreshKey]);
 
-  const doAgente = useMemo(
-    () => skills.filter((skill) => skill.agentId === agente.id || agente.skillIds.includes(skill.name)),
-    [skills, agente.id, agente.skillIds],
-  );
+  const doAgente = useMemo(() => {
+    const proprios = skills.filter((skill) => skill.agentId === agente.id || agente.skillIds.includes(skill.name));
+    if (agente.tier === 1) {
+      const daEquipe = skills.filter(
+        (skill) =>
+          !proprios.some((p) => p.name === skill.name) &&
+          (skill.directorId === agente.id || agente.subordinateIds.includes(skill.agentId)),
+      );
+      return [...proprios, ...daEquipe];
+    }
+    if (agente.tier === 0 && proprios.length === 0) {
+      return skills;
+    }
+    return proprios;
+  }, [skills, agente.id, agente.skillIds, agente.tier, agente.subordinateIds]);
+
+  const subtituloSecao =
+    agente.tier === 1
+      ? "POPs próprios deste Diretor e dos especialistas comandados por ele (SKILL.md). Editar cria uma nova versão imutável nesta Organização."
+      : agente.tier === 0
+        ? "Catálogo de POPs SKILL.md disponíveis na Organização supervisionados por este agente estrutural."
+        : "Procedimentos SKILL.md carregados sob demanda. Editar cria uma nova versão imutável nesta Organização; o canônico do Git permanece intacto.";
 
   const recarregar = () => setRefreshKey((valor) => valor + 1);
 
@@ -590,11 +608,11 @@ export function SkillsPanel({ orgId, agente }: { orgId: string; agente: Effectiv
       <section className="block">
         <div className="block-head">
           <div className="grow">
-            <h3 className="block-title">POPs do agente · {doAgente.length}</h3>
-            <p className="block-desc">
-              Procedimentos <code>SKILL.md</code> carregados sob demanda. Editar cria uma nova versão imutável nesta
-              Organização; o canônico do Git permanece intacto.
-            </p>
+            <h3 className="block-title">
+              {agente.tier === 1 ? "POPs do Diretor e equipe" : agente.tier === 0 ? "POPs da Organização" : "POPs do agente"} ·{" "}
+              {doAgente.length}
+            </h3>
+            <p className="block-desc">{subtituloSecao}</p>
           </div>
           <button
             type="button"
@@ -659,6 +677,11 @@ export function SkillsPanel({ orgId, agente }: { orgId: string; agente: Effectiv
                         {skill.name}
                       </span>
                       <span className="text-3 text-xs">v{skill.version}</span>
+                      {skill.agentId !== agente.id ? (
+                        <span className="badge id-mono" title="Especialista executor deste POP">
+                          {skill.agentId}
+                        </span>
+                      ) : null}
                       {skill.frontmatter.requiresHitl ? (
                         <span className="badge is-amber" title="Exige Aprovação Humana">
                           <Lock size={10} /> HITL
