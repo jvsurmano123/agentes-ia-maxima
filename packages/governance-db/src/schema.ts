@@ -1,0 +1,615 @@
+/**
+ * Schema Drizzle do banco de GOVERNANÇA da plataforma Ecossistema Máxima IA.
+ *
+ * REGRA ABSOLUTA (ADR-0002 / ADR-0008): este banco NUNCA armazena dados
+ * transacionais ou operacionais de negócio (gado, custos, extratos bancários,
+ * notas fiscais, estoque, pedidos). Apenas:
+ *   - estrutura multi-tenant (Organizações, Unidades),
+ *   - RBAC (Usuários, Papéis, atribuições) e Carteiras,
+ *   - Concessões de Ferramenta + cofre de credenciais cifradas,
+ *   - Provedores de IA da Organização (chaves cifradas no cofre),
+ *   - definições dinâmicas de agentes/skills (arquiteto-agentes, sandbox),
+ *   - Telas Vermelhas / Aprovações Humanas,
+ *   - agendamentos por Organização (cron),
+ *   - registro de sessões/grupos WAHA,
+ *   - audit log imutável (append-only).
+ *
+ * Toda tabela tenant-scoped possui `organization_id uuid NOT NULL`, índices com
+ * `organization_id` na liderança e RLS com FORCE (ver drizzle/0001_*.sql, 0002_*.sql e 0003_*.sql).
+ * Chaves estrangeiras compostas `(organization_id, <fk>)` impedem que uma linha
+ * de uma Organização referencie uma linha de outra Organização.
+ */
+import { sql } from "drizzle-orm";
+import {
+  boolean,
+  check,
+  foreignKey,
+  index,
+  integer,
+  jsonb,
+  pgTable,
+  smallint,
+  text,
+  timestamp,
+  unique,
+  uniqueIndex,
+  uuid,
+} from "drizzle-orm/pg-core";
+import type { AgentDefinition, AgentOrigin, AgentTrainingConfig, SkillPopFrontmatter } from "@maxima/shared-types";
+
+const tstz = (name: string) => timestamp(name, { withTimezone: true, mode: "date" });
+
+/** Registro de uma Aprovação Humana dentro de `telas_vermelhas.aprovacoes`. */
+export interface AprovacaoJson {
+  userId: string;
+  organizationId: string;
+  decisao: "aprovada" | "rejeitada";
+  justificativa?: string;
+  nivelPermissaoEfetivo: number;
+  decididoEm: string;
+}
+
+// ---------------------------------------------------------------------------
+// Organizações (raiz do isolamento: `id` É o organization_id)
+// ---------------------------------------------------------------------------
+export const organizacoes = pgTable(
+  "organizacoes",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    slug: text("slug").notNull(),
+    nome: text("nome").notNull(),
+    tipo: text("tipo", { enum: ["interna", "cliente"] }).notNull(),
+    ativa: boolean("ativa").notNull().default(true),
+    parametrosMetodologia: jsonb("parametros_metodologia")
+      .$type<Record<string, unknown>>()
+      .notNull()
+      .default(sql`'{}'::jsonb`),
+    criadoEm: tstz("criado_em").notNull().defaultNow(),
+  },
+  (t) => [
+    unique("organizacoes_slug_key").on(t.slug),
+    check("organizacoes_tipo_check", sql`${t.tipo} in ('interna', 'cliente')`),
+    check("organizacoes_slug_format_check", sql`${t.slug} ~ '^[a-z0-9][a-z0-9-]{1,62}$'`),
+  ],
+);
+
+// ---------------------------------------------------------------------------
+// Unidades
+// ---------------------------------------------------------------------------
+export const unidades = pgTable(
+  "unidades",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizacoes.id, { onDelete: "cascade" }),
+    nome: text("nome").notNull(),
+    tipo: text("tipo", { enum: ["fazenda", "fabrica", "filial", "holding"] }).notNull(),
+    ativa: boolean("ativa").notNull().default(true),
+    criadoEm: tstz("criado_em").notNull().defaultNow(),
+  },
+  (t) => [
+    unique("unidades_org_id_key").on(t.organizationId, t.id),
+    index("unidades_org_ativa_idx").on(t.organizationId, t.ativa),
+    check("unidades_tipo_check", sql`${t.tipo} in ('fazenda', 'fabrica', 'filial', 'holding')`),
+  ],
+);
+
+// ---------------------------------------------------------------------------
+// Usuários (identidade por telefone WhatsApp — único em toda a plataforma)
+// ---------------------------------------------------------------------------
+export const usuarios = pgTable(
+  "usuarios",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizacoes.id, { onDelete: "cascade" }),
+    nome: text("nome").notNull(),
+    telefoneWhatsapp: text("telefone_whatsapp").notNull(),
+    email: text("email"),
+    ativo: boolean("ativo").notNull().default(true),
+    criadoEm: tstz("criado_em").notNull().defaultNow(),
+    /** Vínculo com `auth.users.id` do Supabase Auth (migration 0003). Único quando presente. */
+    authUserId: uuid("auth_user_id"),
+  },
+  (t) => [
+    unique("usuarios_telefone_whatsapp_key").on(t.telefoneWhatsapp),
+    unique("usuarios_org_id_key").on(t.organizationId, t.id),
+    unique("usuarios_auth_user_id_key").on(t.authUserId),
+    index("usuarios_org_ativo_idx").on(t.organizationId, t.ativo),
+    index("usuarios_org_auth_user_idx").on(t.organizationId, t.authUserId),
+    check("usuarios_telefone_format_check", sql`${t.telefoneWhatsapp} ~ '^[0-9]{10,15}$'`),
+  ],
+);
+
+// ---------------------------------------------------------------------------
+// Papéis (RBAC 0..4 com escopo de Unidade e Centro de Custo)
+// ---------------------------------------------------------------------------
+export const papeis = pgTable(
+  "papeis",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizacoes.id, { onDelete: "cascade" }),
+    nome: text("nome").notNull(),
+    nivelPermissao: smallint("nivel_permissao").notNull(),
+    unidadeIds: jsonb("unidade_ids").$type<string[]>().notNull().default(sql`'[]'::jsonb`),
+    centroCustoIds: jsonb("centro_custo_ids").$type<string[]>().notNull().default(sql`'[]'::jsonb`),
+  },
+  (t) => [
+    unique("papeis_org_id_key").on(t.organizationId, t.id),
+    unique("papeis_org_nome_key").on(t.organizationId, t.nome),
+    check("papeis_nivel_permissao_check", sql`${t.nivelPermissao} between 0 and 4`),
+    check("papeis_unidade_ids_array_check", sql`jsonb_typeof(${t.unidadeIds}) = 'array'`),
+    check("papeis_centro_custo_ids_array_check", sql`jsonb_typeof(${t.centroCustoIds}) = 'array'`),
+  ],
+);
+
+export const usuarioPapeis = pgTable(
+  "usuario_papeis",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizacoes.id, { onDelete: "cascade" }),
+    usuarioId: uuid("usuario_id").notNull(),
+    papelId: uuid("papel_id").notNull(),
+  },
+  (t) => [
+    unique("usuario_papeis_org_usuario_papel_key").on(t.organizationId, t.usuarioId, t.papelId),
+    index("usuario_papeis_org_papel_idx").on(t.organizationId, t.papelId),
+    foreignKey({
+      name: "usuario_papeis_usuario_fk",
+      columns: [t.organizationId, t.usuarioId],
+      foreignColumns: [usuarios.organizationId, usuarios.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "usuario_papeis_papel_fk",
+      columns: [t.organizationId, t.papelId],
+      foreignColumns: [papeis.organizationId, papeis.id],
+    }).onDelete("cascade"),
+  ],
+);
+
+// ---------------------------------------------------------------------------
+// Carteiras (usuário da Organização interna -> Organização cliente atendida)
+// ---------------------------------------------------------------------------
+export const carteiras = pgTable(
+  "carteiras",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    /** Sempre a Organização interna (Máxima) dona do usuário. */
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizacoes.id, { onDelete: "cascade" }),
+    usuarioId: uuid("usuario_id").notNull(),
+    targetOrganizationId: uuid("target_organization_id")
+      .notNull()
+      .references(() => organizacoes.id, { onDelete: "cascade" }),
+    nivelPermissao: smallint("nivel_permissao").notNull(),
+  },
+  (t) => [
+    unique("carteiras_org_usuario_target_key").on(t.organizationId, t.usuarioId, t.targetOrganizationId),
+    index("carteiras_org_target_idx").on(t.organizationId, t.targetOrganizationId),
+    foreignKey({
+      name: "carteiras_usuario_fk",
+      columns: [t.organizationId, t.usuarioId],
+      foreignColumns: [usuarios.organizationId, usuarios.id],
+    }).onDelete("cascade"),
+    check("carteiras_nivel_permissao_check", sql`${t.nivelPermissao} between 0 and 4`),
+    check("carteiras_target_distinct_check", sql`${t.targetOrganizationId} <> ${t.organizationId}`),
+  ],
+);
+
+// ---------------------------------------------------------------------------
+// WAHA: sessões e grupos de WhatsApp
+// ---------------------------------------------------------------------------
+export const sessoesWaha = pgTable(
+  "sessoes_waha",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizacoes.id, { onDelete: "cascade" }),
+    sessionName: text("session_name").notNull(),
+    riskProfile: text("risk_profile", { enum: ["internal", "farm", "commercial"] }).notNull(),
+    status: text("status", {
+      enum: ["STOPPED", "STARTING", "SCAN_QR_CODE", "WORKING", "FAILED"],
+    })
+      .notNull()
+      .default("STOPPED"),
+    ultimoEventoEm: tstz("ultimo_evento_em"),
+  },
+  (t) => [
+    unique("sessoes_waha_session_name_key").on(t.sessionName),
+    index("sessoes_waha_org_status_idx").on(t.organizationId, t.status),
+    check("sessoes_waha_risk_profile_check", sql`${t.riskProfile} in ('internal', 'farm', 'commercial')`),
+    check(
+      "sessoes_waha_status_check",
+      sql`${t.status} in ('STOPPED', 'STARTING', 'SCAN_QR_CODE', 'WORKING', 'FAILED')`,
+    ),
+  ],
+);
+
+export const gruposWhatsapp = pgTable(
+  "grupos_whatsapp",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizacoes.id, { onDelete: "cascade" }),
+    unidadeId: uuid("unidade_id"),
+    wahaGroupId: text("waha_group_id").notNull(),
+    nome: text("nome").notNull(),
+    /** Nome da sessão WAHA (`sessoes_waha.session_name`) que atende o grupo. */
+    sessionId: text("session_id").notNull(),
+    ativo: boolean("ativo").notNull().default(true),
+  },
+  (t) => [
+    unique("grupos_whatsapp_waha_group_id_key").on(t.wahaGroupId),
+    index("grupos_whatsapp_org_ativo_idx").on(t.organizationId, t.ativo),
+    index("grupos_whatsapp_org_session_idx").on(t.organizationId, t.sessionId),
+    foreignKey({
+      name: "grupos_whatsapp_unidade_fk",
+      columns: [t.organizationId, t.unidadeId],
+      foreignColumns: [unidades.organizationId, unidades.id],
+    }),
+    check("grupos_whatsapp_waha_group_id_format_check", sql`${t.wahaGroupId} like '%@g.us'`),
+  ],
+);
+
+// ---------------------------------------------------------------------------
+// Concessões de Ferramenta + cofre de credenciais (AES-256-GCM, ver vault.ts)
+// ---------------------------------------------------------------------------
+export const concessoesFerramenta = pgTable(
+  "concessoes_ferramenta",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizacoes.id, { onDelete: "cascade" }),
+    /** null = disponível para todos os agentes permitidos da Organização. */
+    agentId: text("agent_id"),
+    toolKey: text("tool_key").notNull(),
+    nome: text("nome").notNull(),
+    tipo: text("tipo", {
+      enum: ["mcp_http", "mcp_stdio", "open_finance_pluggy", "rest_api", "ingestion_pipeline", "deterministic"],
+    }).notNull(),
+    modo: text("modo", { enum: ["leitura", "escrita_hitl"] }).notNull(),
+    minNivelPermissao: smallint("min_nivel_permissao").notNull().default(0),
+    endpointUrl: text("endpoint_url"),
+    capabilities: jsonb("capabilities").$type<string[]>().notNull().default(sql`'[]'::jsonb`),
+    config: jsonb("config").$type<Record<string, unknown>>().notNull().default(sql`'{}'::jsonb`),
+    /** Envelope `v1:<iv>:<tag>:<ciphertext>` gerado por `encryptSecret`. Nunca texto puro. */
+    encryptedSecret: text("encrypted_secret"),
+    ativa: boolean("ativa").notNull().default(true),
+  },
+  (t) => [
+    unique("concessoes_ferramenta_org_tool_agent_key")
+      .on(t.organizationId, t.toolKey, t.agentId)
+      .nullsNotDistinct(),
+    index("concessoes_ferramenta_org_agent_ativa_idx").on(t.organizationId, t.agentId, t.ativa),
+    check(
+      "concessoes_ferramenta_tipo_check",
+      sql`${t.tipo} in ('mcp_http', 'mcp_stdio', 'open_finance_pluggy', 'rest_api', 'ingestion_pipeline', 'deterministic')`,
+    ),
+    check("concessoes_ferramenta_modo_check", sql`${t.modo} in ('leitura', 'escrita_hitl')`),
+    check("concessoes_ferramenta_min_nivel_check", sql`${t.minNivelPermissao} between 0 and 4`),
+    check("concessoes_ferramenta_capabilities_array_check", sql`jsonb_typeof(${t.capabilities}) = 'array'`),
+    check(
+      "concessoes_ferramenta_secret_envelope_check",
+      sql`${t.encryptedSecret} is null or ${t.encryptedSecret} like 'v1:%'`,
+    ),
+  ],
+);
+
+// ---------------------------------------------------------------------------
+// Agentes e Skills dinâmicos (arquiteto-agentes, sempre nascem em sandbox)
+// ---------------------------------------------------------------------------
+export const agentesDinamicos = pgTable(
+  "agentes_dinamicos",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizacoes.id, { onDelete: "cascade" }),
+    agentId: text("agent_id").notNull(),
+    nome: text("nome").notNull(),
+    tier: smallint("tier").notNull(),
+    front: text("front", { enum: ["estrutural", "interna", "cliente", "ponte_b2b"] }).notNull(),
+    parentDirectorId: text("parent_director_id"),
+    definition: jsonb("definition").$type<AgentDefinition>().notNull(),
+    status: text("status", { enum: ["sandbox", "ativo", "inativo"] }).notNull().default("sandbox"),
+    criadoPor: uuid("criado_por"),
+    aprovadoPor: uuid("aprovado_por"),
+    criadoEm: tstz("criado_em").notNull().defaultNow(),
+    // ---- Agent Studio (migration 0002) ----
+    /** Treinamento (instruções, tom, anti-transbordamento, few-shot). Nunca dados de negócio. */
+    trainingConfig: jsonb("training_config").$type<AgentTrainingConfig>().notNull().default(sql`'{}'::jsonb`),
+    origin: text("origin", { enum: ["canonical_override", "custom", "architect_sandbox"] })
+      .$type<AgentOrigin>()
+      .notNull()
+      .default("architect_sandbox"),
+    /** Tombstone de template canônico oculto nesta Organização (null = vigente). */
+    deletedAt: tstz("deleted_at"),
+    atualizadoEm: tstz("atualizado_em").notNull().defaultNow(),
+    atualizadoPor: uuid("atualizado_por"),
+  },
+  (t) => [
+    unique("agentes_dinamicos_org_agent_key").on(t.organizationId, t.agentId),
+    index("agentes_dinamicos_org_status_idx").on(t.organizationId, t.status),
+    index("agentes_dinamicos_org_vigentes_idx").on(t.organizationId, t.agentId).where(sql`${t.deletedAt} is null`),
+    index("agentes_dinamicos_org_parent_idx")
+      .on(t.organizationId, t.parentDirectorId)
+      .where(sql`${t.deletedAt} is null`),
+    check(
+      "agentes_dinamicos_origin_check",
+      sql`${t.origin} in ('canonical_override', 'custom', 'architect_sandbox')`,
+    ),
+    check("agentes_dinamicos_training_config_object_check", sql`jsonb_typeof(${t.trainingConfig}) = 'object'`),
+    check(
+      "agentes_dinamicos_tombstone_check",
+      sql`${t.deletedAt} is null or (${t.origin} = 'canonical_override' and ${t.status} = 'inativo')`,
+    ),
+    check(
+      "agentes_dinamicos_parent_distinct_check",
+      sql`${t.parentDirectorId} is null or ${t.parentDirectorId} <> ${t.agentId}`,
+    ),
+    check("agentes_dinamicos_tier_check", sql`${t.tier} between 0 and 2`),
+    check(
+      "agentes_dinamicos_front_check",
+      sql`${t.front} in ('estrutural', 'interna', 'cliente', 'ponte_b2b')`,
+    ),
+    check("agentes_dinamicos_status_check", sql`${t.status} in ('sandbox', 'ativo', 'inativo')`),
+    check(
+      "agentes_dinamicos_ativo_requer_aprovacao_check",
+      sql`${t.status} <> 'ativo' or ${t.aprovadoPor} is not null`,
+    ),
+  ],
+);
+
+export const skillsDinamicas = pgTable(
+  "skills_dinamicas",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizacoes.id, { onDelete: "cascade" }),
+    skillName: text("skill_name").notNull(),
+    agentId: text("agent_id").notNull(),
+    frontmatter: jsonb("frontmatter").$type<SkillPopFrontmatter>().notNull(),
+    instructions: text("instructions").notNull(),
+    referencesJson: jsonb("references_json")
+      .$type<Record<string, string>>()
+      .notNull()
+      .default(sql`'{}'::jsonb`),
+    status: text("status", { enum: ["sandbox", "ativo", "inativo"] }).notNull().default("sandbox"),
+    versao: integer("versao").notNull().default(1),
+    criadoEm: tstz("criado_em").notNull().defaultNow(),
+    // ---- Agent Studio (migration 0002) ----
+    criadoPor: uuid("criado_por"),
+    notaVersao: text("nota_versao"),
+    /** Soft-delete do POP na Organização (todas as versões recebem o mesmo carimbo). */
+    deletedAt: tstz("deleted_at"),
+  },
+  (t) => [
+    unique("skills_dinamicas_org_skill_versao_key").on(t.organizationId, t.skillName, t.versao),
+    index("skills_dinamicas_org_skill_vigentes_idx")
+      .on(t.organizationId, t.skillName, t.versao)
+      .where(sql`${t.deletedAt} is null`),
+    check("skills_dinamicas_excluida_inativa_check", sql`${t.deletedAt} is null or ${t.status} = 'inativo'`),
+    check(
+      "skills_dinamicas_nota_versao_len_check",
+      sql`${t.notaVersao} is null or char_length(${t.notaVersao}) <= 500`,
+    ),
+    index("skills_dinamicas_org_agent_status_idx").on(t.organizationId, t.agentId, t.status),
+    // No máximo uma versão ativa por skill e Organização.
+    uniqueIndex("skills_dinamicas_org_skill_ativa_uidx")
+      .on(t.organizationId, t.skillName)
+      .where(sql`${t.status} = 'ativo'`),
+    check("skills_dinamicas_status_check", sql`${t.status} in ('sandbox', 'ativo', 'inativo')`),
+    check("skills_dinamicas_versao_check", sql`${t.versao} >= 1`),
+  ],
+);
+
+// ---------------------------------------------------------------------------
+// Telas Vermelhas & Aprovações Humanas
+// ---------------------------------------------------------------------------
+export const telasVermelhas = pgTable(
+  "telas_vermelhas",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizacoes.id, { onDelete: "cascade" }),
+    workflowRunId: text("workflow_run_id").notNull(),
+    agentId: text("agent_id").notNull(),
+    sopId: text("sop_id"),
+    motivo: text("motivo", {
+      enum: [
+        "divergencia_cross_model",
+        "violacao_regra_deterministica",
+        "acao_irreversivel_hitl",
+        "violacao_margem_minima",
+        "dupla_aprovacao_b2b",
+        "aprovacao_agente_sandbox",
+      ],
+    }).notNull(),
+    acaoIrreversivel: text("acao_irreversivel"),
+    resumo: text("resumo").notNull(),
+    payloadExecutor: jsonb("payload_executor").$type<unknown>(),
+    parecerAuditor: text("parecer_auditor"),
+    status: text("status", { enum: ["aberta", "aprovada", "rejeitada", "expirada"] })
+      .notNull()
+      .default("aberta"),
+    requiredApprovers: smallint("required_approvers").notNull().default(1),
+    minNivelAprovador: smallint("min_nivel_aprovador").notNull().default(4),
+    aprovacoes: jsonb("aprovacoes").$type<AprovacaoJson[]>().notNull().default(sql`'[]'::jsonb`),
+    criadoEm: tstz("criado_em").notNull().defaultNow(),
+    atualizadoEm: tstz("atualizado_em").notNull().defaultNow(),
+  },
+  (t) => [
+    index("telas_vermelhas_org_status_criado_idx").on(t.organizationId, t.status, t.criadoEm),
+    index("telas_vermelhas_org_workflow_run_idx").on(t.organizationId, t.workflowRunId),
+    check(
+      "telas_vermelhas_motivo_check",
+      sql`${t.motivo} in ('divergencia_cross_model', 'violacao_regra_deterministica', 'acao_irreversivel_hitl', 'violacao_margem_minima', 'dupla_aprovacao_b2b', 'aprovacao_agente_sandbox')`,
+    ),
+    check(
+      "telas_vermelhas_status_check",
+      sql`${t.status} in ('aberta', 'aprovada', 'rejeitada', 'expirada')`,
+    ),
+    check("telas_vermelhas_required_approvers_check", sql`${t.requiredApprovers} between 1 and 5`),
+    check("telas_vermelhas_min_nivel_check", sql`${t.minNivelAprovador} between 0 and 4`),
+    check("telas_vermelhas_aprovacoes_array_check", sql`jsonb_typeof(${t.aprovacoes}) = 'array'`),
+  ],
+);
+
+// ---------------------------------------------------------------------------
+// Agendamentos por Organização (dispatcher cron único no Mastra)
+// ---------------------------------------------------------------------------
+export const agendamentosOrg = pgTable(
+  "agendamentos_org",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizacoes.id, { onDelete: "cascade" }),
+    agentId: text("agent_id").notNull(),
+    sopId: text("sop_id"),
+    cronExpr: text("cron_expr").notNull(),
+    timezone: text("timezone").notNull().default("America/Sao_Paulo"),
+    payload: jsonb("payload").$type<Record<string, unknown>>().notNull().default(sql`'{}'::jsonb`),
+    ativo: boolean("ativo").notNull().default(true),
+    ultimaExecucaoEm: tstz("ultima_execucao_em"),
+  },
+  (t) => [
+    index("agendamentos_org_org_ativo_idx").on(t.organizationId, t.ativo),
+    check(
+      "agendamentos_org_cron_expr_check",
+      sql`array_length(regexp_split_to_array(btrim(${t.cronExpr}), '\\s+'), 1) between 5 and 6`,
+    ),
+  ],
+);
+
+// ---------------------------------------------------------------------------
+// Audit log imutável (append-only: sem UPDATE/DELETE — policy + trigger + grants)
+// ---------------------------------------------------------------------------
+export const auditLogs = pgTable(
+  "audit_logs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizacoes.id, { onDelete: "restrict" }),
+    correlationId: text("correlation_id").notNull(),
+    userId: uuid("user_id"),
+    agentId: text("agent_id"),
+    sopId: text("sop_id"),
+    eventType: text("event_type").notNull(),
+    payload: jsonb("payload").$type<Record<string, unknown>>().notNull().default(sql`'{}'::jsonb`),
+    criadoEm: tstz("criado_em").notNull().defaultNow(),
+  },
+  (t) => [
+    index("audit_logs_org_criado_idx").on(t.organizationId, t.criadoEm),
+    index("audit_logs_org_correlation_idx").on(t.organizationId, t.correlationId),
+    index("audit_logs_org_event_type_idx").on(t.organizationId, t.eventType, t.criadoEm),
+  ],
+);
+
+// ---------------------------------------------------------------------------
+// Provedores de IA (cofre Cross-Model por Organização — migration 0003)
+// `encrypted_api_key` = envelope AES-256-GCM 'v1:<iv>:<tag>:<ct>' (AAD `llm:<org>:<provider>`).
+// ---------------------------------------------------------------------------
+export const LLM_PROVIDER_IDS = ["anthropic", "google", "openai", "deepseek"] as const;
+
+export const provedoresLlm = pgTable(
+  "provedores_llm",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizacoes.id, { onDelete: "cascade" }),
+    provider: text("provider", { enum: LLM_PROVIDER_IDS }).notNull(),
+    nome: text("nome").notNull(),
+    encryptedApiKey: text("encrypted_api_key").notNull(),
+    keyHint: text("key_hint"),
+    baseUrl: text("base_url"),
+    ativo: boolean("ativo").notNull().default(true),
+    ultimoTesteEm: tstz("ultimo_teste_em"),
+    ultimoTesteStatus: text("ultimo_teste_status"),
+    criadoEm: tstz("criado_em").notNull().defaultNow(),
+    atualizadoEm: tstz("atualizado_em").notNull().defaultNow(),
+  },
+  (t) => [
+    unique("provedores_llm_org_provider_key").on(t.organizationId, t.provider),
+    unique("provedores_llm_org_id_key").on(t.organizationId, t.id),
+    index("provedores_llm_org_ativo_idx").on(t.organizationId, t.ativo),
+    check("provedores_llm_provider_check", sql`${t.provider} in ('anthropic', 'google', 'openai', 'deepseek')`),
+    check("provedores_llm_nome_check", sql`char_length(btrim(${t.nome})) between 2 and 120`),
+    check("provedores_llm_api_key_envelope_check", sql`${t.encryptedApiKey} like 'v1:%'`),
+    check("provedores_llm_key_hint_len_check", sql`${t.keyHint} is null or char_length(${t.keyHint}) <= 11`),
+    check("provedores_llm_base_url_check", sql`${t.baseUrl} is null or ${t.baseUrl} ~ '^https?://'`),
+    check(
+      "provedores_llm_ultimo_teste_status_len_check",
+      sql`${t.ultimoTesteStatus} is null or char_length(${t.ultimoTesteStatus}) <= 500`,
+    ),
+  ],
+);
+
+/** Tabelas tenant-scoped (todas exceto `organizacoes`, cuja PK é o próprio organization_id). */
+export const TENANT_TABLE_NAMES = [
+  "unidades",
+  "usuarios",
+  "papeis",
+  "usuario_papeis",
+  "carteiras",
+  "grupos_whatsapp",
+  "sessoes_waha",
+  "concessoes_ferramenta",
+  "agentes_dinamicos",
+  "skills_dinamicas",
+  "telas_vermelhas",
+  "agendamentos_org",
+  "audit_logs",
+  "provedores_llm",
+] as const;
+
+export const GOVERNANCE_TABLE_NAMES = ["organizacoes", ...TENANT_TABLE_NAMES] as const;
+export type GovernanceTableName = (typeof GOVERNANCE_TABLE_NAMES)[number];
+
+export const governanceSchema = {
+  organizacoes,
+  unidades,
+  usuarios,
+  papeis,
+  usuarioPapeis,
+  carteiras,
+  sessoesWaha,
+  gruposWhatsapp,
+  concessoesFerramenta,
+  agentesDinamicos,
+  skillsDinamicas,
+  telasVermelhas,
+  agendamentosOrg,
+  auditLogs,
+  provedoresLlm,
+};
+
+export type OrganizacaoRow = typeof organizacoes.$inferSelect;
+export type UnidadeRow = typeof unidades.$inferSelect;
+export type UsuarioRow = typeof usuarios.$inferSelect;
+export type PapelRow = typeof papeis.$inferSelect;
+export type UsuarioPapelRow = typeof usuarioPapeis.$inferSelect;
+export type CarteiraRow = typeof carteiras.$inferSelect;
+export type SessaoWahaRow = typeof sessoesWaha.$inferSelect;
+export type GrupoWhatsappRow = typeof gruposWhatsapp.$inferSelect;
+export type ConcessaoFerramentaRow = typeof concessoesFerramenta.$inferSelect;
+export type AgenteDinamicoRow = typeof agentesDinamicos.$inferSelect;
+export type SkillDinamicaRow = typeof skillsDinamicas.$inferSelect;
+export type TelaVermelhaRow = typeof telasVermelhas.$inferSelect;
+export type AgendamentoOrgRow = typeof agendamentosOrg.$inferSelect;
+export type AuditLogRow = typeof auditLogs.$inferSelect;
+export type ProvedorLlmRow = typeof provedoresLlm.$inferSelect;

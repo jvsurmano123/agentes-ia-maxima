@@ -1,0 +1,3990 @@
+/**
+ * Repositório de governança: interface `GovernanceStore` + duas implementações com
+ * a MESMA semântica de isolamento multi-tenant:
+ *
+ * - `PostgresGovernanceStore`: Drizzle + transação por operação com
+ *   `SET LOCAL ROLE maxima_app` (sem BYPASSRLS) e
+ *   `set_config('app.current_organization_id', $1, true)` (equivalente parametrizado de
+ *   `SET LOCAL app.current_organization_id`), de modo que o RLS do Postgres é a última
+ *   barreira mesmo se um filtro `organization_id` for esquecido no código.
+ * - `InMemoryGovernanceStore`: dados particionados fisicamente por Organização
+ *   (um "bucket" por tenant), com os mesmos índices únicos globais e as mesmas
+ *   exceções de lookup de identidade que as políticas RLS permitem.
+ *
+ * Regras de negócio (resolução de identidade, nível efetivo, decisão de Tela Vermelha,
+ * ativação de sandbox) são implementadas UMA vez e compartilhadas pelos dois stores.
+ */
+import { randomUUID } from "node:crypto";
+import { and, desc, eq, isNull, lte, ne, or, sql, type SQL } from "drizzle-orm";
+import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
+import pg from "pg";
+import {
+  AgentDefinitionSchema,
+  AgentIdSlugSchema,
+  AgentOriginSchema,
+  AgentTrainingConfigSchema,
+  CANONICAL_AGENT_IDS,
+  ConcessaoFerramentaSchema,
+  LLM_PROVIDERS,
+  LLM_PROVIDER_LABELS,
+  RequestContextDataSchema,
+  SkillPopFrontmatterSchema,
+  emptyTrainingConfig,
+  isCanonicalAgentId,
+  isCrossModelIndependent,
+  isStructuralAgentId,
+  type AgentDefinition,
+  type AgentOrigin,
+  type AgentTrainingConfig,
+  type CarteiraEntry,
+  type NivelPermissao,
+  type PapelAtribuicao,
+  type TelaVermelhaStatus,
+} from "@maxima/shared-types";
+import {
+  GovernanceError,
+  aplicarDecisaoTelaVermelha,
+  assertCronExpr,
+  assertNivel,
+  assertSlug,
+  assertTexto,
+  assertTimezone,
+  assertUuid,
+  assertWahaGroupId,
+  isUuid,
+  maxNivelDosPapeis,
+  normalizarTelefone,
+  prepararNovaTelaVermelha,
+  secretAad,
+  uniao,
+} from "./rules.js";
+import {
+  agendamentosOrg,
+  agentesDinamicos,
+  auditLogs,
+  carteiras,
+  concessoesFerramenta,
+  governanceSchema,
+  gruposWhatsapp,
+  organizacoes,
+  papeis,
+  provedoresLlm,
+  sessoesWaha,
+  skillsDinamicas,
+  telasVermelhas,
+  unidades,
+  usuarioPapeis,
+  usuarios,
+  type AgendamentoOrgRow,
+  type AgenteDinamicoRow,
+  type AuditLogRow,
+  type CarteiraRow,
+  type ConcessaoFerramentaRow,
+  type GrupoWhatsappRow,
+  type OrganizacaoRow,
+  type PapelRow,
+  type ProvedorLlmRow,
+  type SessaoWahaRow,
+  type SkillDinamicaRow,
+  type TelaVermelhaRow,
+  type UnidadeRow,
+  type UsuarioRow,
+} from "./schema.js";
+import type {
+  AbrirTelaVermelhaInput,
+  AgendamentoOrgRecord,
+  AgenteDinamicoRecord,
+  AppendAuditLogInput,
+  AprovadorRef,
+  AuditLogRecord,
+  CarteiraRecord,
+  CarteiraDetalhadaRecord,
+  LlmProviderId,
+  ProvedorLlmRecord,
+  UpdateAgendamentoPatch,
+  UpdateConcessaoPatch,
+  UpdateUsuarioPatch,
+  UpsertProvedorLlmInput,
+  ConcessaoFerramentaRecord,
+  CreateAgendamentoInput,
+  CreateAgenteDinamicoInput,
+  AgentesEfetivosStore,
+  CloneAgenteInput,
+  DeleteAgenteOptions,
+  DeleteAgenteResult,
+  UpdateAgentePatch,
+  UpdateSkillDinamicaInput,
+  UpsertAgenteInput,
+  CreateCarteiraInput,
+  CreateConcessaoInput,
+  CreateOrganizacaoInput,
+  CreatePapelInput,
+  CreateSkillDinamicaInput,
+  CreateUnidadeInput,
+  CreateUsuarioInput,
+  DecidirTelaVermelhaInput,
+  GrupoWhatsappRecord,
+  IdentityDenialCode,
+  ListAuditLogsFiltro,
+  ListConcessoesFiltro,
+  OrganizacaoRecord,
+  PapelRecord,
+  RegistrarGrupoWhatsappInput,
+  RegistrarSessaoWahaInput,
+  ResolveRequestContextInput,
+  ResolveRequestContextResult,
+  SessaoWahaRecord,
+  SessaoWahaStatus,
+  SkillDinamicaRecord,
+  StatusDinamico,
+  TelaVermelhaRecord,
+  UnidadeRecord,
+  UsuarioPapelRecord,
+  UsuarioRecord,
+} from "./types.js";
+import { decryptSecret, encryptSecret, parseVaultKey, type VaultKeyInput } from "./vault.js";
+
+// ===========================================================================
+// Interface
+// ===========================================================================
+export interface GovernanceStore {
+  readonly kind: "postgres" | "in-memory";
+
+  // Organizações e estrutura
+  createOrganizacao(input: CreateOrganizacaoInput): Promise<OrganizacaoRecord>;
+  getOrganizacao(organizationId: string): Promise<OrganizacaoRecord | null>;
+  createUnidade(organizationId: string, input: CreateUnidadeInput): Promise<UnidadeRecord>;
+  listUnidades(organizationId: string): Promise<UnidadeRecord[]>;
+
+  // Usuários e RBAC
+  createUsuario(organizationId: string, input: CreateUsuarioInput): Promise<UsuarioRecord>;
+  getUsuario(organizationId: string, usuarioId: string): Promise<UsuarioRecord | null>;
+  listUsuarios(organizationId: string): Promise<UsuarioRecord[]>;
+  /** Lookup cross-tenant EXATO por telefone (exceção controlada do RLS para identificar quem escreveu). */
+  findUsuarioByTelefone(telefone: string): Promise<UsuarioRecord | null>;
+  createPapel(organizationId: string, input: CreatePapelInput): Promise<PapelRecord>;
+  atribuirPapel(organizationId: string, usuarioId: string, papelId: string): Promise<UsuarioPapelRecord>;
+  listPapeisDoUsuario(organizationId: string, usuarioId: string): Promise<PapelRecord[]>;
+
+  // Carteiras (organizationId = Organização interna)
+  createCarteira(organizationId: string, input: CreateCarteiraInput): Promise<CarteiraRecord>;
+  listCarteiraDoUsuario(organizationId: string, usuarioId: string): Promise<CarteiraEntry[]>;
+
+  // WAHA
+  registrarSessaoWaha(organizationId: string, input: RegistrarSessaoWahaInput): Promise<SessaoWahaRecord>;
+  findSessaoWahaByName(sessionName: string): Promise<SessaoWahaRecord | null>;
+  atualizarStatusSessaoWaha(sessionName: string, status: SessaoWahaStatus, em?: Date): Promise<SessaoWahaRecord | null>;
+  registrarGrupoWhatsapp(organizationId: string, input: RegistrarGrupoWhatsappInput): Promise<GrupoWhatsappRecord>;
+  findGrupoByWahaGroupId(wahaGroupId: string): Promise<GrupoWhatsappRecord | null>;
+  listGruposWhatsapp(organizationId: string): Promise<GrupoWhatsappRecord[]>;
+
+  // Identidade
+  resolveRequestContext(input: ResolveRequestContextInput): Promise<ResolveRequestContextResult>;
+  /** Nível efetivo de uma pessoa na Organização alvo (papéis próprios ou Carteira). null = sem vínculo. */
+  resolverNivelEfetivo(aprovador: AprovadorRef, targetOrganizationId: string): Promise<NivelPermissao | null>;
+
+  // Concessões de Ferramenta + cofre
+  createConcessao(organizationId: string, input: CreateConcessaoInput): Promise<ConcessaoFerramentaRecord>;
+  listConcessoes(organizationId: string, filtro?: ListConcessoesFiltro): Promise<ConcessaoFerramentaRecord[]>;
+  getConcessaoSecret(organizationId: string, concessaoId: string): Promise<string | null>;
+  rotacionarSegredoConcessao(organizationId: string, concessaoId: string, secret: string): Promise<void>;
+
+  // Agentes e Skills dinâmicos (arquiteto-agentes)
+  createAgenteDinamico(organizationId: string, input: CreateAgenteDinamicoInput): Promise<AgenteDinamicoRecord>;
+  listAgentesDinamicos(organizationId: string, filtro?: { status?: StatusDinamico }): Promise<AgenteDinamicoRecord[]>;
+  definirStatusAgenteDinamico(
+    organizationId: string,
+    agentId: string,
+    status: StatusDinamico,
+    aprovador?: AprovadorRef,
+  ): Promise<AgenteDinamicoRecord>;
+  createSkillDinamica(organizationId: string, input: CreateSkillDinamicaInput): Promise<SkillDinamicaRecord>;
+  listSkillsDinamicas(
+    organizationId: string,
+    filtro?: { agentId?: string; status?: StatusDinamico },
+  ): Promise<SkillDinamicaRecord[]>;
+  definirStatusSkillDinamica(
+    organizationId: string,
+    skillId: string,
+    status: StatusDinamico,
+    aprovador?: AprovadorRef,
+  ): Promise<SkillDinamicaRecord>;
+
+  // Agent Studio — CRUD em tempo real (migration 0002)
+  /** Cria ou substitui o registro (reativa um tombstone). Bloqueia `custom` com id canônico e tier 0. */
+  upsertAgente(organizationId: string, input: UpsertAgenteInput): Promise<AgenteDinamicoRecord>;
+  /** Registro vigente (sem tombstone, salvo `incluirExcluidos`). */
+  getAgente(organizationId: string, agentId: string, opts?: { incluirExcluidos?: boolean }): Promise<AgenteDinamicoRecord | null>;
+  /** Aplica patch em registro existente (NAO_ENCONTRADO se não houver). Valida independência cross-model. */
+  updateAgente(organizationId: string, agentId: string, patch: UpdateAgentePatch): Promise<AgenteDinamicoRecord>;
+  /** Clona para um novo id (`origin: custom`, padrão `sandbox`). */
+  cloneAgente(organizationId: string, input: CloneAgenteInput): Promise<AgenteDinamicoRecord>;
+  /**
+   * Nível 0 (`orquestrador`, `auditor-cross-model`, `arquiteto-agentes`) => `AGENTE_ESTRUTURAL_PROTEGIDO`.
+   * Canônico => tombstone (`deleted_at`). Custom/arquiteto => hard delete.
+   */
+  deleteAgente(organizationId: string, agentId: string, opts?: DeleteAgenteOptions): Promise<DeleteAgenteResult>;
+  listAgentesEfetivos(organizationId: string): Promise<AgentesEfetivosStore>;
+  /** Gera NOVA versão (snapshot imutável) a partir da vigente. NAO_ENCONTRADO se o POP não existir na Organização. */
+  updateSkillDinamica(organizationId: string, skillName: string, input: UpdateSkillDinamicaInput): Promise<SkillDinamicaRecord>;
+  /** Soft-delete de todas as versões do POP na Organização. */
+  deleteSkillDinamica(organizationId: string, skillName: string, opts?: { atorUserId?: string | null }): Promise<{ skillName: string; versoesAfetadas: number }>;
+  /** Histórico completo (inclusive excluídas), versão mais recente primeiro. */
+  listSkillVersions(organizationId: string, skillName: string): Promise<SkillDinamicaRecord[]>;
+
+  // Telas Vermelhas & Aprovações Humanas
+  abrirTelaVermelha(organizationId: string, input: AbrirTelaVermelhaInput): Promise<TelaVermelhaRecord>;
+  getTelaVermelha(organizationId: string, telaId: string): Promise<TelaVermelhaRecord | null>;
+  listTelasVermelhas(organizationId: string, filtro?: { status?: TelaVermelhaStatus }): Promise<TelaVermelhaRecord[]>;
+  decidirTelaVermelha(organizationId: string, input: DecidirTelaVermelhaInput): Promise<TelaVermelhaRecord>;
+
+  // Agendamentos
+  createAgendamento(organizationId: string, input: CreateAgendamentoInput): Promise<AgendamentoOrgRecord>;
+  listAgendamentos(organizationId: string, filtro?: { somenteAtivos?: boolean }): Promise<AgendamentoOrgRecord[]>;
+  registrarExecucaoAgendamento(organizationId: string, agendamentoId: string, em?: Date): Promise<void>;
+
+  // Audit log (append-only)
+  appendAuditLog(organizationId: string, input: AppendAuditLogInput): Promise<AuditLogRecord>;
+  listAuditLogs(organizationId: string, filtro?: ListAuditLogsFiltro): Promise<AuditLogRecord[]>;
+
+  // -------------------------------------------------------------------------
+  // Migration 0003 — produto completo
+  // -------------------------------------------------------------------------
+  /** Lista TODAS as Organizações (bootstrap do servidor / Admin). Postgres: GUC controlado `app.admin_list_orgs = 'on'`. */
+  listAllOrganizacoes(): Promise<OrganizacaoRecord[]>;
+  /** Lookup cross-tenant EXATO por `auth_user_id` (Supabase Auth). Postgres: GUC `app.lookup_auth_user_id`. */
+  findUsuarioByAuthUserId(authUserId: string): Promise<UsuarioRecord | null>;
+  updateUsuario(organizationId: string, usuarioId: string, patch: UpdateUsuarioPatch): Promise<UsuarioRecord>;
+  listPapeis(organizationId: string): Promise<PapelRecord[]>;
+  revogarPapel(organizationId: string, usuarioId: string, papelId: string): Promise<void>;
+  deleteCarteira(organizationId: string, carteiraId: string): Promise<void>;
+  /** Carteiras da Organização interna com nomes do usuário e da Organização alvo. */
+  listCarteirasDaOrg(organizationId: string): Promise<CarteiraDetalhadaRecord[]>;
+  deleteGrupoWhatsapp(organizationId: string, grupoId: string): Promise<void>;
+  listSessoesWaha(organizationId: string): Promise<SessaoWahaRecord[]>;
+  updateConcessao(organizationId: string, concessaoId: string, patch: UpdateConcessaoPatch): Promise<ConcessaoFerramentaRecord>;
+  deleteConcessao(organizationId: string, concessaoId: string): Promise<void>;
+  updateAgendamento(organizationId: string, agendamentoId: string, patch: UpdateAgendamentoPatch): Promise<AgendamentoOrgRecord>;
+  deleteAgendamento(organizationId: string, agendamentoId: string): Promise<void>;
+  getAgendamento(organizationId: string, agendamentoId: string): Promise<AgendamentoOrgRecord | null>;
+  /** Cria ou atualiza (por `(organization_id, provider)`). `apiKey` obrigatória na criação. */
+  upsertProvedorLlm(organizationId: string, input: UpsertProvedorLlmInput): Promise<ProvedorLlmRecord>;
+  /** Nunca retorna a chave — apenas `hasKey` + `keyHint` mascarado. */
+  listProvedoresLlm(organizationId: string): Promise<ProvedorLlmRecord[]>;
+  /** Chave decifrada (uso EXCLUSIVO server-side: resolução de modelo e teste). `null` se ausente/inativo. */
+  getProvedorLlmSecret(organizationId: string, provider: LlmProviderId): Promise<{ apiKey: string; baseUrl: string | null } | null>;
+  registrarTesteProvedorLlm(organizationId: string, provider: LlmProviderId, status: string, em?: Date): Promise<void>;
+  deleteProvedorLlm(organizationId: string, provider: LlmProviderId): Promise<void>;
+}
+
+// ===========================================================================
+// Lógica compartilhada (mesma semântica nos dois stores)
+// ===========================================================================
+const NIVEL_APROVACAO_SANDBOX: NivelPermissao = 4;
+const CANONICAL_IDS = new Set<string>(Object.values(CANONICAL_AGENT_IDS));
+const AUDIT_LIMIT_DEFAULT = 100;
+const AUDIT_LIMIT_MAX = 1000;
+
+const MENSAGENS_NEGACAO: Record<IdentityDenialCode, string> = {
+  IDENTIFICACAO_AUSENTE: "Não consegui identificar quem enviou a mensagem.",
+  USUARIO_NAO_CADASTRADO:
+    "Seu número não está cadastrado na plataforma. Peça ao administrador da sua Organização para liberar o acesso.",
+  USUARIO_INATIVO: "Seu acesso está desativado. Procure o administrador da sua Organização.",
+  ORGANIZACAO_INATIVA: "A Organização vinculada a este atendimento está desativada.",
+  GRUPO_NAO_CADASTRADO: "Este grupo ainda não está vinculado a nenhuma Organização na plataforma.",
+  GRUPO_INATIVO: "Este grupo está desativado na plataforma.",
+  USUARIO_SEM_ACESSO_AO_GRUPO: "Você não tem permissão para acionar os agentes nesta Organização.",
+  CARTEIRA_NAO_AUTORIZADA: "Esta Organização não faz parte da sua Carteira de atendimento.",
+};
+
+function negar(code: IdentityDenialCode): ResolveRequestContextResult {
+  return { ok: false, code, mensagem: MENSAGENS_NEGACAO[code] };
+}
+
+/** Resolução de identidade -> `RequestContextData` (1:1, grupo e Carteira cross-tenant). */
+export async function resolverRequestContext(
+  store: GovernanceStore,
+  input: ResolveRequestContextInput,
+): Promise<ResolveRequestContextResult> {
+  assertTexto(input.correlationId, "correlationId");
+  const viaWhatsapp = input.channelType === "whatsapp_dm" || input.channelType === "whatsapp_group";
+
+  let usuario: UsuarioRecord | null;
+  if (viaWhatsapp) {
+    if (!input.senderPhone) return negar("IDENTIFICACAO_AUSENTE");
+    let telefone: string;
+    try {
+      telefone = normalizarTelefone(input.senderPhone);
+    } catch {
+      return negar("IDENTIFICACAO_AUSENTE");
+    }
+    usuario = await store.findUsuarioByTelefone(telefone);
+  } else {
+    if (!input.userRef || !isUuid(input.userRef.organizationId) || !isUuid(input.userRef.userId)) {
+      return negar("IDENTIFICACAO_AUSENTE");
+    }
+    usuario = await store.getUsuario(input.userRef.organizationId, input.userRef.userId);
+  }
+  if (!usuario) return negar("USUARIO_NAO_CADASTRADO");
+  if (!usuario.ativo) return negar("USUARIO_INATIVO");
+
+  const org = await store.getOrganizacao(usuario.organizationId);
+  if (!org || !org.ativa) return negar("ORGANIZACAO_INATIVA");
+
+  const papeisUsuario = await store.listPapeisDoUsuario(org.id, usuario.id);
+  const carteira = org.tipo === "interna" ? await store.listCarteiraDoUsuario(org.id, usuario.id) : [];
+
+  let grupo: GrupoWhatsappRecord | null = null;
+  let alvo: string | null = input.targetOrganizationId ?? null;
+
+  if (input.channelType === "whatsapp_group") {
+    if (!input.wahaGroupId) return negar("IDENTIFICACAO_AUSENTE");
+    grupo = await store.findGrupoByWahaGroupId(input.wahaGroupId);
+    if (!grupo) return negar("GRUPO_NAO_CADASTRADO");
+    if (!grupo.ativo) return negar("GRUPO_INATIVO");
+    // Em grupo, a Organização é fixada pelo vínculo do grupo (ignora alvo informado).
+    if (grupo.organizationId === org.id) {
+      alvo = null;
+    } else if (carteira.some((c) => c.targetOrganizationId === grupo!.organizationId)) {
+      alvo = grupo.organizationId;
+    } else {
+      return negar("USUARIO_SEM_ACESSO_AO_GRUPO");
+    }
+  }
+  if (alvo === org.id) alvo = null;
+
+  let entradaCarteira: CarteiraEntry | undefined;
+  if (alvo !== null) {
+    if (!isUuid(alvo)) return negar("CARTEIRA_NAO_AUTORIZADA");
+    entradaCarteira = carteira.find((c) => c.targetOrganizationId === alvo);
+    if (!entradaCarteira) return negar("CARTEIRA_NAO_AUTORIZADA");
+    const orgAlvo = await store.getOrganizacao(alvo);
+    if (!orgAlvo || !orgAlvo.ativa) return negar("ORGANIZACAO_INATIVA");
+  }
+
+  const papeisCtx: PapelAtribuicao[] = papeisUsuario.map((p) => ({
+    papelId: p.id,
+    nome: p.nome,
+    nivelPermissao: p.nivelPermissao,
+    unidadeIds: p.unidadeIds,
+    centroCustoIds: p.centroCustoIds,
+  }));
+
+  const context = RequestContextDataSchema.parse({
+    correlationId: input.correlationId,
+    organizationId: org.id,
+    organizationSlug: org.slug,
+    organizationTipo: org.tipo,
+    targetOrganizationId: alvo,
+    userId: usuario.id,
+    userName: usuario.nome,
+    userPhone: usuario.telefoneWhatsapp,
+    channelType: input.channelType,
+    groupId: grupo?.wahaGroupId ?? null,
+    unitId: grupo?.unidadeId ?? null,
+    papeis: papeisCtx,
+    // Sob Carteira, a autoridade é a da Carteira (escopo = Organização alvo inteira).
+    maxNivelPermissao: entradaCarteira ? entradaCarteira.nivelPermissao : maxNivelDosPapeis(papeisUsuario),
+    unitScopes: entradaCarteira ? [] : uniao(papeisUsuario.map((p) => p.unidadeIds)),
+    costCenterScopes: entradaCarteira ? [] : uniao(papeisUsuario.map((p) => p.centroCustoIds)),
+    carteira,
+    activeAgentId: input.activeAgentId,
+    activeSopId: input.activeSopId,
+  });
+
+  return { ok: true, context, usuario, grupo, operatingOrganizationId: alvo ?? org.id };
+}
+
+export async function resolverNivelEfetivoCom(
+  store: GovernanceStore,
+  aprovador: AprovadorRef,
+  targetOrganizationId: string,
+): Promise<NivelPermissao | null> {
+  assertUuid(aprovador.userId, "aprovador.userId");
+  assertUuid(aprovador.organizationId, "aprovador.organizationId");
+  assertUuid(targetOrganizationId, "targetOrganizationId");
+  const usuario = await store.getUsuario(aprovador.organizationId, aprovador.userId);
+  if (!usuario || !usuario.ativo) return null;
+  const orgAprovador = await store.getOrganizacao(aprovador.organizationId);
+  if (!orgAprovador || !orgAprovador.ativa) return null;
+  if (aprovador.organizationId === targetOrganizationId) {
+    return maxNivelDosPapeis(await store.listPapeisDoUsuario(aprovador.organizationId, aprovador.userId));
+  }
+  if (orgAprovador.tipo !== "interna") return null;
+  const carteira = await store.listCarteiraDoUsuario(aprovador.organizationId, aprovador.userId);
+  return carteira.find((c) => c.targetOrganizationId === targetOrganizationId)?.nivelPermissao ?? null;
+}
+
+async function exigirNivelEfetivo(
+  store: GovernanceStore,
+  aprovador: AprovadorRef | undefined,
+  organizationId: string,
+  minimo: NivelPermissao,
+): Promise<NivelPermissao> {
+  if (!aprovador) {
+    throw new GovernanceError("NAO_AUTORIZADO", "Esta operação exige Aprovação Humana identificada.");
+  }
+  const nivel = await store.resolverNivelEfetivo(aprovador, organizationId);
+  if (nivel === null) {
+    throw new GovernanceError("NAO_AUTORIZADO", "Aprovador sem vínculo com esta Organização.");
+  }
+  if (nivel < minimo) {
+    throw new GovernanceError("NIVEL_INSUFICIENTE", `Nível de Permissão ${nivel} insuficiente: exige ${minimo}.`);
+  }
+  return nivel;
+}
+
+// ---- normalização/validação de inputs (compartilhada) ----------------------
+function validarOrganizacao(input: CreateOrganizacaoInput): OrganizacaoRecord {
+  assertSlug(input.slug);
+  assertTexto(input.nome, "nome", 2);
+  if (input.tipo !== "interna" && input.tipo !== "cliente") {
+    throw new GovernanceError("ENTRADA_INVALIDA", "tipo deve ser 'interna' ou 'cliente'.");
+  }
+  const id = input.id ?? randomUUID();
+  assertUuid(id, "id");
+  return {
+    id,
+    slug: input.slug,
+    nome: input.nome.trim(),
+    tipo: input.tipo,
+    ativa: input.ativa ?? true,
+    parametrosMetodologia: input.parametrosMetodologia ?? {},
+    criadoEm: "",
+  };
+}
+
+function validarUsuario(input: CreateUsuarioInput) {
+  assertTexto(input.nome, "nome", 2);
+  return {
+    nome: input.nome.trim(),
+    telefoneWhatsapp: normalizarTelefone(input.telefoneWhatsapp),
+    email: input.email?.trim() || null,
+    ativo: input.ativo ?? true,
+  };
+}
+
+function validarPapel(input: CreatePapelInput) {
+  assertTexto(input.nome, "nome", 2);
+  assertNivel(input.nivelPermissao, "nivelPermissao");
+  const unidadeIds = input.unidadeIds ?? [];
+  const centroCustoIds = input.centroCustoIds ?? [];
+  unidadeIds.forEach((u) => assertUuid(u, "unidadeIds[]"));
+  centroCustoIds.forEach((c) => assertUuid(c, "centroCustoIds[]"));
+  return { nome: input.nome.trim(), nivelPermissao: input.nivelPermissao, unidadeIds, centroCustoIds };
+}
+
+function validarConcessao(organizationId: string, id: string, input: CreateConcessaoInput): ConcessaoFerramentaRecord {
+  const parsed = ConcessaoFerramentaSchema.safeParse({
+    id,
+    organizationId,
+    agentId: input.agentId ?? null,
+    toolKey: input.toolKey,
+    nome: input.nome,
+    tipo: input.tipo,
+    modo: input.modo,
+    minNivelPermissao: input.minNivelPermissao ?? 0,
+    endpointUrl: input.endpointUrl,
+    capabilities: input.capabilities ?? [],
+    config: input.config ?? {},
+    ativa: input.ativa ?? true,
+  });
+  if (!parsed.success) {
+    throw new GovernanceError("ENTRADA_INVALIDA", `Concessão inválida: ${parsed.error.issues[0]?.message ?? ""}`);
+  }
+  if (input.secret !== undefined) assertTexto(input.secret, "secret");
+  return { ...parsed.data, hasSecret: input.secret !== undefined };
+}
+
+function validarAgenteDinamico(input: CreateAgenteDinamicoInput) {
+  const parsed = AgentDefinitionSchema.safeParse(input.definition);
+  if (!parsed.success) {
+    throw new GovernanceError("ENTRADA_INVALIDA", `Definição de agente inválida: ${parsed.error.issues[0]?.message ?? ""}`);
+  }
+  if (CANONICAL_IDS.has(parsed.data.id)) {
+    throw new GovernanceError("CONFLITO", `O id '${parsed.data.id}' pertence a um agente canônico.`);
+  }
+  if (input.criadoPor != null) assertUuid(input.criadoPor, "criadoPor");
+  // Todo agente gerado pelo arquiteto-agentes nasce em sandbox (ADR-0010).
+  return { ...parsed.data, status: "sandbox" as const };
+}
+
+const NOTA_VERSAO_MAX = 500;
+
+function validarSkillDinamica(input: CreateSkillDinamicaInput) {
+  const parsed = SkillPopFrontmatterSchema.safeParse(input.frontmatter);
+  if (!parsed.success) {
+    throw new GovernanceError("ENTRADA_INVALIDA", `Frontmatter inválido: ${parsed.error.issues[0]?.message ?? ""}`);
+  }
+  assertTexto(input.instructions, "instructions", 20);
+  const references = input.references ?? {};
+  if (
+    typeof references !== "object" ||
+    references === null ||
+    Array.isArray(references) ||
+    Object.values(references).some((v) => typeof v !== "string")
+  ) {
+    throw new GovernanceError("ENTRADA_INVALIDA", "references deve ser um mapa de nome de arquivo para texto.");
+  }
+  const status = input.status ?? "sandbox";
+  assertStatusDinamico(status);
+  const criadoPor = assertAtor(input.criadoPor, "criadoPor");
+  let notaVersao: string | null = null;
+  if (input.notaVersao != null) {
+    if (typeof input.notaVersao !== "string" || input.notaVersao.length > NOTA_VERSAO_MAX) {
+      throw new GovernanceError("ENTRADA_INVALIDA", `notaVersao deve ser texto de até ${NOTA_VERSAO_MAX} caracteres.`);
+    }
+    notaVersao = input.notaVersao.trim() || null;
+  }
+  return {
+    frontmatter: parsed.data,
+    instructions: input.instructions,
+    references: { ...references },
+    status,
+    criadoPor,
+    notaVersao,
+  };
+}
+
+// ---- Agent Studio: validação compartilhada ---------------------------------
+interface AgentePreparado {
+  definition: AgentDefinition;
+  trainingConfig: AgentTrainingConfig;
+  origin: AgentOrigin;
+  status: StatusDinamico;
+  ator: string | null;
+}
+
+function assertAtor(value: unknown, campo = "atorUserId"): string | null {
+  if (value == null) return null;
+  assertUuid(value, campo);
+  return value;
+}
+
+function validarTreinamento(cfg: unknown): AgentTrainingConfig {
+  const parsed = AgentTrainingConfigSchema.safeParse(cfg ?? {});
+  if (!parsed.success) {
+    throw new GovernanceError("ENTRADA_INVALIDA", `Treinamento inválido: ${parsed.error.issues[0]?.message ?? ""}`);
+  }
+  return structuredClone(parsed.data);
+}
+
+/** Normaliza o `training_config` persistido (linhas antigas têm `{}`). */
+function lerTreinamento(cfg: unknown): AgentTrainingConfig {
+  const parsed = AgentTrainingConfigSchema.safeParse(cfg ?? {});
+  return parsed.success ? parsed.data : emptyTrainingConfig();
+}
+
+/**
+ * Valida a forma determinística da definição COMPLETA de um agente do Studio.
+ * O store não conhece o catálogo canônico do Git: apenas ids, tiers, origem, hierarquia e
+ * independência cross-model (ADR-0007/ADR-0010).
+ */
+function validarDefinicaoStudio(definition: unknown, origin: AgentOrigin): AgentDefinition {
+  if (!AgentOriginSchema.safeParse(origin).success) {
+    throw new GovernanceError("ENTRADA_INVALIDA", "origin deve ser canonical_override, custom ou architect_sandbox.");
+  }
+  const parsed = AgentDefinitionSchema.safeParse(definition);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    throw new GovernanceError(
+      "ENTRADA_INVALIDA",
+      `Definição de agente inválida: ${issue ? `${issue.path.join(".")} ${issue.message}`.trim() : ""}`,
+    );
+  }
+  const def = parsed.data;
+  if (origin === "canonical_override") {
+    if (!isCanonicalAgentId(def.id)) {
+      throw new GovernanceError(
+        "ENTRADA_INVALIDA",
+        `origin 'canonical_override' exige um id de agente canônico ('${def.id}' não é canônico).`,
+      );
+    }
+    if ((def.tier === 0) !== isStructuralAgentId(def.id)) {
+      throw new GovernanceError("ENTRADA_INVALIDA", `Nível ${def.tier} incompatível com o agente canônico '${def.id}'.`);
+    }
+  } else {
+    if (isCanonicalAgentId(def.id)) {
+      throw new GovernanceError(
+        "CONFLITO",
+        `O id '${def.id}' pertence a um agente canônico; ajuste-o como 'canonical_override'.`,
+      );
+    }
+    if (!AgentIdSlugSchema.safeParse(def.id).success) {
+      throw new GovernanceError("ENTRADA_INVALIDA", "id do agente: use apenas letras minúsculas, números e hífens (3 a 64).");
+    }
+    if (def.tier === 0) {
+      throw new GovernanceError(
+        "ENTRADA_INVALIDA",
+        "Agentes customizados só podem ser Nível 1 (Diretor) ou Nível 2 (Especialista); o Nível 0 é estrutural.",
+      );
+    }
+    if (def.front === "estrutural") {
+      throw new GovernanceError("ENTRADA_INVALIDA", "A frente 'estrutural' é exclusiva dos agentes de Nível 0.");
+    }
+  }
+  if (def.parentDirectorId !== null && def.parentDirectorId === def.id) {
+    throw new GovernanceError("ENTRADA_INVALIDA", "Um agente não pode ser o próprio Diretor (parentDirectorId).");
+  }
+  if (def.auditorModel && !isCrossModelIndependent(def.defaultModel, def.auditorModel)) {
+    throw new GovernanceError(
+      "INDEPENDENCIA_CROSS_MODEL",
+      `O auditor (${def.auditorModel}) deve ser de outra família de modelo que o executor (${def.defaultModel}).`,
+    );
+  }
+  return def;
+}
+
+function prepararUpsertAgente(input: UpsertAgenteInput): AgentePreparado {
+  if (!input || typeof input !== "object") throw new GovernanceError("ENTRADA_INVALIDA", "Entrada ausente.");
+  const definition = validarDefinicaoStudio(input.definition, input.origin);
+  assertStatusDinamico(definition.status);
+  return {
+    definition,
+    trainingConfig: validarTreinamento(input.trainingConfig),
+    origin: input.origin,
+    status: definition.status,
+    ator: assertAtor(input.atorUserId),
+  };
+}
+
+function prepararUpdateAgente(atual: AgenteDinamicoRecord, patch: UpdateAgentePatch): AgentePreparado {
+  if (!patch || typeof patch !== "object") throw new GovernanceError("ENTRADA_INVALIDA", "Patch ausente.");
+  const parcial: Record<string, unknown> = patch.definition ?? {};
+  if (typeof parcial !== "object" || parcial === null || Array.isArray(parcial)) {
+    throw new GovernanceError("ENTRADA_INVALIDA", "definition deve ser um objeto.");
+  }
+  const status = patch.status ?? (parcial.status as StatusDinamico | undefined) ?? atual.status;
+  assertStatusDinamico(status);
+  // id e tier são imutáveis: sempre os do registro existente.
+  const merged = { ...clone(atual.definition), ...clone(parcial), id: atual.agentId, tier: atual.tier, status };
+  const definition = validarDefinicaoStudio(merged, atual.origin);
+  return {
+    definition,
+    trainingConfig: patch.trainingConfig !== undefined ? validarTreinamento(patch.trainingConfig) : clone(atual.trainingConfig),
+    origin: atual.origin,
+    status,
+    ator: assertAtor(patch.atorUserId),
+  };
+}
+
+function validarCloneInput(input: CloneAgenteInput): StatusDinamico {
+  if (!input || typeof input !== "object") throw new GovernanceError("ENTRADA_INVALIDA", "Entrada ausente.");
+  assertTexto(input.sourceAgentId, "sourceAgentId", 2);
+  if (!AgentIdSlugSchema.safeParse(input.novoAgentId).success) {
+    throw new GovernanceError("ENTRADA_INVALIDA", "novoAgentId: use apenas letras minúsculas, números e hífens (3 a 64).");
+  }
+  assertTexto(input.novoNome, "novoNome", 2);
+  const status = input.status ?? "sandbox";
+  assertStatusDinamico(status);
+  assertAtor(input.atorUserId);
+  if (isStructuralAgentId(input.sourceAgentId)) {
+    throw new GovernanceError("ENTRADA_INVALIDA", `O agente estrutural '${input.sourceAgentId}' (Nível 0) não pode ser clonado.`);
+  }
+  if (isCanonicalAgentId(input.novoAgentId) || input.novoAgentId === input.sourceAgentId) {
+    throw new GovernanceError("CONFLITO", `O id '${input.novoAgentId}' já pertence a outro agente.`);
+  }
+  return status;
+}
+
+/** Origem do clone: registro vigente do store, senão `sourceDefinition` (template canônico do Git). */
+function resolverFonteClone(
+  input: CloneAgenteInput,
+  registro: AgenteDinamicoRecord | undefined,
+): { definition: AgentDefinition; trainingConfig: AgentTrainingConfig } {
+  if (registro) return { definition: clone(registro.definition), trainingConfig: clone(registro.trainingConfig) };
+  if (input.sourceDefinition === undefined) {
+    throw new GovernanceError("NAO_ENCONTRADO", `Agente de origem '${input.sourceAgentId}' não encontrado.`);
+  }
+  const parsed = AgentDefinitionSchema.safeParse(input.sourceDefinition);
+  if (!parsed.success) {
+    throw new GovernanceError("ENTRADA_INVALIDA", `sourceDefinition inválida: ${parsed.error.issues[0]?.message ?? ""}`);
+  }
+  if (parsed.data.id !== input.sourceAgentId) {
+    throw new GovernanceError("ENTRADA_INVALIDA", "sourceDefinition.id deve ser igual a sourceAgentId.");
+  }
+  return { definition: clone(parsed.data), trainingConfig: validarTreinamento(input.sourceTrainingConfig) };
+}
+
+function prepararCloneAgente(
+  input: CloneAgenteInput,
+  status: StatusDinamico,
+  fonte: { definition: AgentDefinition; trainingConfig: AgentTrainingConfig },
+): AgentePreparado {
+  if (fonte.definition.tier === 0 || isStructuralAgentId(fonte.definition.id)) {
+    throw new GovernanceError("ENTRADA_INVALIDA", `O agente estrutural '${fonte.definition.id}' (Nível 0) não pode ser clonado.`);
+  }
+  const parentDirectorId =
+    input.parentDirectorId !== undefined ? input.parentDirectorId : fonte.definition.parentDirectorId;
+  const definition = validarDefinicaoStudio(
+    {
+      ...fonte.definition,
+      id: input.novoAgentId,
+      nome: input.novoNome.trim(),
+      parentDirectorId,
+      subordinateIds: [],
+      status,
+    },
+    "custom",
+  );
+  return {
+    definition,
+    trainingConfig: validarTreinamento(fonte.trainingConfig),
+    origin: "custom",
+    status,
+    ator: assertAtor(input.atorUserId),
+  };
+}
+
+/** Definição gravada no tombstone de um template canônico que ainda não tinha override. */
+function prepararSnapshotTombstone(agentId: string, snapshot: AgentDefinition | undefined): AgentDefinition {
+  if (snapshot === undefined) {
+    throw new GovernanceError(
+      "ENTRADA_INVALIDA",
+      `Informe canonicalSnapshot para ocultar o agente canônico '${agentId}' nesta Organização.`,
+    );
+  }
+  const parsed = AgentDefinitionSchema.safeParse(snapshot);
+  if (!parsed.success) {
+    throw new GovernanceError("ENTRADA_INVALIDA", `canonicalSnapshot inválido: ${parsed.error.issues[0]?.message ?? ""}`);
+  }
+  if (parsed.data.id !== agentId) {
+    throw new GovernanceError("ENTRADA_INVALIDA", "canonicalSnapshot.id deve ser igual ao agentId.");
+  }
+  return { ...parsed.data, status: "inativo" };
+}
+
+function assertExclusaoPermitida(agentId: string): void {
+  assertTexto(agentId, "agentId", 2);
+  if (isStructuralAgentId(agentId)) {
+    throw new GovernanceError(
+      "AGENTE_ESTRUTURAL_PROTEGIDO",
+      `O agente '${agentId}' é estrutural (Nível 0) e não pode ser apagado. Você pode ajustar apenas o treinamento dele.`,
+    );
+  }
+}
+
+function erroDiretorComSubordinados(agentId: string, subordinados: string[]): GovernanceError {
+  return new GovernanceError(
+    "CONFLITO",
+    `O Diretor '${agentId}' ainda tem subagentes vigentes (${subordinados.join(", ")}). Mova ou apague-os antes.`,
+  );
+}
+
+/** Nova versão de POP = versão vigente mais recente ⊕ alterações. */
+function prepararNovaVersaoSkill(skillName: string, base: SkillDinamicaRecord, input: UpdateSkillDinamicaInput) {
+  if (!input || typeof input !== "object") throw new GovernanceError("ENTRADA_INVALIDA", "Entrada ausente.");
+  if (input.frontmatter !== undefined && input.frontmatter?.name !== skillName) {
+    throw new GovernanceError("ENTRADA_INVALIDA", `frontmatter.name deve permanecer '${skillName}'.`);
+  }
+  const dados = validarSkillDinamica({
+    frontmatter: input.frontmatter ?? clone(base.frontmatter),
+    instructions: input.instructions ?? base.instructions,
+    references: input.references ?? clone(base.referencesJson),
+    status: input.status ?? base.status,
+    criadoPor: input.criadoPor,
+    notaVersao: input.notaVersao,
+  });
+  if (dados.frontmatter.name !== skillName) {
+    throw new GovernanceError("ENTRADA_INVALIDA", `frontmatter.name deve permanecer '${skillName}'.`);
+  }
+  return dados;
+}
+
+/** `ativo` exige aprovador identificado com Nível 4 efetivo (recalculado, nunca confiado). */
+async function aprovarSeAtivo(
+  store: GovernanceStore,
+  status: StatusDinamico,
+  aprovador: AprovadorRef | undefined,
+  organizationId: string,
+): Promise<string | null> {
+  if (status !== "ativo") return null;
+  if (!aprovador) {
+    throw new GovernanceError(
+      "NIVEL_INSUFICIENTE",
+      `Publicar como 'ativo' exige Aprovação Humana de Nível de Permissão ${NIVEL_APROVACAO_SANDBOX}.`,
+    );
+  }
+  await exigirNivelEfetivo(store, aprovador, organizationId, NIVEL_APROVACAO_SANDBOX);
+  return aprovador.userId;
+}
+
+function erroCorrida(): GovernanceError {
+  return new GovernanceError("CONFLITO", "O registro mudou durante a operação; tente novamente.");
+}
+
+function validarAgendamento(input: CreateAgendamentoInput) {
+  assertTexto(input.agentId, "agentId", 2);
+  assertCronExpr(input.cronExpr);
+  const timezone = input.timezone ?? "America/Sao_Paulo";
+  assertTimezone(timezone);
+  return {
+    agentId: input.agentId,
+    sopId: input.sopId ?? null,
+    cronExpr: input.cronExpr.trim(),
+    timezone,
+    payload: input.payload ?? {},
+    ativo: input.ativo ?? true,
+  };
+}
+
+function validarAudit(input: AppendAuditLogInput) {
+  assertTexto(input.correlationId, "correlationId");
+  assertTexto(input.eventType, "eventType", 3);
+  if (input.userId != null) assertUuid(input.userId, "userId");
+  return {
+    correlationId: input.correlationId,
+    userId: input.userId ?? null,
+    agentId: input.agentId ?? null,
+    sopId: input.sopId ?? null,
+    eventType: input.eventType,
+    payload: input.payload ?? {},
+  };
+}
+
+function limiteAudit(limit: number | undefined): number {
+  const n = limit ?? AUDIT_LIMIT_DEFAULT;
+  return Math.max(1, Math.min(AUDIT_LIMIT_MAX, Math.trunc(n)));
+}
+
+const SESSAO_STATUS = new Set<SessaoWahaStatus>(["STOPPED", "STARTING", "SCAN_QR_CODE", "WORKING", "FAILED"]);
+function assertSessaoStatus(status: unknown): asserts status is SessaoWahaStatus {
+  if (!SESSAO_STATUS.has(status as SessaoWahaStatus)) {
+    throw new GovernanceError("ENTRADA_INVALIDA", "status de sessão WAHA inválido.");
+  }
+}
+
+function assertStatusDinamico(status: unknown): asserts status is StatusDinamico {
+  if (status !== "sandbox" && status !== "ativo" && status !== "inativo") {
+    throw new GovernanceError("ENTRADA_INVALIDA", "status deve ser sandbox, ativo ou inativo.");
+  }
+}
+
+const clone = <T>(v: T): T => structuredClone(v);
+
+// ---- Migration 0003: validação compartilhada ---------------------------------
+type UsuarioPatchNormalizado = {
+  nome?: string;
+  telefoneWhatsapp?: string;
+  email?: string | null;
+  ativo?: boolean;
+  authUserId?: string | null;
+};
+
+function assertObjeto(value: unknown, campo: string): asserts value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new GovernanceError("ENTRADA_INVALIDA", `${campo} deve ser um objeto.`);
+  }
+}
+
+function assertBooleano(value: unknown, campo: string): asserts value is boolean {
+  if (typeof value !== "boolean") throw new GovernanceError("ENTRADA_INVALIDA", `${campo} deve ser booleano.`);
+}
+
+/** `auth_user_id` sempre em minúsculas (forma canônica do tipo uuid no Postgres). */
+function normalizarAuthUserId(value: unknown): string {
+  assertUuid(value, "authUserId");
+  return value.toLowerCase();
+}
+
+/** Campos presentes no patch (`undefined` = não alterar). */
+function camposDoPatch(patch: object): string[] {
+  return Object.entries(patch)
+    .filter(([, v]) => v !== undefined)
+    .map(([k]) => k)
+    .sort();
+}
+
+function validarPatchUsuario(patch: UpdateUsuarioPatch): UsuarioPatchNormalizado {
+  assertObjeto(patch as unknown, "patch");
+  const out: UsuarioPatchNormalizado = {};
+  if (patch.nome !== undefined) {
+    assertTexto(patch.nome, "nome", 2);
+    out.nome = patch.nome.trim();
+  }
+  if (patch.telefoneWhatsapp !== undefined) {
+    if (typeof patch.telefoneWhatsapp !== "string") {
+      throw new GovernanceError("ENTRADA_INVALIDA", "Telefone WhatsApp inválido (esperado 10 a 15 dígitos).");
+    }
+    out.telefoneWhatsapp = normalizarTelefone(patch.telefoneWhatsapp);
+  }
+  if (patch.email !== undefined) {
+    if (patch.email !== null && typeof patch.email !== "string") {
+      throw new GovernanceError("ENTRADA_INVALIDA", "email deve ser texto ou null.");
+    }
+    out.email = patch.email?.trim() || null;
+  }
+  if (patch.ativo !== undefined) {
+    assertBooleano(patch.ativo, "ativo");
+    out.ativo = patch.ativo;
+  }
+  if (patch.authUserId !== undefined) {
+    out.authUserId = patch.authUserId === null ? null : normalizarAuthUserId(patch.authUserId);
+  }
+  return out;
+}
+
+/** Mescla o patch na Concessão atual e revalida a forma completa (mesmo schema da criação). */
+function prepararPatchConcessao(
+  atual: ConcessaoFerramentaRecord,
+  patch: UpdateConcessaoPatch,
+): { record: ConcessaoFerramentaRecord; campos: string[] } {
+  assertObjeto(patch as unknown, "patch");
+  if (patch.secret !== undefined) assertTexto(patch.secret, "secret");
+  // endpointUrl: undefined mantém; null limpa; string substitui.
+  const endpointUrl = patch.endpointUrl === undefined ? atual.endpointUrl : (patch.endpointUrl ?? undefined);
+  const parsed = ConcessaoFerramentaSchema.safeParse({
+    id: atual.id,
+    organizationId: atual.organizationId,
+    agentId: patch.agentId !== undefined ? patch.agentId : atual.agentId,
+    toolKey: atual.toolKey,
+    nome: typeof patch.nome === "string" ? patch.nome.trim() : (patch.nome ?? atual.nome),
+    tipo: patch.tipo ?? atual.tipo,
+    modo: patch.modo ?? atual.modo,
+    minNivelPermissao: patch.minNivelPermissao ?? atual.minNivelPermissao,
+    ...(endpointUrl !== undefined ? { endpointUrl } : {}),
+    capabilities: patch.capabilities ?? atual.capabilities,
+    config: patch.config ?? atual.config,
+    ativa: patch.ativa ?? atual.ativa,
+  });
+  if (!parsed.success) {
+    throw new GovernanceError("ENTRADA_INVALIDA", `Concessão inválida: ${parsed.error.issues[0]?.message ?? ""}`);
+  }
+  return {
+    record: { ...parsed.data, hasSecret: atual.hasSecret || patch.secret !== undefined },
+    campos: camposDoPatch(patch),
+  };
+}
+
+function prepararPatchAgendamento(atual: AgendamentoOrgRecord, patch: UpdateAgendamentoPatch) {
+  assertObjeto(patch as unknown, "patch");
+  if (patch.payload !== undefined) assertObjeto(patch.payload as unknown, "payload");
+  if (patch.ativo !== undefined) assertBooleano(patch.ativo, "ativo");
+  return validarAgendamento({
+    agentId: patch.agentId ?? atual.agentId,
+    sopId: patch.sopId !== undefined ? patch.sopId : atual.sopId,
+    cronExpr: patch.cronExpr ?? atual.cronExpr,
+    timezone: patch.timezone ?? atual.timezone,
+    payload: patch.payload ?? atual.payload,
+    ativo: patch.ativo ?? atual.ativo,
+  });
+}
+
+// ---- Provedores de IA (cofre) -------------------------------------------------
+const LLM_PROVIDER_SET = new Set<string>(LLM_PROVIDERS);
+const API_KEY_MIN = 8;
+const API_KEY_MAX = 512;
+const TESTE_STATUS_MAX = 500;
+
+function assertProvider(value: unknown): asserts value is LlmProviderId {
+  if (typeof value !== "string" || !LLM_PROVIDER_SET.has(value)) {
+    throw new GovernanceError("ENTRADA_INVALIDA", `provider deve ser um de: ${LLM_PROVIDERS.join(", ")}.`);
+  }
+}
+
+/** AAD que vincula a chave cifrada à Organização e ao provedor (envelope não pode migrar de linha). */
+function llmAad(organizationId: string, provider: LlmProviderId): string {
+  return `llm:${organizationId}:${provider}`;
+}
+
+/**
+ * Dica mascarada da chave: no máximo 6 caracteres iniciais + `…` + 4 finais, e nunca mais
+ * que 1/6 da chave em cada ponta (chaves curtas revelam proporcionalmente menos).
+ * Ex.: `sk-ant-api03-…-a1b2` -> `sk-ant…a1b2`.
+ */
+export function mascararChaveApi(apiKey: string): string {
+  const k = apiKey.trim();
+  const fatia = Math.floor(k.length / 6);
+  const inicio = Math.min(6, fatia);
+  const fim = Math.min(4, fatia);
+  return `${k.slice(0, inicio)}…${fim > 0 ? k.slice(-fim) : ""}`;
+}
+
+interface ProvedorPreparado {
+  provider: LlmProviderId;
+  nome?: string;
+  apiKey?: string;
+  baseUrl?: string | null;
+  ativo?: boolean;
+}
+
+function validarUpsertProvedor(input: UpsertProvedorLlmInput): ProvedorPreparado {
+  assertObjeto(input as unknown, "input");
+  assertProvider(input.provider);
+  const out: ProvedorPreparado = { provider: input.provider };
+  if (input.nome !== undefined) {
+    if (typeof input.nome !== "string" || input.nome.trim().length < 2 || input.nome.trim().length > 120) {
+      throw new GovernanceError("ENTRADA_INVALIDA", "nome do provedor deve ter de 2 a 120 caracteres.");
+    }
+    out.nome = input.nome.trim();
+  }
+  if (input.apiKey !== undefined) {
+    const k = typeof input.apiKey === "string" ? input.apiKey.trim() : "";
+    if (k.length < API_KEY_MIN || k.length > API_KEY_MAX || /\s/.test(k)) {
+      throw new GovernanceError(
+        "ENTRADA_INVALIDA",
+        `apiKey deve ter de ${API_KEY_MIN} a ${API_KEY_MAX} caracteres, sem espaços.`,
+      );
+    }
+    out.apiKey = k;
+  }
+  if (input.baseUrl !== undefined) {
+    if (input.baseUrl === null || input.baseUrl === "") {
+      out.baseUrl = null;
+    } else {
+      let ok = false;
+      try {
+        const u = new URL(String(input.baseUrl));
+        ok = u.protocol === "https:" || u.protocol === "http:";
+      } catch {
+        ok = false;
+      }
+      if (!ok) throw new GovernanceError("ENTRADA_INVALIDA", "baseUrl deve ser uma URL http(s) válida.");
+      out.baseUrl = String(input.baseUrl).trim();
+    }
+  }
+  if (input.ativo !== undefined) {
+    assertBooleano(input.ativo, "ativo");
+    out.ativo = input.ativo;
+  }
+  return out;
+}
+
+function erroChaveObrigatoria(): GovernanceError {
+  return new GovernanceError("ENTRADA_INVALIDA", "Informe a chave de API (apiKey) para cadastrar o provedor.");
+}
+
+function validarStatusTeste(status: unknown): string {
+  if (typeof status !== "string" || status.trim().length === 0 || status.trim().length > TESTE_STATUS_MAX) {
+    throw new GovernanceError("ENTRADA_INVALIDA", `status do teste deve ter de 1 a ${TESTE_STATUS_MAX} caracteres.`);
+  }
+  return status.trim();
+}
+
+/** Payload de auditoria de provedor: NUNCA inclui chave, envelope ou dica. */
+function auditProvedor(r: ProvedorLlmRecord, extra: Record<string, unknown> = {}): Record<string, unknown> {
+  return { provedorId: r.id, provider: r.provider, nome: r.nome, ativo: r.ativo, baseUrl: r.baseUrl, ...extra };
+}
+
+function ordenarOrganizacoes(a: OrganizacaoRecord, b: OrganizacaoRecord): number {
+  return a.criadoEm.localeCompare(b.criadoEm) || a.slug.localeCompare(b.slug);
+}
+
+// ===========================================================================
+// InMemoryGovernanceStore
+// ===========================================================================
+interface ConcessaoInterna {
+  record: ConcessaoFerramentaRecord;
+  encryptedSecret: string | null;
+}
+
+interface ProvedorInterno {
+  record: ProvedorLlmRecord;
+  encryptedApiKey: string;
+}
+
+interface TenantBucket {
+  unidades: Map<string, UnidadeRecord>;
+  usuarios: Map<string, UsuarioRecord>;
+  papeis: Map<string, PapelRecord>;
+  usuarioPapeis: Map<string, UsuarioPapelRecord>;
+  carteiras: Map<string, CarteiraRecord>;
+  sessoes: Map<string, SessaoWahaRecord>;
+  grupos: Map<string, GrupoWhatsappRecord>;
+  concessoes: Map<string, ConcessaoInterna>;
+  agentes: Map<string, AgenteDinamicoRecord>;
+  skills: Map<string, SkillDinamicaRecord>;
+  telas: Map<string, TelaVermelhaRecord>;
+  agendamentos: Map<string, AgendamentoOrgRecord>;
+  /** Provedores de IA: a chave fica SOMENTE cifrada (envelope do cofre), nunca em texto puro. */
+  provedores: Map<LlmProviderId, ProvedorInterno>;
+  /** Append-only: nenhuma API remove ou altera entradas. */
+  audit: AuditLogRecord[];
+}
+
+function novoBucket(): TenantBucket {
+  return {
+    unidades: new Map(),
+    usuarios: new Map(),
+    papeis: new Map(),
+    usuarioPapeis: new Map(),
+    carteiras: new Map(),
+    sessoes: new Map(),
+    grupos: new Map(),
+    concessoes: new Map(),
+    agentes: new Map(),
+    skills: new Map(),
+    telas: new Map(),
+    agendamentos: new Map(),
+    provedores: new Map(),
+    audit: [],
+  };
+}
+
+const BUCKET_VAZIO: TenantBucket = Object.freeze(novoBucket()) as TenantBucket;
+
+export interface InMemoryGovernanceStoreOptions {
+  vaultKey: VaultKeyInput;
+  now?: () => Date;
+}
+
+interface Ref {
+  organizationId: string;
+  id: string;
+}
+
+export class InMemoryGovernanceStore implements GovernanceStore {
+  readonly kind = "in-memory" as const;
+  private readonly vaultKey: Buffer;
+  private readonly now: () => Date;
+  private readonly orgs = new Map<string, OrganizacaoRecord>();
+  private readonly buckets = new Map<string, TenantBucket>();
+  // Índices únicos globais (espelham as UNIQUE constraints e os lookups permitidos pelo RLS).
+  private readonly slugIndex = new Map<string, string>();
+  private readonly telefoneIndex = new Map<string, Ref>();
+  private readonly wahaGroupIndex = new Map<string, Ref>();
+  private readonly sessionIndex = new Map<string, Ref>();
+  private readonly authUserIndex = new Map<string, Ref>();
+
+  constructor(options: InMemoryGovernanceStoreOptions) {
+    this.vaultKey = parseVaultKey(options.vaultKey);
+    this.now = options.now ?? (() => new Date());
+  }
+
+  /** Leitura: Organização inexistente => conjunto vazio (como RLS + WHERE). */
+  private ler(organizationId: string): TenantBucket {
+    assertUuid(organizationId, "organizationId");
+    return this.buckets.get(organizationId) ?? BUCKET_VAZIO;
+  }
+
+  /** Escrita: Organização inexistente => erro (como a FK para organizacoes). */
+  private escrever(organizationId: string): TenantBucket {
+    assertUuid(organizationId, "organizationId");
+    const bucket = this.buckets.get(organizationId);
+    if (!bucket) throw new GovernanceError("NAO_ENCONTRADO", "Organização não encontrada.");
+    return bucket;
+  }
+
+  private iso(): string {
+    return this.now().toISOString();
+  }
+
+  private registrarAudit(organizationId: string, input: AppendAuditLogInput): AuditLogRecord {
+    const bucket = this.escrever(organizationId);
+    const dados = validarAudit(input);
+    const record: AuditLogRecord = { id: randomUUID(), organizationId, ...dados, criadoEm: this.iso() };
+    bucket.audit.push(clone(record));
+    return record;
+  }
+
+  // ---- Organizações & estrutura ------------------------------------------
+  async createOrganizacao(input: CreateOrganizacaoInput): Promise<OrganizacaoRecord> {
+    const org = validarOrganizacao(input);
+    if (this.orgs.has(org.id)) throw new GovernanceError("CONFLITO", "Organização já existe.");
+    if (this.slugIndex.has(org.slug)) throw new GovernanceError("CONFLITO", `slug '${org.slug}' já está em uso.`);
+    const record = { ...org, criadoEm: this.iso() };
+    this.orgs.set(record.id, clone(record));
+    this.slugIndex.set(record.slug, record.id);
+    this.buckets.set(record.id, novoBucket());
+    return record;
+  }
+
+  async getOrganizacao(organizationId: string): Promise<OrganizacaoRecord | null> {
+    assertUuid(organizationId, "organizationId");
+    const org = this.orgs.get(organizationId);
+    return org ? clone(org) : null;
+  }
+
+  async createUnidade(organizationId: string, input: CreateUnidadeInput): Promise<UnidadeRecord> {
+    const bucket = this.escrever(organizationId);
+    assertTexto(input.nome, "nome", 2);
+    if (!["fazenda", "fabrica", "filial", "holding"].includes(input.tipo)) {
+      throw new GovernanceError("ENTRADA_INVALIDA", "tipo de Unidade inválido.");
+    }
+    const record: UnidadeRecord = {
+      id: randomUUID(),
+      organizationId,
+      nome: input.nome.trim(),
+      tipo: input.tipo,
+      ativa: input.ativa ?? true,
+      criadoEm: this.iso(),
+    };
+    bucket.unidades.set(record.id, clone(record));
+    return record;
+  }
+
+  async listUnidades(organizationId: string): Promise<UnidadeRecord[]> {
+    return [...this.ler(organizationId).unidades.values()].map(clone);
+  }
+
+  // ---- Usuários & RBAC ----------------------------------------------------
+  async createUsuario(organizationId: string, input: CreateUsuarioInput): Promise<UsuarioRecord> {
+    const bucket = this.escrever(organizationId);
+    const dados = validarUsuario(input);
+    if (this.telefoneIndex.has(dados.telefoneWhatsapp)) {
+      throw new GovernanceError("CONFLITO", "Telefone WhatsApp já cadastrado.");
+    }
+    const record: UsuarioRecord = { id: randomUUID(), organizationId, ...dados, authUserId: null, criadoEm: this.iso() };
+    bucket.usuarios.set(record.id, clone(record));
+    this.telefoneIndex.set(record.telefoneWhatsapp, { organizationId, id: record.id });
+    return record;
+  }
+
+  async getUsuario(organizationId: string, usuarioId: string): Promise<UsuarioRecord | null> {
+    assertUuid(usuarioId, "usuarioId");
+    const u = this.ler(organizationId).usuarios.get(usuarioId);
+    return u ? clone(u) : null;
+  }
+
+  async listUsuarios(organizationId: string): Promise<UsuarioRecord[]> {
+    return [...this.ler(organizationId).usuarios.values()].map(clone);
+  }
+
+  async findUsuarioByTelefone(telefone: string): Promise<UsuarioRecord | null> {
+    const ref = this.telefoneIndex.get(normalizarTelefone(telefone));
+    if (!ref) return null;
+    const u = this.ler(ref.organizationId).usuarios.get(ref.id);
+    return u ? clone(u) : null;
+  }
+
+  async createPapel(organizationId: string, input: CreatePapelInput): Promise<PapelRecord> {
+    const bucket = this.escrever(organizationId);
+    const dados = validarPapel(input);
+    if ([...bucket.papeis.values()].some((p) => p.nome === dados.nome)) {
+      throw new GovernanceError("CONFLITO", `Papel '${dados.nome}' já existe nesta Organização.`);
+    }
+    const record: PapelRecord = { id: randomUUID(), organizationId, ...dados };
+    bucket.papeis.set(record.id, clone(record));
+    return record;
+  }
+
+  async atribuirPapel(organizationId: string, usuarioId: string, papelId: string): Promise<UsuarioPapelRecord> {
+    const bucket = this.escrever(organizationId);
+    assertUuid(usuarioId, "usuarioId");
+    assertUuid(papelId, "papelId");
+    // FK composta (organization_id, id): usuário e papel devem pertencer à MESMA Organização.
+    if (!bucket.usuarios.has(usuarioId) || !bucket.papeis.has(papelId)) {
+      throw new GovernanceError("NAO_ENCONTRADO", "Usuário ou Papel não encontrado nesta Organização.");
+    }
+    if ([...bucket.usuarioPapeis.values()].some((up) => up.usuarioId === usuarioId && up.papelId === papelId)) {
+      throw new GovernanceError("CONFLITO", "Papel já atribuído a este usuário.");
+    }
+    const record: UsuarioPapelRecord = { id: randomUUID(), organizationId, usuarioId, papelId };
+    bucket.usuarioPapeis.set(record.id, clone(record));
+    return record;
+  }
+
+  async listPapeisDoUsuario(organizationId: string, usuarioId: string): Promise<PapelRecord[]> {
+    assertUuid(usuarioId, "usuarioId");
+    const bucket = this.ler(organizationId);
+    return [...bucket.usuarioPapeis.values()]
+      .filter((up) => up.usuarioId === usuarioId)
+      .map((up) => bucket.papeis.get(up.papelId))
+      .filter((p): p is PapelRecord => p !== undefined)
+      .map(clone);
+  }
+
+  // ---- Carteiras ----------------------------------------------------------
+  async createCarteira(organizationId: string, input: CreateCarteiraInput): Promise<CarteiraRecord> {
+    const bucket = this.escrever(organizationId);
+    assertUuid(input.usuarioId, "usuarioId");
+    assertUuid(input.targetOrganizationId, "targetOrganizationId");
+    assertNivel(input.nivelPermissao, "nivelPermissao");
+    const org = this.orgs.get(organizationId);
+    if (org?.tipo !== "interna") {
+      throw new GovernanceError("ORGANIZACAO_NAO_INTERNA", "Carteiras só existem na Organização interna.");
+    }
+    if (input.targetOrganizationId === organizationId) {
+      throw new GovernanceError("ENTRADA_INVALIDA", "A Carteira deve apontar para outra Organização.");
+    }
+    if (!this.orgs.has(input.targetOrganizationId) || !bucket.usuarios.has(input.usuarioId)) {
+      throw new GovernanceError("NAO_ENCONTRADO", "Usuário ou Organização alvo não encontrado.");
+    }
+    if (
+      [...bucket.carteiras.values()].some(
+        (c) => c.usuarioId === input.usuarioId && c.targetOrganizationId === input.targetOrganizationId,
+      )
+    ) {
+      throw new GovernanceError("CONFLITO", "Organização já está na Carteira deste usuário.");
+    }
+    const record: CarteiraRecord = { id: randomUUID(), organizationId, ...input };
+    bucket.carteiras.set(record.id, clone(record));
+    return record;
+  }
+
+  async listCarteiraDoUsuario(organizationId: string, usuarioId: string): Promise<CarteiraEntry[]> {
+    assertUuid(usuarioId, "usuarioId");
+    return [...this.ler(organizationId).carteiras.values()]
+      .filter((c) => c.usuarioId === usuarioId)
+      .flatMap((c) => {
+        const alvo = this.orgs.get(c.targetOrganizationId);
+        return alvo
+          ? [
+              {
+                targetOrganizationId: alvo.id,
+                targetOrganizationSlug: alvo.slug,
+                targetOrganizationNome: alvo.nome,
+                nivelPermissao: c.nivelPermissao,
+              },
+            ]
+          : [];
+      })
+      .sort((a, b) => a.targetOrganizationSlug.localeCompare(b.targetOrganizationSlug));
+  }
+
+  // ---- WAHA ---------------------------------------------------------------
+  async registrarSessaoWaha(organizationId: string, input: RegistrarSessaoWahaInput): Promise<SessaoWahaRecord> {
+    const bucket = this.escrever(organizationId);
+    assertTexto(input.sessionName, "sessionName", 2);
+    const status = input.status ?? "STOPPED";
+    assertSessaoStatus(status);
+    if (this.sessionIndex.has(input.sessionName)) {
+      throw new GovernanceError("CONFLITO", "Sessão WAHA já registrada.");
+    }
+    const record: SessaoWahaRecord = {
+      id: randomUUID(),
+      organizationId,
+      sessionName: input.sessionName,
+      riskProfile: input.riskProfile,
+      status,
+      ultimoEventoEm: null,
+    };
+    bucket.sessoes.set(record.id, clone(record));
+    this.sessionIndex.set(record.sessionName, { organizationId, id: record.id });
+    return record;
+  }
+
+  async findSessaoWahaByName(sessionName: string): Promise<SessaoWahaRecord | null> {
+    const ref = this.sessionIndex.get(sessionName);
+    const s = ref ? this.ler(ref.organizationId).sessoes.get(ref.id) : undefined;
+    return s ? clone(s) : null;
+  }
+
+  async atualizarStatusSessaoWaha(
+    sessionName: string,
+    status: SessaoWahaStatus,
+    em?: Date,
+  ): Promise<SessaoWahaRecord | null> {
+    assertSessaoStatus(status);
+    const ref = this.sessionIndex.get(sessionName);
+    if (!ref) return null;
+    const bucket = this.escrever(ref.organizationId);
+    const atual = bucket.sessoes.get(ref.id);
+    if (!atual) return null;
+    const record = { ...atual, status, ultimoEventoEm: (em ?? this.now()).toISOString() };
+    bucket.sessoes.set(ref.id, clone(record));
+    return record;
+  }
+
+  async registrarGrupoWhatsapp(
+    organizationId: string,
+    input: RegistrarGrupoWhatsappInput,
+  ): Promise<GrupoWhatsappRecord> {
+    const bucket = this.escrever(organizationId);
+    assertWahaGroupId(input.wahaGroupId);
+    assertTexto(input.nome, "nome", 2);
+    assertTexto(input.sessionId, "sessionId", 2);
+    const unidadeId = input.unidadeId ?? null;
+    if (unidadeId !== null) {
+      assertUuid(unidadeId, "unidadeId");
+      if (!bucket.unidades.has(unidadeId)) {
+        throw new GovernanceError("NAO_ENCONTRADO", "Unidade não encontrada nesta Organização.");
+      }
+    }
+    if (this.wahaGroupIndex.has(input.wahaGroupId)) {
+      throw new GovernanceError("CONFLITO", "Grupo WhatsApp já vinculado a uma Organização.");
+    }
+    const record: GrupoWhatsappRecord = {
+      id: randomUUID(),
+      organizationId,
+      unidadeId,
+      wahaGroupId: input.wahaGroupId,
+      nome: input.nome.trim(),
+      sessionId: input.sessionId,
+      ativo: input.ativo ?? true,
+    };
+    bucket.grupos.set(record.id, clone(record));
+    this.wahaGroupIndex.set(record.wahaGroupId, { organizationId, id: record.id });
+    return record;
+  }
+
+  async findGrupoByWahaGroupId(wahaGroupId: string): Promise<GrupoWhatsappRecord | null> {
+    const ref = this.wahaGroupIndex.get(wahaGroupId);
+    const g = ref ? this.ler(ref.organizationId).grupos.get(ref.id) : undefined;
+    return g ? clone(g) : null;
+  }
+
+  async listGruposWhatsapp(organizationId: string): Promise<GrupoWhatsappRecord[]> {
+    return [...this.ler(organizationId).grupos.values()].map(clone);
+  }
+
+  // ---- Identidade -----------------------------------------------------------
+  resolveRequestContext(input: ResolveRequestContextInput): Promise<ResolveRequestContextResult> {
+    return resolverRequestContext(this, input);
+  }
+
+  resolverNivelEfetivo(aprovador: AprovadorRef, targetOrganizationId: string): Promise<NivelPermissao | null> {
+    return resolverNivelEfetivoCom(this, aprovador, targetOrganizationId);
+  }
+
+  // ---- Concessões + cofre -------------------------------------------------
+  async createConcessao(organizationId: string, input: CreateConcessaoInput): Promise<ConcessaoFerramentaRecord> {
+    const bucket = this.escrever(organizationId);
+    const id = randomUUID();
+    const record = validarConcessao(organizationId, id, input);
+    if (
+      [...bucket.concessoes.values()].some(
+        (c) => c.record.toolKey === record.toolKey && c.record.agentId === record.agentId,
+      )
+    ) {
+      throw new GovernanceError("CONFLITO", "Concessão já existe para esta ferramenta/agente.");
+    }
+    const encryptedSecret =
+      input.secret !== undefined ? encryptSecret(input.secret, this.vaultKey, { aad: secretAad(organizationId, id) }) : null;
+    bucket.concessoes.set(id, { record: clone(record), encryptedSecret });
+    this.registrarAudit(organizationId, {
+      correlationId: `governance:${id}`,
+      eventType: "concessao.criada",
+      agentId: record.agentId,
+      payload: { concessaoId: id, toolKey: record.toolKey, modo: record.modo, hasSecret: record.hasSecret },
+    });
+    return record;
+  }
+
+  async listConcessoes(organizationId: string, filtro: ListConcessoesFiltro = {}): Promise<ConcessaoFerramentaRecord[]> {
+    const somenteAtivas = filtro.somenteAtivas ?? true;
+    return [...this.ler(organizationId).concessoes.values()]
+      .map((c) => c.record)
+      .filter((c) => !somenteAtivas || c.ativa)
+      .filter((c) => filtro.agentId === undefined || c.agentId === null || c.agentId === filtro.agentId)
+      .filter((c) => filtro.nivelPermissao === undefined || c.minNivelPermissao <= filtro.nivelPermissao)
+      .sort((a, b) => a.toolKey.localeCompare(b.toolKey))
+      .map(clone);
+  }
+
+  async getConcessaoSecret(organizationId: string, concessaoId: string): Promise<string | null> {
+    assertUuid(concessaoId, "concessaoId");
+    const c = this.ler(organizationId).concessoes.get(concessaoId);
+    if (!c) throw new GovernanceError("NAO_ENCONTRADO", "Concessão não encontrada.");
+    if (!c.encryptedSecret) return null;
+    return decryptSecret(c.encryptedSecret, this.vaultKey, { aad: secretAad(organizationId, concessaoId) });
+  }
+
+  async rotacionarSegredoConcessao(organizationId: string, concessaoId: string, secret: string): Promise<void> {
+    const bucket = this.escrever(organizationId);
+    assertUuid(concessaoId, "concessaoId");
+    assertTexto(secret, "secret");
+    const c = bucket.concessoes.get(concessaoId);
+    if (!c) throw new GovernanceError("NAO_ENCONTRADO", "Concessão não encontrada.");
+    c.encryptedSecret = encryptSecret(secret, this.vaultKey, { aad: secretAad(organizationId, concessaoId) });
+    c.record.hasSecret = true;
+    this.registrarAudit(organizationId, {
+      correlationId: `governance:${concessaoId}`,
+      eventType: "concessao.segredo_rotacionado",
+      payload: { concessaoId },
+    });
+  }
+
+  /** Apenas para testes/diagnóstico: envelope cifrado bruto (nunca texto puro). */
+  peekEncryptedSecret(organizationId: string, concessaoId: string): string | null {
+    return this.ler(organizationId).concessoes.get(concessaoId)?.encryptedSecret ?? null;
+  }
+
+  // ---- Agentes & Skills dinâmicos ----------------------------------------
+  private agentePorId(bucket: TenantBucket, agentId: string): AgenteDinamicoRecord | undefined {
+    for (const a of bucket.agentes.values()) if (a.agentId === agentId) return a;
+    return undefined;
+  }
+
+  async createAgenteDinamico(organizationId: string, input: CreateAgenteDinamicoInput): Promise<AgenteDinamicoRecord> {
+    const bucket = this.escrever(organizationId);
+    const definition = validarAgenteDinamico(input);
+    if (this.agentePorId(bucket, definition.id)) {
+      throw new GovernanceError("CONFLITO", `Agente '${definition.id}' já existe nesta Organização.`);
+    }
+    const agora = this.iso();
+    const record: AgenteDinamicoRecord = {
+      id: randomUUID(),
+      organizationId,
+      agentId: definition.id,
+      nome: definition.nome,
+      tier: definition.tier,
+      front: definition.front,
+      parentDirectorId: definition.parentDirectorId,
+      definition,
+      status: "sandbox",
+      criadoPor: input.criadoPor ?? null,
+      aprovadoPor: null,
+      criadoEm: agora,
+      trainingConfig: emptyTrainingConfig(),
+      origin: "architect_sandbox",
+      deletedAt: null,
+      atualizadoEm: agora,
+      atualizadoPor: input.criadoPor ?? null,
+    };
+    bucket.agentes.set(record.id, clone(record));
+    this.registrarAudit(organizationId, {
+      correlationId: `governance:${record.id}`,
+      eventType: "agente_dinamico.criado",
+      userId: record.criadoPor,
+      agentId: record.agentId,
+      payload: { status: "sandbox", origin: record.origin },
+    });
+    return record;
+  }
+
+  async listAgentesDinamicos(
+    organizationId: string,
+    filtro: { status?: StatusDinamico } = {},
+  ): Promise<AgenteDinamicoRecord[]> {
+    return [...this.ler(organizationId).agentes.values()]
+      .filter((a) => a.deletedAt === null)
+      .filter((a) => !filtro.status || a.status === filtro.status)
+      .sort((a, b) => a.agentId.localeCompare(b.agentId))
+      .map(clone);
+  }
+
+  async definirStatusAgenteDinamico(
+    organizationId: string,
+    agentId: string,
+    status: StatusDinamico,
+    aprovador?: AprovadorRef,
+  ): Promise<AgenteDinamicoRecord> {
+    assertStatusDinamico(status);
+    if (status === "ativo") await exigirNivelEfetivo(this, aprovador, organizationId, NIVEL_APROVACAO_SANDBOX);
+    const bucket = this.escrever(organizationId);
+    const atual = this.agentePorId(bucket, agentId);
+    if (!atual || atual.deletedAt !== null) throw new GovernanceError("NAO_ENCONTRADO", "Agente dinâmico não encontrado.");
+    const record: AgenteDinamicoRecord = {
+      ...atual,
+      status,
+      aprovadoPor: status === "ativo" ? aprovador!.userId : atual.aprovadoPor,
+      definition: { ...atual.definition, status },
+      atualizadoEm: this.iso(),
+      atualizadoPor: aprovador?.userId ?? atual.atualizadoPor,
+    };
+    bucket.agentes.set(record.id, clone(record));
+    this.registrarAudit(organizationId, {
+      correlationId: `governance:${record.id}`,
+      eventType: "agente_dinamico.status",
+      userId: aprovador?.userId ?? null,
+      agentId,
+      payload: { de: atual.status, para: status },
+    });
+    return clone(record);
+  }
+
+  // ---- Agent Studio: Agentes ------------------------------------------------
+  async upsertAgente(organizationId: string, input: UpsertAgenteInput): Promise<AgenteDinamicoRecord> {
+    assertUuid(organizationId, "organizationId");
+    const prep = prepararUpsertAgente(input);
+    const aprovadoPor = await aprovarSeAtivo(this, prep.status, input.aprovador, organizationId);
+    const bucket = this.escrever(organizationId);
+    const atual = this.agentePorId(bucket, prep.definition.id);
+    const agora = this.iso();
+    const record: AgenteDinamicoRecord = {
+      id: atual?.id ?? randomUUID(),
+      organizationId,
+      agentId: prep.definition.id,
+      nome: prep.definition.nome,
+      tier: prep.definition.tier,
+      front: prep.definition.front,
+      parentDirectorId: prep.definition.parentDirectorId,
+      definition: prep.definition,
+      status: prep.status,
+      criadoPor: atual ? atual.criadoPor : prep.ator,
+      aprovadoPor: aprovadoPor ?? atual?.aprovadoPor ?? null,
+      criadoEm: atual?.criadoEm ?? agora,
+      trainingConfig: prep.trainingConfig,
+      origin: prep.origin,
+      deletedAt: null,
+      atualizadoEm: agora,
+      atualizadoPor: prep.ator,
+    };
+    bucket.agentes.set(record.id, clone(record));
+    this.registrarAudit(organizationId, {
+      correlationId: `governance:${record.id}`,
+      eventType: atual ? "agente.atualizado" : "agente.criado",
+      userId: prep.ator,
+      agentId: record.agentId,
+      payload: {
+        operacao: "upsert",
+        origin: record.origin,
+        status: record.status,
+        restaurado: atual?.deletedAt != null,
+        aprovadoPor,
+      },
+    });
+    return clone(record);
+  }
+
+  async getAgente(
+    organizationId: string,
+    agentId: string,
+    opts: { incluirExcluidos?: boolean } = {},
+  ): Promise<AgenteDinamicoRecord | null> {
+    const a = this.agentePorId(this.ler(organizationId), agentId);
+    if (!a || (a.deletedAt !== null && !opts.incluirExcluidos)) return null;
+    return clone(a);
+  }
+
+  async updateAgente(organizationId: string, agentId: string, patch: UpdateAgentePatch): Promise<AgenteDinamicoRecord> {
+    const vigente = (b: TenantBucket) => {
+      const a = this.agentePorId(b, agentId);
+      if (!a || a.deletedAt !== null) throw new GovernanceError("NAO_ENCONTRADO", `Agente '${agentId}' não encontrado.`);
+      return a;
+    };
+    const previa = prepararUpdateAgente(vigente(this.ler(organizationId)), patch);
+    const aprovadoPor = await aprovarSeAtivo(this, previa.status, patch.aprovador, organizationId);
+    const bucket = this.escrever(organizationId);
+    const atual = vigente(bucket);
+    const prep = prepararUpdateAgente(atual, patch);
+    if (prep.status === "ativo" && aprovadoPor === null) throw erroCorrida();
+    const record: AgenteDinamicoRecord = {
+      ...atual,
+      nome: prep.definition.nome,
+      front: prep.definition.front,
+      parentDirectorId: prep.definition.parentDirectorId,
+      definition: prep.definition,
+      status: prep.status,
+      aprovadoPor: aprovadoPor ?? atual.aprovadoPor,
+      trainingConfig: prep.trainingConfig,
+      atualizadoEm: this.iso(),
+      atualizadoPor: prep.ator,
+    };
+    bucket.agentes.set(record.id, clone(record));
+    this.registrarAudit(organizationId, {
+      correlationId: `governance:${record.id}`,
+      eventType: "agente.atualizado",
+      userId: prep.ator,
+      agentId,
+      payload: {
+        operacao: "update",
+        origin: record.origin,
+        de: atual.status,
+        para: record.status,
+        campos: Object.keys(patch.definition ?? {}).sort(),
+        treinamentoAlterado: patch.trainingConfig !== undefined,
+        aprovadoPor,
+      },
+    });
+    return clone(record);
+  }
+
+  async cloneAgente(organizationId: string, input: CloneAgenteInput): Promise<AgenteDinamicoRecord> {
+    assertUuid(organizationId, "organizationId");
+    const status = validarCloneInput(input);
+    const montar = (b: TenantBucket) => {
+      if (this.agentePorId(b, input.novoAgentId)) {
+        throw new GovernanceError("CONFLITO", `Agente '${input.novoAgentId}' já existe nesta Organização.`);
+      }
+      const origem = this.agentePorId(b, input.sourceAgentId);
+      return prepararCloneAgente(input, status, resolverFonteClone(input, origem?.deletedAt === null ? origem : undefined));
+    };
+    montar(this.ler(organizationId));
+    const aprovadoPor = await aprovarSeAtivo(this, status, input.aprovador, organizationId);
+    const bucket = this.escrever(organizationId);
+    const prep = montar(bucket);
+    const agora = this.iso();
+    const record: AgenteDinamicoRecord = {
+      id: randomUUID(),
+      organizationId,
+      agentId: prep.definition.id,
+      nome: prep.definition.nome,
+      tier: prep.definition.tier,
+      front: prep.definition.front,
+      parentDirectorId: prep.definition.parentDirectorId,
+      definition: prep.definition,
+      status: prep.status,
+      criadoPor: prep.ator,
+      aprovadoPor,
+      criadoEm: agora,
+      trainingConfig: prep.trainingConfig,
+      origin: "custom",
+      deletedAt: null,
+      atualizadoEm: agora,
+      atualizadoPor: prep.ator,
+    };
+    bucket.agentes.set(record.id, clone(record));
+    this.registrarAudit(organizationId, {
+      correlationId: `governance:${record.id}`,
+      eventType: "agente.clonado",
+      userId: prep.ator,
+      agentId: record.agentId,
+      payload: { origemAgentId: input.sourceAgentId, origin: "custom", status: record.status, aprovadoPor },
+    });
+    return clone(record);
+  }
+
+  async deleteAgente(organizationId: string, agentId: string, opts: DeleteAgenteOptions = {}): Promise<DeleteAgenteResult> {
+    assertExclusaoPermitida(agentId);
+    const ator = assertAtor(opts.atorUserId);
+    const bucket = this.escrever(organizationId);
+    const subordinados = [...bucket.agentes.values()]
+      .filter((a) => a.deletedAt === null && a.parentDirectorId === agentId && a.agentId !== agentId)
+      .map((a) => a.agentId)
+      .sort();
+    if (subordinados.length > 0) throw erroDiretorComSubordinados(agentId, subordinados);
+    const atual = this.agentePorId(bucket, agentId);
+    const agora = this.iso();
+    let resultado: DeleteAgenteResult;
+    let recordId: string;
+    let origin: AgentOrigin;
+    if (isCanonicalAgentId(agentId)) {
+      if (atual?.deletedAt != null) throw new GovernanceError("NAO_ENCONTRADO", `Agente '${agentId}' já está oculto.`);
+      const record: AgenteDinamicoRecord = atual
+        ? {
+            ...atual,
+            status: "inativo",
+            origin: "canonical_override",
+            definition: { ...atual.definition, status: "inativo" },
+            deletedAt: agora,
+            atualizadoEm: agora,
+            atualizadoPor: ator,
+          }
+        : (() => {
+            const snapshot = prepararSnapshotTombstone(agentId, opts.canonicalSnapshot);
+            return {
+              id: randomUUID(),
+              organizationId,
+              agentId,
+              nome: snapshot.nome,
+              tier: snapshot.tier,
+              front: snapshot.front,
+              parentDirectorId: snapshot.parentDirectorId,
+              definition: snapshot,
+              status: "inativo",
+              criadoPor: ator,
+              aprovadoPor: null,
+              criadoEm: agora,
+              trainingConfig: emptyTrainingConfig(),
+              origin: "canonical_override",
+              deletedAt: agora,
+              atualizadoEm: agora,
+              atualizadoPor: ator,
+            } satisfies AgenteDinamicoRecord;
+          })();
+      bucket.agentes.set(record.id, clone(record));
+      resultado = { agentId, modo: "tombstone" };
+      recordId = record.id;
+      origin = record.origin;
+    } else {
+      if (!atual || atual.deletedAt !== null) {
+        throw new GovernanceError("NAO_ENCONTRADO", `Agente '${agentId}' não encontrado.`);
+      }
+      bucket.agentes.delete(atual.id);
+      resultado = { agentId, modo: "hard_delete" };
+      recordId = atual.id;
+      origin = atual.origin;
+    }
+    this.registrarAudit(organizationId, {
+      correlationId: `governance:${recordId}`,
+      eventType: "agente.excluido",
+      userId: ator,
+      agentId,
+      payload: { modo: resultado.modo, origin },
+    });
+    return resultado;
+  }
+
+  async listAgentesEfetivos(organizationId: string): Promise<AgentesEfetivosStore> {
+    const todos = [...this.ler(organizationId).agentes.values()].sort((a, b) => a.agentId.localeCompare(b.agentId));
+    return {
+      registros: todos.filter((a) => a.deletedAt === null).map(clone),
+      ocultos: todos.filter((a) => a.deletedAt !== null).map((a) => a.agentId),
+    };
+  }
+
+  // ---- Skills (POPs) ---------------------------------------------------------
+  private versoesSkill(bucket: TenantBucket, skillName: string): SkillDinamicaRecord[] {
+    return [...bucket.skills.values()].filter((s) => s.skillName === skillName);
+  }
+
+  /** Grava uma nova versão (snapshot imutável); `ativo` desativa a versão ativa anterior. */
+  private gravarVersaoSkill(
+    organizationId: string,
+    bucket: TenantBucket,
+    dados: ReturnType<typeof validarSkillDinamica>,
+  ): SkillDinamicaRecord {
+    const versoes = this.versoesSkill(bucket, dados.frontmatter.name);
+    const versao = versoes.reduce((m, s) => Math.max(m, s.versao), 0) + 1;
+    if (dados.status === "ativo") {
+      for (const s of versoes) if (s.status === "ativo") bucket.skills.set(s.id, { ...s, status: "inativo" });
+    }
+    const record: SkillDinamicaRecord = {
+      id: randomUUID(),
+      organizationId,
+      skillName: dados.frontmatter.name,
+      agentId: dados.frontmatter.agentId,
+      frontmatter: dados.frontmatter,
+      instructions: dados.instructions,
+      referencesJson: dados.references,
+      status: dados.status,
+      versao,
+      criadoEm: this.iso(),
+      criadoPor: dados.criadoPor,
+      notaVersao: dados.notaVersao,
+      deletedAt: null,
+    };
+    bucket.skills.set(record.id, clone(record));
+    return record;
+  }
+
+  async createSkillDinamica(organizationId: string, input: CreateSkillDinamicaInput): Promise<SkillDinamicaRecord> {
+    assertUuid(organizationId, "organizationId");
+    const dados = validarSkillDinamica(input);
+    const aprovadoPor = await aprovarSeAtivo(this, dados.status, input.aprovador, organizationId);
+    const bucket = this.escrever(organizationId);
+    const record = this.gravarVersaoSkill(organizationId, bucket, dados);
+    this.registrarAudit(organizationId, {
+      correlationId: `governance:${record.id}`,
+      eventType: "skill_dinamica.criada",
+      userId: record.criadoPor,
+      agentId: record.agentId,
+      payload: { skillName: record.skillName, versao: record.versao, status: record.status, aprovadoPor },
+    });
+    return clone(record);
+  }
+
+  async updateSkillDinamica(
+    organizationId: string,
+    skillName: string,
+    input: UpdateSkillDinamicaInput,
+  ): Promise<SkillDinamicaRecord> {
+    assertTexto(skillName, "skillName", 2);
+    const vigente = (b: TenantBucket) => {
+      const base = this.versoesSkill(b, skillName)
+        .filter((s) => s.deletedAt === null)
+        .sort((a, c) => c.versao - a.versao)[0];
+      if (!base) throw new GovernanceError("NAO_ENCONTRADO", `POP '${skillName}' não encontrado nesta Organização.`);
+      return base;
+    };
+    const previa = prepararNovaVersaoSkill(skillName, vigente(this.ler(organizationId)), input);
+    const aprovadoPor = await aprovarSeAtivo(this, previa.status, input.aprovador, organizationId);
+    const bucket = this.escrever(organizationId);
+    const dados = prepararNovaVersaoSkill(skillName, vigente(bucket), input);
+    if (dados.status === "ativo" && aprovadoPor === null) throw erroCorrida();
+    const record = this.gravarVersaoSkill(organizationId, bucket, dados);
+    this.registrarAudit(organizationId, {
+      correlationId: `governance:${record.id}`,
+      eventType: "skill_dinamica.versionada",
+      userId: record.criadoPor,
+      agentId: record.agentId,
+      payload: { skillName, versao: record.versao, status: record.status, aprovadoPor },
+    });
+    return clone(record);
+  }
+
+  async deleteSkillDinamica(
+    organizationId: string,
+    skillName: string,
+    opts: { atorUserId?: string | null } = {},
+  ): Promise<{ skillName: string; versoesAfetadas: number }> {
+    assertTexto(skillName, "skillName", 2);
+    const ator = assertAtor(opts.atorUserId);
+    const bucket = this.escrever(organizationId);
+    const vigentes = this.versoesSkill(bucket, skillName).filter((s) => s.deletedAt === null);
+    if (vigentes.length === 0) {
+      throw new GovernanceError("NAO_ENCONTRADO", `POP '${skillName}' não encontrado nesta Organização.`);
+    }
+    const agora = this.iso();
+    for (const s of vigentes) bucket.skills.set(s.id, { ...s, status: "inativo", deletedAt: agora });
+    this.registrarAudit(organizationId, {
+      correlationId: `governance:skill:${skillName}`,
+      eventType: "skill_dinamica.excluida",
+      userId: ator,
+      agentId: vigentes[0]!.agentId,
+      payload: { skillName, versoesAfetadas: vigentes.length },
+    });
+    return { skillName, versoesAfetadas: vigentes.length };
+  }
+
+  async listSkillVersions(organizationId: string, skillName: string): Promise<SkillDinamicaRecord[]> {
+    assertTexto(skillName, "skillName", 2);
+    return this.versoesSkill(this.ler(organizationId), skillName)
+      .sort((a, b) => b.versao - a.versao)
+      .map(clone);
+  }
+
+  async listSkillsDinamicas(
+    organizationId: string,
+    filtro: { agentId?: string; status?: StatusDinamico } = {},
+  ): Promise<SkillDinamicaRecord[]> {
+    return [...this.ler(organizationId).skills.values()]
+      .filter((s) => s.deletedAt === null)
+      .filter((s) => !filtro.agentId || s.agentId === filtro.agentId)
+      .filter((s) => !filtro.status || s.status === filtro.status)
+      .sort((a, b) => a.skillName.localeCompare(b.skillName) || a.versao - b.versao)
+      .map(clone);
+  }
+
+  async definirStatusSkillDinamica(
+    organizationId: string,
+    skillId: string,
+    status: StatusDinamico,
+    aprovador?: AprovadorRef,
+  ): Promise<SkillDinamicaRecord> {
+    assertStatusDinamico(status);
+    assertUuid(skillId, "skillId");
+    if (status === "ativo") await exigirNivelEfetivo(this, aprovador, organizationId, NIVEL_APROVACAO_SANDBOX);
+    const bucket = this.escrever(organizationId);
+    const atual = bucket.skills.get(skillId);
+    if (!atual || atual.deletedAt !== null) throw new GovernanceError("NAO_ENCONTRADO", "Skill dinâmica não encontrada.");
+    if (status === "ativo") {
+      // Apenas uma versão ativa por skill.
+      for (const s of bucket.skills.values()) {
+        if (s.skillName === atual.skillName && s.id !== skillId && s.status === "ativo") s.status = "inativo";
+      }
+    }
+    const record = { ...atual, status };
+    bucket.skills.set(skillId, clone(record));
+    this.registrarAudit(organizationId, {
+      correlationId: `governance:${skillId}`,
+      eventType: "skill_dinamica.status",
+      userId: aprovador?.userId ?? null,
+      agentId: atual.agentId,
+      payload: { skillName: atual.skillName, versao: atual.versao, de: atual.status, para: status },
+    });
+    return clone(record);
+  }
+
+  // ---- Telas Vermelhas ----------------------------------------------------
+  async abrirTelaVermelha(organizationId: string, input: AbrirTelaVermelhaInput): Promise<TelaVermelhaRecord> {
+    const bucket = this.escrever(organizationId);
+    const tela = prepararNovaTelaVermelha(organizationId, randomUUID(), input, this.now());
+    bucket.telas.set(tela.id, clone(tela));
+    this.registrarAudit(organizationId, {
+      correlationId: input.correlationId ?? tela.workflowRunId,
+      eventType: "tela_vermelha.aberta",
+      agentId: tela.agentId,
+      sopId: tela.sopId,
+      payload: { telaId: tela.id, motivo: tela.motivo, acaoIrreversivel: tela.acaoIrreversivel },
+    });
+    return tela;
+  }
+
+  async getTelaVermelha(organizationId: string, telaId: string): Promise<TelaVermelhaRecord | null> {
+    assertUuid(telaId, "telaId");
+    const t = this.ler(organizationId).telas.get(telaId);
+    return t ? clone(t) : null;
+  }
+
+  async listTelasVermelhas(
+    organizationId: string,
+    filtro: { status?: TelaVermelhaStatus } = {},
+  ): Promise<TelaVermelhaRecord[]> {
+    return [...this.ler(organizationId).telas.values()]
+      .filter((t) => !filtro.status || t.status === filtro.status)
+      .reverse()
+      .map(clone);
+  }
+
+  async decidirTelaVermelha(organizationId: string, input: DecidirTelaVermelhaInput): Promise<TelaVermelhaRecord> {
+    assertUuid(input.telaId, "telaId");
+    if (!this.ler(organizationId).telas.has(input.telaId)) {
+      throw new GovernanceError("NAO_ENCONTRADO", "Tela Vermelha não encontrada.");
+    }
+    const nivel = await this.resolverNivelEfetivo(input.aprovador, organizationId);
+    if (nivel === null) throw new GovernanceError("NAO_AUTORIZADO", "Aprovador sem vínculo com esta Organização.");
+    const bucket = this.escrever(organizationId);
+    const atual = bucket.telas.get(input.telaId)!;
+    const atualizada = aplicarDecisaoTelaVermelha(
+      atual,
+      { ...input.aprovador, nivelPermissaoEfetivo: nivel, decisao: input.decisao, justificativa: input.justificativa },
+      this.now(),
+    );
+    bucket.telas.set(atualizada.id, clone(atualizada));
+    this.registrarAudit(organizationId, {
+      correlationId: input.correlationId ?? atual.workflowRunId,
+      eventType: "tela_vermelha.decisao",
+      userId: input.aprovador.userId,
+      agentId: atual.agentId,
+      sopId: atual.sopId,
+      payload: {
+        telaId: atual.id,
+        decisao: input.decisao,
+        aprovadorOrganizationId: input.aprovador.organizationId,
+        nivelPermissaoEfetivo: nivel,
+        statusResultante: atualizada.status,
+      },
+    });
+    return atualizada;
+  }
+
+  // ---- Agendamentos -------------------------------------------------------
+  async createAgendamento(organizationId: string, input: CreateAgendamentoInput): Promise<AgendamentoOrgRecord> {
+    const bucket = this.escrever(organizationId);
+    const record: AgendamentoOrgRecord = {
+      id: randomUUID(),
+      organizationId,
+      ...validarAgendamento(input),
+      ultimaExecucaoEm: null,
+    };
+    bucket.agendamentos.set(record.id, clone(record));
+    return record;
+  }
+
+  async listAgendamentos(
+    organizationId: string,
+    filtro: { somenteAtivos?: boolean } = {},
+  ): Promise<AgendamentoOrgRecord[]> {
+    return [...this.ler(organizationId).agendamentos.values()]
+      .filter((a) => !filtro.somenteAtivos || a.ativo)
+      .map(clone);
+  }
+
+  async registrarExecucaoAgendamento(organizationId: string, agendamentoId: string, em?: Date): Promise<void> {
+    assertUuid(agendamentoId, "agendamentoId");
+    const bucket = this.escrever(organizationId);
+    const a = bucket.agendamentos.get(agendamentoId);
+    if (!a) throw new GovernanceError("NAO_ENCONTRADO", "Agendamento não encontrado.");
+    a.ultimaExecucaoEm = (em ?? this.now()).toISOString();
+  }
+
+  // ---- Audit log ------------------------------------------------------------
+  async appendAuditLog(organizationId: string, input: AppendAuditLogInput): Promise<AuditLogRecord> {
+    return this.registrarAudit(organizationId, input);
+  }
+
+  async listAuditLogs(organizationId: string, filtro: ListAuditLogsFiltro = {}): Promise<AuditLogRecord[]> {
+    return [...this.ler(organizationId).audit]
+      .filter((a) => !filtro.correlationId || a.correlationId === filtro.correlationId)
+      .filter((a) => !filtro.eventType || a.eventType === filtro.eventType)
+      .reverse()
+      .slice(0, limiteAudit(filtro.limit))
+      .map(clone);
+  }
+
+  // ---- Migration 0003 — produto completo ------------------------------------
+  async listAllOrganizacoes(): Promise<OrganizacaoRecord[]> {
+    return [...this.orgs.values()].map(clone).sort(ordenarOrganizacoes);
+  }
+
+  async findUsuarioByAuthUserId(authUserId: string): Promise<UsuarioRecord | null> {
+    const ref = this.authUserIndex.get(normalizarAuthUserId(authUserId));
+    const u = ref ? this.ler(ref.organizationId).usuarios.get(ref.id) : undefined;
+    return u ? clone(u) : null;
+  }
+
+  async updateUsuario(organizationId: string, usuarioId: string, patch: UpdateUsuarioPatch): Promise<UsuarioRecord> {
+    assertUuid(usuarioId, "usuarioId");
+    const dados = validarPatchUsuario(patch);
+    const bucket = this.escrever(organizationId);
+    const atual = bucket.usuarios.get(usuarioId);
+    if (!atual) throw new GovernanceError("NAO_ENCONTRADO", "Usuário não encontrado nesta Organização.");
+    const record: UsuarioRecord = { ...atual, ...dados };
+    if (record.telefoneWhatsapp !== atual.telefoneWhatsapp) {
+      const dono = this.telefoneIndex.get(record.telefoneWhatsapp);
+      if (dono && dono.id !== usuarioId) throw new GovernanceError("CONFLITO", "Telefone WhatsApp já cadastrado.");
+    }
+    if (record.authUserId !== null && record.authUserId !== atual.authUserId) {
+      const dono = this.authUserIndex.get(record.authUserId);
+      if (dono && dono.id !== usuarioId) {
+        throw new GovernanceError("CONFLITO", "Este usuário do Supabase Auth já está vinculado a outro usuário.");
+      }
+    }
+    // Índices únicos globais acompanham a mudança (mesma semântica das UNIQUE constraints).
+    if (record.telefoneWhatsapp !== atual.telefoneWhatsapp) {
+      this.telefoneIndex.delete(atual.telefoneWhatsapp);
+      this.telefoneIndex.set(record.telefoneWhatsapp, { organizationId, id: usuarioId });
+    }
+    if (record.authUserId !== atual.authUserId) {
+      if (atual.authUserId !== null) this.authUserIndex.delete(atual.authUserId);
+      if (record.authUserId !== null) this.authUserIndex.set(record.authUserId, { organizationId, id: usuarioId });
+    }
+    bucket.usuarios.set(usuarioId, clone(record));
+    const campos = camposDoPatch(dados);
+    if (campos.length > 0) {
+      this.registrarAudit(organizationId, {
+        correlationId: `governance:${usuarioId}`,
+        eventType: "usuario.atualizado",
+        payload: { usuarioId, campos },
+      });
+    }
+    return clone(record);
+  }
+
+  async listPapeis(organizationId: string): Promise<PapelRecord[]> {
+    return [...this.ler(organizationId).papeis.values()].sort((a, b) => a.nome.localeCompare(b.nome)).map(clone);
+  }
+
+  async revogarPapel(organizationId: string, usuarioId: string, papelId: string): Promise<void> {
+    assertUuid(usuarioId, "usuarioId");
+    assertUuid(papelId, "papelId");
+    const bucket = this.escrever(organizationId);
+    const vinculo = [...bucket.usuarioPapeis.values()].find((up) => up.usuarioId === usuarioId && up.papelId === papelId);
+    if (!vinculo) throw new GovernanceError("NAO_ENCONTRADO", "Este Papel não está atribuído a este usuário.");
+    bucket.usuarioPapeis.delete(vinculo.id);
+    this.registrarAudit(organizationId, {
+      correlationId: `governance:${usuarioId}`,
+      eventType: "papel.revogado",
+      payload: { usuarioId, papelId },
+    });
+  }
+
+  async deleteCarteira(organizationId: string, carteiraId: string): Promise<void> {
+    assertUuid(carteiraId, "carteiraId");
+    const bucket = this.escrever(organizationId);
+    const atual = bucket.carteiras.get(carteiraId);
+    if (!atual) throw new GovernanceError("NAO_ENCONTRADO", "Carteira não encontrada.");
+    bucket.carteiras.delete(carteiraId);
+    this.registrarAudit(organizationId, {
+      correlationId: `governance:${carteiraId}`,
+      eventType: "carteira.excluida",
+      payload: { carteiraId, usuarioId: atual.usuarioId, targetOrganizationId: atual.targetOrganizationId },
+    });
+  }
+
+  async listCarteirasDaOrg(organizationId: string): Promise<CarteiraDetalhadaRecord[]> {
+    const bucket = this.ler(organizationId);
+    return [...bucket.carteiras.values()]
+      .flatMap((c): CarteiraDetalhadaRecord[] => {
+        const usuario = bucket.usuarios.get(c.usuarioId);
+        const alvo = this.orgs.get(c.targetOrganizationId);
+        if (!usuario || !alvo) return [];
+        return [
+          {
+            ...clone(c),
+            usuarioNome: usuario.nome,
+            targetOrganizationNome: alvo.nome,
+            targetOrganizationSlug: alvo.slug,
+          },
+        ];
+      })
+      .sort(
+        (a, b) =>
+          a.usuarioNome.localeCompare(b.usuarioNome) || a.targetOrganizationSlug.localeCompare(b.targetOrganizationSlug),
+      );
+  }
+
+  async deleteGrupoWhatsapp(organizationId: string, grupoId: string): Promise<void> {
+    assertUuid(grupoId, "grupoId");
+    const bucket = this.escrever(organizationId);
+    const atual = bucket.grupos.get(grupoId);
+    if (!atual) throw new GovernanceError("NAO_ENCONTRADO", "Grupo WhatsApp não encontrado.");
+    bucket.grupos.delete(grupoId);
+    this.wahaGroupIndex.delete(atual.wahaGroupId);
+    this.registrarAudit(organizationId, {
+      correlationId: `governance:${grupoId}`,
+      eventType: "grupo_whatsapp.excluido",
+      payload: { grupoId, wahaGroupId: atual.wahaGroupId },
+    });
+  }
+
+  async listSessoesWaha(organizationId: string): Promise<SessaoWahaRecord[]> {
+    return [...this.ler(organizationId).sessoes.values()]
+      .sort((a, b) => a.sessionName.localeCompare(b.sessionName))
+      .map(clone);
+  }
+
+  async updateConcessao(
+    organizationId: string,
+    concessaoId: string,
+    patch: UpdateConcessaoPatch,
+  ): Promise<ConcessaoFerramentaRecord> {
+    assertUuid(concessaoId, "concessaoId");
+    const bucket = this.escrever(organizationId);
+    const atual = bucket.concessoes.get(concessaoId);
+    if (!atual) throw new GovernanceError("NAO_ENCONTRADO", "Concessão não encontrada.");
+    const { record, campos } = prepararPatchConcessao(atual.record, patch);
+    if (
+      [...bucket.concessoes.values()].some(
+        (c) => c.record.id !== concessaoId && c.record.toolKey === record.toolKey && c.record.agentId === record.agentId,
+      )
+    ) {
+      throw new GovernanceError("CONFLITO", "Concessão já existe para esta ferramenta/agente.");
+    }
+    const encryptedSecret =
+      patch.secret !== undefined
+        ? encryptSecret(patch.secret, this.vaultKey, { aad: secretAad(organizationId, concessaoId) })
+        : atual.encryptedSecret;
+    bucket.concessoes.set(concessaoId, { record: clone(record), encryptedSecret });
+    this.registrarAudit(organizationId, {
+      correlationId: `governance:${concessaoId}`,
+      eventType: "concessao.atualizada",
+      agentId: record.agentId,
+      payload: { concessaoId, toolKey: record.toolKey, campos, hasSecret: record.hasSecret },
+    });
+    return clone(record);
+  }
+
+  async deleteConcessao(organizationId: string, concessaoId: string): Promise<void> {
+    assertUuid(concessaoId, "concessaoId");
+    const bucket = this.escrever(organizationId);
+    const atual = bucket.concessoes.get(concessaoId);
+    if (!atual) throw new GovernanceError("NAO_ENCONTRADO", "Concessão não encontrada.");
+    bucket.concessoes.delete(concessaoId);
+    this.registrarAudit(organizationId, {
+      correlationId: `governance:${concessaoId}`,
+      eventType: "concessao.excluida",
+      agentId: atual.record.agentId,
+      payload: { concessaoId, toolKey: atual.record.toolKey },
+    });
+  }
+
+  async updateAgendamento(
+    organizationId: string,
+    agendamentoId: string,
+    patch: UpdateAgendamentoPatch,
+  ): Promise<AgendamentoOrgRecord> {
+    assertUuid(agendamentoId, "agendamentoId");
+    const bucket = this.escrever(organizationId);
+    const atual = bucket.agendamentos.get(agendamentoId);
+    if (!atual) throw new GovernanceError("NAO_ENCONTRADO", "Agendamento não encontrado.");
+    const record: AgendamentoOrgRecord = { ...atual, ...prepararPatchAgendamento(atual, patch) };
+    bucket.agendamentos.set(agendamentoId, clone(record));
+    this.registrarAudit(organizationId, {
+      correlationId: `governance:${agendamentoId}`,
+      eventType: "agendamento.atualizado",
+      agentId: record.agentId,
+      sopId: record.sopId,
+      payload: { agendamentoId, campos: camposDoPatch(patch), ativo: record.ativo, cronExpr: record.cronExpr },
+    });
+    return clone(record);
+  }
+
+  async deleteAgendamento(organizationId: string, agendamentoId: string): Promise<void> {
+    assertUuid(agendamentoId, "agendamentoId");
+    const bucket = this.escrever(organizationId);
+    const atual = bucket.agendamentos.get(agendamentoId);
+    if (!atual) throw new GovernanceError("NAO_ENCONTRADO", "Agendamento não encontrado.");
+    bucket.agendamentos.delete(agendamentoId);
+    this.registrarAudit(organizationId, {
+      correlationId: `governance:${agendamentoId}`,
+      eventType: "agendamento.excluido",
+      agentId: atual.agentId,
+      sopId: atual.sopId,
+      payload: { agendamentoId },
+    });
+  }
+
+  async getAgendamento(organizationId: string, agendamentoId: string): Promise<AgendamentoOrgRecord | null> {
+    assertUuid(agendamentoId, "agendamentoId");
+    const a = this.ler(organizationId).agendamentos.get(agendamentoId);
+    return a ? clone(a) : null;
+  }
+
+  async upsertProvedorLlm(organizationId: string, input: UpsertProvedorLlmInput): Promise<ProvedorLlmRecord> {
+    const prep = validarUpsertProvedor(input);
+    const bucket = this.escrever(organizationId);
+    const atual = bucket.provedores.get(prep.provider);
+    if (!atual && prep.apiKey === undefined) throw erroChaveObrigatoria();
+    const agora = this.iso();
+    const encryptedApiKey =
+      prep.apiKey !== undefined
+        ? encryptSecret(prep.apiKey, this.vaultKey, { aad: llmAad(organizationId, prep.provider) })
+        : atual!.encryptedApiKey;
+    const base: ProvedorLlmRecord = atual
+      ? atual.record
+      : {
+          id: randomUUID(),
+          organizationId,
+          provider: prep.provider,
+          nome: LLM_PROVIDER_LABELS[prep.provider],
+          baseUrl: null,
+          ativo: true,
+          hasKey: true,
+          keyHint: null,
+          ultimoTesteEm: null,
+          ultimoTesteStatus: null,
+          criadoEm: agora,
+          atualizadoEm: agora,
+        };
+    const record: ProvedorLlmRecord = {
+      ...base,
+      nome: prep.nome ?? base.nome,
+      baseUrl: prep.baseUrl !== undefined ? prep.baseUrl : base.baseUrl,
+      ativo: prep.ativo ?? base.ativo,
+      hasKey: true,
+      keyHint: prep.apiKey !== undefined ? mascararChaveApi(prep.apiKey) : base.keyHint,
+      atualizadoEm: agora,
+    };
+    bucket.provedores.set(prep.provider, { record: clone(record), encryptedApiKey });
+    this.registrarAudit(organizationId, {
+      correlationId: `governance:${record.id}`,
+      eventType: atual ? "provedor_llm.atualizado" : "provedor_llm.criado",
+      payload: auditProvedor(record, { chaveAlterada: prep.apiKey !== undefined }),
+    });
+    return clone(record);
+  }
+
+  async listProvedoresLlm(organizationId: string): Promise<ProvedorLlmRecord[]> {
+    return [...this.ler(organizationId).provedores.values()]
+      .map((p) => clone(p.record))
+      .sort((a, b) => a.provider.localeCompare(b.provider));
+  }
+
+  async getProvedorLlmSecret(
+    organizationId: string,
+    provider: LlmProviderId,
+  ): Promise<{ apiKey: string; baseUrl: string | null } | null> {
+    assertProvider(provider);
+    const p = this.ler(organizationId).provedores.get(provider);
+    if (!p || !p.record.ativo) return null;
+    const apiKey = decryptSecret(p.encryptedApiKey, this.vaultKey, { aad: llmAad(organizationId, provider) });
+    return { apiKey, baseUrl: p.record.baseUrl };
+  }
+
+  async registrarTesteProvedorLlm(organizationId: string, provider: LlmProviderId, status: string, em?: Date): Promise<void> {
+    assertProvider(provider);
+    const statusTeste = validarStatusTeste(status);
+    const bucket = this.escrever(organizationId);
+    const p = bucket.provedores.get(provider);
+    if (!p) throw new GovernanceError("NAO_ENCONTRADO", "Provedor de IA não cadastrado nesta Organização.");
+    p.record = {
+      ...p.record,
+      ultimoTesteEm: (em ?? this.now()).toISOString(),
+      ultimoTesteStatus: statusTeste,
+      atualizadoEm: this.iso(),
+    };
+    this.registrarAudit(organizationId, {
+      correlationId: `governance:${p.record.id}`,
+      eventType: "provedor_llm.testado",
+      payload: auditProvedor(p.record, { status: statusTeste }),
+    });
+  }
+
+  async deleteProvedorLlm(organizationId: string, provider: LlmProviderId): Promise<void> {
+    assertProvider(provider);
+    const bucket = this.escrever(organizationId);
+    const p = bucket.provedores.get(provider);
+    if (!p) throw new GovernanceError("NAO_ENCONTRADO", "Provedor de IA não cadastrado nesta Organização.");
+    bucket.provedores.delete(provider);
+    this.registrarAudit(organizationId, {
+      correlationId: `governance:${p.record.id}`,
+      eventType: "provedor_llm.excluido",
+      payload: auditProvedor(p.record),
+    });
+  }
+
+  /** Apenas para testes/diagnóstico: envelope cifrado bruto da chave do provedor (nunca texto puro). */
+  peekEncryptedApiKey(organizationId: string, provider: LlmProviderId): string | null {
+    return this.ler(organizationId).provedores.get(provider)?.encryptedApiKey ?? null;
+  }
+}
+
+// ===========================================================================
+// PostgresGovernanceStore
+// ===========================================================================
+type GovernanceDb = NodePgDatabase<typeof governanceSchema>;
+type GovernanceTx = Parameters<Parameters<GovernanceDb["transaction"]>[0]>[0];
+
+export interface PostgresGovernanceStoreOptions {
+  /** Pool existente (recomendado). Se omitido, usa `connectionString`. */
+  pool?: pg.Pool;
+  connectionString?: string;
+  vaultKey: VaultKeyInput;
+  /**
+   * Papel NOBYPASSRLS assumido em cada transação via `SET LOCAL ROLE`.
+   * Padrão `maxima_app` (criado pela migration). `null` desativa (a conexão já usa um papel sem BYPASSRLS).
+   */
+  runtimeRole?: string | null;
+  now?: () => Date;
+}
+
+type LookupSetting =
+  | "app.lookup_telefone_whatsapp"
+  | "app.lookup_waha_group_id"
+  | "app.lookup_session_name"
+  | "app.lookup_auth_user_id";
+
+const iso = (d: Date) => d.toISOString();
+const isoOrNull = (d: Date | null) => (d ? d.toISOString() : null);
+
+const toOrganizacao = (r: OrganizacaoRow): OrganizacaoRecord => ({
+  id: r.id,
+  slug: r.slug,
+  nome: r.nome,
+  tipo: r.tipo,
+  ativa: r.ativa,
+  parametrosMetodologia: r.parametrosMetodologia,
+  criadoEm: iso(r.criadoEm),
+});
+const toUnidade = (r: UnidadeRow): UnidadeRecord => ({ ...r, criadoEm: iso(r.criadoEm) });
+const toUsuario = (r: UsuarioRow): UsuarioRecord => ({ ...r, criadoEm: iso(r.criadoEm) });
+const toPapel = (r: PapelRow): PapelRecord => ({ ...r, nivelPermissao: r.nivelPermissao as NivelPermissao });
+const toCarteira = (r: CarteiraRow): CarteiraRecord => ({ ...r, nivelPermissao: r.nivelPermissao as NivelPermissao });
+const toSessao = (r: SessaoWahaRow): SessaoWahaRecord => ({ ...r, ultimoEventoEm: isoOrNull(r.ultimoEventoEm) });
+const toGrupo = (r: GrupoWhatsappRow): GrupoWhatsappRecord => ({ ...r });
+const toConcessao = (r: ConcessaoFerramentaRow): ConcessaoFerramentaRecord => ({
+  id: r.id,
+  organizationId: r.organizationId,
+  agentId: r.agentId,
+  toolKey: r.toolKey,
+  nome: r.nome,
+  tipo: r.tipo,
+  modo: r.modo,
+  minNivelPermissao: r.minNivelPermissao as NivelPermissao,
+  ...(r.endpointUrl ? { endpointUrl: r.endpointUrl } : {}),
+  capabilities: r.capabilities,
+  config: r.config,
+  ativa: r.ativa,
+  hasSecret: r.encryptedSecret !== null,
+});
+const toAgente = (r: AgenteDinamicoRow): AgenteDinamicoRecord => ({
+  ...r,
+  tier: r.tier as AgenteDinamicoRecord["tier"],
+  criadoEm: iso(r.criadoEm),
+  trainingConfig: lerTreinamento(r.trainingConfig),
+  deletedAt: isoOrNull(r.deletedAt),
+  atualizadoEm: iso(r.atualizadoEm),
+});
+const toSkill = (r: SkillDinamicaRow): SkillDinamicaRecord => ({
+  ...r,
+  criadoEm: iso(r.criadoEm),
+  deletedAt: isoOrNull(r.deletedAt),
+});
+const toTela = (r: TelaVermelhaRow): TelaVermelhaRecord => ({
+  ...r,
+  acaoIrreversivel: r.acaoIrreversivel as TelaVermelhaRecord["acaoIrreversivel"],
+  minNivelAprovador: r.minNivelAprovador as NivelPermissao,
+  aprovacoes: r.aprovacoes as TelaVermelhaRecord["aprovacoes"],
+  criadoEm: iso(r.criadoEm),
+  atualizadoEm: iso(r.atualizadoEm),
+});
+const toAgendamento = (r: AgendamentoOrgRow): AgendamentoOrgRecord => ({
+  ...r,
+  ultimaExecucaoEm: isoOrNull(r.ultimaExecucaoEm),
+});
+const toAudit = (r: AuditLogRow): AuditLogRecord => ({ ...r, criadoEm: iso(r.criadoEm) });
+/** Nunca copia `encryptedApiKey`: a chave só sai decifrada por `getProvedorLlmSecret`. */
+const toProvedorLlm = (r: ProvedorLlmRow): ProvedorLlmRecord => ({
+  id: r.id,
+  organizationId: r.organizationId,
+  provider: r.provider,
+  nome: r.nome,
+  baseUrl: r.baseUrl,
+  ativo: r.ativo,
+  hasKey: typeof r.encryptedApiKey === "string" && r.encryptedApiKey.length > 0,
+  keyHint: r.keyHint,
+  ultimoTesteEm: isoOrNull(r.ultimoTesteEm),
+  ultimoTesteStatus: r.ultimoTesteStatus,
+  criadoEm: iso(r.criadoEm),
+  atualizadoEm: iso(r.atualizadoEm),
+});
+
+function pgErrorCode(err: unknown): string | undefined {
+  let cur: unknown = err;
+  for (let i = 0; i < 4 && cur && typeof cur === "object"; i++) {
+    const code = (cur as { code?: unknown }).code;
+    if (typeof code === "string" && /^[0-9A-Z]{5}$/.test(code)) return code;
+    cur = (cur as { cause?: unknown }).cause;
+  }
+  return undefined;
+}
+
+function traduzirErroPg(err: unknown): never {
+  if (err instanceof GovernanceError) throw err;
+  switch (pgErrorCode(err)) {
+    case "23505":
+      throw new GovernanceError("CONFLITO", "Registro duplicado (violação de unicidade).");
+    case "23503":
+      throw new GovernanceError("NAO_ENCONTRADO", "Referência inexistente nesta Organização.");
+    case "23514":
+    case "22P02":
+    case "23502":
+      throw new GovernanceError("ENTRADA_INVALIDA", "Dados rejeitados pelas restrições do banco.");
+    case "42501":
+      throw new GovernanceError("NAO_AUTORIZADO", "Operação bloqueada pela política de isolamento (RLS).");
+    default:
+      throw err;
+  }
+}
+
+export class PostgresGovernanceStore implements GovernanceStore {
+  readonly kind = "postgres" as const;
+  readonly db: GovernanceDb;
+  private readonly pool: pg.Pool;
+  private readonly ownsPool: boolean;
+  private readonly vaultKey: Buffer;
+  private readonly runtimeRole: string | null;
+  private readonly now: () => Date;
+
+  constructor(options: PostgresGovernanceStoreOptions) {
+    if (options.pool) {
+      this.pool = options.pool;
+      this.ownsPool = false;
+    } else if (options.connectionString) {
+      this.pool = new pg.Pool({ connectionString: options.connectionString });
+      this.ownsPool = true;
+    } else {
+      throw new GovernanceError("ENTRADA_INVALIDA", "Informe `pool` ou `connectionString`.");
+    }
+    const role = options.runtimeRole === undefined ? "maxima_app" : options.runtimeRole;
+    if (role !== null && !/^[a-z_][a-z0-9_]{0,62}$/.test(role)) {
+      throw new GovernanceError("ENTRADA_INVALIDA", "runtimeRole inválido.");
+    }
+    this.runtimeRole = role;
+    this.vaultKey = parseVaultKey(options.vaultKey);
+    this.now = options.now ?? (() => new Date());
+    this.db = drizzle(this.pool, { schema: governanceSchema });
+  }
+
+  async close(): Promise<void> {
+    if (this.ownsPool) await this.pool.end();
+  }
+
+  private async assumirPapel(tx: GovernanceTx): Promise<void> {
+    // Identificador validado por regex no construtor (SET ROLE não aceita bind parameter).
+    if (this.runtimeRole) await tx.execute(sql.raw(`set local role "${this.runtimeRole}"`));
+  }
+
+  /**
+   * Executa `fn` numa transação com `app.current_organization_id` = organizationId.
+   * `set_config(..., true)` tem escopo de transação (equivalente a SET LOCAL), parametrizado.
+   */
+  async withTenant<T>(organizationId: string, fn: (tx: GovernanceTx) => Promise<T>): Promise<T> {
+    assertUuid(organizationId, "organizationId");
+    try {
+      return await this.db.transaction(async (tx) => {
+        await this.assumirPapel(tx);
+        await tx.execute(sql`select set_config('app.current_organization_id', ${organizationId}, true)`);
+        return fn(tx);
+      });
+    } catch (err) {
+      traduzirErroPg(err);
+    }
+  }
+
+  /** Lookup cross-tenant por chave exata, permitido apenas pelas policies `*_identity_lookup`. */
+  private async withLookup<T>(setting: LookupSetting, value: string, fn: (tx: GovernanceTx) => Promise<T>): Promise<T> {
+    try {
+      return await this.db.transaction(async (tx) => {
+        await this.assumirPapel(tx);
+        await tx.execute(sql`select set_config(${setting}, ${value}, true)`);
+        return fn(tx);
+      });
+    } catch (err) {
+      traduzirErroPg(err);
+    }
+  }
+
+  private async audit(tx: GovernanceTx, organizationId: string, input: AppendAuditLogInput): Promise<AuditLogRecord> {
+    const dados = validarAudit(input);
+    const [row] = await tx
+      .insert(auditLogs)
+      .values({ organizationId, ...dados, criadoEm: this.now() })
+      .returning();
+    return toAudit(row!);
+  }
+
+  // ---- Organizações & estrutura ------------------------------------------
+  async createOrganizacao(input: CreateOrganizacaoInput): Promise<OrganizacaoRecord> {
+    const org = validarOrganizacao(input);
+    // A policy de INSERT exige id = app.current_organization_id(): a Organização "nasce" no próprio contexto.
+    return this.withTenant(org.id, async (tx) => {
+      const [row] = await tx
+        .insert(organizacoes)
+        .values({
+          id: org.id,
+          slug: org.slug,
+          nome: org.nome,
+          tipo: org.tipo,
+          ativa: org.ativa,
+          parametrosMetodologia: org.parametrosMetodologia,
+          criadoEm: this.now(),
+        })
+        .returning();
+      return toOrganizacao(row!);
+    });
+  }
+
+  async getOrganizacao(organizationId: string): Promise<OrganizacaoRecord | null> {
+    return this.withTenant(organizationId, async (tx) => {
+      const [row] = await tx.select().from(organizacoes).where(eq(organizacoes.id, organizationId));
+      return row ? toOrganizacao(row) : null;
+    });
+  }
+
+  async createUnidade(organizationId: string, input: CreateUnidadeInput): Promise<UnidadeRecord> {
+    assertTexto(input.nome, "nome", 2);
+    return this.withTenant(organizationId, async (tx) => {
+      const [row] = await tx
+        .insert(unidades)
+        .values({ organizationId, nome: input.nome.trim(), tipo: input.tipo, ativa: input.ativa ?? true, criadoEm: this.now() })
+        .returning();
+      return toUnidade(row!);
+    });
+  }
+
+  async listUnidades(organizationId: string): Promise<UnidadeRecord[]> {
+    return this.withTenant(organizationId, async (tx) =>
+      (await tx.select().from(unidades).where(eq(unidades.organizationId, organizationId)).orderBy(unidades.criadoEm)).map(
+        toUnidade,
+      ),
+    );
+  }
+
+  // ---- Usuários & RBAC ----------------------------------------------------
+  async createUsuario(organizationId: string, input: CreateUsuarioInput): Promise<UsuarioRecord> {
+    const dados = validarUsuario(input);
+    return this.withTenant(organizationId, async (tx) => {
+      const [row] = await tx.insert(usuarios).values({ organizationId, ...dados, criadoEm: this.now() }).returning();
+      return toUsuario(row!);
+    });
+  }
+
+  async getUsuario(organizationId: string, usuarioId: string): Promise<UsuarioRecord | null> {
+    assertUuid(usuarioId, "usuarioId");
+    return this.withTenant(organizationId, async (tx) => {
+      const [row] = await tx
+        .select()
+        .from(usuarios)
+        .where(and(eq(usuarios.organizationId, organizationId), eq(usuarios.id, usuarioId)));
+      return row ? toUsuario(row) : null;
+    });
+  }
+
+  async listUsuarios(organizationId: string): Promise<UsuarioRecord[]> {
+    return this.withTenant(organizationId, async (tx) =>
+      (await tx.select().from(usuarios).where(eq(usuarios.organizationId, organizationId)).orderBy(usuarios.nome)).map(
+        toUsuario,
+      ),
+    );
+  }
+
+  async findUsuarioByTelefone(telefone: string): Promise<UsuarioRecord | null> {
+    const tel = normalizarTelefone(telefone);
+    return this.withLookup("app.lookup_telefone_whatsapp", tel, async (tx) => {
+      const [row] = await tx.select().from(usuarios).where(eq(usuarios.telefoneWhatsapp, tel));
+      return row ? toUsuario(row) : null;
+    });
+  }
+
+  async createPapel(organizationId: string, input: CreatePapelInput): Promise<PapelRecord> {
+    const dados = validarPapel(input);
+    return this.withTenant(organizationId, async (tx) => {
+      const [row] = await tx.insert(papeis).values({ organizationId, ...dados }).returning();
+      return toPapel(row!);
+    });
+  }
+
+  async atribuirPapel(organizationId: string, usuarioId: string, papelId: string): Promise<UsuarioPapelRecord> {
+    assertUuid(usuarioId, "usuarioId");
+    assertUuid(papelId, "papelId");
+    return this.withTenant(organizationId, async (tx) => {
+      const [row] = await tx.insert(usuarioPapeis).values({ organizationId, usuarioId, papelId }).returning();
+      return row!;
+    });
+  }
+
+  async listPapeisDoUsuario(organizationId: string, usuarioId: string): Promise<PapelRecord[]> {
+    assertUuid(usuarioId, "usuarioId");
+    return this.withTenant(organizationId, async (tx) => {
+      const rows = await tx
+        .select({ papel: papeis })
+        .from(usuarioPapeis)
+        .innerJoin(papeis, and(eq(papeis.id, usuarioPapeis.papelId), eq(papeis.organizationId, usuarioPapeis.organizationId)))
+        .where(and(eq(usuarioPapeis.organizationId, organizationId), eq(usuarioPapeis.usuarioId, usuarioId)));
+      return rows.map((r) => toPapel(r.papel));
+    });
+  }
+
+  // ---- Carteiras ----------------------------------------------------------
+  async createCarteira(organizationId: string, input: CreateCarteiraInput): Promise<CarteiraRecord> {
+    assertUuid(input.usuarioId, "usuarioId");
+    assertUuid(input.targetOrganizationId, "targetOrganizationId");
+    assertNivel(input.nivelPermissao, "nivelPermissao");
+    if (input.targetOrganizationId === organizationId) {
+      throw new GovernanceError("ENTRADA_INVALIDA", "A Carteira deve apontar para outra Organização.");
+    }
+    return this.withTenant(organizationId, async (tx) => {
+      const [org] = await tx.select({ tipo: organizacoes.tipo }).from(organizacoes).where(eq(organizacoes.id, organizationId));
+      if (!org) throw new GovernanceError("NAO_ENCONTRADO", "Organização não encontrada.");
+      if (org.tipo !== "interna") {
+        throw new GovernanceError("ORGANIZACAO_NAO_INTERNA", "Carteiras só existem na Organização interna.");
+      }
+      const [row] = await tx.insert(carteiras).values({ organizationId, ...input }).returning();
+      return toCarteira(row!);
+    });
+  }
+
+  async listCarteiraDoUsuario(organizationId: string, usuarioId: string): Promise<CarteiraEntry[]> {
+    assertUuid(usuarioId, "usuarioId");
+    return this.withTenant(organizationId, async (tx) => {
+      // A policy de SELECT de `organizacoes` libera apenas a própria Organização e os alvos da Carteira.
+      const rows = await tx
+        .select({
+          targetOrganizationId: organizacoes.id,
+          targetOrganizationSlug: organizacoes.slug,
+          targetOrganizationNome: organizacoes.nome,
+          nivelPermissao: carteiras.nivelPermissao,
+        })
+        .from(carteiras)
+        .innerJoin(organizacoes, eq(organizacoes.id, carteiras.targetOrganizationId))
+        .where(and(eq(carteiras.organizationId, organizationId), eq(carteiras.usuarioId, usuarioId)))
+        .orderBy(organizacoes.slug);
+      return rows.map((r) => ({ ...r, nivelPermissao: r.nivelPermissao as NivelPermissao }));
+    });
+  }
+
+  // ---- WAHA ---------------------------------------------------------------
+  async registrarSessaoWaha(organizationId: string, input: RegistrarSessaoWahaInput): Promise<SessaoWahaRecord> {
+    assertTexto(input.sessionName, "sessionName", 2);
+    const status = input.status ?? "STOPPED";
+    assertSessaoStatus(status);
+    return this.withTenant(organizationId, async (tx) => {
+      const [row] = await tx
+        .insert(sessoesWaha)
+        .values({ organizationId, sessionName: input.sessionName, riskProfile: input.riskProfile, status })
+        .returning();
+      return toSessao(row!);
+    });
+  }
+
+  async findSessaoWahaByName(sessionName: string): Promise<SessaoWahaRecord | null> {
+    assertTexto(sessionName, "sessionName");
+    return this.withLookup("app.lookup_session_name", sessionName, async (tx) => {
+      const [row] = await tx.select().from(sessoesWaha).where(eq(sessoesWaha.sessionName, sessionName));
+      return row ? toSessao(row) : null;
+    });
+  }
+
+  async atualizarStatusSessaoWaha(
+    sessionName: string,
+    status: SessaoWahaStatus,
+    em?: Date,
+  ): Promise<SessaoWahaRecord | null> {
+    assertSessaoStatus(status);
+    const sessao = await this.findSessaoWahaByName(sessionName);
+    if (!sessao) return null;
+    return this.withTenant(sessao.organizationId, async (tx) => {
+      const [row] = await tx
+        .update(sessoesWaha)
+        .set({ status, ultimoEventoEm: em ?? this.now() })
+        .where(and(eq(sessoesWaha.organizationId, sessao.organizationId), eq(sessoesWaha.id, sessao.id)))
+        .returning();
+      return row ? toSessao(row) : null;
+    });
+  }
+
+  async registrarGrupoWhatsapp(
+    organizationId: string,
+    input: RegistrarGrupoWhatsappInput,
+  ): Promise<GrupoWhatsappRecord> {
+    assertWahaGroupId(input.wahaGroupId);
+    assertTexto(input.nome, "nome", 2);
+    assertTexto(input.sessionId, "sessionId", 2);
+    if (input.unidadeId != null) assertUuid(input.unidadeId, "unidadeId");
+    return this.withTenant(organizationId, async (tx) => {
+      const [row] = await tx
+        .insert(gruposWhatsapp)
+        .values({
+          organizationId,
+          unidadeId: input.unidadeId ?? null,
+          wahaGroupId: input.wahaGroupId,
+          nome: input.nome.trim(),
+          sessionId: input.sessionId,
+          ativo: input.ativo ?? true,
+        })
+        .returning();
+      return toGrupo(row!);
+    });
+  }
+
+  async findGrupoByWahaGroupId(wahaGroupId: string): Promise<GrupoWhatsappRecord | null> {
+    assertTexto(wahaGroupId, "wahaGroupId");
+    return this.withLookup("app.lookup_waha_group_id", wahaGroupId, async (tx) => {
+      const [row] = await tx.select().from(gruposWhatsapp).where(eq(gruposWhatsapp.wahaGroupId, wahaGroupId));
+      return row ? toGrupo(row) : null;
+    });
+  }
+
+  async listGruposWhatsapp(organizationId: string): Promise<GrupoWhatsappRecord[]> {
+    return this.withTenant(organizationId, async (tx) =>
+      (await tx.select().from(gruposWhatsapp).where(eq(gruposWhatsapp.organizationId, organizationId))).map(toGrupo),
+    );
+  }
+
+  // ---- Identidade -----------------------------------------------------------
+  resolveRequestContext(input: ResolveRequestContextInput): Promise<ResolveRequestContextResult> {
+    return resolverRequestContext(this, input);
+  }
+
+  resolverNivelEfetivo(aprovador: AprovadorRef, targetOrganizationId: string): Promise<NivelPermissao | null> {
+    return resolverNivelEfetivoCom(this, aprovador, targetOrganizationId);
+  }
+
+  // ---- Concessões + cofre -------------------------------------------------
+  async createConcessao(organizationId: string, input: CreateConcessaoInput): Promise<ConcessaoFerramentaRecord> {
+    assertUuid(organizationId, "organizationId");
+    const id = randomUUID();
+    const record = validarConcessao(organizationId, id, input);
+    const encryptedSecret =
+      input.secret !== undefined ? encryptSecret(input.secret, this.vaultKey, { aad: secretAad(organizationId, id) }) : null;
+    return this.withTenant(organizationId, async (tx) => {
+      const [row] = await tx
+        .insert(concessoesFerramenta)
+        .values({
+          id,
+          organizationId,
+          agentId: record.agentId,
+          toolKey: record.toolKey,
+          nome: record.nome,
+          tipo: record.tipo,
+          modo: record.modo,
+          minNivelPermissao: record.minNivelPermissao,
+          endpointUrl: record.endpointUrl ?? null,
+          capabilities: record.capabilities,
+          config: record.config,
+          encryptedSecret,
+          ativa: record.ativa,
+        })
+        .returning();
+      await this.audit(tx, organizationId, {
+        correlationId: `governance:${id}`,
+        eventType: "concessao.criada",
+        agentId: record.agentId,
+        payload: { concessaoId: id, toolKey: record.toolKey, modo: record.modo, hasSecret: record.hasSecret },
+      });
+      return toConcessao(row!);
+    });
+  }
+
+  async listConcessoes(organizationId: string, filtro: ListConcessoesFiltro = {}): Promise<ConcessaoFerramentaRecord[]> {
+    const conds: SQL[] = [eq(concessoesFerramenta.organizationId, organizationId)];
+    if (filtro.somenteAtivas ?? true) conds.push(eq(concessoesFerramenta.ativa, true));
+    if (filtro.agentId !== undefined) {
+      conds.push(or(isNull(concessoesFerramenta.agentId), eq(concessoesFerramenta.agentId, filtro.agentId))!);
+    }
+    if (filtro.nivelPermissao !== undefined) {
+      assertNivel(filtro.nivelPermissao, "nivelPermissao");
+      conds.push(lte(concessoesFerramenta.minNivelPermissao, filtro.nivelPermissao));
+    }
+    return this.withTenant(organizationId, async (tx) =>
+      (await tx.select().from(concessoesFerramenta).where(and(...conds)).orderBy(concessoesFerramenta.toolKey)).map(
+        toConcessao,
+      ),
+    );
+  }
+
+  async getConcessaoSecret(organizationId: string, concessaoId: string): Promise<string | null> {
+    assertUuid(concessaoId, "concessaoId");
+    const envelope = await this.withTenant(organizationId, async (tx) => {
+      const [row] = await tx
+        .select({ encryptedSecret: concessoesFerramenta.encryptedSecret })
+        .from(concessoesFerramenta)
+        .where(and(eq(concessoesFerramenta.organizationId, organizationId), eq(concessoesFerramenta.id, concessaoId)));
+      if (!row) throw new GovernanceError("NAO_ENCONTRADO", "Concessão não encontrada.");
+      return row.encryptedSecret;
+    });
+    if (!envelope) return null;
+    return decryptSecret(envelope, this.vaultKey, { aad: secretAad(organizationId, concessaoId) });
+  }
+
+  async rotacionarSegredoConcessao(organizationId: string, concessaoId: string, secret: string): Promise<void> {
+    assertUuid(concessaoId, "concessaoId");
+    assertTexto(secret, "secret");
+    assertUuid(organizationId, "organizationId");
+    const encryptedSecret = encryptSecret(secret, this.vaultKey, { aad: secretAad(organizationId, concessaoId) });
+    await this.withTenant(organizationId, async (tx) => {
+      const rows = await tx
+        .update(concessoesFerramenta)
+        .set({ encryptedSecret })
+        .where(and(eq(concessoesFerramenta.organizationId, organizationId), eq(concessoesFerramenta.id, concessaoId)))
+        .returning({ id: concessoesFerramenta.id });
+      if (rows.length === 0) throw new GovernanceError("NAO_ENCONTRADO", "Concessão não encontrada.");
+      await this.audit(tx, organizationId, {
+        correlationId: `governance:${concessaoId}`,
+        eventType: "concessao.segredo_rotacionado",
+        payload: { concessaoId },
+      });
+    });
+  }
+
+  // ---- Agentes & Skills dinâmicos ----------------------------------------
+  async createAgenteDinamico(organizationId: string, input: CreateAgenteDinamicoInput): Promise<AgenteDinamicoRecord> {
+    const definition = validarAgenteDinamico(input);
+    return this.withTenant(organizationId, async (tx) => {
+      const agora = this.now();
+      const [row] = await tx
+        .insert(agentesDinamicos)
+        .values({
+          organizationId,
+          agentId: definition.id,
+          nome: definition.nome,
+          tier: definition.tier,
+          front: definition.front,
+          parentDirectorId: definition.parentDirectorId,
+          definition,
+          status: "sandbox",
+          criadoPor: input.criadoPor ?? null,
+          criadoEm: agora,
+          trainingConfig: emptyTrainingConfig(),
+          origin: "architect_sandbox",
+          deletedAt: null,
+          atualizadoEm: agora,
+          atualizadoPor: input.criadoPor ?? null,
+        })
+        .returning();
+      await this.audit(tx, organizationId, {
+        correlationId: `governance:${row!.id}`,
+        eventType: "agente_dinamico.criado",
+        userId: input.criadoPor ?? null,
+        agentId: definition.id,
+        payload: { status: "sandbox", origin: "architect_sandbox" },
+      });
+      return toAgente(row!);
+    });
+  }
+
+  async listAgentesDinamicos(
+    organizationId: string,
+    filtro: { status?: StatusDinamico } = {},
+  ): Promise<AgenteDinamicoRecord[]> {
+    const conds: SQL[] = [eq(agentesDinamicos.organizationId, organizationId), isNull(agentesDinamicos.deletedAt)];
+    if (filtro.status) conds.push(eq(agentesDinamicos.status, filtro.status));
+    return this.withTenant(organizationId, async (tx) =>
+      (await tx.select().from(agentesDinamicos).where(and(...conds)).orderBy(agentesDinamicos.agentId)).map(toAgente),
+    );
+  }
+
+  async definirStatusAgenteDinamico(
+    organizationId: string,
+    agentId: string,
+    status: StatusDinamico,
+    aprovador?: AprovadorRef,
+  ): Promise<AgenteDinamicoRecord> {
+    assertStatusDinamico(status);
+    if (status === "ativo") await exigirNivelEfetivo(this, aprovador, organizationId, NIVEL_APROVACAO_SANDBOX);
+    return this.withTenant(organizationId, async (tx) => {
+      const where = and(
+        eq(agentesDinamicos.organizationId, organizationId),
+        eq(agentesDinamicos.agentId, agentId),
+        isNull(agentesDinamicos.deletedAt),
+      );
+      const [atual] = await tx.select().from(agentesDinamicos).where(where).for("update");
+      if (!atual) throw new GovernanceError("NAO_ENCONTRADO", "Agente dinâmico não encontrado.");
+      const [row] = await tx
+        .update(agentesDinamicos)
+        .set({
+          status,
+          aprovadoPor: status === "ativo" ? aprovador!.userId : atual.aprovadoPor,
+          definition: { ...atual.definition, status },
+          atualizadoEm: this.now(),
+          atualizadoPor: aprovador?.userId ?? atual.atualizadoPor,
+        })
+        .where(where)
+        .returning();
+      await this.audit(tx, organizationId, {
+        correlationId: `governance:${atual.id}`,
+        eventType: "agente_dinamico.status",
+        userId: aprovador?.userId ?? null,
+        agentId,
+        payload: { de: atual.status, para: status },
+      });
+      return toAgente(row!);
+    });
+  }
+
+  // ---- Agent Studio: Agentes ------------------------------------------------
+  private whereAgente(organizationId: string, agentId: string, somenteVigente = false): SQL {
+    const conds: SQL[] = [eq(agentesDinamicos.organizationId, organizationId), eq(agentesDinamicos.agentId, agentId)];
+    if (somenteVigente) conds.push(isNull(agentesDinamicos.deletedAt));
+    return and(...conds)!;
+  }
+
+  async upsertAgente(organizationId: string, input: UpsertAgenteInput): Promise<AgenteDinamicoRecord> {
+    assertUuid(organizationId, "organizationId");
+    const prep = prepararUpsertAgente(input);
+    const aprovadoPor = await aprovarSeAtivo(this, prep.status, input.aprovador, organizationId);
+    return this.withTenant(organizationId, async (tx) => {
+      const where = this.whereAgente(organizationId, prep.definition.id);
+      const [atual] = await tx.select().from(agentesDinamicos).where(where).for("update");
+      const agora = this.now();
+      const valores = {
+        nome: prep.definition.nome,
+        tier: prep.definition.tier,
+        front: prep.definition.front,
+        parentDirectorId: prep.definition.parentDirectorId,
+        definition: prep.definition,
+        status: prep.status,
+        trainingConfig: prep.trainingConfig,
+        origin: prep.origin,
+        deletedAt: null,
+        atualizadoEm: agora,
+        atualizadoPor: prep.ator,
+      };
+      const [row] = atual
+        ? await tx
+            .update(agentesDinamicos)
+            .set({ ...valores, aprovadoPor: aprovadoPor ?? atual.aprovadoPor })
+            .where(where)
+            .returning()
+        : await tx
+            .insert(agentesDinamicos)
+            .values({
+              organizationId,
+              agentId: prep.definition.id,
+              ...valores,
+              aprovadoPor,
+              criadoPor: prep.ator,
+              criadoEm: agora,
+            })
+            .returning();
+      await this.audit(tx, organizationId, {
+        correlationId: `governance:${row!.id}`,
+        eventType: atual ? "agente.atualizado" : "agente.criado",
+        userId: prep.ator,
+        agentId: prep.definition.id,
+        payload: {
+          operacao: "upsert",
+          origin: prep.origin,
+          status: prep.status,
+          restaurado: atual?.deletedAt != null,
+          aprovadoPor,
+        },
+      });
+      return toAgente(row!);
+    });
+  }
+
+  async getAgente(
+    organizationId: string,
+    agentId: string,
+    opts: { incluirExcluidos?: boolean } = {},
+  ): Promise<AgenteDinamicoRecord | null> {
+    return this.withTenant(organizationId, async (tx) => {
+      const [row] = await tx
+        .select()
+        .from(agentesDinamicos)
+        .where(this.whereAgente(organizationId, agentId, !opts.incluirExcluidos));
+      return row ? toAgente(row) : null;
+    });
+  }
+
+  async updateAgente(organizationId: string, agentId: string, patch: UpdateAgentePatch): Promise<AgenteDinamicoRecord> {
+    const antes = await this.getAgente(organizationId, agentId);
+    if (!antes) throw new GovernanceError("NAO_ENCONTRADO", `Agente '${agentId}' não encontrado.`);
+    const previa = prepararUpdateAgente(antes, patch);
+    const aprovadoPor = await aprovarSeAtivo(this, previa.status, patch.aprovador, organizationId);
+    return this.withTenant(organizationId, async (tx) => {
+      const where = this.whereAgente(organizationId, agentId, true);
+      const [row0] = await tx.select().from(agentesDinamicos).where(where).for("update");
+      if (!row0) throw new GovernanceError("NAO_ENCONTRADO", `Agente '${agentId}' não encontrado.`);
+      const atual = toAgente(row0);
+      const prep = prepararUpdateAgente(atual, patch);
+      if (prep.status === "ativo" && aprovadoPor === null) throw erroCorrida();
+      const [row] = await tx
+        .update(agentesDinamicos)
+        .set({
+          nome: prep.definition.nome,
+          front: prep.definition.front,
+          parentDirectorId: prep.definition.parentDirectorId,
+          definition: prep.definition,
+          status: prep.status,
+          aprovadoPor: aprovadoPor ?? atual.aprovadoPor,
+          trainingConfig: prep.trainingConfig,
+          atualizadoEm: this.now(),
+          atualizadoPor: prep.ator,
+        })
+        .where(where)
+        .returning();
+      await this.audit(tx, organizationId, {
+        correlationId: `governance:${atual.id}`,
+        eventType: "agente.atualizado",
+        userId: prep.ator,
+        agentId,
+        payload: {
+          operacao: "update",
+          origin: atual.origin,
+          de: atual.status,
+          para: prep.status,
+          campos: Object.keys(patch.definition ?? {}).sort(),
+          treinamentoAlterado: patch.trainingConfig !== undefined,
+          aprovadoPor,
+        },
+      });
+      return toAgente(row!);
+    });
+  }
+
+  async cloneAgente(organizationId: string, input: CloneAgenteInput): Promise<AgenteDinamicoRecord> {
+    assertUuid(organizationId, "organizationId");
+    const status = validarCloneInput(input);
+    const montar = async (tx: GovernanceTx) => {
+      const [existente] = await tx
+        .select({ id: agentesDinamicos.id })
+        .from(agentesDinamicos)
+        .where(this.whereAgente(organizationId, input.novoAgentId));
+      if (existente) throw new GovernanceError("CONFLITO", `Agente '${input.novoAgentId}' já existe nesta Organização.`);
+      const [origem] = await tx
+        .select()
+        .from(agentesDinamicos)
+        .where(this.whereAgente(organizationId, input.sourceAgentId, true));
+      return prepararCloneAgente(input, status, resolverFonteClone(input, origem ? toAgente(origem) : undefined));
+    };
+    await this.withTenant(organizationId, montar); // falha rápido antes de consultar o aprovador
+    const aprovadoPor = await aprovarSeAtivo(this, status, input.aprovador, organizationId);
+    return this.withTenant(organizationId, async (tx) => {
+      const prep = await montar(tx);
+      const agora = this.now();
+      const [row] = await tx
+        .insert(agentesDinamicos)
+        .values({
+          organizationId,
+          agentId: prep.definition.id,
+          nome: prep.definition.nome,
+          tier: prep.definition.tier,
+          front: prep.definition.front,
+          parentDirectorId: prep.definition.parentDirectorId,
+          definition: prep.definition,
+          status: prep.status,
+          criadoPor: prep.ator,
+          aprovadoPor,
+          criadoEm: agora,
+          trainingConfig: prep.trainingConfig,
+          origin: "custom",
+          deletedAt: null,
+          atualizadoEm: agora,
+          atualizadoPor: prep.ator,
+        })
+        .returning();
+      await this.audit(tx, organizationId, {
+        correlationId: `governance:${row!.id}`,
+        eventType: "agente.clonado",
+        userId: prep.ator,
+        agentId: prep.definition.id,
+        payload: { origemAgentId: input.sourceAgentId, origin: "custom", status: prep.status, aprovadoPor },
+      });
+      return toAgente(row!);
+    });
+  }
+
+  async deleteAgente(organizationId: string, agentId: string, opts: DeleteAgenteOptions = {}): Promise<DeleteAgenteResult> {
+    assertExclusaoPermitida(agentId);
+    const ator = assertAtor(opts.atorUserId);
+    return this.withTenant(organizationId, async (tx) => {
+      const subordinados = await tx
+        .select({ agentId: agentesDinamicos.agentId })
+        .from(agentesDinamicos)
+        .where(
+          and(
+            eq(agentesDinamicos.organizationId, organizationId),
+            eq(agentesDinamicos.parentDirectorId, agentId),
+            ne(agentesDinamicos.agentId, agentId),
+            isNull(agentesDinamicos.deletedAt),
+          ),
+        )
+        .orderBy(agentesDinamicos.agentId);
+      if (subordinados.length > 0) throw erroDiretorComSubordinados(agentId, subordinados.map((s) => s.agentId));
+      const where = this.whereAgente(organizationId, agentId);
+      const [atual] = await tx.select().from(agentesDinamicos).where(where).for("update");
+      const agora = this.now();
+      let resultado: DeleteAgenteResult;
+      let recordId: string;
+      let origin: AgentOrigin;
+      if (isCanonicalAgentId(agentId)) {
+        if (atual?.deletedAt != null) throw new GovernanceError("NAO_ENCONTRADO", `Agente '${agentId}' já está oculto.`);
+        let row: AgenteDinamicoRow | undefined;
+        if (atual) {
+          [row] = await tx
+            .update(agentesDinamicos)
+            .set({
+              status: "inativo",
+              origin: "canonical_override",
+              definition: { ...atual.definition, status: "inativo" },
+              deletedAt: agora,
+              atualizadoEm: agora,
+              atualizadoPor: ator,
+            })
+            .where(where)
+            .returning();
+        } else {
+          const snapshot = prepararSnapshotTombstone(agentId, opts.canonicalSnapshot);
+          [row] = await tx
+            .insert(agentesDinamicos)
+            .values({
+              organizationId,
+              agentId,
+              nome: snapshot.nome,
+              tier: snapshot.tier,
+              front: snapshot.front,
+              parentDirectorId: snapshot.parentDirectorId,
+              definition: snapshot,
+              status: "inativo",
+              criadoPor: ator,
+              aprovadoPor: null,
+              criadoEm: agora,
+              trainingConfig: emptyTrainingConfig(),
+              origin: "canonical_override",
+              deletedAt: agora,
+              atualizadoEm: agora,
+              atualizadoPor: ator,
+            })
+            .returning();
+        }
+        resultado = { agentId, modo: "tombstone" };
+        recordId = row!.id;
+        origin = "canonical_override";
+      } else {
+        if (!atual || atual.deletedAt !== null) {
+          throw new GovernanceError("NAO_ENCONTRADO", `Agente '${agentId}' não encontrado.`);
+        }
+        await tx.delete(agentesDinamicos).where(where);
+        resultado = { agentId, modo: "hard_delete" };
+        recordId = atual.id;
+        origin = atual.origin;
+      }
+      await this.audit(tx, organizationId, {
+        correlationId: `governance:${recordId}`,
+        eventType: "agente.excluido",
+        userId: ator,
+        agentId,
+        payload: { modo: resultado.modo, origin },
+      });
+      return resultado;
+    });
+  }
+
+  async listAgentesEfetivos(organizationId: string): Promise<AgentesEfetivosStore> {
+    return this.withTenant(organizationId, async (tx) => {
+      const todos = (
+        await tx
+          .select()
+          .from(agentesDinamicos)
+          .where(eq(agentesDinamicos.organizationId, organizationId))
+          .orderBy(agentesDinamicos.agentId)
+      ).map(toAgente);
+      return {
+        registros: todos.filter((a) => a.deletedAt === null),
+        ocultos: todos.filter((a) => a.deletedAt !== null).map((a) => a.agentId),
+      };
+    });
+  }
+
+  // ---- Skills (POPs) ---------------------------------------------------------
+  /** Grava uma nova versão (snapshot imutável); `ativo` desativa a versão ativa anterior. */
+  private async gravarVersaoSkill(
+    tx: GovernanceTx,
+    organizationId: string,
+    dados: ReturnType<typeof validarSkillDinamica>,
+  ): Promise<SkillDinamicaRow> {
+    const doPop = and(
+      eq(skillsDinamicas.organizationId, organizationId),
+      eq(skillsDinamicas.skillName, dados.frontmatter.name),
+    );
+    const [max] = await tx
+      .select({ v: sql<number>`coalesce(max(${skillsDinamicas.versao}), 0)::int` })
+      .from(skillsDinamicas)
+      .where(doPop);
+    const versao = (max?.v ?? 0) + 1;
+    if (dados.status === "ativo") {
+      await tx
+        .update(skillsDinamicas)
+        .set({ status: "inativo" })
+        .where(and(doPop, eq(skillsDinamicas.status, "ativo")));
+    }
+    const [row] = await tx
+      .insert(skillsDinamicas)
+      .values({
+        organizationId,
+        skillName: dados.frontmatter.name,
+        agentId: dados.frontmatter.agentId,
+        frontmatter: dados.frontmatter,
+        instructions: dados.instructions,
+        referencesJson: dados.references,
+        status: dados.status,
+        versao,
+        criadoEm: this.now(),
+        criadoPor: dados.criadoPor,
+        notaVersao: dados.notaVersao,
+        deletedAt: null,
+      })
+      .returning();
+    return row!;
+  }
+
+  async createSkillDinamica(organizationId: string, input: CreateSkillDinamicaInput): Promise<SkillDinamicaRecord> {
+    assertUuid(organizationId, "organizationId");
+    const dados = validarSkillDinamica(input);
+    const aprovadoPor = await aprovarSeAtivo(this, dados.status, input.aprovador, organizationId);
+    return this.withTenant(organizationId, async (tx) => {
+      const row = await this.gravarVersaoSkill(tx, organizationId, dados);
+      await this.audit(tx, organizationId, {
+        correlationId: `governance:${row.id}`,
+        eventType: "skill_dinamica.criada",
+        userId: dados.criadoPor,
+        agentId: dados.frontmatter.agentId,
+        payload: { skillName: row.skillName, versao: row.versao, status: row.status, aprovadoPor },
+      });
+      return toSkill(row);
+    });
+  }
+
+  async updateSkillDinamica(
+    organizationId: string,
+    skillName: string,
+    input: UpdateSkillDinamicaInput,
+  ): Promise<SkillDinamicaRecord> {
+    assertTexto(skillName, "skillName", 2);
+    const vigente = async (tx: GovernanceTx) => {
+      const [row] = await tx
+        .select()
+        .from(skillsDinamicas)
+        .where(
+          and(
+            eq(skillsDinamicas.organizationId, organizationId),
+            eq(skillsDinamicas.skillName, skillName),
+            isNull(skillsDinamicas.deletedAt),
+          ),
+        )
+        .orderBy(desc(skillsDinamicas.versao))
+        .limit(1);
+      if (!row) throw new GovernanceError("NAO_ENCONTRADO", `POP '${skillName}' não encontrado nesta Organização.`);
+      return toSkill(row);
+    };
+    const previa = prepararNovaVersaoSkill(skillName, await this.withTenant(organizationId, vigente), input);
+    const aprovadoPor = await aprovarSeAtivo(this, previa.status, input.aprovador, organizationId);
+    return this.withTenant(organizationId, async (tx) => {
+      // Serializa versões concorrentes do mesmo POP.
+      await tx
+        .select({ id: skillsDinamicas.id })
+        .from(skillsDinamicas)
+        .where(and(eq(skillsDinamicas.organizationId, organizationId), eq(skillsDinamicas.skillName, skillName)))
+        .for("update");
+      const dados = prepararNovaVersaoSkill(skillName, await vigente(tx), input);
+      if (dados.status === "ativo" && aprovadoPor === null) throw erroCorrida();
+      const row = await this.gravarVersaoSkill(tx, organizationId, dados);
+      await this.audit(tx, organizationId, {
+        correlationId: `governance:${row.id}`,
+        eventType: "skill_dinamica.versionada",
+        userId: dados.criadoPor,
+        agentId: row.agentId,
+        payload: { skillName, versao: row.versao, status: row.status, aprovadoPor },
+      });
+      return toSkill(row);
+    });
+  }
+
+  async deleteSkillDinamica(
+    organizationId: string,
+    skillName: string,
+    opts: { atorUserId?: string | null } = {},
+  ): Promise<{ skillName: string; versoesAfetadas: number }> {
+    assertTexto(skillName, "skillName", 2);
+    const ator = assertAtor(opts.atorUserId);
+    return this.withTenant(organizationId, async (tx) => {
+      const rows = await tx
+        .update(skillsDinamicas)
+        .set({ status: "inativo", deletedAt: this.now() })
+        .where(
+          and(
+            eq(skillsDinamicas.organizationId, organizationId),
+            eq(skillsDinamicas.skillName, skillName),
+            isNull(skillsDinamicas.deletedAt),
+          ),
+        )
+        .returning({ id: skillsDinamicas.id, agentId: skillsDinamicas.agentId });
+      if (rows.length === 0) {
+        throw new GovernanceError("NAO_ENCONTRADO", `POP '${skillName}' não encontrado nesta Organização.`);
+      }
+      await this.audit(tx, organizationId, {
+        correlationId: `governance:skill:${skillName}`,
+        eventType: "skill_dinamica.excluida",
+        userId: ator,
+        agentId: rows[0]!.agentId,
+        payload: { skillName, versoesAfetadas: rows.length },
+      });
+      return { skillName, versoesAfetadas: rows.length };
+    });
+  }
+
+  async listSkillVersions(organizationId: string, skillName: string): Promise<SkillDinamicaRecord[]> {
+    assertTexto(skillName, "skillName", 2);
+    return this.withTenant(organizationId, async (tx) =>
+      (
+        await tx
+          .select()
+          .from(skillsDinamicas)
+          .where(and(eq(skillsDinamicas.organizationId, organizationId), eq(skillsDinamicas.skillName, skillName)))
+          .orderBy(desc(skillsDinamicas.versao))
+      ).map(toSkill),
+    );
+  }
+
+  async listSkillsDinamicas(
+    organizationId: string,
+    filtro: { agentId?: string; status?: StatusDinamico } = {},
+  ): Promise<SkillDinamicaRecord[]> {
+    const conds: SQL[] = [eq(skillsDinamicas.organizationId, organizationId), isNull(skillsDinamicas.deletedAt)];
+    if (filtro.agentId) conds.push(eq(skillsDinamicas.agentId, filtro.agentId));
+    if (filtro.status) conds.push(eq(skillsDinamicas.status, filtro.status));
+    return this.withTenant(organizationId, async (tx) =>
+      (
+        await tx
+          .select()
+          .from(skillsDinamicas)
+          .where(and(...conds))
+          .orderBy(skillsDinamicas.skillName, skillsDinamicas.versao)
+      ).map(toSkill),
+    );
+  }
+
+  async definirStatusSkillDinamica(
+    organizationId: string,
+    skillId: string,
+    status: StatusDinamico,
+    aprovador?: AprovadorRef,
+  ): Promise<SkillDinamicaRecord> {
+    assertStatusDinamico(status);
+    assertUuid(skillId, "skillId");
+    if (status === "ativo") await exigirNivelEfetivo(this, aprovador, organizationId, NIVEL_APROVACAO_SANDBOX);
+    return this.withTenant(organizationId, async (tx) => {
+      const where = and(
+        eq(skillsDinamicas.organizationId, organizationId),
+        eq(skillsDinamicas.id, skillId),
+        isNull(skillsDinamicas.deletedAt),
+      );
+      const [atual] = await tx.select().from(skillsDinamicas).where(where).for("update");
+      if (!atual) throw new GovernanceError("NAO_ENCONTRADO", "Skill dinâmica não encontrada.");
+      if (status === "ativo") {
+        await tx
+          .update(skillsDinamicas)
+          .set({ status: "inativo" })
+          .where(
+            and(
+              eq(skillsDinamicas.organizationId, organizationId),
+              eq(skillsDinamicas.skillName, atual.skillName),
+              eq(skillsDinamicas.status, "ativo"),
+            ),
+          );
+      }
+      const [row] = await tx.update(skillsDinamicas).set({ status }).where(where).returning();
+      await this.audit(tx, organizationId, {
+        correlationId: `governance:${skillId}`,
+        eventType: "skill_dinamica.status",
+        userId: aprovador?.userId ?? null,
+        agentId: atual.agentId,
+        payload: { skillName: atual.skillName, versao: atual.versao, de: atual.status, para: status },
+      });
+      return toSkill(row!);
+    });
+  }
+
+  // ---- Telas Vermelhas ----------------------------------------------------
+  async abrirTelaVermelha(organizationId: string, input: AbrirTelaVermelhaInput): Promise<TelaVermelhaRecord> {
+    const tela = prepararNovaTelaVermelha(organizationId, randomUUID(), input, this.now());
+    return this.withTenant(organizationId, async (tx) => {
+      const [row] = await tx
+        .insert(telasVermelhas)
+        .values({
+          id: tela.id,
+          organizationId,
+          workflowRunId: tela.workflowRunId,
+          agentId: tela.agentId,
+          sopId: tela.sopId,
+          motivo: tela.motivo,
+          acaoIrreversivel: tela.acaoIrreversivel,
+          resumo: tela.resumo,
+          payloadExecutor: tela.payloadExecutor,
+          parecerAuditor: tela.parecerAuditor,
+          status: tela.status,
+          requiredApprovers: tela.requiredApprovers,
+          minNivelAprovador: tela.minNivelAprovador,
+          aprovacoes: [],
+          criadoEm: new Date(tela.criadoEm),
+          atualizadoEm: new Date(tela.atualizadoEm),
+        })
+        .returning();
+      await this.audit(tx, organizationId, {
+        correlationId: input.correlationId ?? tela.workflowRunId,
+        eventType: "tela_vermelha.aberta",
+        agentId: tela.agentId,
+        sopId: tela.sopId,
+        payload: { telaId: tela.id, motivo: tela.motivo, acaoIrreversivel: tela.acaoIrreversivel },
+      });
+      return toTela(row!);
+    });
+  }
+
+  async getTelaVermelha(organizationId: string, telaId: string): Promise<TelaVermelhaRecord | null> {
+    assertUuid(telaId, "telaId");
+    return this.withTenant(organizationId, async (tx) => {
+      const [row] = await tx
+        .select()
+        .from(telasVermelhas)
+        .where(and(eq(telasVermelhas.organizationId, organizationId), eq(telasVermelhas.id, telaId)));
+      return row ? toTela(row) : null;
+    });
+  }
+
+  async listTelasVermelhas(
+    organizationId: string,
+    filtro: { status?: TelaVermelhaStatus } = {},
+  ): Promise<TelaVermelhaRecord[]> {
+    const conds: SQL[] = [eq(telasVermelhas.organizationId, organizationId)];
+    if (filtro.status) conds.push(eq(telasVermelhas.status, filtro.status));
+    return this.withTenant(organizationId, async (tx) =>
+      (await tx.select().from(telasVermelhas).where(and(...conds)).orderBy(desc(telasVermelhas.criadoEm))).map(toTela),
+    );
+  }
+
+  async decidirTelaVermelha(organizationId: string, input: DecidirTelaVermelhaInput): Promise<TelaVermelhaRecord> {
+    assertUuid(input.telaId, "telaId");
+    const existe = await this.getTelaVermelha(organizationId, input.telaId);
+    if (!existe) throw new GovernanceError("NAO_ENCONTRADO", "Tela Vermelha não encontrada.");
+    const nivel = await this.resolverNivelEfetivo(input.aprovador, organizationId);
+    if (nivel === null) throw new GovernanceError("NAO_AUTORIZADO", "Aprovador sem vínculo com esta Organização.");
+    return this.withTenant(organizationId, async (tx) => {
+      const where = and(eq(telasVermelhas.organizationId, organizationId), eq(telasVermelhas.id, input.telaId));
+      // FOR UPDATE serializa decisões concorrentes (dupla aprovação B2B).
+      const [row] = await tx.select().from(telasVermelhas).where(where).for("update");
+      if (!row) throw new GovernanceError("NAO_ENCONTRADO", "Tela Vermelha não encontrada.");
+      const atual = toTela(row);
+      const atualizada = aplicarDecisaoTelaVermelha(
+        atual,
+        { ...input.aprovador, nivelPermissaoEfetivo: nivel, decisao: input.decisao, justificativa: input.justificativa },
+        this.now(),
+      );
+      const [salva] = await tx
+        .update(telasVermelhas)
+        .set({
+          status: atualizada.status,
+          aprovacoes: atualizada.aprovacoes,
+          atualizadoEm: new Date(atualizada.atualizadoEm),
+        })
+        .where(where)
+        .returning();
+      await this.audit(tx, organizationId, {
+        correlationId: input.correlationId ?? atual.workflowRunId,
+        eventType: "tela_vermelha.decisao",
+        userId: input.aprovador.userId,
+        agentId: atual.agentId,
+        sopId: atual.sopId,
+        payload: {
+          telaId: atual.id,
+          decisao: input.decisao,
+          aprovadorOrganizationId: input.aprovador.organizationId,
+          nivelPermissaoEfetivo: nivel,
+          statusResultante: atualizada.status,
+        },
+      });
+      return toTela(salva!);
+    });
+  }
+
+  // ---- Agendamentos -------------------------------------------------------
+  async createAgendamento(organizationId: string, input: CreateAgendamentoInput): Promise<AgendamentoOrgRecord> {
+    const dados = validarAgendamento(input);
+    return this.withTenant(organizationId, async (tx) => {
+      const [row] = await tx.insert(agendamentosOrg).values({ organizationId, ...dados }).returning();
+      return toAgendamento(row!);
+    });
+  }
+
+  async listAgendamentos(
+    organizationId: string,
+    filtro: { somenteAtivos?: boolean } = {},
+  ): Promise<AgendamentoOrgRecord[]> {
+    const conds: SQL[] = [eq(agendamentosOrg.organizationId, organizationId)];
+    if (filtro.somenteAtivos) conds.push(eq(agendamentosOrg.ativo, true));
+    return this.withTenant(organizationId, async (tx) =>
+      (await tx.select().from(agendamentosOrg).where(and(...conds))).map(toAgendamento),
+    );
+  }
+
+  async registrarExecucaoAgendamento(organizationId: string, agendamentoId: string, em?: Date): Promise<void> {
+    assertUuid(agendamentoId, "agendamentoId");
+    await this.withTenant(organizationId, async (tx) => {
+      const rows = await tx
+        .update(agendamentosOrg)
+        .set({ ultimaExecucaoEm: em ?? this.now() })
+        .where(and(eq(agendamentosOrg.organizationId, organizationId), eq(agendamentosOrg.id, agendamentoId)))
+        .returning({ id: agendamentosOrg.id });
+      if (rows.length === 0) throw new GovernanceError("NAO_ENCONTRADO", "Agendamento não encontrado.");
+    });
+  }
+
+  // ---- Audit log ------------------------------------------------------------
+  async appendAuditLog(organizationId: string, input: AppendAuditLogInput): Promise<AuditLogRecord> {
+    return this.withTenant(organizationId, (tx) => this.audit(tx, organizationId, input));
+  }
+
+  async listAuditLogs(organizationId: string, filtro: ListAuditLogsFiltro = {}): Promise<AuditLogRecord[]> {
+    const conds: SQL[] = [eq(auditLogs.organizationId, organizationId)];
+    if (filtro.correlationId) conds.push(eq(auditLogs.correlationId, filtro.correlationId));
+    if (filtro.eventType) conds.push(eq(auditLogs.eventType, filtro.eventType));
+    return this.withTenant(organizationId, async (tx) =>
+      (
+        await tx
+          .select()
+          .from(auditLogs)
+          .where(and(...conds))
+          .orderBy(desc(auditLogs.criadoEm), desc(auditLogs.id))
+          .limit(limiteAudit(filtro.limit))
+      ).map(toAudit),
+    );
+  }
+
+  // ---- Migration 0003 — produto completo ------------------------------------
+  /**
+   * Lista TODAS as Organizações. Única leitura cross-tenant de `organizacoes`: a policy
+   * `organizacoes_admin_list` só libera SELECT com `app.admin_list_orgs = 'on'` nesta transação.
+   */
+  async listAllOrganizacoes(): Promise<OrganizacaoRecord[]> {
+    try {
+      return await this.db.transaction(async (tx) => {
+        await this.assumirPapel(tx);
+        await tx.execute(sql`select set_config('app.admin_list_orgs', 'on', true)`);
+        const rows = await tx.select().from(organizacoes).orderBy(organizacoes.criadoEm, organizacoes.slug);
+        return rows.map(toOrganizacao);
+      });
+    } catch (err) {
+      traduzirErroPg(err);
+    }
+  }
+
+  async findUsuarioByAuthUserId(authUserId: string): Promise<UsuarioRecord | null> {
+    const id = normalizarAuthUserId(authUserId);
+    return this.withLookup("app.lookup_auth_user_id", id, async (tx) => {
+      const [row] = await tx.select().from(usuarios).where(eq(usuarios.authUserId, id));
+      return row ? toUsuario(row) : null;
+    });
+  }
+
+  async updateUsuario(organizationId: string, usuarioId: string, patch: UpdateUsuarioPatch): Promise<UsuarioRecord> {
+    assertUuid(usuarioId, "usuarioId");
+    const dados = validarPatchUsuario(patch);
+    const campos = camposDoPatch(dados);
+    return this.withTenant(organizationId, async (tx) => {
+      const where = and(eq(usuarios.organizationId, organizationId), eq(usuarios.id, usuarioId));
+      const [row] =
+        campos.length > 0
+          ? await tx.update(usuarios).set(dados).where(where).returning()
+          : await tx.select().from(usuarios).where(where);
+      if (!row) throw new GovernanceError("NAO_ENCONTRADO", "Usuário não encontrado nesta Organização.");
+      if (campos.length > 0) {
+        await this.audit(tx, organizationId, {
+          correlationId: `governance:${usuarioId}`,
+          eventType: "usuario.atualizado",
+          payload: { usuarioId, campos },
+        });
+      }
+      return toUsuario(row);
+    });
+  }
+
+  async listPapeis(organizationId: string): Promise<PapelRecord[]> {
+    return this.withTenant(organizationId, async (tx) =>
+      (await tx.select().from(papeis).where(eq(papeis.organizationId, organizationId)).orderBy(papeis.nome)).map(toPapel),
+    );
+  }
+
+  async revogarPapel(organizationId: string, usuarioId: string, papelId: string): Promise<void> {
+    assertUuid(usuarioId, "usuarioId");
+    assertUuid(papelId, "papelId");
+    await this.withTenant(organizationId, async (tx) => {
+      const rows = await tx
+        .delete(usuarioPapeis)
+        .where(
+          and(
+            eq(usuarioPapeis.organizationId, organizationId),
+            eq(usuarioPapeis.usuarioId, usuarioId),
+            eq(usuarioPapeis.papelId, papelId),
+          ),
+        )
+        .returning({ id: usuarioPapeis.id });
+      if (rows.length === 0) throw new GovernanceError("NAO_ENCONTRADO", "Este Papel não está atribuído a este usuário.");
+      await this.audit(tx, organizationId, {
+        correlationId: `governance:${usuarioId}`,
+        eventType: "papel.revogado",
+        payload: { usuarioId, papelId },
+      });
+    });
+  }
+
+  async deleteCarteira(organizationId: string, carteiraId: string): Promise<void> {
+    assertUuid(carteiraId, "carteiraId");
+    await this.withTenant(organizationId, async (tx) => {
+      const [row] = await tx
+        .delete(carteiras)
+        .where(and(eq(carteiras.organizationId, organizationId), eq(carteiras.id, carteiraId)))
+        .returning();
+      if (!row) throw new GovernanceError("NAO_ENCONTRADO", "Carteira não encontrada.");
+      await this.audit(tx, organizationId, {
+        correlationId: `governance:${carteiraId}`,
+        eventType: "carteira.excluida",
+        payload: { carteiraId, usuarioId: row.usuarioId, targetOrganizationId: row.targetOrganizationId },
+      });
+    });
+  }
+
+  async listCarteirasDaOrg(organizationId: string): Promise<CarteiraDetalhadaRecord[]> {
+    // `organizacoes_select` (0001) já libera, no contexto da Organização interna, exatamente as
+    // Organizações alvo das suas Carteiras — nenhum GUC administrativo é necessário.
+    return this.withTenant(organizationId, async (tx) => {
+      const rows = await tx
+        .select({
+          carteira: carteiras,
+          usuarioNome: usuarios.nome,
+          targetOrganizationNome: organizacoes.nome,
+          targetOrganizationSlug: organizacoes.slug,
+        })
+        .from(carteiras)
+        .innerJoin(
+          usuarios,
+          and(eq(usuarios.organizationId, carteiras.organizationId), eq(usuarios.id, carteiras.usuarioId)),
+        )
+        .innerJoin(organizacoes, eq(organizacoes.id, carteiras.targetOrganizationId))
+        .where(eq(carteiras.organizationId, organizationId))
+        .orderBy(usuarios.nome, organizacoes.slug);
+      return rows.map((r) => ({
+        ...toCarteira(r.carteira),
+        usuarioNome: r.usuarioNome,
+        targetOrganizationNome: r.targetOrganizationNome,
+        targetOrganizationSlug: r.targetOrganizationSlug,
+      }));
+    });
+  }
+
+  async deleteGrupoWhatsapp(organizationId: string, grupoId: string): Promise<void> {
+    assertUuid(grupoId, "grupoId");
+    await this.withTenant(organizationId, async (tx) => {
+      const [row] = await tx
+        .delete(gruposWhatsapp)
+        .where(and(eq(gruposWhatsapp.organizationId, organizationId), eq(gruposWhatsapp.id, grupoId)))
+        .returning();
+      if (!row) throw new GovernanceError("NAO_ENCONTRADO", "Grupo WhatsApp não encontrado.");
+      await this.audit(tx, organizationId, {
+        correlationId: `governance:${grupoId}`,
+        eventType: "grupo_whatsapp.excluido",
+        payload: { grupoId, wahaGroupId: row.wahaGroupId },
+      });
+    });
+  }
+
+  async listSessoesWaha(organizationId: string): Promise<SessaoWahaRecord[]> {
+    return this.withTenant(organizationId, async (tx) =>
+      (
+        await tx.select().from(sessoesWaha).where(eq(sessoesWaha.organizationId, organizationId)).orderBy(sessoesWaha.sessionName)
+      ).map(toSessao),
+    );
+  }
+
+  async updateConcessao(
+    organizationId: string,
+    concessaoId: string,
+    patch: UpdateConcessaoPatch,
+  ): Promise<ConcessaoFerramentaRecord> {
+    assertUuid(organizationId, "organizationId");
+    assertUuid(concessaoId, "concessaoId");
+    assertObjeto(patch as unknown, "patch");
+    if (patch.secret !== undefined) assertTexto(patch.secret, "secret");
+    const encryptedSecret =
+      patch.secret !== undefined
+        ? encryptSecret(patch.secret, this.vaultKey, { aad: secretAad(organizationId, concessaoId) })
+        : undefined;
+    return this.withTenant(organizationId, async (tx) => {
+      const where = and(eq(concessoesFerramenta.organizationId, organizationId), eq(concessoesFerramenta.id, concessaoId));
+      const [row] = await tx.select().from(concessoesFerramenta).where(where).for("update");
+      if (!row) throw new GovernanceError("NAO_ENCONTRADO", "Concessão não encontrada.");
+      const { record, campos } = prepararPatchConcessao(toConcessao(row), patch);
+      const [salva] = await tx
+        .update(concessoesFerramenta)
+        .set({
+          agentId: record.agentId,
+          nome: record.nome,
+          tipo: record.tipo,
+          modo: record.modo,
+          minNivelPermissao: record.minNivelPermissao,
+          endpointUrl: record.endpointUrl ?? null,
+          capabilities: record.capabilities,
+          config: record.config,
+          ativa: record.ativa,
+          ...(encryptedSecret !== undefined ? { encryptedSecret } : {}),
+        })
+        .where(where)
+        .returning();
+      await this.audit(tx, organizationId, {
+        correlationId: `governance:${concessaoId}`,
+        eventType: "concessao.atualizada",
+        agentId: record.agentId,
+        payload: { concessaoId, toolKey: record.toolKey, campos, hasSecret: record.hasSecret },
+      });
+      return toConcessao(salva!);
+    });
+  }
+
+  async deleteConcessao(organizationId: string, concessaoId: string): Promise<void> {
+    assertUuid(concessaoId, "concessaoId");
+    await this.withTenant(organizationId, async (tx) => {
+      const [row] = await tx
+        .delete(concessoesFerramenta)
+        .where(and(eq(concessoesFerramenta.organizationId, organizationId), eq(concessoesFerramenta.id, concessaoId)))
+        .returning({ agentId: concessoesFerramenta.agentId, toolKey: concessoesFerramenta.toolKey });
+      if (!row) throw new GovernanceError("NAO_ENCONTRADO", "Concessão não encontrada.");
+      await this.audit(tx, organizationId, {
+        correlationId: `governance:${concessaoId}`,
+        eventType: "concessao.excluida",
+        agentId: row.agentId,
+        payload: { concessaoId, toolKey: row.toolKey },
+      });
+    });
+  }
+
+  async updateAgendamento(
+    organizationId: string,
+    agendamentoId: string,
+    patch: UpdateAgendamentoPatch,
+  ): Promise<AgendamentoOrgRecord> {
+    assertUuid(agendamentoId, "agendamentoId");
+    assertObjeto(patch as unknown, "patch");
+    return this.withTenant(organizationId, async (tx) => {
+      const where = and(eq(agendamentosOrg.organizationId, organizationId), eq(agendamentosOrg.id, agendamentoId));
+      const [row] = await tx.select().from(agendamentosOrg).where(where).for("update");
+      if (!row) throw new GovernanceError("NAO_ENCONTRADO", "Agendamento não encontrado.");
+      const dados = prepararPatchAgendamento(toAgendamento(row), patch);
+      const [salvo] = await tx.update(agendamentosOrg).set(dados).where(where).returning();
+      await this.audit(tx, organizationId, {
+        correlationId: `governance:${agendamentoId}`,
+        eventType: "agendamento.atualizado",
+        agentId: dados.agentId,
+        sopId: dados.sopId,
+        payload: { agendamentoId, campos: camposDoPatch(patch), ativo: dados.ativo, cronExpr: dados.cronExpr },
+      });
+      return toAgendamento(salvo!);
+    });
+  }
+
+  async deleteAgendamento(organizationId: string, agendamentoId: string): Promise<void> {
+    assertUuid(agendamentoId, "agendamentoId");
+    await this.withTenant(organizationId, async (tx) => {
+      const [row] = await tx
+        .delete(agendamentosOrg)
+        .where(and(eq(agendamentosOrg.organizationId, organizationId), eq(agendamentosOrg.id, agendamentoId)))
+        .returning({ agentId: agendamentosOrg.agentId, sopId: agendamentosOrg.sopId });
+      if (!row) throw new GovernanceError("NAO_ENCONTRADO", "Agendamento não encontrado.");
+      await this.audit(tx, organizationId, {
+        correlationId: `governance:${agendamentoId}`,
+        eventType: "agendamento.excluido",
+        agentId: row.agentId,
+        sopId: row.sopId,
+        payload: { agendamentoId },
+      });
+    });
+  }
+
+  async getAgendamento(organizationId: string, agendamentoId: string): Promise<AgendamentoOrgRecord | null> {
+    assertUuid(agendamentoId, "agendamentoId");
+    return this.withTenant(organizationId, async (tx) => {
+      const [row] = await tx
+        .select()
+        .from(agendamentosOrg)
+        .where(and(eq(agendamentosOrg.organizationId, organizationId), eq(agendamentosOrg.id, agendamentoId)));
+      return row ? toAgendamento(row) : null;
+    });
+  }
+
+  async upsertProvedorLlm(organizationId: string, input: UpsertProvedorLlmInput): Promise<ProvedorLlmRecord> {
+    assertUuid(organizationId, "organizationId");
+    const prep = validarUpsertProvedor(input);
+    // Cifra fora da transação; a AAD vincula o envelope a (Organização, provedor).
+    const encryptedApiKey =
+      prep.apiKey !== undefined
+        ? encryptSecret(prep.apiKey, this.vaultKey, { aad: llmAad(organizationId, prep.provider) })
+        : undefined;
+    const keyHint = prep.apiKey !== undefined ? mascararChaveApi(prep.apiKey) : undefined;
+    return this.withTenant(organizationId, async (tx) => {
+      const where = and(eq(provedoresLlm.organizationId, organizationId), eq(provedoresLlm.provider, prep.provider));
+      const [atual] = await tx.select({ id: provedoresLlm.id }).from(provedoresLlm).where(where).for("update");
+      let row: ProvedorLlmRow | undefined;
+      if (!atual) {
+        if (encryptedApiKey === undefined) throw erroChaveObrigatoria();
+        const agora = this.now();
+        [row] = await tx
+          .insert(provedoresLlm)
+          .values({
+            organizationId,
+            provider: prep.provider,
+            nome: prep.nome ?? LLM_PROVIDER_LABELS[prep.provider],
+            encryptedApiKey,
+            keyHint: keyHint ?? null,
+            baseUrl: prep.baseUrl ?? null,
+            ativo: prep.ativo ?? true,
+            criadoEm: agora,
+            atualizadoEm: agora,
+          })
+          .returning();
+      } else {
+        [row] = await tx
+          .update(provedoresLlm)
+          .set({
+            ...(prep.nome !== undefined ? { nome: prep.nome } : {}),
+            ...(encryptedApiKey !== undefined ? { encryptedApiKey, keyHint: keyHint ?? null } : {}),
+            ...(prep.baseUrl !== undefined ? { baseUrl: prep.baseUrl } : {}),
+            ...(prep.ativo !== undefined ? { ativo: prep.ativo } : {}),
+            atualizadoEm: this.now(),
+          })
+          .where(where)
+          .returning();
+      }
+      const record = toProvedorLlm(row!);
+      await this.audit(tx, organizationId, {
+        correlationId: `governance:${record.id}`,
+        eventType: atual ? "provedor_llm.atualizado" : "provedor_llm.criado",
+        payload: auditProvedor(record, { chaveAlterada: prep.apiKey !== undefined }),
+      });
+      return record;
+    });
+  }
+
+  async listProvedoresLlm(organizationId: string): Promise<ProvedorLlmRecord[]> {
+    return this.withTenant(organizationId, async (tx) =>
+      (
+        await tx.select().from(provedoresLlm).where(eq(provedoresLlm.organizationId, organizationId)).orderBy(provedoresLlm.provider)
+      ).map(toProvedorLlm),
+    );
+  }
+
+  async getProvedorLlmSecret(
+    organizationId: string,
+    provider: LlmProviderId,
+  ): Promise<{ apiKey: string; baseUrl: string | null } | null> {
+    assertProvider(provider);
+    const row = await this.withTenant(organizationId, async (tx) => {
+      const [r] = await tx
+        .select({ encryptedApiKey: provedoresLlm.encryptedApiKey, baseUrl: provedoresLlm.baseUrl, ativo: provedoresLlm.ativo })
+        .from(provedoresLlm)
+        .where(and(eq(provedoresLlm.organizationId, organizationId), eq(provedoresLlm.provider, provider)));
+      return r ?? null;
+    });
+    if (!row || !row.ativo) return null;
+    const apiKey = decryptSecret(row.encryptedApiKey, this.vaultKey, { aad: llmAad(organizationId, provider) });
+    return { apiKey, baseUrl: row.baseUrl };
+  }
+
+  async registrarTesteProvedorLlm(organizationId: string, provider: LlmProviderId, status: string, em?: Date): Promise<void> {
+    assertProvider(provider);
+    const statusTeste = validarStatusTeste(status);
+    await this.withTenant(organizationId, async (tx) => {
+      const [row] = await tx
+        .update(provedoresLlm)
+        .set({ ultimoTesteEm: em ?? this.now(), ultimoTesteStatus: statusTeste })
+        .where(and(eq(provedoresLlm.organizationId, organizationId), eq(provedoresLlm.provider, provider)))
+        .returning();
+      if (!row) throw new GovernanceError("NAO_ENCONTRADO", "Provedor de IA não cadastrado nesta Organização.");
+      await this.audit(tx, organizationId, {
+        correlationId: `governance:${row.id}`,
+        eventType: "provedor_llm.testado",
+        payload: auditProvedor(toProvedorLlm(row), { status: statusTeste }),
+      });
+    });
+  }
+
+  async deleteProvedorLlm(organizationId: string, provider: LlmProviderId): Promise<void> {
+    assertProvider(provider);
+    await this.withTenant(organizationId, async (tx) => {
+      const [row] = await tx
+        .delete(provedoresLlm)
+        .where(and(eq(provedoresLlm.organizationId, organizationId), eq(provedoresLlm.provider, provider)))
+        .returning();
+      if (!row) throw new GovernanceError("NAO_ENCONTRADO", "Provedor de IA não cadastrado nesta Organização.");
+      await this.audit(tx, organizationId, {
+        correlationId: `governance:${row.id}`,
+        eventType: "provedor_llm.excluido",
+        payload: auditProvedor(toProvedorLlm(row)),
+      });
+    });
+  }
+}

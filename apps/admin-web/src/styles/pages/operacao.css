@@ -1,0 +1,129 @@
+/* Estilos específicos da página (operacao). Use apenas os tokens de globals.css. */
+
+/* --------------------------------------------------------------------------
+   Telas Vermelhas (lista agrupada + painel de detalhe)
+   -------------------------------------------------------------------------- */
+.tv-split .list-row.is-selected,
+.tv-split .list-row.is-selected:hover {
+  background: var(--bg-muted);
+}
+.tv-split .list-row .row-id {
+  width: 150px;
+}
+.tv-row-title .tv-resumo {
+  margin-left: 6px;
+  color: var(--text-2);
+  font-weight: 400;
+}
+.tv-detail-head {
+  padding: 6px 6px 14px;
+}
+.tv-detail-title {
+  margin-top: 8px;
+  font-size: 15px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  line-height: 1.4;
+  color: var(--text-1);
+}
+.tv-text {
+  padding: 0 6px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text-1);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.tv-block {
+  padding: 0 6px;
+}
+.tv-approval {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 7px 6px;
+}
+.tv-approval + .tv-approval {
+  border-top: 1px solid var(--hairline);
+}
+.tv-approval-icon {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+  margin-top: 1px;
+  border-radius: 50%;
+  background: var(--bg-muted);
+  color: var(--text-2);
+}
+.tv-approval-icon.is-green {
+  background: var(--green-soft);
+  color: var(--green-text);
+}
+.tv-approval-icon.is-red {
+  background: var(--red-soft);
+  color: var(--red-text);
+}
+.tv-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* --------------------------------------------------------------------------
+   WhatsApp · QR de pareamento
+   -------------------------------------------------------------------------- */
+.qr-frame {
+  width: 216px;
+  margin: 4px auto 0;
+  padding: 10px;
+  border: 1px solid var(--border-card);
+  border-radius: var(--radius-md);
+  background: #ffffff;
+}
+.qr-frame .qr-svg,
+.qr-frame .qr-image {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.qr-frame.is-loading {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 1 / 1;
+  background: var(--bg-subtle);
+  color: var(--text-3);
+}
+.qr-steps {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12.5px;
+  line-height: 1.7;
+  color: var(--text-2);
+}
+.qr-steps strong {
+  color: var(--text-1);
+  font-weight: 500;
+}
+
+/* --------------------------------------------------------------------------
+   Ferramentas
+   -------------------------------------------------------------------------- */
+.op-subhead {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 16px 2px 8px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-2);
+}
+.op-subhead.is-first {
+  margin-top: 0;
+}
+.op-subhead .count {
+  color: var(--text-3);
+  font-weight: 450;
+  font-variant-numeric: tabular-nums;
+}

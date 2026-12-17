@@ -1,0 +1,402 @@
+import type {
+  InboundChannelMessage,
+  OutboundChannelMessage,
+  SessionRiskProfile,
+} from "@maxima/shared-types";
+import {
+  EXPLICIT_POP_COMMAND_PATTERN,
+  PacingPolicy,
+  WINDOW_MS,
+  type PacingOverrides,
+  type PacingPlan,
+} from "./pacing.js";
+import {
+  normalizeSessionsConfig,
+  type ChannelDriver,
+  type ChannelSendResult,
+  type MessageQueue,
+  type SessionDisconnectAlert,
+  type SessionStatus,
+  type SessionStatusSnapshot,
+  type WhatsAppSessionsConfig,
+  type WhatsAppSessionDefinition,
+} from "./types.js";
+
+export interface WhatsAppChannelAdapterOptions {
+  driver: ChannelDriver;
+  queue: MessageQueue;
+  sessions: WhatsAppSessionsConfig;
+  /** Pacing policy instance or per-profile overrides. */
+  pacing?: PacingPolicy | PacingOverrides;
+  webhookSecret?: string;
+  now?: () => number;
+  random?: () => number;
+  onInboundMessage?: (
+    message: InboundChannelMessage,
+  ) => Promise<void> | void;
+  onDisconnectAlert?: (
+    alert: SessionDisconnectAlert,
+  ) => Promise<void> | void;
+  /** Optional hook marking a message as an explicit POP event. */
+  isExplicitPopEvent?: (message: InboundChannelMessage) => boolean;
+}
+
+export interface OutboundEnqueueResult {
+  jobId: string | null;
+  delayMs: number;
+  scheduledAt: number;
+  plan: PacingPlan;
+}
+
+export interface WebhookProcessResult {
+  outcome:
+    | "queued"
+    | "ignored"
+    | "status"
+    | "invalid_signature"
+    | "invalid_payload";
+  reason?: string;
+  message?: InboundChannelMessage;
+  jobId?: string | null;
+  status?: SessionStatusSnapshot;
+  alert?: SessionDisconnectAlert;
+}
+
+export interface RawWebhookAuthOptions {
+  signature?: string | null;
+  algorithm?: "sha256" | "sha512";
+  headers?: Record<string, string | string[] | undefined>;
+}
+
+export type RawWebhookAuth = string | null | RawWebhookAuthOptions | undefined;
+
+const DISCONNECT_STATUSES: ReadonlySet<SessionStatus> = new Set<SessionStatus>([
+  "FAILED",
+  "SCAN_QR_CODE",
+]);
+
+/**
+ * High-level WhatsApp channel orchestrator. Wires a provider-agnostic
+ * `ChannelDriver` to a `MessageQueue`, enforces anti-ban pacing per isolated
+ * risk-profile session, filters idle group chatter, and emits disconnect/QR
+ * alerts.
+ */
+export class WhatsAppChannelAdapter {
+  readonly driver: ChannelDriver;
+  readonly queue: MessageQueue;
+  readonly pacingPolicy: PacingPolicy;
+  readonly webhookSecret: string | undefined;
+  private readonly sessions: Map<string, SessionRiskProfile>;
+  private readonly now: () => number;
+  private readonly random: () => number;
+  private readonly onInboundMessage:
+    | ((message: InboundChannelMessage) => Promise<void> | void)
+    | undefined;
+  private readonly onDisconnectAlert:
+    | ((alert: SessionDisconnectAlert) => Promise<void> | void)
+    | undefined;
+  private readonly isExplicitPopEvent:
+    | ((message: InboundChannelMessage) => boolean)
+    | undefined;
+  private readonly scheduledBySession = new Map<string, number[]>();
+  private readonly processedInbound: InboundChannelMessage[] = [];
+  private readonly alerts: SessionDisconnectAlert[] = [];
+  private readonly sentResults: ChannelSendResult[] = [];
+
+  constructor(options: WhatsAppChannelAdapterOptions) {
+    this.driver = options.driver;
+    this.queue = options.queue;
+    this.sessions = normalizeSessionsConfig(options.sessions);
+    this.pacingPolicy =
+      options.pacing instanceof PacingPolicy
+        ? options.pacing
+        : new PacingPolicy(options.pacing);
+    this.webhookSecret = options.webhookSecret;
+    this.now = options.now ?? (() => Date.now());
+    this.random = options.random ?? Math.random;
+    this.onInboundMessage = options.onInboundMessage;
+    this.onDisconnectAlert = options.onDisconnectAlert;
+    this.isExplicitPopEvent = options.isExplicitPopEvent;
+  }
+
+  getSessionDefinition(sessionId: string): WhatsAppSessionDefinition | undefined {
+    const riskProfile = this.sessions.get(sessionId);
+    if (!riskProfile) return undefined;
+    return { sessionId, riskProfile };
+  }
+
+  getRiskProfile(sessionId: string): SessionRiskProfile | undefined {
+    return this.sessions.get(sessionId);
+  }
+
+  private requireRiskProfile(sessionId: string): SessionRiskProfile {
+    const riskProfile = this.sessions.get(sessionId);
+    if (!riskProfile) {
+      throw new Error(`Unknown WhatsApp session: ${sessionId}`);
+    }
+    return riskProfile;
+  }
+
+  async start(): Promise<void> {
+    await this.queue.startConsumers({
+      onInbound: (message) => this.dispatchInbound(message),
+      onOutbound: (message) => this.deliverOutbound(message),
+    });
+  }
+
+  async stop(): Promise<void> {
+    await this.queue.stop();
+  }
+
+  /**
+   * Verifies the raw webhook signature, parses JSON, and routes the normalized
+   * event through the adapter pipeline.
+   */
+  async processWebhookRaw(
+    rawBody: string | Uint8Array,
+    auth?: RawWebhookAuth,
+  ): Promise<WebhookProcessResult> {
+    const options: RawWebhookAuthOptions =
+      typeof auth === "string" || auth === null || auth === undefined
+        ? { signature: auth ?? null }
+        : auth;
+
+    const verified = this.driver.verifyWebhookSignature({
+      rawBody,
+      signature: options.signature ?? null,
+      ...(options.headers ? { headers: options.headers } : {}),
+      ...(options.algorithm ? { algorithm: options.algorithm } : {}),
+      ...(this.webhookSecret ? { secret: this.webhookSecret } : {}),
+    });
+    if (!verified) {
+      return {
+        outcome: "invalid_signature",
+        reason: "webhook_signature_verification_failed",
+      };
+    }
+
+    let payload: unknown;
+    try {
+      const bodyString =
+        typeof rawBody === "string"
+          ? rawBody
+          : Buffer.from(rawBody).toString("utf8");
+      payload = JSON.parse(bodyString);
+    } catch {
+      return { outcome: "invalid_payload", reason: "invalid_json" };
+    }
+    return this.processWebhookPayload(payload);
+  }
+
+  async processWebhookPayload(payload: unknown): Promise<WebhookProcessResult> {
+    const event = this.driver.parseWebhookEvent(payload);
+    switch (event.type) {
+      case "message":
+        return this.ingestInboundMessage(event.message);
+      case "session.status":
+        return this.handleSessionStatus(event.status);
+      case "ignored":
+        return {
+          outcome: "ignored",
+          reason: event.reason,
+        };
+    }
+  }
+
+  /** Normalizes a message with the configured session profile and queues it. */
+  async ingestInboundMessage(
+    message: InboundChannelMessage,
+  ): Promise<WebhookProcessResult> {
+    const configuredRiskProfile = this.sessions.get(message.sessionId);
+    if (!configuredRiskProfile) {
+      return {
+        outcome: "ignored",
+        reason: "unknown_session",
+      };
+    }
+
+    // Session configuration is authoritative for risk-profile isolation.
+    const normalized: InboundChannelMessage =
+      message.riskProfile === configuredRiskProfile
+        ? message
+        : { ...message, riskProfile: configuredRiskProfile };
+
+    if (normalized.isGroup) {
+      const explicitPopEvent =
+        (this.isExplicitPopEvent?.(normalized) ?? false) ||
+        EXPLICIT_POP_COMMAND_PATTERN.test(normalized.text);
+      if (
+        !this.pacingPolicy.shouldProcessGroupMessage(normalized, {
+          explicitPopEvent,
+        })
+      ) {
+        return {
+          outcome: "ignored",
+          reason: "group_chatter_ignored",
+          message: normalized,
+        };
+      }
+    }
+
+    const jobId = await this.queue.enqueueInbound(normalized);
+    return {
+      outcome: "queued",
+      message: normalized,
+      jobId,
+    };
+  }
+
+  private async dispatchInbound(message: InboundChannelMessage): Promise<void> {
+    const configuredRiskProfile = this.sessions.get(message.sessionId);
+    const normalized =
+      configuredRiskProfile && message.riskProfile !== configuredRiskProfile
+        ? { ...message, riskProfile: configuredRiskProfile }
+        : message;
+
+    if (normalized.isGroup) {
+      const explicitPopEvent =
+        (this.isExplicitPopEvent?.(normalized) ?? false) ||
+        EXPLICIT_POP_COMMAND_PATTERN.test(normalized.text);
+      if (
+        !this.pacingPolicy.shouldProcessGroupMessage(normalized, {
+          explicitPopEvent,
+        })
+      ) {
+        return;
+      }
+    }
+
+    this.processedInbound.push(normalized);
+    if (this.onInboundMessage) {
+      await this.onInboundMessage(normalized);
+    }
+  }
+
+  private async deliverOutbound(
+    message: OutboundChannelMessage,
+  ): Promise<void> {
+    const result = await this.driver.sendMessage(message);
+    this.sentResults.push(result);
+  }
+
+  /**
+   * Enqueues an outbound message with anti-ban pacing calculated per isolated
+   * session (typing simulation, minimum spacing, and per-minute cap).
+   */
+  async enqueueOutbound(
+    message: OutboundChannelMessage,
+  ): Promise<OutboundEnqueueResult> {
+    const riskProfile = this.requireRiskProfile(message.sessionId);
+    const now = this.now();
+    const existing = this.scheduledBySession.get(message.sessionId) ?? [];
+    const activeTimestamps = existing.filter(
+      (timestamp) => timestamp > now - WINDOW_MS * 2,
+    );
+    const plan = this.pacingPolicy.planNextSend({
+      riskProfile,
+      textLength: message.text.length,
+      scheduledTimestamps: activeTimestamps,
+      now,
+      random: this.random,
+    });
+    activeTimestamps.push(plan.scheduledAt);
+    this.scheduledBySession.set(message.sessionId, activeTimestamps);
+
+    const jobId = await this.queue.enqueueOutbound(message, {
+      delayMs: plan.delayMs,
+      singletonKey: `session:${message.sessionId}`,
+    });
+
+    return {
+      jobId,
+      delayMs: plan.delayMs,
+      scheduledAt: plan.scheduledAt,
+      plan,
+    };
+  }
+
+  /** Convenience alias for enqueueing an outbound message. */
+  sendMessage(message: OutboundChannelMessage): Promise<OutboundEnqueueResult> {
+    return this.enqueueOutbound(message);
+  }
+
+  private async handleSessionStatus(
+    snapshot: SessionStatusSnapshot,
+  ): Promise<WebhookProcessResult> {
+    const configuredRiskProfile = this.sessions.get(snapshot.sessionId);
+    if (!configuredRiskProfile) {
+      return { outcome: "ignored", reason: "unknown_session" };
+    }
+
+    if (!DISCONNECT_STATUSES.has(snapshot.status)) {
+      return { outcome: "status", status: snapshot };
+    }
+
+    const reason =
+      snapshot.status === "SCAN_QR_CODE" ? "QR_REQUIRED" : "SESSION_FAILED";
+
+    let qrCode: string | null | undefined;
+    if (snapshot.status === "SCAN_QR_CODE") {
+      try {
+        const qrResult = await this.driver.getQrCode(snapshot.sessionId);
+        qrCode = qrResult.qrCode;
+      } catch {
+        qrCode = null;
+      }
+    }
+
+    const alert: SessionDisconnectAlert = {
+      type: "session.disconnect",
+      sessionId: snapshot.sessionId,
+      riskProfile: configuredRiskProfile,
+      status: snapshot.status,
+      reason,
+      occurredAt: snapshot.updatedAt,
+      ...(qrCode !== undefined ? { qrCode } : {}),
+      detail:
+        snapshot.status === "SCAN_QR_CODE"
+          ? "Session requires a new QR code scan"
+          : "WhatsApp session failed or disconnected",
+    };
+
+    this.alerts.push(alert);
+    if (this.onDisconnectAlert) {
+      await this.onDisconnectAlert(alert);
+    }
+
+    return {
+      outcome: "status",
+      status: snapshot,
+      alert,
+    };
+  }
+
+  /** Polls the driver for status and emits a disconnect alert if needed. */
+  async pollSessionStatus(
+    sessionId: string,
+  ): Promise<WebhookProcessResult> {
+    const snapshot = await this.driver.getSessionStatus(sessionId);
+    return this.handleSessionStatus(snapshot);
+  }
+
+  async requestQrCode(sessionId: string): Promise<string | null> {
+    const result = await this.driver.getQrCode(sessionId);
+    return result.qrCode;
+  }
+
+  getScheduledTimestamps(sessionId: string): number[] {
+    return [...(this.scheduledBySession.get(sessionId) ?? [])];
+  }
+
+  getProcessedInbound(): InboundChannelMessage[] {
+    return [...this.processedInbound];
+  }
+
+  getDisconnectAlerts(): SessionDisconnectAlert[] {
+    return [...this.alerts];
+  }
+
+  getSentResults(): ChannelSendResult[] {
+    return [...this.sentResults];
+  }
+}

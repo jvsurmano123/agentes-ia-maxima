@@ -1,0 +1,2006 @@
+import {
+  AgentSourceSchema,
+  AgentTrainingConfigSchema,
+  EffectiveAgentSchema,
+  PlaygroundPersonaSchema,
+  PlaygroundSimulateResponseSchema,
+  SkillCatalogEntrySchema,
+  SkillVersionRecordSchema,
+  emptyTrainingConfig,
+  isStructuralAgentId,
+} from "@maxima/shared-types";
+import type {
+  AgentDefinition,
+  AgentFront,
+  AgentTrainingConfig,
+  CloneAgentRequest,
+  CreateAgentRequest,
+  DeleteAgentResult,
+  EffectiveAgent,
+  PlaygroundPersona,
+  PlaygroundSimulateRequest,
+  PlaygroundSimulateResponse,
+  SkillCatalogEntry,
+  SkillVersionRecord,
+  UpdateAgentRequest,
+  UpsertSkillRequest,
+  CarteiraEntry,
+  NivelPermissao,
+  Organizacao,
+  SessionRiskProfile,
+  SkillPopDocument,
+  TelaVermelha,
+  TelaVermelhaStatus,
+  Unidade,
+} from "@maxima/shared-types";
+import {
+  PREVIEW_AGENTS,
+  PREVIEW_AVISO,
+  PREVIEW_ORGANIZACOES,
+  gerarIdPreview,
+  gerarQrPayloadPreview,
+  getPreviewAgentesDinamicos,
+  getPreviewCarteiras,
+  getPreviewConcessoes,
+  getPreviewAgentesEfetivos,
+  getPreviewHealth,
+  getPreviewPersonas,
+  getPreviewSessoesWaha,
+  getPreviewSkillVersoes,
+  getPreviewSkills,
+  getPreviewTelasVermelhas,
+  getPreviewUnidades,
+} from "./preview-data";
+import { CODIGO_SESSAO_EXPIRADA } from "./auth/config";
+import { urlLogin } from "./auth/redirect";
+import {
+  listaDe,
+  mapearLista,
+  normalizarAgendamento,
+  normalizarAuditLog,
+  normalizarCarteiraDetalhada,
+  normalizarExecucao,
+  normalizarGrupoWhatsapp,
+  normalizarListaProvedores,
+  normalizarMetricasAuditoria,
+  normalizarPapel,
+  normalizarProvedorLlm,
+  normalizarTesteConexao,
+  normalizarTesteProvedor,
+  normalizarUsuario,
+  normalizarUsuarioComPapeis,
+  registroDe,
+} from "./normalizadores-admin";
+import type {
+  AgendamentoResponse,
+  AtribuirPapelRequest,
+  CarteiraDetalhada,
+  CreateAgendamentoRequest,
+  CreateCarteiraRequest,
+  CreatePapelRequest,
+  CreateSessaoWahaRequest,
+  CreateUsuarioRequest,
+  ExecutarAgendamentoResponse,
+  ListProvedoresLlmResponse,
+  LlmProvider,
+  MetricasAuditoriaResponse,
+  PapelResponse,
+  ProvedorLlmResponse,
+  TestarConexaoResponse,
+  TestarProvedorLlmResponse,
+  UpdateAgendamentoRequest,
+  UpdateConcessaoRequest,
+  UpdateUsuarioRequest,
+  UpsertProvedorLlmRequest,
+  UsuarioComPapeis,
+  UsuarioResponse,
+} from "@maxima/shared-types";
+import type {
+  AgenteDinamicoRascunho,
+  ApiClientOptions,
+  AuditLogFiltro,
+  AuditLogView,
+  GrupoWhatsappView,
+  NovoGrupoWhatsappInput,
+  ApiErrorInfo,
+  ApiResult,
+  ConcessaoFerramentaView,
+  DecidirTelaInput,
+  DecidirTelaSimplificadaInput,
+  ListaAgentesEfetivos,
+  ResultadoApagarSkill,
+  StudioResult,
+  DecisaoTelaResponse,
+  HealthBlock,
+  HealthStatus,
+  NovaConcessaoInput,
+  NovaOrganizacaoInput,
+  ProporArquitetoInput,
+  WahaQrResponse,
+  WahaSession,
+  WahaSessionStatus,
+} from "./types";
+
+export const DEFAULT_MASTRA_SERVER_URL = "http://localhost:4111";
+
+/**
+ * Proxy same-origin (Route Handler `app/api/studio/[...path]/route.ts`). No navegador
+ * TODAS as chamadas passam por aqui: o Bearer é anexado server-side e o `:4111` nunca
+ * precisa ser alcançável pelo navegador.
+ */
+export const STUDIO_PROXY_BASE = "/api/studio";
+
+function noNavegador(): boolean {
+  return typeof window !== "undefined";
+}
+
+/**
+ * Resolve a base do mastra-server:
+ * - `override` explícito (ex.: Vitest) sempre vence;
+ * - no navegador → `/api/studio` (same-origin);
+ * - fora do navegador → `MASTRA_SERVER_INTERNAL_URL` ou `http://localhost:4111`.
+ */
+export function resolveMastraServerUrl(override?: string): string {
+  const limpoOverride = typeof override === "string" ? override.trim() : "";
+  if (limpoOverride.length > 0) return limpoOverride.replace(/\/+$/, "");
+  if (override === undefined && noNavegador()) return STUDIO_PROXY_BASE;
+  const env = override === undefined ? process.env.MASTRA_SERVER_INTERNAL_URL?.trim() : "";
+  return (env && env.length > 0 ? env : DEFAULT_MASTRA_SERVER_URL).replace(/\/+$/, "");
+}
+
+/** `true` quando o cliente usa o proxy same-origin (o token fica só no servidor). */
+export function usaProxyStudio(baseUrl: string): boolean {
+  return baseUrl === STUDIO_PROXY_BASE || baseUrl.endsWith(STUDIO_PROXY_BASE);
+}
+
+/** Códigos que o proxy devolve quando o mastra-server não responde (equivalem a "offline"). */
+const CODIGOS_PROXY_OFFLINE = new Set(["MASTRA_INACESSIVEL", "MASTRA_TIMEOUT"]);
+
+type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
+
+type RawResult =
+  | { ok: true; data: unknown; status: number }
+  | { ok: false; reason: string; status: number | null; body: unknown };
+
+function formatarErro(erro: unknown): string {
+  if (erro instanceof Error) {
+    if (erro.name === "AbortError") return "Tempo esgotado ao conectar ao mastra-server";
+    return erro.message || erro.name;
+  }
+  return "Falha de rede ao conectar ao mastra-server";
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function asString(value: unknown): string | undefined {
+  return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+function asNumber(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+function asBoolean(value: unknown): boolean | undefined {
+  return typeof value === "boolean" ? value : undefined;
+}
+
+function asStringArray(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return value.filter((item): item is string => typeof item === "string");
+}
+
+function extrairArray<T>(payload: unknown, chaves: string[]): T[] | null {
+  if (Array.isArray(payload)) return payload as T[];
+  if (!isRecord(payload)) return null;
+  for (const chave of chaves) {
+    const valor = payload[chave];
+    if (Array.isArray(valor)) return valor as T[];
+  }
+  if (isRecord(payload.data)) {
+    for (const chave of chaves) {
+      const valor = payload.data[chave];
+      if (Array.isArray(valor)) return valor as T[];
+    }
+  }
+  if (Array.isArray(payload.data)) return payload.data as T[];
+  return null;
+}
+
+function extrairRegistro(payload: unknown, chaves: string[]): Record<string, unknown> | null {
+  if (!isRecord(payload)) return null;
+  for (const chave of chaves) {
+    const valor = payload[chave];
+    if (isRecord(valor)) return valor;
+  }
+  if (isRecord(payload.data)) {
+    for (const chave of chaves) {
+      const valor = payload.data[chave];
+      if (isRecord(valor)) return valor;
+    }
+    return payload.data;
+  }
+  return payload;
+}
+
+function previewResult<T>(data: T, fallbackReason?: string): ApiResult<T> {
+  return fallbackReason
+    ? { data, source: "preview", fallbackReason }
+    : { data, source: "preview" };
+}
+
+function liveResult<T>(data: T): ApiResult<T> {
+  return { data, source: "live" };
+}
+
+// ---------------------------------------------------------------------------
+// Normalizadores tolerantes de resposta do mastra-server
+// ---------------------------------------------------------------------------
+
+function normalizarOrganizacao(raw: unknown, indice: number): Organizacao | null {
+  if (!isRecord(raw)) return null;
+  const id = asString(raw.id) ?? asString(raw.organizationId);
+  const nome = asString(raw.nome) ?? asString(raw.name);
+  const slug = asString(raw.slug);
+  const tipoRaw = raw.tipo;
+  const tipo = tipoRaw === "interna" || tipoRaw === "cliente" ? tipoRaw : null;
+  if (!id || !nome || !slug || !tipo) return null;
+  void indice;
+  return {
+    id,
+    slug,
+    nome,
+    tipo,
+    ativa: asBoolean(raw.ativa) ?? true,
+    parametrosMetodologia: isRecord(raw.parametrosMetodologia)
+      ? raw.parametrosMetodologia
+      : {},
+    criadoEm: asString(raw.criadoEm) ?? new Date(0).toISOString(),
+  };
+}
+
+function normalizarUnidade(raw: unknown): Unidade | null {
+  if (!isRecord(raw)) return null;
+  const id = asString(raw.id);
+  const organizationId = asString(raw.organizationId);
+  const nome = asString(raw.nome);
+  const tipo = raw.tipo;
+  const tipoValido =
+    tipo === "fazenda" || tipo === "fabrica" || tipo === "filial" || tipo === "holding"
+      ? tipo
+      : null;
+  if (!id || !organizationId || !nome || !tipoValido) return null;
+  return {
+    id,
+    organizationId,
+    nome,
+    tipo: tipoValido,
+    ativa: asBoolean(raw.ativa) ?? true,
+  };
+}
+
+function normalizarCarteira(raw: unknown): CarteiraEntry | null {
+  if (!isRecord(raw)) return null;
+  const targetOrganizationId = asString(raw.targetOrganizationId);
+  const targetOrganizationSlug = asString(raw.targetOrganizationSlug);
+  const targetOrganizationNome = asString(raw.targetOrganizationNome);
+  const nivel = raw.nivelPermissao;
+  if (
+    !targetOrganizationId ||
+    !targetOrganizationSlug ||
+    !targetOrganizationNome ||
+    (nivel !== 0 && nivel !== 1 && nivel !== 2 && nivel !== 3 && nivel !== 4)
+  ) {
+    return null;
+  }
+  return {
+    targetOrganizationId,
+    targetOrganizationSlug,
+    targetOrganizationNome,
+    nivelPermissao: nivel as NivelPermissao,
+  };
+}
+
+function normalizarAgente(raw: unknown): AgentDefinition | null {
+  if (!isRecord(raw)) return null;
+  const id = asString(raw.id);
+  const nome = asString(raw.nome) ?? asString(raw.name);
+  const tier = raw.tier;
+  const frontRaw = raw.front;
+  const front: AgentFront | null =
+    frontRaw === "estrutural" ||
+    frontRaw === "interna" ||
+    frontRaw === "cliente" ||
+    frontRaw === "ponte_b2b"
+      ? frontRaw
+      : null;
+  if (!id || !nome || (tier !== 0 && tier !== 1 && tier !== 2) || !front) return null;
+  const minNivelRaw = raw.minNivelPermissao;
+  const minNivelPermissao: NivelPermissao =
+    minNivelRaw === 0 ||
+    minNivelRaw === 1 ||
+    minNivelRaw === 2 ||
+    minNivelRaw === 3 ||
+    minNivelRaw === 4
+      ? minNivelRaw
+      : 0;
+  const statusRaw = raw.status;
+  const status =
+    statusRaw === "sandbox" || statusRaw === "inativo" ? statusRaw : "ativo";
+  return {
+    id,
+    nome,
+    tier,
+    front,
+    parentDirectorId: asString(raw.parentDirectorId) ?? null,
+    subordinateIds: asStringArray(raw.subordinateIds) ?? [],
+    descricao: asString(raw.descricao) ?? "Agente da hierarquia canônica.",
+    minNivelPermissao,
+    defaultModel: asString(raw.defaultModel) ?? "anthropic/claude-sonnet-4-6",
+    ...(asString(raw.auditorModel) ? { auditorModel: asString(raw.auditorModel) } : {}),
+    deterministicToolIds: asStringArray(raw.deterministicToolIds) ?? [],
+    requiredExternalCapabilities: asStringArray(raw.requiredExternalCapabilities) ?? [],
+    skillIds: asStringArray(raw.skillIds) ?? [],
+    requiresCrossModelAudit: asBoolean(raw.requiresCrossModelAudit) ?? false,
+    hasIrreversibleActions: asBoolean(raw.hasIrreversibleActions) ?? false,
+    status,
+  };
+}
+
+const CHAVES_SENSIVEIS_CONFIG = new Set([
+  "secret",
+  "secrets",
+  "credencialSecreta",
+  "credencial",
+  "password",
+  "senha",
+  "token",
+  "apiKey",
+  "clientSecret",
+  "authorization",
+]);
+
+/** Remove qualquer campo sensível antes de entregar a concessão à UI. */
+function normalizarConcessao(raw: unknown): ConcessaoFerramentaView | null {
+  if (!isRecord(raw)) return null;
+  const id = asString(raw.id);
+  const organizationId = asString(raw.organizationId);
+  const toolKey = asString(raw.toolKey);
+  const nome = asString(raw.nome);
+  const tipo = raw.tipo;
+  const modo = raw.modo;
+  const tiposValidos = [
+    "mcp_http",
+    "mcp_stdio",
+    "open_finance_pluggy",
+    "rest_api",
+    "ingestion_pipeline",
+    "deterministic",
+  ];
+  if (
+    !id ||
+    !organizationId ||
+    !toolKey ||
+    !nome ||
+    typeof tipo !== "string" ||
+    !tiposValidos.includes(tipo) ||
+    (modo !== "leitura" && modo !== "escrita_hitl")
+  ) {
+    return null;
+  }
+  const minNivelRaw = raw.minNivelPermissao;
+  const minNivelPermissao: NivelPermissao =
+    minNivelRaw === 0 ||
+    minNivelRaw === 1 ||
+    minNivelRaw === 2 ||
+    minNivelRaw === 3 ||
+    minNivelRaw === 4
+      ? minNivelRaw
+      : 0;
+  const configOrigem = isRecord(raw.config) ? raw.config : {};
+  const config: Record<string, unknown> = {};
+  for (const [chave, valor] of Object.entries(configOrigem)) {
+    if (CHAVES_SENSIVEIS_CONFIG.has(chave)) continue;
+    config[chave] = valor;
+  }
+  const endpointUrl = asString(raw.endpointUrl);
+  return {
+    id,
+    organizationId,
+    agentId: asString(raw.agentId) ?? null,
+    toolKey,
+    nome,
+    tipo: tipo as ConcessaoFerramentaView["tipo"],
+    modo,
+    minNivelPermissao,
+    ...(endpointUrl ? { endpointUrl } : {}),
+    capabilities: asStringArray(raw.capabilities) ?? [],
+    config,
+    ativa: asBoolean(raw.ativa) ?? true,
+    ...(asBoolean(raw.hasSecret) !== undefined ? { hasSecret: asBoolean(raw.hasSecret) } : {}),
+  };
+}
+
+function normalizarStatusWaha(rawStatus: unknown): WahaSessionStatus {
+  const valor = typeof rawStatus === "string" ? rawStatus.toUpperCase() : "";
+  switch (valor) {
+    case "WORKING":
+    case "CONNECTED":
+    case "ONLINE":
+      return "WORKING";
+    case "SCAN_QR_CODE":
+    case "SCAN_QR":
+    case "QR":
+      return "SCAN_QR_CODE";
+    case "STARTING":
+    case "INITIALIZING":
+      return "STARTING";
+    case "FAILED":
+    case "ERROR":
+      return "FAILED";
+    default:
+      return valor === "STOPPED" || valor === "DISCONNECTED" ? "STOPPED" : "STOPPED";
+  }
+}
+
+const PACING_FALLBACK: Record<SessionRiskProfile, { pacingMs: number; hourlyLimit: number }> = {
+  internal: { pacingMs: 1800, hourlyLimit: 120 },
+  farm: { pacingMs: 2600, hourlyLimit: 90 },
+  commercial: { pacingMs: 3200, hourlyLimit: 60 },
+};
+
+function normalizarSessaoWaha(
+  raw: unknown,
+  organizationId: string,
+  indice: number,
+): WahaSession | null {
+  if (!isRecord(raw)) return null;
+  const sessionName =
+    asString(raw.sessionName) ?? asString(raw.sessionId) ?? asString(raw.name);
+  if (!sessionName) return null;
+  const riskRaw = raw.riskProfile;
+  const riskProfile: SessionRiskProfile =
+    riskRaw === "internal" || riskRaw === "farm" || riskRaw === "commercial"
+      ? riskRaw
+      : "internal";
+  const pacing = PACING_FALLBACK[riskProfile];
+  const pacingObj = isRecord(raw.pacing) ? raw.pacing : {};
+  const filaObj = isRecord(raw.filaPacing) ? raw.filaPacing : {};
+  const id = asString(raw.id) ?? gerarIdPreview(`${organizationId}:${sessionName}:${indice}`);
+  const status = normalizarStatusWaha(raw.status);
+  const qrPayload =
+    asString(raw.qrPayload) ?? asString(raw.qrCode) ?? (status === "SCAN_QR_CODE" ? gerarQrPayloadPreview(sessionName) : undefined);
+  return {
+    id,
+    organizationId: asString(raw.organizationId) ?? organizationId,
+    sessionName,
+    riskProfile,
+    status,
+    engine: "GOWS",
+    phoneNumber: asString(raw.phoneNumber) ?? asString(raw.phone) ?? null,
+    queueDepth:
+      asNumber(raw.queueDepth) ??
+      asNumber(raw.filaPendente) ??
+      asNumber(pacingObj.queueDepth) ??
+      asNumber(filaObj.queueDepth) ??
+      0,
+    pacingMs:
+      asNumber(raw.pacingMs) ??
+      asNumber(raw.pacingIntervalMs) ??
+      asNumber(pacingObj.pacingMs) ??
+      asNumber(filaObj.pacingMs) ??
+      pacing.pacingMs,
+    sentLastHour:
+      asNumber(raw.sentLastHour) ??
+      asNumber(raw.enviadasUltimaHora) ??
+      asNumber(pacingObj.sentLastHour) ??
+      0,
+    hourlyLimit:
+      asNumber(raw.hourlyLimit) ??
+      asNumber(pacingObj.hourlyLimit) ??
+      asNumber(filaObj.hourlyLimit) ??
+      pacing.hourlyLimit,
+    ultimoPing:
+      asString(raw.ultimoPing) ?? asString(raw.ultimoEventoEm) ?? asString(raw.updatedAt) ?? null,
+    ...(qrPayload ? { qrPayload } : {}),
+  };
+}
+
+function normalizarTelaVermelha(raw: unknown): TelaVermelha | null {
+  if (!isRecord(raw)) return null;
+  const id = asString(raw.id);
+  const organizationId = asString(raw.organizationId);
+  const workflowRunId = asString(raw.workflowRunId);
+  const agentId = asString(raw.agentId);
+  const resumo = asString(raw.resumo);
+  const motivosValidos = [
+    "divergencia_cross_model",
+    "violacao_regra_deterministica",
+    "acao_irreversivel_hitl",
+    "violacao_margem_minima",
+    "dupla_aprovacao_b2b",
+    "aprovacao_agente_sandbox",
+  ];
+  const motivo = raw.motivo;
+  if (
+    !id ||
+    !organizationId ||
+    !workflowRunId ||
+    !agentId ||
+    !resumo ||
+    typeof motivo !== "string" ||
+    !motivosValidos.includes(motivo)
+  ) {
+    return null;
+  }
+  const statusRaw = raw.status;
+  const status: TelaVermelhaStatus =
+    statusRaw === "aprovada" ||
+    statusRaw === "rejeitada" ||
+    statusRaw === "expirada" ||
+    statusRaw === "aberta"
+      ? statusRaw
+      : "aberta";
+  const minNivelRaw = raw.minNivelAprovador;
+  const minNivelAprovador: NivelPermissao =
+    minNivelRaw === 0 ||
+    minNivelRaw === 1 ||
+    minNivelRaw === 2 ||
+    minNivelRaw === 3 ||
+    minNivelRaw === 4
+      ? minNivelRaw
+      : 4;
+  const aprovacoes = Array.isArray(raw.aprovacoes)
+    ? raw.aprovacoes
+        .filter(isRecord)
+        .map((aprovacao) => ({
+          userId: asString(aprovacao.userId) ?? "",
+          organizationId: asString(aprovacao.organizationId) ?? "",
+          decisao: aprovacao.decisao === "rejeitada" ? ("rejeitada" as const) : ("aprovada" as const),
+          ...(asString(aprovacao.justificativa)
+            ? { justificativa: asString(aprovacao.justificativa) }
+            : {}),
+          decididoEm: asString(aprovacao.decididoEm) ?? new Date(0).toISOString(),
+        }))
+        .filter((aprovacao) => aprovacao.userId.length > 0)
+    : [];
+  return {
+    id,
+    organizationId,
+    workflowRunId,
+    agentId,
+    sopId: asString(raw.sopId) ?? null,
+    motivo: motivo as TelaVermelha["motivo"],
+    acaoIrreversivel:
+      (asString(raw.acaoIrreversivel) as TelaVermelha["acaoIrreversivel"]) ?? null,
+    resumo,
+    payloadExecutor: raw.payloadExecutor ?? null,
+    parecerAuditor: asString(raw.parecerAuditor) ?? null,
+    status,
+    requiredApprovers: asNumber(raw.requiredApprovers) ?? 1,
+    minNivelAprovador,
+    aprovacoes,
+    criadoEm: asString(raw.criadoEm) ?? new Date(0).toISOString(),
+  };
+}
+
+function normalizarSkillPop(raw: unknown): SkillPopDocument | undefined {
+  if (!isRecord(raw)) return undefined;
+  if (!isRecord(raw.frontmatter) || typeof raw.instructions !== "string") return undefined;
+  const frontmatterRaw = raw.frontmatter;
+  const frontRaw = frontmatterRaw.front;
+  const front: AgentFront =
+    frontRaw === "estrutural" ||
+    frontRaw === "interna" ||
+    frontRaw === "cliente" ||
+    frontRaw === "ponte_b2b"
+      ? frontRaw
+      : "interna";
+  const minNivelRaw = frontmatterRaw.minNivelPermissao;
+  const minNivel: NivelPermissao =
+    minNivelRaw === 0 ||
+    minNivelRaw === 1 ||
+    minNivelRaw === 2 ||
+    minNivelRaw === 3 ||
+    minNivelRaw === 4
+      ? minNivelRaw
+      : 0;
+  const references: Record<string, string> = {};
+  if (isRecord(raw.references)) {
+    for (const [chave, valor] of Object.entries(raw.references)) {
+      if (typeof valor === "string") references[chave] = valor;
+    }
+  }
+  return {
+    frontmatter: {
+      name: asString(frontmatterRaw.name) ?? "pop-sandbox",
+      description:
+        asString(frontmatterRaw.description) ?? "POP em sandbox gerado pelo arquiteto-agentes.",
+      agentId: asString(frontmatterRaw.agentId) ?? "sandbox",
+      directorId: asString(frontmatterRaw.directorId) ?? "estrutural",
+      front,
+      minNivelPermissao: minNivel,
+      triggers: asStringArray(frontmatterRaw.triggers) ?? [],
+      requiredDeterministicTools: asStringArray(frontmatterRaw.requiredDeterministicTools) ?? [],
+      requiredExternalCapabilities: asStringArray(frontmatterRaw.requiredExternalCapabilities) ?? [],
+      requiresCrossModelAudit: asBoolean(frontmatterRaw.requiresCrossModelAudit) ?? false,
+      requiresHitl: asBoolean(frontmatterRaw.requiresHitl) ?? false,
+      irreversibleAction:
+        (asString(frontmatterRaw.irreversibleAction) as
+          | SkillPopDocument["frontmatter"]["irreversibleAction"]
+          | undefined) ?? null,
+      version: asString(frontmatterRaw.version) ?? "0.1.0-sandbox",
+    },
+    instructions: raw.instructions,
+    references,
+    source: "architect_sandbox",
+  };
+}
+
+function normalizarAgenteDinamico(
+  raw: unknown,
+  organizationId: string,
+  agoraIso: string,
+  skillExterna?: unknown,
+): AgenteDinamicoRascunho | null {
+  if (!isRecord(raw)) return null;
+  const definition = isRecord(raw.definition) ? raw.definition : {};
+  const skillBruta =
+    raw.skillPop ?? raw.skill ?? raw.pop ?? (isRecord(skillExterna) ? { ...skillExterna } : undefined);
+  const skillPop = normalizarSkillPop(skillBruta);
+  const id = asString(raw.id) ?? asString(definition.id);
+  if (!id) return null;
+  const frontRaw = raw.front ?? definition.front;
+  const front: AgentFront =
+    frontRaw === "estrutural" ||
+    frontRaw === "interna" ||
+    frontRaw === "cliente" ||
+    frontRaw === "ponte_b2b"
+      ? frontRaw
+      : "interna";
+  const statusRaw = raw.status;
+  const status: AgenteDinamicoRascunho["status"] =
+    statusRaw === "ativo" || statusRaw === "inativo" ? statusRaw : "sandbox";
+  const caminhoSkill =
+    asString(raw.caminhoSkill) ??
+    skillPop?.references?.["caminhoCanonico"] ??
+    skillPop?.references?.caminhoCanonico;
+  return {
+    id,
+    organizationId: asString(raw.organizationId) ?? organizationId,
+    nome:
+      asString(raw.nome) ??
+      asString(definition.nome) ??
+      asString(raw.agentId) ??
+      "Agente sandbox",
+    descricao:
+      asString(raw.descricao) ??
+      asString(definition.descricao) ??
+      "Rascunho gerado pelo arquiteto-agentes em modo sandbox.",
+    front,
+    parentDirectorId:
+      asString(raw.parentDirectorId) ?? asString(definition.parentDirectorId) ?? null,
+    status,
+    ...(asString(raw.demandaOriginal) ? { demandaOriginal: asString(raw.demandaOriginal) } : {}),
+    ...(skillPop ? { skillPop } : {}),
+    ...(caminhoSkill ? { caminhoSkill } : {}),
+    capacidadesExternas:
+      asStringArray(raw.capacidadesExternas) ??
+      asStringArray(definition.requiredExternalCapabilities) ??
+      [],
+    ferramentasDeterministicasFaltantes:
+      asStringArray(raw.ferramentasDeterministicasFaltantes) ??
+      asStringArray(raw.deterministicToolsFaltantes) ??
+      [],
+    requerAprovacaoNivel: 4,
+    criadoEm: asString(raw.criadoEm) ?? agoraIso,
+    solicitante: asString(raw.solicitante) ?? asString(raw.criadoPor) ?? "Diretoria Executiva",
+  };
+}
+
+function normalizarHealth(payload: unknown, timestamp: string): HealthStatus {
+  const defaults: HealthBlock[] = [
+    {
+      id: "whatsapp",
+      bloco: "Bloco 1",
+      nome: "WhatsApp Gateway — WAHA Plus (GOWS)",
+      status: "ok",
+      detalhe: "Sessões isoladas por perfil de risco e fila de pacing",
+    },
+    {
+      id: "mastra",
+      bloco: "Bloco 2",
+      nome: "App Mastra + Hono + Admin Web",
+      status: "ok",
+      detalhe: "mastra-server respondeu em /health",
+    },
+    {
+      id: "supabase",
+      bloco: "Bloco 3",
+      nome: "Supabase PostgreSQL",
+      status: "ok",
+      detalhe: "Governança RLS, cofre de credenciais e memória",
+    },
+  ];
+
+  if (!isRecord(payload)) {
+    return { status: "ok", blocks: defaults, consultadoEm: timestamp };
+  }
+
+  const statusGlobalRaw = asString(payload.status);
+  const statusGlobal: HealthStatus["status"] =
+    statusGlobalRaw === "degraded" || statusGlobalRaw === "offline" ? statusGlobalRaw : "ok";
+
+  if (Array.isArray(payload.blocks)) {
+    const blocks = defaults.map((padrao) => {
+      const encontrado = payload.blocks as unknown[];
+      const item = encontrado.find(
+        (bloco) => isRecord(bloco) && (bloco.id === padrao.id || bloco.bloco === padrao.bloco),
+      );
+      if (!isRecord(item)) return padrao;
+      const itemStatus = asString(item.status);
+      return {
+        ...padrao,
+        nome: asString(item.nome) ?? padrao.nome,
+        detalhe: asString(item.detalhe) ?? asString(item.detail) ?? padrao.detalhe,
+        status:
+          itemStatus === "degraded" || itemStatus === "offline"
+            ? itemStatus
+            : itemStatus === "ok"
+              ? "ok"
+              : padrao.status,
+      };
+    });
+    return { status: statusGlobal, blocks, consultadoEm: timestamp };
+  }
+
+  const servicos = isRecord(payload.services)
+    ? payload.services
+    : isRecord(payload.checks)
+      ? payload.checks
+      : isRecord(payload.components)
+        ? payload.components
+        : null;
+
+  if (servicos) {
+    const blocks = defaults.map((padrao) => {
+      const aliases: Record<HealthBlock["id"], string[]> = {
+        whatsapp: ["whatsapp", "waha", "waha_gows", "gateway"],
+        mastra: ["mastra", "server", "app", "api"],
+        supabase: ["supabase", "database", "db", "postgres"],
+      };
+      const chave = Object.keys(servicos).find((k) =>
+        aliases[padrao.id].includes(k.toLowerCase()),
+      );
+      if (!chave) return padrao;
+      const valor = servicos[chave];
+      if (isRecord(valor)) {
+        const rawStatus = asString(valor.status);
+        return {
+          ...padrao,
+          detalhe: asString(valor.detalhe) ?? asString(valor.detail) ?? padrao.detalhe,
+          status:
+            rawStatus === "degraded" || rawStatus === "offline"
+              ? rawStatus
+              : "ok",
+        } as HealthBlock;
+      }
+      if (valor === false || valor === "down" || valor === "offline") {
+        return { ...padrao, status: "offline" as const };
+      }
+      return padrao;
+    });
+    return { status: statusGlobal, blocks, consultadoEm: timestamp };
+  }
+
+  return {
+    status: statusGlobal,
+    blocks: defaults.map((bloco) =>
+      bloco.id === "mastra"
+        ? {
+            ...bloco,
+            detalhe: `mastra-server respondeu /health${statusGlobalRaw ? ` (${statusGlobalRaw})` : ""}`,
+          }
+        : bloco,
+    ),
+    consultadoEm: timestamp,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Máxima Agent Studio — normalizadores e mapeamento de erros
+// ---------------------------------------------------------------------------
+
+const MENSAGENS_ERRO_PADRAO: Record<string, string> = {
+  ENTRADA_INVALIDA: "Entrada inválida para o mastra-server.",
+  NAO_ENCONTRADO: "Registro não encontrado nesta Organização.",
+  CONFLITO: "Conflito com o estado atual da Organização.",
+  NIVEL_INSUFICIENTE: "Nenhum usuário com Nível de Permissão 4 disponível para aprovar esta alteração.",
+  AGENTE_ESTRUTURAL_PROTEGIDO: "Agente estrutural de Nível 0 não pode ser apagado.",
+  INDEPENDENCIA_CROSS_MODEL: "Executor e Auditor Cross-Model não podem pertencer à mesma família de modelo.",
+  NAO_AUTENTICADO: "Token de administração ausente ou inválido.",
+  SESSAO_EXPIRADA: "Sessão ausente ou expirada. Entre novamente.",
+};
+
+/** Converte uma falha HTTP/rede no erro exibível do Studio (inclui `mensagem` do envelope). */
+export function mapearErroApi(
+  falha: { reason: string; status: number | null; body: unknown },
+  contexto: "escrita" | "leitura" = "escrita",
+): ApiErrorInfo {
+  const leitura = contexto === "leitura";
+  if (falha.status === null) {
+    return {
+      status: null,
+      code: "OFFLINE",
+      offline: true,
+      mensagem: leitura
+        ? `mastra-server inacessível (${falha.reason}). Os dados não puderam ser carregados.`
+        : `mastra-server inacessível (${falha.reason}). ${PREVIEW_AVISO} — a alteração não foi persistida.`,
+    };
+  }
+  const corpo = isRecord(falha.body) ? falha.body : {};
+  const code = asString(corpo.error) ?? asString(corpo.code) ?? `HTTP_${falha.status}`;
+  if (CODIGOS_PROXY_OFFLINE.has(code)) {
+    return {
+      status: falha.status,
+      code,
+      offline: true,
+      mensagem: `${asString(corpo.mensagem) ?? "mastra-server inacessível."} ${
+        leitura ? "Os dados não puderam ser carregados." : "A alteração não foi persistida."
+      }`,
+    };
+  }
+  if (leitura && falha.status === 404 && !asString(corpo.error) && !asString(corpo.code)) {
+    return {
+      status: 404,
+      code,
+      offline: false,
+      mensagem: "Endpoint ainda não disponível nesta versão do mastra-server.",
+    };
+  }
+  const issues = Array.isArray(corpo.issues)
+    ? corpo.issues.filter(isRecord).map((issue) => ({
+        path: Array.isArray(issue.path)
+          ? issue.path.map(String).join(".")
+          : (asString(issue.path) ?? asString(issue.field) ?? asString(issue.code) ?? ""),
+        message: asString(issue.message) ?? "valor inválido",
+      }))
+    : undefined;
+  let mensagem =
+    asString(corpo.mensagem) ??
+    asString(corpo.message) ??
+    (typeof falha.body === "string" && falha.body.trim().length > 0 ? falha.body.slice(0, 240) : undefined);
+  if (!mensagem && issues && issues.length > 0) {
+    mensagem = `Entrada inválida: ${issues
+      .slice(0, 3)
+      .map((issue) => (issue.path ? `${issue.path}: ${issue.message}` : issue.message))
+      .join("; ")}`;
+  }
+  return {
+    status: falha.status,
+    code,
+    offline: false,
+    mensagem: mensagem ?? MENSAGENS_ERRO_PADRAO[code] ?? `Erro HTTP ${falha.status} do mastra-server.`,
+    ...(issues && issues.length > 0 ? { issues } : {}),
+  };
+}
+
+function normalizarTreinamentoRaw(raw: unknown): AgentTrainingConfig {
+  const parsed = AgentTrainingConfigSchema.safeParse(raw ?? {});
+  return parsed.success ? parsed.data : emptyTrainingConfig();
+}
+
+export function normalizarAgenteEfetivo(raw: unknown): EffectiveAgent | null {
+  const parsed = EffectiveAgentSchema.safeParse(raw);
+  if (parsed.success) return parsed.data;
+  const base = normalizarAgente(raw);
+  if (!base || !isRecord(raw)) return null;
+  const sourceParsed = AgentSourceSchema.safeParse(raw.source);
+  const isStructural = asBoolean(raw.isStructural) ?? isStructuralAgentId(base.id);
+  return {
+    ...base,
+    trainingConfig: normalizarTreinamentoRaw(raw.trainingConfig),
+    source: sourceParsed.success ? sourceParsed.data : "canonical",
+    isStructural,
+    deletable: asBoolean(raw.deletable) ?? !isStructural,
+    irreversibleActions: asStringArray(raw.irreversibleActions) ?? [],
+    dynamicRecordId: asString(raw.dynamicRecordId) ?? null,
+    atualizadoEm: asString(raw.atualizadoEm) ?? null,
+  };
+}
+
+function normalizarSkillEntry(raw: unknown): SkillCatalogEntry | null {
+  const parsed = SkillCatalogEntrySchema.safeParse(raw);
+  return parsed.success ? parsed.data : null;
+}
+
+function normalizarSkillVersao(raw: unknown): SkillVersionRecord | null {
+  const parsed = SkillVersionRecordSchema.safeParse(raw);
+  return parsed.success ? parsed.data : null;
+}
+
+function normalizarPersona(raw: unknown): PlaygroundPersona | null {
+  const parsed = PlaygroundPersonaSchema.safeParse(raw);
+  if (parsed.success) return parsed.data;
+  if (!isRecord(raw)) return null;
+  const userId = asString(raw.userId) ?? asString(raw.id);
+  const organizationId = asString(raw.organizationId);
+  const nome = asString(raw.nome);
+  const telefoneWhatsapp = asString(raw.telefoneWhatsapp) ?? asString(raw.telefone);
+  if (!userId || !organizationId || !nome || !telefoneWhatsapp) return null;
+  const nivel = raw.maxNivelPermissao;
+  const papeis = Array.isArray(raw.papeis)
+    ? raw.papeis
+        .map((papel) => (typeof papel === "string" ? papel : isRecord(papel) ? asString(papel.nome) : undefined))
+        .filter((papel): papel is string => Boolean(papel))
+    : [];
+  const carteira = Array.isArray(raw.carteira)
+    ? raw.carteira.map((item) => normalizarCarteira(item)).filter((item): item is CarteiraEntry => item !== null)
+    : [];
+  const grupos = Array.isArray(raw.grupos)
+    ? raw.grupos
+        .filter(isRecord)
+        .map((grupo) => ({ wahaGroupId: asString(grupo.wahaGroupId) ?? "", nome: asString(grupo.nome) ?? "Grupo WhatsApp" }))
+        .filter((grupo) => grupo.wahaGroupId.length > 0)
+    : [];
+  return {
+    userId,
+    organizationId,
+    nome,
+    telefoneWhatsapp,
+    maxNivelPermissao: nivel === 1 || nivel === 2 || nivel === 3 || nivel === 4 ? nivel : 0,
+    papeis,
+    carteira,
+    grupos,
+  };
+}
+
+const STATUS_SIMULACAO = new Set<PlaygroundSimulateResponse["status"]>([
+  "respondido",
+  "negado",
+  "desambiguacao",
+  "bloqueado",
+  "nao_autorizado",
+  "aguardando_aprovacao",
+  "erro",
+]);
+
+function arrayDe<T>(valor: unknown, mapear: (item: Record<string, unknown>) => T | null): T[] {
+  if (!Array.isArray(valor)) return [];
+  return valor.filter(isRecord).map(mapear).filter((item): item is T => item !== null);
+}
+
+function tipoFerramenta(valor: unknown): "deterministica" | "externa" {
+  return valor === "deterministica" ? "deterministica" : "externa";
+}
+
+/** Normaliza o Raio-X de `POST /api/chat/simulate` com defaults tolerantes. */
+export function normalizarSimulacao(raw: unknown, req: PlaygroundSimulateRequest): PlaygroundSimulateResponse | null {
+  const parsed = PlaygroundSimulateResponseSchema.safeParse(raw);
+  if (parsed.success) return parsed.data;
+  if (!isRecord(raw)) return null;
+  const statusRaw = raw.status as PlaygroundSimulateResponse["status"];
+  const resposta = asString(raw.resposta) ?? asString(raw.reply) ?? asString(raw.text);
+  if (!STATUS_SIMULACAO.has(statusRaw) && resposta === undefined) return null;
+  const alvo = asString(raw.targetAgentId) ?? req.targetAgentId ?? "orquestrador";
+  const routingRaw = isRecord(raw.routing) ? raw.routing : null;
+  return {
+    correlationId: asString(raw.correlationId) ?? "sem-correlation-id",
+    status: STATUS_SIMULACAO.has(statusRaw) ? statusRaw : "respondido",
+    resposta: resposta ?? "",
+    chatId: asString(raw.chatId) ?? req.chatId ?? `${req.senderPhone}@c.us`,
+    sessionId: asString(raw.sessionId) ?? req.sessionId ?? "",
+    organizationId: asString(raw.organizationId) ?? null,
+    effectiveOrganizationId: asString(raw.effectiveOrganizationId) ?? null,
+    routing: routingRaw
+      ? {
+          directorId: asString(routingRaw.directorId) ?? null,
+          specialistId: asString(routingRaw.specialistId) ?? null,
+          architect: asBoolean(routingRaw.architect) ?? false,
+          score: asNumber(routingRaw.score) ?? 0,
+          motivo: asString(routingRaw.motivo) ?? "",
+        }
+      : null,
+    trail: asStringArray(raw.trail) ?? [],
+    loadedSkills: arrayDe(raw.loadedSkills, (item) => {
+      const name = asString(item.name);
+      if (!name) return null;
+      const source = item.source;
+      return {
+        name,
+        agentId: asString(item.agentId) ?? "",
+        version: asString(item.version) ?? "—",
+        source:
+          source === "organization_override" || source === "architect_sandbox" ? source : ("canonical_git" as const),
+      };
+    }),
+    toolLog: arrayDe(raw.toolLog, (item) => {
+      const toolId = asString(item.toolId);
+      if (!toolId) return null;
+      return {
+        agentId: asString(item.agentId) ?? "",
+        toolId,
+        input: item.input,
+        output: item.output,
+        organizationId: asString(item.organizationId) ?? "",
+        at: asString(item.at) ?? "",
+        ...(asString(item.error) ? { error: asString(item.error) } : {}),
+        kind: tipoFerramenta(item.kind),
+      };
+    }),
+    toolCalls: arrayDe(raw.toolCalls, (item) => {
+      const toolId = asString(item.toolId);
+      if (!toolId) return null;
+      return { agentId: asString(item.agentId) ?? "", toolId, input: item.input, kind: tipoFerramenta(item.kind) };
+    }),
+    toolResults: arrayDe(raw.toolResults, (item) => {
+      const toolId = asString(item.toolId);
+      if (!toolId) return null;
+      return {
+        agentId: asString(item.agentId) ?? "",
+        toolId,
+        output: item.output,
+        ...(asString(item.error) ? { error: asString(item.error) } : {}),
+      };
+    }),
+    toolResolutions: arrayDe(raw.toolResolutions, (item) => ({
+      agentId: asString(item.agentId) ?? "",
+      organizationId: asString(item.organizationId) ?? "",
+      toolIds: asStringArray(item.toolIds) ?? [],
+      missing: asStringArray(item.missing) ?? [],
+    })),
+    guardrailEvents: arrayDe(raw.guardrailEvents, (item) => ({
+      guard: asString(item.guard) ?? "guardrail",
+      agentId: asString(item.agentId) ?? "",
+      motivo: asString(item.motivo) ?? "",
+    })),
+    telaVermelhaId: asString(raw.telaVermelhaId) ?? null,
+    workflowRunId: asString(raw.workflowRunId) ?? null,
+    delivered: asBoolean(raw.delivered) ?? false,
+    latencyMs: asNumber(raw.latencyMs) ?? 0,
+    modelUsed: asString(raw.modelUsed) ?? null,
+    targetAgentId: alvo,
+    mode: raw.mode === "direto" ? "direto" : alvo === "orquestrador" ? "orquestrador" : "direto",
+  };
+}
+
+function extrairDecisaoTela(
+  data: unknown,
+  telaId: string,
+  decisao: "aprovada" | "rejeitada",
+  justificativa: string,
+  agoraIso: string,
+): DecisaoTelaResponse {
+  const registro =
+    extrairRegistro(data, ["tela", "telaVermelha"]) ?? (isRecord(data) ? data : {});
+  const statusRaw = asString(registro.status);
+  const status: TelaVermelhaStatus | undefined =
+    statusRaw === "aberta" || statusRaw === "aprovada" || statusRaw === "rejeitada" || statusRaw === "expirada"
+      ? statusRaw
+      : undefined;
+  const aprovacoes = Array.isArray(registro.aprovacoes)
+    ? (normalizarTelaVermelha(registro)?.aprovacoes ?? undefined)
+    : undefined;
+  return {
+    telaId,
+    decisao,
+    justificativa,
+    registradaEm: asString(registro.atualizadoEm) ?? asString(registro.decididoEm) ?? agoraIso,
+    ...(status ? { status } : {}),
+    ...(aprovacoes ? { aprovacoes } : {}),
+  };
+}
+
+export class AdminApiClient {
+  private readonly baseUrl: string;
+  private readonly adminToken: string | null;
+  private readonly fetchImpl: FetchLike;
+  private readonly timeoutMs: number;
+  private readonly now: () => Date;
+
+  constructor(options: ApiClientOptions = {}) {
+    this.baseUrl = resolveMastraServerUrl(options.baseUrl);
+    // Bearer: nunca no navegador nem via proxy (o Route Handler injeta server-side).
+    // Fora do navegador, chamando o mastra-server direto (testes/SSR), usa o token do servidor.
+    this.adminToken = usaProxyStudio(this.baseUrl)
+      ? null
+      : (options.adminToken ?? (noNavegador() ? null : (process.env.MASTRA_ADMIN_API_TOKEN ?? "dev-admin-token")));
+    this.fetchImpl =
+      options.fetchImpl ??
+      ((input, init) => {
+        if (typeof fetch !== "function") {
+          return Promise.reject(new Error("fetch indisponível neste ambiente"));
+        }
+        return fetch(input, init);
+      });
+    this.timeoutMs = options.timeoutMs ?? 95_000;
+    this.now = options.now ?? (() => new Date());
+  }
+
+  private async rawRequest(path: string, init?: RequestInit): Promise<RawResult> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+    try {
+      const headers: Record<string, string> = { Accept: "application/json" };
+      if (path.startsWith("/api/") && this.adminToken) {
+        headers["Authorization"] = `Bearer ${this.adminToken}`;
+      }
+      if (init?.body !== undefined) headers["Content-Type"] = "application/json";
+      if (init?.headers) {
+        for (const [chave, valor] of Object.entries(init.headers as Record<string, string>)) {
+          headers[chave] = valor;
+        }
+      }
+      const response = await this.fetchImpl(`${this.baseUrl}${path}`, {
+        ...init,
+        headers,
+        cache: "no-store",
+        signal: controller.signal,
+      });
+      if (!response.ok) {
+        let detalhe = "";
+        let body: unknown = null;
+        try {
+          const texto = await response.text();
+          if (texto) {
+            detalhe = `: ${texto.slice(0, 140)}`;
+            try {
+              body = JSON.parse(texto) as unknown;
+            } catch {
+              body = texto;
+            }
+          }
+        } catch {
+          // corpo indisponível — mantém apenas o status HTTP
+        }
+        if (
+          response.status === 401 &&
+          noNavegador() &&
+          usaProxyStudio(this.baseUrl) &&
+          isRecord(body) &&
+          body.error === CODIGO_SESSAO_EXPIRADA
+        ) {
+          // Sessão do operador expirou: volta ao login preservando a tela atual.
+          window.location.assign(urlLogin(`${window.location.pathname}${window.location.search}`));
+        }
+        return { ok: false, reason: `HTTP ${response.status}${detalhe}`, status: response.status, body };
+      }
+      if (response.status === 204) return { ok: true, data: null, status: 204 };
+      try {
+        const data = (await response.json()) as unknown;
+        return { ok: true, data, status: response.status };
+      } catch {
+        return { ok: false, reason: "Resposta JSON inválida do mastra-server", status: response.status, body: null };
+      }
+    } catch (erro) {
+      return { ok: false, reason: formatarErro(erro), status: null, body: null };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private orgPath(orgId: string): string {
+    return `/api/admin/organizacoes/${encodeURIComponent(orgId)}`;
+  }
+
+  async getHealth(): Promise<ApiResult<HealthStatus>> {
+    const res = await this.rawRequest("/health");
+    if (!res.ok) return previewResult(getPreviewHealth(), res.reason);
+    const base = normalizarHealth(res.data, this.now().toISOString());
+    const raw = isRecord(res.data) ? res.data : {};
+    const sessoes = asStringArray(raw.sessoesWhatsapp);
+    return liveResult({
+      ...base,
+      ...(asNumber(raw.agentes) !== undefined ? { agentes: asNumber(raw.agentes) } : {}),
+      ...(asNumber(raw.skills) !== undefined ? { skills: asNumber(raw.skills) } : {}),
+      ...(asString(raw.governanceStore) ? { governanceStore: asString(raw.governanceStore) } : {}),
+      ...(asString(raw.memoria) ? { memoria: asString(raw.memoria) } : {}),
+      ...(sessoes ? { sessoesWhatsapp: sessoes } : {}),
+    });
+  }
+
+  async getHierarchy(): Promise<ApiResult<AgentDefinition[]>> {
+    const res = await this.rawRequest("/api/admin/hierarchy");
+    if (!res.ok) return previewResult([...PREVIEW_AGENTS], res.reason);
+    const lista = extrairArray<unknown>(res.data, ["agents", "agentes", "hierarchy", "nodes"]);
+    if (!lista) return previewResult([...PREVIEW_AGENTS], "Resposta sem lista de agentes");
+    const agentes = lista
+      .map((item) => normalizarAgente(item))
+      .filter((item): item is AgentDefinition => item !== null);
+    if (lista.length > 0 && agentes.length === 0) {
+      return previewResult([...PREVIEW_AGENTS], "Agentes em formato inesperado");
+    }
+    return liveResult(agentes);
+  }
+
+  async listOrganizacoes(): Promise<ApiResult<Organizacao[]>> {
+    const res = await this.rawRequest("/api/admin/organizacoes");
+    if (!res.ok) {
+      return previewResult(getPreviewOrganizacoesCopia(), res.reason);
+    }
+    const lista = extrairArray<unknown>(res.data, ["organizacoes", "organizations", "items"]);
+    if (!lista) {
+      return previewResult(getPreviewOrganizacoesCopia(), "Resposta sem lista de Organizações");
+    }
+    const organizacoes = lista
+      .map((item, indice) => normalizarOrganizacao(item, indice))
+      .filter((item): item is Organizacao => item !== null);
+    if (lista.length > 0 && organizacoes.length === 0) {
+      return previewResult(getPreviewOrganizacoesCopia(), "Organizações em formato inesperado");
+    }
+    return liveResult(organizacoes);
+  }
+
+  /** Mutação: nunca simula sucesso — erros reais do servidor chegam à UI. */
+  async createOrganizacao(input: NovaOrganizacaoInput): Promise<StudioResult<Organizacao>> {
+    const body = { nome: input.nome, slug: input.slug, tipo: input.tipo };
+    return this.escrita("/api/admin/organizacoes", "POST", body, (data) => {
+      const registro = extrairRegistro(data, ["organizacao", "organization"]);
+      return registro ? normalizarOrganizacao(registro, 0) : null;
+    });
+  }
+
+  async listUnidades(orgId: string): Promise<ApiResult<Unidade[]>> {
+    const res = await this.rawRequest(`${this.orgPath(orgId)}/unidades`);
+    if (!res.ok) return previewResult(getPreviewUnidades(orgId), res.reason);
+    const lista = extrairArray<unknown>(res.data, ["unidades", "units", "items"]);
+    if (!lista) return previewResult(getPreviewUnidades(orgId), "Resposta sem lista de Unidades");
+    const unidades = lista
+      .map((item) => normalizarUnidade(item))
+      .filter((item): item is Unidade => item !== null);
+    if (lista.length > 0 && unidades.length === 0) {
+      return previewResult(getPreviewUnidades(orgId), "Unidades em formato inesperado");
+    }
+    return liveResult(unidades);
+  }
+
+  async listCarteiras(orgId: string): Promise<ApiResult<CarteiraEntry[]>> {
+    const res = await this.rawRequest(`${this.orgPath(orgId)}/carteiras`);
+    if (!res.ok) return previewResult(getPreviewCarteiras(orgId), res.reason);
+    const lista = extrairArray<unknown>(res.data, ["carteira", "carteiras", "items"]);
+    if (!lista) return previewResult(getPreviewCarteiras(orgId), "Resposta sem Carteira");
+    const carteiras = lista
+      .map((item) => normalizarCarteira(item))
+      .filter((item): item is CarteiraEntry => item !== null);
+    if (lista.length > 0 && carteiras.length === 0) {
+      return previewResult(getPreviewCarteiras(orgId), "Carteira em formato inesperado");
+    }
+    return liveResult(carteiras);
+  }
+
+  async listConcessoes(orgId: string): Promise<ApiResult<ConcessaoFerramentaView[]>> {
+    const res = await this.rawRequest(`${this.orgPath(orgId)}/concessoes`);
+    if (!res.ok) return previewResult(getPreviewConcessoes(orgId), res.reason);
+    const lista = extrairArray<unknown>(res.data, ["concessoes", "grants", "items"]);
+    if (!lista) {
+      return previewResult(getPreviewConcessoes(orgId), "Resposta sem lista de Concessões");
+    }
+    const concessoes = lista
+      .map((item) => normalizarConcessao(item))
+      .filter((item): item is ConcessaoFerramentaView => item !== null);
+    if (lista.length > 0 && concessoes.length === 0) {
+      return previewResult(getPreviewConcessoes(orgId), "Concessões em formato inesperado");
+    }
+    return liveResult(concessoes);
+  }
+
+  /** Mutação: o segredo segue só na criação e nunca volta (apenas `hasSecret`). */
+  async createConcessao(orgId: string, input: NovaConcessaoInput): Promise<StudioResult<ConcessaoFerramentaView>> {
+    const body: Record<string, unknown> = {
+      agentId: input.agentId ?? null,
+      toolKey: input.toolKey,
+      nome: input.nome,
+      tipo: input.tipo,
+      modo: input.modo,
+      minNivelPermissao: input.minNivelPermissao,
+      capabilities: input.capabilities,
+      config: input.config ?? {},
+    };
+    if (input.endpointUrl) body.endpointUrl = input.endpointUrl;
+    if (input.secret && input.secret.trim().length > 0) body.secret = input.secret;
+    return this.escrita(`${this.orgPath(orgId)}/concessoes`, "POST", body, (data) => {
+      const registro = extrairRegistro(data, ["concessao", "grant"]);
+      return registro ? normalizarConcessao(registro) : null;
+    });
+  }
+
+  async listSessoesWaha(orgId: string): Promise<ApiResult<WahaSession[]>> {
+    const res = await this.rawRequest(`${this.orgPath(orgId)}/sessoes-waha`);
+    if (!res.ok) return previewResult(getPreviewSessoesWaha(orgId), res.reason);
+    const lista = extrairArray<unknown>(res.data, ["sessoes", "sessions", "items"]);
+    if (!lista) return previewResult(getPreviewSessoesWaha(orgId), "Resposta sem sessões WAHA");
+    const sessoes = lista
+      .map((item, indice) => normalizarSessaoWaha(item, orgId, indice))
+      .filter((item): item is WahaSession => item !== null);
+    if (lista.length > 0 && sessoes.length === 0) {
+      return previewResult(getPreviewSessoesWaha(orgId), "Sessões WAHA em formato inesperado");
+    }
+    return liveResult(sessoes);
+  }
+
+  /** `POST /sessoes-waha/:sessionName/qr` — QR de pareamento real (aceita `qrPayload`). */
+  async requestWahaQr(orgId: string, sessionName: string): Promise<StudioResult<WahaQrResponse>> {
+    const agora = this.now();
+    return this.escrita(
+      `${this.orgPath(orgId)}/sessoes-waha/${encodeURIComponent(sessionName)}/qr`,
+      "POST",
+      undefined,
+      (data) => {
+        const registro = extrairRegistro(data, ["qr", "resultado", "pairing"]);
+        const raiz = isRecord(data) ? data : {};
+        const qrCode =
+          asString(raiz.qrCode) ??
+          asString(raiz.qrPayload) ??
+          asString(raiz.qr) ??
+          asString(raiz.dataUrl) ??
+          asString(raiz.base64) ??
+          asString(registro?.qrCode) ??
+          asString(registro?.qrPayload) ??
+          asString(registro?.qr) ??
+          asString(registro?.dataUrl) ??
+          asString(registro?.base64);
+        if (!qrCode) return null;
+        const expiraEm = asNumber(raiz.expiraEmSegundos);
+        const expiresAt =
+          asString(raiz.expiresAt) ??
+          asString(registro?.expiresAt) ??
+          new Date(agora.getTime() + (expiraEm ?? 120) * 1000).toISOString();
+        return {
+          sessionName: asString(raiz.sessionName) ?? asString(registro?.sessionName) ?? sessionName,
+          qrCode,
+          expiresAt,
+        };
+      },
+    );
+  }
+
+  async listTelasVermelhas(orgId: string): Promise<ApiResult<TelaVermelha[]>> {
+    const res = await this.rawRequest(`${this.orgPath(orgId)}/telas-vermelhas`);
+    if (!res.ok) return previewResult(getPreviewTelasVermelhas(orgId), res.reason);
+    const lista = extrairArray<unknown>(res.data, ["telasVermelhas", "telas", "items"]);
+    if (!lista) {
+      return previewResult(getPreviewTelasVermelhas(orgId), "Resposta sem Telas Vermelhas");
+    }
+    const telas = lista
+      .map((item) => normalizarTelaVermelha(item))
+      .filter((item): item is TelaVermelha => item !== null);
+    if (lista.length > 0 && telas.length === 0) {
+      return previewResult(
+        getPreviewTelasVermelhas(orgId),
+        "Telas Vermelhas em formato inesperado",
+      );
+    }
+    return liveResult(telas);
+  }
+
+  /**
+   * `POST /telas-vermelhas/:id/decidir` — Aprovação Humana. Corpo simplificado
+   * `{ decisao, justificativa?, aprovadorUserId? }`; o servidor resolve o aprovador Nível 4.
+   * Nunca simula a decisão: erros (403 NIVEL_INSUFICIENTE, 409 já decidida…) chegam à UI.
+   */
+  async decidirTelaVermelha(
+    orgId: string,
+    telaId: string,
+    input: DecidirTelaInput,
+  ): Promise<StudioResult<DecisaoTelaResponse>> {
+    return this.decidirTela(orgId, telaId, {
+      decisao: input.decisao,
+      justificativa: input.justificativa,
+      ...(input.aprovadorId ? { aprovadorUserId: input.aprovadorId } : {}),
+    });
+  }
+
+  async listAgentesDinamicos(orgId: string): Promise<ApiResult<AgenteDinamicoRascunho[]>> {
+    const res = await this.rawRequest(`${this.orgPath(orgId)}/agentes-dinamicos`);
+    const agoraIso = this.now().toISOString();
+    if (!res.ok) return previewResult(getPreviewAgentesDinamicos(orgId), res.reason);
+    const lista = extrairArray<unknown>(res.data, [
+      "agentes",
+      "agentesDinamicos",
+      "rascunhos",
+      "items",
+    ]);
+    if (!lista) {
+      return previewResult(getPreviewAgentesDinamicos(orgId), "Resposta sem agentes dinâmicos");
+    }
+    const agentes = lista
+      .map((item) => normalizarAgenteDinamico(item, orgId, agoraIso))
+      .filter((item): item is AgenteDinamicoRascunho => item !== null);
+    if (lista.length > 0 && agentes.length === 0) {
+      return previewResult(
+        getPreviewAgentesDinamicos(orgId),
+        "Agentes dinâmicos em formato inesperado",
+      );
+    }
+    return liveResult(agentes);
+  }
+
+  /** `POST /arquiteto/propor` — rascunho sandbox real do arquiteto-agentes (sem simulação local). */
+  async proporNovoAgente(orgId: string, input: ProporArquitetoInput): Promise<StudioResult<AgenteDinamicoRascunho>> {
+    const body = { demanda: input.demanda, solicitante: input.solicitante ?? "Diretoria Executiva" };
+    const agoraIso = this.now().toISOString();
+    return this.escrita(`${this.orgPath(orgId)}/arquiteto/propor`, "POST", body, (payload) => {
+      const registroRaw = isRecord(payload)
+        ? payload.agente ?? payload.agenteDinamico ?? payload.rascunho ?? payload.draft ?? payload
+        : null;
+      const skillExterna = isRecord(payload) ? payload.skill ?? payload.skillDinamica ?? payload.skillPop : undefined;
+      return normalizarAgenteDinamico(registroRaw, orgId, agoraIso, skillExterna);
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // Máxima Agent Studio
+  // -------------------------------------------------------------------------
+
+  private async escrita<T>(
+    path: string,
+    method: "POST" | "PUT" | "PATCH" | "DELETE",
+    body: unknown,
+    parse: (data: unknown) => T | null,
+  ): Promise<StudioResult<T>> {
+    const res = await this.rawRequest(path, {
+      method,
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    });
+    if (res.ok) {
+      const data = parse(res.data);
+      if (data === null) {
+        return {
+          ok: false,
+          error: {
+            status: res.status,
+            code: "RESPOSTA_INVALIDA",
+            offline: false,
+            mensagem: "O mastra-server respondeu em formato inesperado.",
+          },
+        };
+      }
+      return { ok: true, data, source: "live" };
+    }
+    // Mutações NUNCA caem para dados de preview: o erro real (400/403/409/422/500/offline) vai à UI.
+    return { ok: false, error: mapearErroApi(res) };
+  }
+
+  private agentesPath(orgId: string, agentId?: string): string {
+    return `${this.orgPath(orgId)}/agentes${agentId ? `/${encodeURIComponent(agentId)}` : ""}`;
+  }
+
+  private skillsPath(orgId: string, skillName?: string): string {
+    return `${this.orgPath(orgId)}/skills${skillName ? `/${encodeURIComponent(skillName)}` : ""}`;
+  }
+
+  async listAgentes(orgId: string): Promise<ApiResult<ListaAgentesEfetivos>> {
+    const preview = (): ListaAgentesEfetivos => ({ agentes: getPreviewAgentesEfetivos(orgId), ocultos: [] });
+    const res = await this.rawRequest(this.agentesPath(orgId));
+    if (!res.ok) return previewResult(preview(), res.reason);
+    const lista = extrairArray<unknown>(res.data, ["agentes", "agents", "items"]);
+    if (!lista) return previewResult(preview(), "Resposta sem lista de agentes efetivos");
+    const agentes = lista
+      .map((item) => normalizarAgenteEfetivo(item))
+      .filter((item): item is EffectiveAgent => item !== null);
+    if (lista.length > 0 && agentes.length === 0) {
+      return previewResult(preview(), "Agentes efetivos em formato inesperado");
+    }
+    const ocultos = isRecord(res.data) ? (asStringArray(res.data.ocultos) ?? []) : [];
+    return liveResult({ agentes, ocultos });
+  }
+
+  async getAgente(orgId: string, agentId: string): Promise<ApiResult<EffectiveAgent | null>> {
+    const preview = () => getPreviewAgentesEfetivos(orgId).find((agente) => agente.id === agentId) ?? null;
+    const res = await this.rawRequest(this.agentesPath(orgId, agentId));
+    if (!res.ok) {
+      if (res.status === 404 && isRecord(res.body) && res.body.error === "NAO_ENCONTRADO") {
+        return { data: null, source: "live", fallbackReason: mapearErroApi(res).mensagem };
+      }
+      return previewResult(preview(), res.reason);
+    }
+    const registro = extrairRegistro(res.data, ["agente", "agent"]);
+    const agente = normalizarAgenteEfetivo(registro);
+    if (!agente) return previewResult(preview(), "Agente efetivo em formato inesperado");
+    return liveResult(agente);
+  }
+
+  async criarAgente(orgId: string, input: CreateAgentRequest): Promise<StudioResult<EffectiveAgent>> {
+    return this.escrita(this.agentesPath(orgId), "POST", input, (data) =>
+      normalizarAgenteEfetivo(extrairRegistro(data, ["agente", "agent"])),
+    );
+  }
+
+  async atualizarAgente(
+    orgId: string,
+    agentId: string,
+    input: UpdateAgentRequest,
+  ): Promise<StudioResult<EffectiveAgent>> {
+    return this.escrita(this.agentesPath(orgId, agentId), "PUT", input, (data) =>
+      normalizarAgenteEfetivo(extrairRegistro(data, ["agente", "agent"])),
+    );
+  }
+
+  async clonarAgente(
+    orgId: string,
+    agentId: string,
+    input: CloneAgentRequest,
+  ): Promise<StudioResult<EffectiveAgent>> {
+    return this.escrita(`${this.agentesPath(orgId, agentId)}/clonar`, "POST", input, (data) =>
+      normalizarAgenteEfetivo(extrairRegistro(data, ["agente", "agent"])),
+    );
+  }
+
+  async apagarAgente(orgId: string, agentId: string): Promise<StudioResult<DeleteAgentResult>> {
+    return this.escrita(this.agentesPath(orgId, agentId), "DELETE", undefined, (data) => {
+      const registro = isRecord(data) ? data : {};
+      const modo = registro.modo === "tombstone" ? "tombstone" : registro.modo === "hard_delete" ? "hard_delete" : null;
+      return { agentId: asString(registro.agentId) ?? agentId, modo: modo ?? "hard_delete" };
+    });
+  }
+
+  async listSkills(orgId: string): Promise<ApiResult<SkillCatalogEntry[]>> {
+    const res = await this.rawRequest(this.skillsPath(orgId));
+    if (!res.ok) return previewResult(getPreviewSkills(orgId), res.reason);
+    const lista = extrairArray<unknown>(res.data, ["skills", "pops", "items"]);
+    if (!lista) return previewResult(getPreviewSkills(orgId), "Resposta sem catálogo de POPs");
+    const skills = lista
+      .map((item) => normalizarSkillEntry(item))
+      .filter((item): item is SkillCatalogEntry => item !== null);
+    if (lista.length > 0 && skills.length === 0) {
+      return previewResult(getPreviewSkills(orgId), "POPs em formato inesperado");
+    }
+    return liveResult(skills);
+  }
+
+  async listSkillVersoes(orgId: string, skillName: string): Promise<ApiResult<SkillVersionRecord[]>> {
+    const res = await this.rawRequest(`${this.skillsPath(orgId, skillName)}/versoes`);
+    if (!res.ok) return previewResult(getPreviewSkillVersoes(orgId, skillName), res.reason);
+    const lista = extrairArray<unknown>(res.data, ["versoes", "versions", "items"]);
+    if (!lista) return previewResult(getPreviewSkillVersoes(orgId, skillName), "Resposta sem histórico de versões");
+    const versoes = lista
+      .map((item) => normalizarSkillVersao(item))
+      .filter((item): item is SkillVersionRecord => item !== null)
+      .sort((a, b) => b.versao - a.versao);
+    return liveResult(versoes);
+  }
+
+  async criarSkill(orgId: string, input: UpsertSkillRequest): Promise<StudioResult<SkillVersionRecord>> {
+    return this.escrita(this.skillsPath(orgId), "POST", input, (data) =>
+      normalizarSkillVersao(extrairRegistro(data, ["versao", "skill"])),
+    );
+  }
+
+  async atualizarSkill(
+    orgId: string,
+    skillName: string,
+    input: UpsertSkillRequest,
+  ): Promise<StudioResult<SkillVersionRecord>> {
+    return this.escrita(this.skillsPath(orgId, skillName), "PUT", input, (data) =>
+      normalizarSkillVersao(extrairRegistro(data, ["versao", "skill"])),
+    );
+  }
+
+  async apagarSkill(orgId: string, skillName: string): Promise<StudioResult<ResultadoApagarSkill>> {
+    return this.escrita(this.skillsPath(orgId, skillName), "DELETE", undefined, (data) => {
+      const registro = isRecord(data) ? data : {};
+      return {
+        skillName: asString(registro.skillName) ?? skillName,
+        versoesAfetadas: asNumber(registro.versoesAfetadas) ?? 0,
+      };
+    });
+  }
+
+  async listPersonas(orgId: string): Promise<ApiResult<PlaygroundPersona[]>> {
+    const res = await this.rawRequest(`${this.orgPath(orgId)}/personas`);
+    if (!res.ok) return previewResult(getPreviewPersonas(orgId), res.reason);
+    const lista = extrairArray<unknown>(res.data, ["personas", "usuarios", "items"]);
+    if (!lista) return previewResult(getPreviewPersonas(orgId), "Resposta sem personas");
+    const personas = lista
+      .map((item) => normalizarPersona(item))
+      .filter((item): item is PlaygroundPersona => item !== null);
+    if (lista.length > 0 && personas.length === 0) {
+      return previewResult(getPreviewPersonas(orgId), "Personas em formato inesperado");
+    }
+    return liveResult(personas);
+  }
+
+  async simularChat(input: PlaygroundSimulateRequest): Promise<StudioResult<PlaygroundSimulateResponse>> {
+    return this.escrita(
+      "/api/chat/simulate",
+      "POST",
+      input,
+      (data) => normalizarSimulacao(data, input),
+    );
+  }
+
+  /** `POST /telas-vermelhas/:id/decidir` com corpo simplificado (servidor resolve o Nível 4). */
+  async decidirTela(
+    orgId: string,
+    telaId: string,
+    input: DecidirTelaSimplificadaInput,
+  ): Promise<StudioResult<DecisaoTelaResponse>> {
+    const body: Record<string, unknown> = { decisao: input.decisao };
+    const justificativa = input.justificativa?.trim() ?? "";
+    if (justificativa) body.justificativa = justificativa;
+    if (input.aprovadorUserId) body.aprovadorUserId = input.aprovadorUserId;
+    const agoraIso = this.now().toISOString();
+    return this.escrita<DecisaoTelaResponse>(
+      `${this.orgPath(orgId)}/telas-vermelhas/${encodeURIComponent(telaId)}/decidir`,
+      "POST",
+      body,
+      (data) => extrairDecisaoTela(data, telaId, input.decisao, justificativa, agoraIso),
+    );
+  }
+
+  // -------------------------------------------------------------------------
+  // API de Administração completa (migration 0003)
+  // Leituras novas devolvem `StudioResult`: sem dados de demonstração, o erro real
+  // (offline, 404 de endpoint ainda não publicado, 403…) é exibido via ErrorAlert.
+  // -------------------------------------------------------------------------
+
+  private async leitura<T>(path: string, parse: (data: unknown) => T | null): Promise<StudioResult<T>> {
+    const res = await this.rawRequest(path);
+    if (!res.ok) return { ok: false, error: mapearErroApi(res, "leitura") };
+    const data = parse(res.data);
+    if (data === null) {
+      return {
+        ok: false,
+        error: {
+          status: res.status,
+          code: "RESPOSTA_INVALIDA",
+          offline: false,
+          mensagem: "O mastra-server respondeu em formato inesperado.",
+        },
+      };
+    }
+    return { ok: true, data, source: "live" };
+  }
+
+  /**
+   * Mutação tolerante: o sucesso HTTP é a verdade (a UI recarrega a lista em seguida);
+   * `data` é `null` quando o corpo não traz o registro no formato esperado.
+   * Nunca simula sucesso: qualquer falha volta como `{ ok: false, error }`.
+   */
+  private async mutacao<T>(
+    path: string,
+    method: "POST" | "PUT" | "PATCH" | "DELETE",
+    body: unknown,
+    parse: (data: unknown) => T | null,
+  ): Promise<StudioResult<T | null>> {
+    const res = await this.rawRequest(path, {
+      method,
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    });
+    if (!res.ok) return { ok: false, error: mapearErroApi(res) };
+    return { ok: true, data: parse(res.data), source: "live" };
+  }
+
+  private listaNormalizada<T>(chaves: readonly string[], normalizar: (item: unknown) => T | null) {
+    return (data: unknown): T[] | null => {
+      const lista = listaDe(data, chaves);
+      if (!lista) return null;
+      const itens = mapearLista(lista, normalizar);
+      return lista.length > 0 && itens.length === 0 ? null : itens;
+    };
+  }
+
+  // Unidades ------------------------------------------------------------------
+
+  criarUnidade(orgId: string, input: { nome: string; tipo: Unidade["tipo"] }): Promise<StudioResult<Unidade | null>> {
+    return this.mutacao(`${this.orgPath(orgId)}/unidades`, "POST", { nome: input.nome.trim(), tipo: input.tipo }, (data) =>
+      normalizarUnidade(registroDe(data, ["unidade"])),
+    );
+  }
+
+  // Usuários & Papéis ---------------------------------------------------------
+
+  /** `GET /organizacoes/:orgId/usuarios` → `{ usuarios: UsuarioComPapeis[] }`. */
+  listUsuarios(orgId: string): Promise<StudioResult<UsuarioComPapeis[]>> {
+    return this.leitura(
+      `${this.orgPath(orgId)}/usuarios`,
+      this.listaNormalizada(["usuarios", "users", "items"], normalizarUsuarioComPapeis),
+    );
+  }
+
+  criarUsuario(orgId: string, input: CreateUsuarioRequest): Promise<StudioResult<UsuarioResponse | null>> {
+    const body: Record<string, unknown> = { nome: input.nome.trim(), telefoneWhatsapp: input.telefoneWhatsapp.trim() };
+    const email = typeof input.email === "string" ? input.email.trim() : "";
+    if (email) body.email = email;
+    if (input.ativo !== undefined) body.ativo = input.ativo;
+    return this.mutacao(`${this.orgPath(orgId)}/usuarios`, "POST", body, (data) =>
+      normalizarUsuario(registroDe(data, ["usuario", "user"])),
+    );
+  }
+
+  atualizarUsuario(
+    orgId: string,
+    userId: string,
+    input: UpdateUsuarioRequest,
+  ): Promise<StudioResult<UsuarioResponse | null>> {
+    return this.mutacao(
+      `${this.orgPath(orgId)}/usuarios/${encodeURIComponent(userId)}`,
+      "PUT",
+      input,
+      (data) => normalizarUsuario(registroDe(data, ["usuario", "user"])),
+    );
+  }
+
+  /** `GET /organizacoes/:orgId/papeis` → `{ papeis }`. */
+  listPapeis(orgId: string): Promise<StudioResult<PapelResponse[]>> {
+    return this.leitura(`${this.orgPath(orgId)}/papeis`, this.listaNormalizada(["papeis", "roles", "items"], normalizarPapel));
+  }
+
+  criarPapel(orgId: string, input: CreatePapelRequest): Promise<StudioResult<PapelResponse | null>> {
+    const body: Record<string, unknown> = { nome: input.nome.trim(), nivelPermissao: input.nivelPermissao };
+    if (input.unidadeIds && input.unidadeIds.length > 0) body.unidadeIds = input.unidadeIds;
+    if (input.centroCustoIds && input.centroCustoIds.length > 0) body.centroCustoIds = input.centroCustoIds;
+    return this.mutacao(`${this.orgPath(orgId)}/papeis`, "POST", body, (data) =>
+      normalizarPapel(registroDe(data, ["papel", "role"])),
+    );
+  }
+
+  atribuirPapel(orgId: string, userId: string, papelId: string): Promise<StudioResult<null>> {
+    const body: AtribuirPapelRequest = { papelId };
+    return this.mutacao(`${this.orgPath(orgId)}/usuarios/${encodeURIComponent(userId)}/papeis`, "POST", body, () => null);
+  }
+
+  revogarPapel(orgId: string, userId: string, papelId: string): Promise<StudioResult<null>> {
+    return this.mutacao(
+      `${this.orgPath(orgId)}/usuarios/${encodeURIComponent(userId)}/papeis/${encodeURIComponent(papelId)}`,
+      "DELETE",
+      undefined,
+      () => null,
+    );
+  }
+
+  // Carteiras ---------------------------------------------------------------
+
+  /** `GET /organizacoes/:orgId/carteiras` → `{ carteiras: CarteiraDetalhada[] }` (orgId = interna). */
+  listCarteirasDetalhadas(orgId: string): Promise<StudioResult<CarteiraDetalhada[]>> {
+    return this.leitura(
+      `${this.orgPath(orgId)}/carteiras`,
+      this.listaNormalizada(["carteiras", "carteira", "items"], normalizarCarteiraDetalhada),
+    );
+  }
+
+  criarCarteira(orgId: string, input: CreateCarteiraRequest): Promise<StudioResult<CarteiraDetalhada | null>> {
+    return this.mutacao(`${this.orgPath(orgId)}/carteiras`, "POST", input, (data) =>
+      normalizarCarteiraDetalhada(registroDe(data, ["carteira"])),
+    );
+  }
+
+  removerCarteira(orgId: string, carteiraId: string): Promise<StudioResult<null>> {
+    return this.mutacao(`${this.orgPath(orgId)}/carteiras/${encodeURIComponent(carteiraId)}`, "DELETE", undefined, () => null);
+  }
+
+  // Grupos WhatsApp e Sessões WAHA -----------------------------------------------
+
+  listGrupos(orgId: string): Promise<StudioResult<GrupoWhatsappView[]>> {
+    return this.leitura(
+      `${this.orgPath(orgId)}/grupos`,
+      this.listaNormalizada(["grupos", "groups", "items"], normalizarGrupoWhatsapp),
+    );
+  }
+
+  criarGrupo(orgId: string, input: NovoGrupoWhatsappInput): Promise<StudioResult<GrupoWhatsappView | null>> {
+    const body: Record<string, unknown> = {
+      wahaGroupId: input.wahaGroupId.trim(),
+      nome: input.nome.trim(),
+      sessionId: input.sessionId,
+    };
+    if (input.unidadeId) body.unidadeId = input.unidadeId;
+    return this.mutacao(`${this.orgPath(orgId)}/grupos`, "POST", body, (data) =>
+      normalizarGrupoWhatsapp(registroDe(data, ["grupo", "group"])),
+    );
+  }
+
+  removerGrupo(orgId: string, grupoId: string): Promise<StudioResult<null>> {
+    return this.mutacao(`${this.orgPath(orgId)}/grupos/${encodeURIComponent(grupoId)}`, "DELETE", undefined, () => null);
+  }
+
+  criarSessaoWaha(orgId: string, input: CreateSessaoWahaRequest): Promise<StudioResult<WahaSession | null>> {
+    const body = { sessionName: input.sessionName.trim(), riskProfile: input.riskProfile };
+    return this.mutacao(`${this.orgPath(orgId)}/sessoes-waha`, "POST", body, (data) =>
+      normalizarSessaoWaha(registroDe(data, ["sessao", "session"]), orgId, 0),
+    );
+  }
+
+  // Concessões de Ferramenta -------------------------------------------------------
+
+  /** `PUT /concessoes/:id` — `secret` só segue quando preenchido (rotação write-only). */
+  atualizarConcessao(
+    orgId: string,
+    concessaoId: string,
+    input: UpdateConcessaoRequest,
+  ): Promise<StudioResult<ConcessaoFerramentaView | null>> {
+    const body: Record<string, unknown> = {};
+    for (const [chave, valor] of Object.entries(input)) {
+      if (valor === undefined) continue;
+      if (chave === "secret" && (typeof valor !== "string" || valor.trim().length === 0)) continue;
+      body[chave] = valor;
+    }
+    return this.mutacao(
+      `${this.orgPath(orgId)}/concessoes/${encodeURIComponent(concessaoId)}`,
+      "PUT",
+      body,
+      (data) => normalizarConcessao(registroDe(data, ["concessao", "grant"])),
+    );
+  }
+
+  apagarConcessao(orgId: string, concessaoId: string): Promise<StudioResult<null>> {
+    return this.mutacao(`${this.orgPath(orgId)}/concessoes/${encodeURIComponent(concessaoId)}`, "DELETE", undefined, () => null);
+  }
+
+  testarConcessao(orgId: string, concessaoId: string): Promise<StudioResult<TestarConexaoResponse>> {
+    const agoraIso = this.now().toISOString();
+    return this.escrita(
+      `${this.orgPath(orgId)}/concessoes/${encodeURIComponent(concessaoId)}/testar`,
+      "POST",
+      undefined,
+      (data) => normalizarTesteConexao(data, agoraIso),
+    );
+  }
+
+  // Provedores de IA (cofre Cross-Model) ---------------------------------------------
+
+  listProvedoresLlm(orgId: string): Promise<StudioResult<ListProvedoresLlmResponse>> {
+    return this.leitura(`${this.orgPath(orgId)}/provedores-llm`, (data) => normalizarListaProvedores(data));
+  }
+
+  /** Cria/atualiza o provedor. `apiKey` é write-only: só segue quando preenchida. */
+  salvarProvedorLlm(orgId: string, input: UpsertProvedorLlmRequest): Promise<StudioResult<ProvedorLlmResponse | null>> {
+    const body: Record<string, unknown> = { provider: input.provider };
+    if (input.nome && input.nome.trim()) body.nome = input.nome.trim();
+    if (input.apiKey && input.apiKey.trim()) body.apiKey = input.apiKey.trim();
+    if (input.baseUrl !== undefined) body.baseUrl = input.baseUrl && input.baseUrl.trim() ? input.baseUrl.trim() : null;
+    if (input.ativo !== undefined) body.ativo = input.ativo;
+    return this.mutacao(`${this.orgPath(orgId)}/provedores-llm`, "POST", body, (data) =>
+      normalizarProvedorLlm(registroDe(data, ["provedor", "provider"])),
+    );
+  }
+
+  removerProvedorLlm(orgId: string, provider: LlmProvider): Promise<StudioResult<null>> {
+    return this.mutacao(`${this.orgPath(orgId)}/provedores-llm/${encodeURIComponent(provider)}`, "DELETE", undefined, () => null);
+  }
+
+  testarProvedorLlm(orgId: string, provider: LlmProvider): Promise<StudioResult<TestarProvedorLlmResponse>> {
+    const agoraIso = this.now().toISOString();
+    return this.escrita(
+      `${this.orgPath(orgId)}/provedores-llm/${encodeURIComponent(provider)}/testar`,
+      "POST",
+      undefined,
+      (data) => normalizarTesteProvedor(data, provider, agoraIso),
+    );
+  }
+
+  // Rotinas (agendamentos) ------------------------------------------------------
+
+  listAgendamentos(orgId: string): Promise<StudioResult<AgendamentoResponse[]>> {
+    return this.leitura(
+      `${this.orgPath(orgId)}/agendamentos`,
+      this.listaNormalizada(["agendamentos", "rotinas", "items"], normalizarAgendamento),
+    );
+  }
+
+  criarAgendamento(orgId: string, input: CreateAgendamentoRequest): Promise<StudioResult<AgendamentoResponse | null>> {
+    const body: Record<string, unknown> = {
+      agentId: input.agentId,
+      cronExpr: input.cronExpr.trim(),
+      timezone: input.timezone ?? "America/Sao_Paulo",
+    };
+    if (input.sopId) body.sopId = input.sopId;
+    if (input.payload) body.payload = input.payload;
+    if (input.ativo !== undefined) body.ativo = input.ativo;
+    return this.mutacao(`${this.orgPath(orgId)}/agendamentos`, "POST", body, (data) =>
+      normalizarAgendamento(registroDe(data, ["agendamento", "rotina"])),
+    );
+  }
+
+  atualizarAgendamento(
+    orgId: string,
+    agendamentoId: string,
+    input: UpdateAgendamentoRequest,
+  ): Promise<StudioResult<AgendamentoResponse | null>> {
+    return this.mutacao(
+      `${this.orgPath(orgId)}/agendamentos/${encodeURIComponent(agendamentoId)}`,
+      "PUT",
+      input,
+      (data) => normalizarAgendamento(registroDe(data, ["agendamento", "rotina"])),
+    );
+  }
+
+  apagarAgendamento(orgId: string, agendamentoId: string): Promise<StudioResult<null>> {
+    return this.mutacao(
+      `${this.orgPath(orgId)}/agendamentos/${encodeURIComponent(agendamentoId)}`,
+      "DELETE",
+      undefined,
+      () => null,
+    );
+  }
+
+  /** Execução imediata com LLM real (pode levar dezenas de segundos). */
+  executarAgendamento(
+    orgId: string,
+    agendamento: AgendamentoResponse,
+  ): Promise<StudioResult<ExecutarAgendamentoResponse>> {
+    const agoraIso = this.now().toISOString();
+    return this.escrita(
+      `${this.orgPath(orgId)}/agendamentos/${encodeURIComponent(agendamento.id)}/executar`,
+      "POST",
+      undefined,
+      (data) => normalizarExecucao(data, agendamento, agoraIso),
+    );
+  }
+
+  // Auditoria ----------------------------------------------------------------------
+
+  /** `GET /audit-logs?limit=&eventType=&agentId=&q=` (filtros aplicados no servidor). */
+  listAuditLogs(orgId: string, filtro: AuditLogFiltro = {}): Promise<StudioResult<AuditLogView[]>> {
+    const params = new URLSearchParams();
+    if (filtro.limit !== undefined) params.set("limit", String(filtro.limit));
+    if (filtro.eventType) params.set("eventType", filtro.eventType);
+    if (filtro.agentId) params.set("agentId", filtro.agentId);
+    if (filtro.q && filtro.q.trim()) params.set("q", filtro.q.trim());
+    const query = params.toString();
+    return this.leitura(
+      `${this.orgPath(orgId)}/audit-logs${query ? `?${query}` : ""}`,
+      this.listaNormalizada(["auditLogs", "logs", "items"], normalizarAuditLog),
+    );
+  }
+
+  getMetricasAuditoria(orgId: string): Promise<StudioResult<MetricasAuditoriaResponse>> {
+    const agoraIso = this.now().toISOString();
+    return this.leitura(`${this.orgPath(orgId)}/metricas-auditoria`, (data) => normalizarMetricasAuditoria(data, agoraIso));
+  }
+
+  // -------------------------------------------------------------------------
+  // Nomes canônicos do contrato Studio ↔ `apps/mastra-server/src/app.ts`
+  // -------------------------------------------------------------------------
+
+  /** `GET /api/admin/organizacoes/:orgId/agentes`. */
+  listarAgentes(orgId: string): Promise<ApiResult<ListaAgentesEfetivos>> {
+    return this.listAgentes(orgId);
+  }
+
+  /** `GET /api/admin/organizacoes/:orgId/agentes/:agentId`. */
+  obterAgente(orgId: string, agentId: string): Promise<ApiResult<EffectiveAgent | null>> {
+    return this.getAgente(orgId, agentId);
+  }
+
+  /** `GET /api/admin/organizacoes/:orgId/skills`. */
+  listarSkills(orgId: string): Promise<ApiResult<SkillCatalogEntry[]>> {
+    return this.listSkills(orgId);
+  }
+
+  /** `POST /skills` (novo) ou `PUT /skills/:skillName` (nova versão). */
+  salvarSkill(orgId: string, input: UpsertSkillRequest, skillName?: string): Promise<StudioResult<SkillVersionRecord>> {
+    return skillName ? this.atualizarSkill(orgId, skillName, input) : this.criarSkill(orgId, input);
+  }
+
+  /** `GET /api/admin/organizacoes/:orgId/skills/:skillName/versoes`. */
+  listarVersoesSkill(orgId: string, skillName: string): Promise<ApiResult<SkillVersionRecord[]>> {
+    return this.listSkillVersoes(orgId, skillName);
+  }
+
+  /** `GET /api/admin/organizacoes/:orgId/personas`. */
+  listarPersonas(orgId: string): Promise<ApiResult<PlaygroundPersona[]>> {
+    return this.listPersonas(orgId);
+  }
+
+  /** `POST /api/chat/simulate` — Playground Multi-Persona com Raio-X. */
+  simularPlayground(input: PlaygroundSimulateRequest): Promise<StudioResult<PlaygroundSimulateResponse>> {
+    return this.simularChat(input);
+  }
+}
+
+
+export function createApiClient(options: ApiClientOptions = {}): AdminApiClient {
+  return new AdminApiClient(options);
+}
+
+function getPreviewOrganizacoesCopia(): Organizacao[] {
+  return PREVIEW_ORGANIZACOES.map((org) => ({
+    ...org,
+    parametrosMetodologia: { ...org.parametrosMetodologia },
+  }));
+}
+
+export const api = createApiClient();
+export { PREVIEW_AVISO };

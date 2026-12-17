@@ -1,0 +1,1135 @@
+/**
+ * Runtime do `@maxima/mastra-server`: liga Mastra (+ observabilidade), GovernanceStore,
+ * ToolRegistry, canal WhatsApp, os 32 agentes canônicos da hierarquia e os workflows críticos.
+ *
+ * Ponto de entrada de mensagens: `handleInboundMessage(msg)`:
+ *   identidade (GovernanceStore) → anti prompt-injection → roteamento →
+ *   desambiguação de Carteira (ANTES de qualquer ferramenta) → RBAC de quem perguntou →
+ *   execução (orquestrador → Diretor → Especialista, ou workflow de 3 camadas) →
+ *   anti-alucinação → resposta no mesmo chat (grupo ou DM) → audit log.
+ */
+import { randomUUID } from "node:crypto";
+import { Mastra } from "@mastra/core";
+import type { Agent } from "@mastra/core/agent";
+import { createTool } from "@mastra/core/tools";
+import { MastraStorageExporter, Observability } from "@mastra/observability";
+import {
+  InMemoryChannelDriver,
+  InMemoryMessageQueue,
+  PgBossMessageQueue,
+  WahaGowsDriver,
+  WhatsAppChannelAdapter,
+  type ChannelDriver,
+  type MessageQueue,
+  type RawWebhookAuth,
+  type WebhookProcessResult,
+} from "@maxima/channel-whatsapp";
+import { ALL_DETERMINISTIC_TOOLS } from "@maxima/deterministic-tools";
+import {
+  GovernanceError,
+  InMemoryGovernanceStore,
+  PostgresGovernanceStore,
+  type GovernanceStore,
+  type TelaVermelhaRecord,
+} from "@maxima/governance-db";
+import {
+  PlaygroundSimulateRequestSchema,
+  type CarteiraEntry,
+  type InboundChannelMessage,
+  type SessionRiskProfile,
+  type PlaygroundSimulateResponse,
+  type RequestContextData,
+  type SkillPopDocument,
+} from "@maxima/shared-types";
+import type { AnyWorkflow } from "@mastra/core/workflows";
+import { loadCanonicalSkills } from "@maxima/sop-engine";
+import { ToolRegistry, type HitlApproval, type ToolSet } from "@maxima/tool-registry";
+import { z } from "zod";
+import { DynamicAgentManager } from "./agents/dynamic-manager.js";
+import { runAgent } from "./agents/execution.js";
+import {
+  createHierarchyAgents,
+  resolveSpecialistTools,
+  type AgentFactoryDeps,
+  type HierarchyAgents,
+} from "./agents/factory.js";
+import { loadConfig, assertCrossModelIndependence, type MaximaServerConfig } from "./config.js";
+import { redactSecrets } from "./env.js";
+import {
+  buildMastraRequestContext,
+  createRunState,
+  effectiveOrganizationId,
+  MAXIMA_PLAYGROUND_KEY,
+  type LoadedSkillRecord,
+  type RoutingDecision,
+  type RunState,
+  type ToolExecutionRecord,
+} from "./context.js";
+import { getAgentDefinition, requireAgentDefinition, type MaximaAgentDefinition } from "./hierarchy/catalog.js";
+import { detectIrreversibleAction, requiresCriticalWorkflow, routeDemand } from "./hierarchy/router.js";
+import { createMaximaMemory, hardenMastraStorageFunctions, type MaximaMemory } from "./memory/memory.js";
+import { createRouterModelResolver, type ModelResolver } from "./models/model-resolver.js";
+import { ProviderCredentialResolver } from "./models/provider-credentials.js";
+import {
+  checkCarteiraDisambiguation,
+  checkRbac,
+  detectPromptInjection,
+  enforceAntiHallucination,
+  findCarteiraMentions,
+  PROMPT_INJECTION_REFUSAL,
+} from "./processors/guardrails.js";
+import { CronDispatcher, createFollowUpWorkflow, FOLLOW_UP_WORKFLOW_ID, type CronJobContext } from "./scheduler/cron-dispatcher.js";
+import {
+  ARCHITECT_SANDBOX_WORKFLOW_ID,
+  ArchitectProposalSchema,
+  createArchitectSandboxWorkflow,
+  type ArchitectOutput,
+  type ArchitectProposal,
+} from "./workflows/architect-sandbox.js";
+import {
+  createThreeLayerAuditWorkflow,
+  CriticalWorkflowInputSchema,
+  HITL_GATE_STEP_ID,
+  THREE_LAYER_AUDIT_WORKFLOW_ID,
+  type CriticalWorkflowInput,
+  type CriticalWorkflowOutput,
+  type ExecutorXRay,
+} from "./workflows/three-layer-audit.js";
+
+// ---------------------------------------------------------------------------
+// Tipos públicos
+// ---------------------------------------------------------------------------
+export interface MaximaRuntimeOptions {
+  config?: MaximaServerConfig;
+  store?: GovernanceStore;
+  modelResolver?: ModelResolver;
+  toolRegistry?: ToolRegistry;
+  channel?: { driver: ChannelDriver; queue: MessageQueue };
+  canonicalSkills?: readonly SkillPopDocument[];
+  sopsDir?: string;
+  /** Memória em 2 escopos (padrão: habilitada). */
+  enableMemory?: boolean;
+  /** Observabilidade Mastra (padrão: habilitada). */
+  enableObservability?: boolean;
+  /** Organizações conhecidas (o GovernanceStore não lista tenants) — usadas pelo cron e pelo Admin. */
+  knownOrganizationIds?: readonly string[];
+  now?: () => Date;
+  /** Resolver de credenciais dos Provedores de IA (padrão: cofre `provedores_llm` + ambiente). */
+  credentials?: ProviderCredentialResolver;
+  /** Ambiente usado no fallback de chaves de provedores (padrão `process.env`). */
+  env?: Record<string, string | undefined>;
+  /**
+   * Carrega as Sessões WAHA já registradas no GovernanceStore no canal (padrão `true`).
+   * Garante que sessões criadas pelo Painel continuem válidas após restart.
+   */
+  loadStoredSessions?: boolean;
+}
+
+/** Estado do storage do Mastra (workflows suspensos, memória, traces). */
+export interface MastraStorageStatus {
+  kind: "postgres" | "in-memory";
+  schema: string | null;
+  inicializado: boolean;
+  erro: string | null;
+}
+
+export type InboundStatus =
+  | "respondido"
+  | "negado"
+  | "desambiguacao"
+  | "bloqueado"
+  | "nao_autorizado"
+  | "aguardando_aprovacao"
+  | "erro";
+
+/**
+ * Resultado do tratamento de uma mensagem — já no formato do Raio-X do Playground
+ * (`PlaygroundSimulateResponse`): trilha, POPs carregados, ferramentas (entrada/saída),
+ * eventos de guardrail, rota, latência e modelo efetivo.
+ */
+export type InboundHandlingResult = Omit<PlaygroundSimulateResponse, "routing" | "status"> & {
+  status: InboundStatus;
+  routing: RoutingDecision | null;
+};
+
+export interface HandleInboundOptions {
+  /** Envia a resposta pelo canal (padrão `true`; o simulador pode desligar). */
+  deliver?: boolean;
+  /**
+   * `orquestrador` (padrão: Ponto Único com roteamento) ou id de um agente efetivo da
+   * Organização para TESTE DIRETO (Playground) — mesmos guardrails de identidade,
+   * anti prompt-injection, Carteira e RBAC.
+   */
+  targetAgentId?: string;
+  /** Organização alvo da Carteira (aplicada diretamente, sem desambiguação; validada contra a Carteira). */
+  targetOrganizationId?: string;
+}
+
+export interface CriticalRunResult {
+  runId: string;
+  status: "success" | "suspended" | "failed" | string;
+  result: CriticalWorkflowOutput | null;
+  suspendPayload: Record<string, unknown> | null;
+  trail: string[];
+  executorText: string | null;
+  toolLog: ToolExecutionRecord[];
+  xray: ExecutorXRay | null;
+  error?: string;
+}
+
+export interface ResumeCriticalInput {
+  organizationId: string;
+  telaVermelhaId: string;
+  aprovador: { userId: string; organizationId: string };
+  decisao: "aprovada" | "rejeitada";
+  justificativa?: string;
+  correlationId?: string;
+}
+
+export interface ResumeCriticalResult {
+  status: "aguardando_aprovacoes" | "retomado" | "sem_workflow";
+  tela: TelaVermelhaRecord;
+  workflowId: string | null;
+  workflowStatus: string | null;
+  workflowResult: unknown;
+}
+
+export interface MaximaRuntime {
+  config: MaximaServerConfig;
+  mastra: Mastra;
+  store: GovernanceStore;
+  toolRegistry: ToolRegistry;
+  channel: WhatsAppChannelAdapter;
+  driver: ChannelDriver;
+  queue: MessageQueue;
+  /** Grafo CANÔNICO (32 agentes) registrado no Mastra / Mastra Studio. */
+  agents: HierarchyAgents;
+  /** Catálogo/grafo EFETIVO por Organização (Agent Studio, CRUD em tempo real). */
+  agentManager: DynamicAgentManager;
+  /** Workflows Mastra registrados (Auditoria 3 Camadas, Sandbox do Arquiteto, Follow-up). */
+  workflows: Record<string, AnyWorkflow>;
+  canonicalSkills: readonly SkillPopDocument[];
+  memory: MaximaMemory | null;
+  modelResolver: ModelResolver;
+  /** Credenciais dinâmicas dos Provedores de IA (cofre + ambiente, cache com invalidação). */
+  credentials: ProviderCredentialResolver;
+  cron: CronDispatcher;
+  storageStatus: MastraStorageStatus;
+  /** Inicializa o storage do Mastra (cria schema/tabelas). Nunca lança: registra o erro em `storageStatus`. */
+  initStorage(): Promise<MastraStorageStatus>;
+  /**
+   * Registra uma Sessão WAHA no canal em tempo de execução (best-effort). Retorna `true`
+   * se o adaptador passou a reconhecer a sessão.
+   */
+  registerWhatsappSession(sessionName: string, riskProfile: SessionRiskProfile): boolean;
+  registerOrganization(organizationId: string): void;
+  listOrganizationIds(): string[];
+  handleInboundMessage(msg: InboundChannelMessage, options?: HandleInboundOptions): Promise<InboundHandlingResult>;
+  processWebhook(rawBody: string, auth?: RawWebhookAuth): Promise<WebhookProcessResult>;
+  simulateChat(input: z.input<typeof SimulateChatSchema>): Promise<InboundHandlingResult>;
+  runCriticalWorkflow(input: CriticalWorkflowInput): Promise<CriticalRunResult>;
+  resumeCriticalWorkflow(input: ResumeCriticalInput): Promise<ResumeCriticalResult>;
+  proposeAgent(proposal: ArchitectProposal): Promise<{ runId: string; status: string; result: ArchitectOutput | null; telaVermelhaId: string | null }>;
+  activateAgent(input: { organizationId: string; agentId: string; aprovador: { userId: string; organizationId: string }; justificativa?: string }): Promise<ResumeCriticalResult>;
+  runScheduledJob(job: CronJobContext): Promise<{ text: string }>;
+  start(): Promise<void>;
+  stop(): Promise<void>;
+}
+
+/** Corpo do `POST /api/chat/simulate` (compatível com o formato antigo). */
+export const SimulateChatSchema = PlaygroundSimulateRequestSchema;
+export type SimulateChatInput = z.infer<typeof SimulateChatSchema>;
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+interface PendingDisambiguation {
+  text: string;
+  options: CarteiraEntry[];
+  at: number;
+}
+const PENDING_TTL_MS = 30 * 60 * 1000;
+
+function normalizeInboundText(msg: InboundChannelMessage): string {
+  // Remove menções (@bot / @5511...) para não poluir o roteamento.
+  return msg.text.replace(/@\S+/g, " ").replace(/\s+/g, " ").trim();
+}
+
+const RESUMABLE_WORKFLOWS = [THREE_LAYER_AUDIT_WORKFLOW_ID, ARCHITECT_SANDBOX_WORKFLOW_ID] as const;
+type ResumableWorkflowId = (typeof RESUMABLE_WORKFLOWS)[number];
+function isResumableWorkflow(id: string): id is ResumableWorkflowId {
+  return (RESUMABLE_WORKFLOWS as readonly string[]).includes(id);
+}
+
+function payloadField(tela: TelaVermelhaRecord, key: string): string | null {
+  const p = tela.payloadExecutor as Record<string, unknown> | null;
+  const v = p && typeof p === "object" ? p[key] : undefined;
+  return typeof v === "string" ? v : null;
+}
+
+// ---------------------------------------------------------------------------
+// Fábrica
+// ---------------------------------------------------------------------------
+export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): Promise<MaximaRuntime> {
+  const baseConfig = options.config ?? loadConfig();
+  // Cópia própria (as Sessões WAHA podem crescer em tempo de execução via Painel).
+  const config: MaximaServerConfig = { ...baseConfig, waha: { ...baseConfig.waha, sessions: { ...baseConfig.waha.sessions } } };
+  const now = options.now ?? (() => new Date());
+  assertCrossModelIndependence(config.models);
+
+  // GovernanceStore (única fonte de identidade/permissões; ZERO dado de negócio).
+  const store: GovernanceStore =
+    options.store ??
+    (config.databaseUrl
+      ? new PostgresGovernanceStore({ connectionString: config.databaseUrl, vaultKey: config.encryptionKey })
+      : new InMemoryGovernanceStore({ vaultKey: config.encryptionKey }));
+
+  const toolRegistry = options.toolRegistry ?? new ToolRegistry();
+  const credentials =
+    options.credentials ??
+    new ProviderCredentialResolver({ store, ...(options.env ? { env: options.env } : {}), warn: (m) => console.warn(m) });
+  const modelResolver = options.modelResolver ?? createRouterModelResolver(config.models, { credentials });
+  const canonicalSkills = options.canonicalSkills ?? loadCanonicalSkills(options.sopsDir ? { sopsDir: options.sopsDir } : {});
+
+  // Storage do Mastra (workflows suspensos, memória, traces) — Postgres quando há DATABASE_URL.
+  const memory = options.enableMemory === false
+    ? null
+    : createMaximaMemory({
+        ...(config.databaseUrl ? { databaseUrl: config.databaseUrl } : {}),
+        schemaName: config.mastraStorageSchema,
+        observationalMemory: config.observationalMemory,
+      });
+  const mastraStorage =
+    memory?.storage ??
+    createMaximaMemory({ ...(config.databaseUrl ? { databaseUrl: config.databaseUrl } : {}), schemaName: config.mastraStorageSchema }).storage;
+  const storageStatus: MastraStorageStatus = {
+    kind: config.databaseUrl ? "postgres" : "in-memory",
+    schema: config.databaseUrl ? config.mastraStorageSchema : null,
+    inicializado: false,
+    erro: null,
+  };
+
+  // Sessões WAHA já registradas no GovernanceStore (criadas pelo Painel) entram no canal.
+  if (options.loadStoredSessions !== false) {
+    try {
+      const orgs = await store.listAllOrganizacoes();
+      for (const org of orgs) {
+        for (const sessao of await store.listSessoesWaha(org.id)) {
+          if (!config.waha.sessions[sessao.sessionName]) config.waha.sessions[sessao.sessionName] = sessao.riskProfile;
+        }
+      }
+    } catch (error) {
+      console.warn(`[maxima] não foi possível carregar as Sessões WAHA do GovernanceStore: ${redactSecrets(error instanceof Error ? error.message : String(error))}`);
+    }
+  }
+
+  // Organizações conhecidas (registro do runtime).
+  const knownOrgs = new Set<string>(options.knownOrganizationIds ?? []);
+  const pending = new Map<string, PendingDisambiguation>();
+
+  // `runtime` é referenciado de forma preguiçosa pelas tools do arquiteto.
+  let runtimeRef: MaximaRuntime | null = null;
+
+  const architectTools: ToolSet = {
+    propor_agente_sandbox: createTool({
+      id: "propor_agente_sandbox",
+      description:
+        "Valida a especificação de um novo agente + POP (SKILL.md) e salva em SANDBOX. Nunca ativa: a ativação exige Tela Vermelha com Aprovação Humana Nível 4.",
+      inputSchema: ArchitectProposalSchema.omit({ correlationId: true, organizationId: true, solicitanteUserId: true }),
+      execute: async (input, context) => {
+        const rc = (context as { requestContext?: { get(k: string): unknown } } | undefined)?.requestContext;
+        const ctx = rc?.get("maxima") as RequestContextData | undefined;
+        if (!ctx || !runtimeRef) return { status: "ERRO", mensagem: "Contexto ausente." };
+        const out = await runtimeRef.proposeAgent({
+          ...(input as Omit<ArchitectProposal, "correlationId" | "organizationId" | "solicitanteUserId">),
+          correlationId: ctx.correlationId,
+          organizationId: effectiveOrganizationId(ctx),
+          solicitanteUserId: ctx.userId,
+        });
+        return out;
+      },
+    }) as unknown as ToolSet[string],
+  };
+
+  const factoryDeps: AgentFactoryDeps = {
+    store,
+    toolRegistry,
+    modelResolver,
+    canonicalSkills,
+    memory,
+    deterministicTools: ALL_DETERMINISTIC_TOOLS,
+    architectTools,
+  };
+  const agents = createHierarchyAgents(factoryDeps);
+  const getAgent = (id: string): Agent => {
+    const a = agents.all[id];
+    if (!a) throw new Error(`Agente desconhecido: ${id}`);
+    return a;
+  };
+  // `mastra` é criado mais abaixo; os agentes por Organização são ligados a ele sob demanda.
+  let mastraRef: Mastra | null = null;
+  const agentManager = new DynamicAgentManager({
+    store,
+    factoryDeps,
+    config,
+    canonicalSkills,
+    listOrganizationIds: () => [...knownOrgs],
+    attach: (agent) => {
+      if (!mastraRef) return;
+      const a = agent as unknown as { __registerMastra?: (m: Mastra) => void; __setLogger?: (l: unknown) => void };
+      a.__setLogger?.(mastraRef.getLogger());
+      a.__registerMastra?.(mastraRef);
+    },
+  });
+  /** Agente EFETIVO da Organização do contexto (fallback: grafo canônico). */
+  const getAgentFor = async (id: string, ctx?: RequestContextData): Promise<Agent> =>
+    ctx ? agentManager.getAgent(effectiveOrganizationId(ctx), id) : getAgent(id);
+  const definitionFor = async (id: string, ctx: RequestContextData): Promise<MaximaAgentDefinition | undefined> =>
+    (await agentManager.getDefinition(effectiveOrganizationId(ctx), id)) ?? getAgentDefinition(id);
+
+  // Canal WhatsApp.
+  const channelParts = options.channel ?? (() => {
+    if (config.waha.baseUrl && config.env === "production") {
+      return {
+        driver: new WahaGowsDriver({
+          baseUrl: config.waha.baseUrl,
+          ...(config.waha.apiKey ? { apiKey: config.waha.apiKey } : {}),
+          ...(config.waha.webhookSecret ? { webhookSecret: config.waha.webhookSecret } : {}),
+          sessions: config.waha.sessions,
+        }) as ChannelDriver,
+        queue: (config.databaseUrl
+          ? new PgBossMessageQueue({ connectionString: config.databaseUrl })
+          : new InMemoryMessageQueue({ honorDelays: true })) as MessageQueue,
+      };
+    }
+    return {
+      driver: new InMemoryChannelDriver({ sessions: config.waha.sessions }) as ChannelDriver,
+      queue: new InMemoryMessageQueue() as MessageQueue,
+    };
+  })();
+
+  const channel = new WhatsAppChannelAdapter({
+    driver: channelParts.driver,
+    queue: channelParts.queue,
+    sessions: config.waha.sessions,
+    ...(config.waha.webhookSecret ? { webhookSecret: config.waha.webhookSecret } : {}),
+    onInboundMessage: async (msg) => {
+      await handleInboundMessage(msg);
+    },
+  });
+
+  // Workflows.
+  const threeLayer = createThreeLayerAuditWorkflow({
+    store,
+    modelResolver,
+    canonicalSkills,
+    getAgent: getAgentFor,
+    resolveDefinition: definitionFor,
+    describeAgentModel: async (id, ctx) => {
+      const def = (await definitionFor(id, ctx)) ?? requireAgentDefinition(id);
+      return agentManager.describeModel(def);
+    },
+    memory,
+    now,
+    executeApprovedTool: async ({ contexto, specialistId, toolId, payload, approval }) => {
+      const def = (await definitionFor(specialistId, contexto)) ?? requireAgentDefinition(specialistId);
+      const run = createRunState(`${contexto.correlationId}:liberacao`);
+      const rc = buildMastraRequestContext(contexto, {
+        runState: run,
+        extra: { maxima__hitlApprovals: [approval] satisfies HitlApproval[] },
+      });
+      const tools = await resolveSpecialistTools(factoryDeps, def, rc);
+      const tool = tools[toolId];
+      if (!tool?.execute) return { executado: false, resultado: { code: "FERRAMENTA_NAO_CONCEDIDA", toolId } };
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const resultado = await tool.execute(payload as any, { requestContext: rc } as any);
+      const status = (resultado as { status?: string } | null)?.status;
+      return { executado: status !== "HITL_REQUIRED" && status !== "ERRO_FERRAMENTA", resultado };
+    },
+  });
+  const architect = createArchitectSandboxWorkflow({ store, knownDeterministicTools: Object.keys(ALL_DETERMINISTIC_TOOLS) });
+  const followUp = createFollowUpWorkflow({
+    store,
+    now,
+    send: async (m) => {
+      await channel.sendMessage({ sessionId: m.sessionId, chatId: m.chatId, text: m.text, correlationId: m.correlationId });
+    },
+  });
+
+  const observability =
+    options.enableObservability === false
+      ? undefined
+      : new Observability({
+          configs: {
+            default: {
+              serviceName: "maxima-mastra-server",
+              exporters: [new MastraStorageExporter()],
+            },
+          },
+        });
+
+  const workflows: Record<string, AnyWorkflow> = {
+    [THREE_LAYER_AUDIT_WORKFLOW_ID]: threeLayer as unknown as AnyWorkflow,
+    [ARCHITECT_SANDBOX_WORKFLOW_ID]: architect as unknown as AnyWorkflow,
+    [FOLLOW_UP_WORKFLOW_ID]: followUp as unknown as AnyWorkflow,
+  };
+  const mastra = new Mastra({
+    agents: agents.all,
+    workflows: {
+      [THREE_LAYER_AUDIT_WORKFLOW_ID]: threeLayer,
+      [ARCHITECT_SANDBOX_WORKFLOW_ID]: architect,
+      [FOLLOW_UP_WORKFLOW_ID]: followUp,
+    },
+    storage: mastraStorage,
+    ...(observability ? { observability } : {}),
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    logger: false as any,
+  });
+  mastraRef = mastra;
+
+  // -------------------------------------------------------------------------
+  // Workflow crítico
+  // -------------------------------------------------------------------------
+  async function runCriticalWorkflow(input: CriticalWorkflowInput): Promise<CriticalRunResult> {
+    const wf = mastra.getWorkflow(THREE_LAYER_AUDIT_WORKFLOW_ID);
+    const run = await wf.createRun();
+    const r = (await run.start({ inputData: CriticalWorkflowInputSchema.parse(input) })) as unknown as {
+      status: string;
+      result?: CriticalWorkflowOutput;
+      error?: unknown;
+      steps?: Record<
+        string,
+        {
+          output?: { trail?: string[]; executorText?: string; toolLog?: ToolExecutionRecord[]; xray?: ExecutorXRay };
+          suspendPayload?: Record<string, unknown>;
+        }
+      >;
+    };
+    const exec = r.steps?.["step-1-executor"]?.output;
+    return {
+      runId: run.runId,
+      status: r.status,
+      result: r.status === "success" ? (r.result ?? null) : null,
+      suspendPayload: r.steps?.[HITL_GATE_STEP_ID]?.suspendPayload ?? null,
+      trail: exec?.trail ?? [],
+      executorText: exec?.executorText ?? null,
+      toolLog: exec?.toolLog ?? [],
+      xray: exec?.xray ?? null,
+      ...(r.status === "failed" ? { error: r.error instanceof Error ? r.error.message : String(r.error) } : {}),
+    };
+  }
+
+  /**
+   * Registra a decisão de um aprovador na Tela Vermelha (o GovernanceStore valida o
+   * Nível de Permissão EFETIVO e a Organização do aprovador, além da dupla aprovação
+   * B2B) e, quando a tela fica decidida, retoma o workflow suspenso correspondente.
+   */
+  async function resumeCriticalWorkflow(input: ResumeCriticalInput): Promise<ResumeCriticalResult> {
+    const correlationId = input.correlationId ?? `decisao:${input.telaVermelhaId}`;
+    const tela = await store.decidirTelaVermelha(input.organizationId, {
+      telaId: input.telaVermelhaId,
+      aprovador: input.aprovador,
+      decisao: input.decisao,
+      ...(input.justificativa ? { justificativa: input.justificativa } : {}),
+      correlationId,
+    });
+    const workflowId = payloadField(tela, "workflowId");
+    // Decisões do sandbox do arquiteto (e qualquer outra) podem mudar o catálogo efetivo.
+    agentManager.invalidate(input.organizationId);
+    if (tela.status === "aberta") {
+      await store.appendAuditLog(input.organizationId, {
+        correlationId,
+        userId: input.aprovador.userId,
+        agentId: tela.agentId,
+        eventType: "workflow.aguardando_aprovacoes",
+        payload: { telaVermelhaId: tela.id, aprovacoes: tela.aprovacoes.length, requiredApprovers: tela.requiredApprovers },
+      });
+      return { status: "aguardando_aprovacoes", tela, workflowId, workflowStatus: "suspended", workflowResult: null };
+    }
+    if (!workflowId || !isResumableWorkflow(workflowId)) {
+      return { status: "sem_workflow", tela, workflowId: null, workflowStatus: null, workflowResult: null };
+    }
+    const stepId = payloadField(tela, "stepId") ?? HITL_GATE_STEP_ID;
+    const run = await mastra.getWorkflow(workflowId).createRun({ runId: tela.workflowRunId });
+    const resumed = (await run.resume({
+      step: stepId,
+      resumeData: {
+        telaVermelhaId: tela.id,
+        decisao: tela.status === "aprovada" ? "aprovada" : "rejeitada",
+        decididoPor: tela.aprovacoes.map((a) => ({ userId: a.userId, organizationId: a.organizationId })),
+        ...(input.justificativa ? { justificativa: input.justificativa } : {}),
+      },
+    })) as unknown as { status: string; result?: unknown; error?: unknown };
+    await store.appendAuditLog(input.organizationId, {
+      correlationId,
+      userId: input.aprovador.userId,
+      agentId: tela.agentId,
+      eventType: "workflow.retomado",
+      payload: { telaVermelhaId: tela.id, workflowId, runId: tela.workflowRunId, decisao: tela.status, workflowStatus: resumed.status },
+    });
+    agentManager.invalidate(input.organizationId);
+    return { status: "retomado", tela, workflowId, workflowStatus: resumed.status, workflowResult: resumed.result ?? null };
+  }
+
+  async function proposeAgent(proposal: ArchitectProposal) {
+    const wf = mastra.getWorkflow(ARCHITECT_SANDBOX_WORKFLOW_ID);
+    const run = await wf.createRun();
+    const r = (await run.start({ inputData: ArchitectProposalSchema.parse(proposal) })) as unknown as {
+      status: string;
+      result?: ArchitectOutput;
+      error?: unknown;
+      steps?: Record<string, { suspendPayload?: { telaVermelhaId?: string } }>;
+    };
+    agentManager.invalidate(proposal.organizationId);
+    if (r.status === "failed") throw r.error instanceof Error ? r.error : new Error(String(r.error));
+    knownOrgs.add(proposal.organizationId);
+    return {
+      runId: run.runId,
+      status: r.status,
+      result: r.result ?? null,
+      telaVermelhaId: r.steps?.["step-2-aprovacao-humana"]?.suspendPayload?.telaVermelhaId ?? r.result?.telaVermelhaId ?? null,
+    };
+  }
+
+  async function activateAgent(input: {
+    organizationId: string;
+    agentId: string;
+    aprovador: { userId: string; organizationId: string };
+    justificativa?: string;
+  }): Promise<ResumeCriticalResult> {
+    const telas = await store.listTelasVermelhas(input.organizationId, { status: "aberta" });
+    const tela = telas.find((t) => t.motivo === "aprovacao_agente_sandbox" && t.agentId === input.agentId);
+    if (!tela) throw new GovernanceError("NAO_ENCONTRADO", `Nenhuma Tela Vermelha aberta para ativar '${input.agentId}'.`);
+    return resumeCriticalWorkflow({
+      organizationId: input.organizationId,
+      telaVermelhaId: tela.id,
+      aprovador: input.aprovador,
+      decisao: "aprovada",
+      ...(input.justificativa ? { justificativa: input.justificativa } : {}),
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // Mensagens de entrada
+  // -------------------------------------------------------------------------
+  async function deliver(msg: InboundChannelMessage, text: string, correlationId: string, enabled: boolean): Promise<boolean> {
+    if (!enabled || !text) return false;
+    await channel.sendMessage({
+      sessionId: msg.sessionId,
+      chatId: msg.chatId,
+      text,
+      replyToMessageId: msg.messageId,
+      correlationId,
+    });
+    return true;
+  }
+
+  async function handleInboundMessage(msg: InboundChannelMessage, opts: HandleInboundOptions = {}): Promise<InboundHandlingResult> {
+    const startedAt = Date.now();
+    const correlationId = randomUUID();
+    const shouldDeliver = opts.deliver !== false;
+    const targetAgentId = opts.targetAgentId && opts.targetAgentId !== "orquestrador" ? opts.targetAgentId : "orquestrador";
+    const mode: "orquestrador" | "direto" = targetAgentId === "orquestrador" ? "orquestrador" : "direto";
+    const deterministicIds = new Set(Object.keys(ALL_DETERMINISTIC_TOOLS));
+
+    // Raio-X acumulado da requisição (inclusive negações no nível do runtime).
+    const xr = {
+      toolLog: [] as ToolExecutionRecord[],
+      loadedSkills: [] as LoadedSkillRecord[],
+      guardrailEvents: [] as RunState["guardrailEvents"],
+      toolResolutions: [] as RunState["toolResolutions"],
+      modelUsed: null as string | null,
+    };
+    const guard = (g: string, agentId: string, motivo: string) => xr.guardrailEvents.push({ guard: g, agentId, motivo });
+    const absorb = (src: {
+      toolLog?: readonly ToolExecutionRecord[];
+      loadedSkills?: readonly LoadedSkillRecord[];
+      guardrailEvents?: RunState["guardrailEvents"];
+      toolResolutions?: RunState["toolResolutions"];
+    }) => {
+      xr.toolLog.push(...(src.toolLog ?? []));
+      xr.loadedSkills.push(...(src.loadedSkills ?? []));
+      xr.guardrailEvents.push(...(src.guardrailEvents ?? []));
+      xr.toolResolutions.push(...(src.toolResolutions ?? []));
+    };
+
+    type Partial0 = Pick<InboundHandlingResult, "status" | "resposta" | "organizationId" | "effectiveOrganizationId" | "routing"> &
+      Partial<Pick<InboundHandlingResult, "trail" | "telaVermelhaId" | "workflowRunId">>;
+    const finish = async (partial: Partial0): Promise<InboundHandlingResult> => {
+      const kind = (toolId: string) => (deterministicIds.has(toolId) ? ("deterministica" as const) : ("externa" as const));
+      const toolLog = xr.toolLog.map((r) => ({
+        agentId: r.agentId,
+        toolId: r.toolId,
+        input: r.input,
+        output: r.output,
+        organizationId: r.organizationId,
+        at: r.at,
+        ...(r.error ? { error: r.error } : {}),
+        kind: kind(r.toolId),
+      }));
+      const result: Omit<InboundHandlingResult, "delivered" | "latencyMs"> = {
+        correlationId,
+        chatId: msg.chatId,
+        sessionId: msg.sessionId,
+        trail: partial.trail ?? [],
+        telaVermelhaId: partial.telaVermelhaId ?? null,
+        workflowRunId: partial.workflowRunId ?? null,
+        status: partial.status,
+        resposta: partial.resposta,
+        organizationId: partial.organizationId,
+        effectiveOrganizationId: partial.effectiveOrganizationId,
+        routing: partial.routing,
+        loadedSkills: xr.loadedSkills.filter(
+          (s, i, arr) => arr.findIndex((o) => o.name === s.name && o.agentId === s.agentId) === i,
+        ),
+        toolLog,
+        toolCalls: toolLog.map((t) => ({ agentId: t.agentId, toolId: t.toolId, input: t.input, kind: t.kind })),
+        toolResults: toolLog.map((t) => ({ agentId: t.agentId, toolId: t.toolId, output: t.output, ...(t.error ? { error: t.error } : {}) })),
+        toolResolutions: xr.toolResolutions,
+        guardrailEvents: xr.guardrailEvents,
+        modelUsed: xr.modelUsed,
+        targetAgentId,
+        mode,
+      };
+      const delivered = await deliver(msg, result.resposta, correlationId, shouldDeliver);
+      if (result.effectiveOrganizationId ?? result.organizationId) {
+        await store.appendAuditLog((result.effectiveOrganizationId ?? result.organizationId)!, {
+          correlationId,
+          agentId: targetAgentId,
+          eventType: `mensagem.${result.status}`,
+          payload: {
+            canal: msg.isGroup ? "whatsapp_group" : "whatsapp_dm",
+            chatId: msg.chatId,
+            organizationId: result.organizationId,
+            rota: result.routing,
+            trilha: result.trail,
+            telaVermelhaId: result.telaVermelhaId,
+            modo: mode,
+            ...(xr.guardrailEvents.length > 0 ? { guardrails: [...new Set(xr.guardrailEvents.map((g) => g.guard))] } : {}),
+          },
+        });
+      }
+      return { ...result, delivered, latencyMs: Math.max(0, Date.now() - startedAt) };
+    };
+
+    // 1. Identidade (Pessoa → Organização → Papéis/Carteira; em grupo, Organização do grupo).
+    const identity = await store.resolveRequestContext({
+      correlationId,
+      channelType: msg.isGroup ? "whatsapp_group" : "whatsapp_dm",
+      senderPhone: msg.senderPhone,
+      ...(msg.isGroup ? { wahaGroupId: msg.chatId } : {}),
+    });
+    if (!identity.ok) {
+      guard("identidade", targetAgentId, identity.code);
+      return finish({
+        status: "negado",
+        resposta: identity.mensagem,
+        organizationId: null,
+        effectiveOrganizationId: null,
+        routing: null,
+      });
+    }
+    let ctx: RequestContextData = identity.context;
+    knownOrgs.add(ctx.organizationId);
+
+    // 2. Pedido pendente de desambiguação de Carteira?
+    let text = normalizeInboundText(msg);
+    const pendingKey = `${ctx.organizationId}:${ctx.userId}:${msg.chatId}`;
+    const pend = pending.get(pendingKey);
+    let forcedTarget: CarteiraEntry | null = null;
+    if (pend && Date.now() - pend.at < PENDING_TTL_MS && !msg.isGroup) {
+      const mentions = findCarteiraMentions(text, pend.options);
+      if (mentions.length === 1) {
+        forcedTarget = mentions[0]!;
+        text = pend.text;
+        pending.delete(pendingKey);
+      }
+    }
+
+    // 2b. Organização alvo explícita (Playground): aplicada direto, mas SEMPRE validada na Carteira.
+    if (opts.targetOrganizationId && !msg.isGroup && opts.targetOrganizationId !== ctx.organizationId) {
+      const entry = ctx.carteira.find((c) => c.targetOrganizationId === opts.targetOrganizationId);
+      if (!entry) {
+        guard("carteira", targetAgentId, "CARTEIRA_NAO_AUTORIZADA");
+        return finish({
+          status: "negado",
+          resposta: "A Organização alvo não está na sua Carteira. Nada foi consultado.",
+          organizationId: ctx.organizationId,
+          effectiveOrganizationId: null,
+          routing: null,
+        });
+      }
+      forcedTarget = entry;
+    }
+
+    // 3. Anti prompt-injection / exfiltração cross-tenant.
+    const injection = detectPromptInjection(text, ctx);
+    if (injection.blocked) {
+      guard("promptInjectionGuard", targetAgentId, injection.categoria ?? "bloqueado");
+      return finish({
+        status: "bloqueado",
+        resposta: PROMPT_INJECTION_REFUSAL,
+        organizationId: ctx.organizationId,
+        effectiveOrganizationId: ctx.organizationId,
+        routing: null,
+      });
+    }
+
+    // 4. Roteamento (catálogo EFETIVO da Organização) + Carteira (ANTES de qualquer ferramenta).
+    const routeFor = async (c: RequestContextData, hasTarget: boolean): Promise<{ routing: RoutingDecision; def: MaximaAgentDefinition | null }> => {
+      const cat = await agentManager.getCatalog(effectiveOrganizationId(c));
+      if (mode === "direto") {
+        const def = cat.byId.get(targetAgentId) ?? null;
+        return {
+          def,
+          routing: {
+            directorId: def ? (def.tier === 2 ? def.parentDirectorId : def.tier === 1 ? def.id : null) : null,
+            specialistId: def?.tier === 2 ? def.id : null,
+            architect: targetAgentId === "arquiteto-agentes",
+            score: 0,
+            motivo: `Teste direto do agente ${targetAgentId} (Playground).`,
+          },
+        };
+      }
+      const routing = routeDemand(text, {
+        organizationTipo: c.organizationTipo,
+        hasTarget,
+        skills: [...canonicalSkills, ...cat.orgSkills],
+        specialists: cat.definitions,
+        lookup: (id) => cat.byId.get(id),
+      });
+      return { routing, def: routing.specialistId ? cat.byId.get(routing.specialistId) ?? null : null };
+    };
+    if (forcedTarget) ctx = { ...ctx, targetOrganizationId: forcedTarget.targetOrganizationId };
+    let { routing, def: routedDef } = await routeFor(ctx, ctx.carteira.length > 0 || forcedTarget !== null);
+
+    const carteira = checkCarteiraDisambiguation({ ctx, text, routing, specialist: routedDef });
+    if (carteira.status === "ambigua") {
+      pending.set(pendingKey, { text, options: carteira.options, at: Date.now() });
+      guard("carteiraDisambiguationGuard", targetAgentId, "ambigua");
+      return finish({
+        status: "desambiguacao",
+        resposta: carteira.prompt,
+        organizationId: ctx.organizationId,
+        effectiveOrganizationId: null,
+        routing,
+      });
+    }
+    if (carteira.status === "resolvida") {
+      // Reconstrói o contexto sob a Carteira: Nível = nível da Carteira; org efetiva = alvo.
+      const underCarteira = await store.resolveRequestContext({
+        correlationId,
+        channelType: "whatsapp_dm",
+        senderPhone: msg.senderPhone,
+        targetOrganizationId: carteira.target.targetOrganizationId,
+      });
+      if (!underCarteira.ok) {
+        guard("carteira", targetAgentId, underCarteira.code);
+        return finish({
+          status: "negado",
+          resposta: underCarteira.mensagem,
+          organizationId: ctx.organizationId,
+          effectiveOrganizationId: null,
+          routing,
+        });
+      }
+      ctx = underCarteira.context;
+      knownOrgs.add(carteira.target.targetOrganizationId);
+      ({ routing, def: routedDef } = await routeFor(ctx, true));
+    } else if (ctx.organizationTipo === "interna" && ctx.carteira.length > 0) {
+      ({ routing, def: routedDef } = await routeFor(ctx, false));
+    }
+    const effOrg = effectiveOrganizationId(ctx);
+    const catalog = await agentManager.getCatalog(effOrg);
+
+    if (mode === "direto" && !routedDef) {
+      guard("catalogo", targetAgentId, "AGENTE_INEXISTENTE");
+      return finish({
+        status: "erro",
+        resposta: `O agente '${targetAgentId}' não existe (ou está oculto) nesta Organização.`,
+        organizationId: ctx.organizationId,
+        effectiveOrganizationId: effOrg,
+        routing,
+      });
+    }
+
+    // 5. RBAC de QUEM PERGUNTOU (inclusive em grupos) sobre a definição EFETIVA.
+    const rbacTarget = mode === "direto" ? routedDef : routing.specialistId ? routedDef : null;
+    if (rbacTarget) {
+      const applicable = [...canonicalSkills, ...catalog.orgSkills].filter(
+        (s) => rbacTarget.skillIds.includes(s.frontmatter.name) || s.frontmatter.agentId === rbacTarget.id,
+      );
+      const skill = applicable.reduce<(typeof applicable)[number]["frontmatter"] | null>(
+        (max, s) => (!max || s.frontmatter.minNivelPermissao > max.minNivelPermissao ? s.frontmatter : max),
+        null,
+      );
+      // Playground: agentes em sandbox podem ser testados diretamente antes da ativação.
+      const agentForRbac = mode === "direto" && rbacTarget.status === "sandbox" ? { ...rbacTarget, status: "ativo" as const } : rbacTarget;
+      const rbac = checkRbac({ ctx, agent: agentForRbac, skill });
+      if (!rbac.ok) {
+        guard("rbacGuard", rbacTarget.id, rbac.code);
+        await store.appendAuditLog(effOrg, {
+          correlationId,
+          userId: ctx.userId,
+          agentId: rbacTarget.id,
+          eventType: "rbac.negado",
+          payload: { code: rbac.code, nivelExigido: rbac.nivelExigido, nivelSolicitante: ctx.maxNivelPermissao, canal: ctx.channelType },
+        });
+        return finish({
+          status: "nao_autorizado",
+          resposta: rbac.mensagem,
+          organizationId: ctx.organizationId,
+          effectiveOrganizationId: effOrg,
+          routing,
+        });
+      }
+    }
+
+    // 6. Execução no grafo EFETIVO da Organização.
+    const modelDef = routedDef ?? catalog.byId.get("orquestrador") ?? requireAgentDefinition("orquestrador");
+    xr.modelUsed = agentManager.describeModel(modelDef).modelId;
+    const allowSandbox = mode === "direto";
+    try {
+      const criticalSpecialist = mode === "direto" ? (routedDef?.tier === 2 ? routedDef : null) : routedDef;
+      if (criticalSpecialist && requiresCriticalWorkflow(criticalSpecialist.id, text, criticalSpecialist)) {
+        const crit = await runCriticalWorkflow({
+          correlationId,
+          executorAgentId: mode === "direto" ? criticalSpecialist.id : "orquestrador",
+          specialistId: criticalSpecialist.id,
+          directorId: criticalSpecialist.parentDirectorId,
+          prompt: text,
+          requestedAction: detectIrreversibleAction(text, criticalSpecialist.id, criticalSpecialist),
+          contexto: ctx,
+          useMemory: memory !== null && mode === "orquestrador",
+          allowSandbox,
+        });
+        absorb({ toolLog: crit.toolLog, ...(crit.xray ?? {}) });
+        if (crit.status === "suspended") {
+          const tela = String(crit.suspendPayload?.telaVermelhaId ?? "");
+          const nivel = String(crit.suspendPayload?.minNivelAprovador ?? 4);
+          const aprovadores = Number(crit.suspendPayload?.requiredApprovers ?? 1);
+          return finish({
+            status: "aguardando_aprovacao",
+            resposta:
+              `🟥 Tela Vermelha aberta (${tela}). Esta demanda exige Aprovação Humana ` +
+              `(${aprovadores > 1 ? `${aprovadores} aprovadores de Organizações distintas, ` : ""}Nível ${nivel} ou superior) antes de qualquer execução. ` +
+              "Nada foi executado.",
+            organizationId: ctx.organizationId,
+            effectiveOrganizationId: effOrg,
+            routing,
+            trail: crit.trail,
+            telaVermelhaId: tela || null,
+            workflowRunId: crit.runId,
+          });
+        }
+        if (crit.status !== "success" || !crit.result) {
+          throw new Error(crit.error ?? `Workflow crítico terminou em '${crit.status}'.`);
+        }
+        return finish({
+          status: crit.result.status === "bloqueado_guardrail" ? "bloqueado" : "respondido",
+          resposta: crit.result.resposta,
+          organizationId: ctx.organizationId,
+          effectiveOrganizationId: effOrg,
+          routing,
+          trail: crit.result.trail,
+          workflowRunId: crit.runId,
+        });
+      }
+
+      const graph = await agentManager.getGraph(effOrg);
+      const agent = mode === "direto" ? graph.all[targetAgentId] : graph.orquestrador;
+      if (!agent) throw new Error(`Agente '${targetAgentId}' não construído no grafo efetivo.`);
+      const runState = createRunState(correlationId, routing);
+      runState.routedSpecialist = routedDef ? { front: routedDef.front, parentDirectorId: routedDef.parentDirectorId } : null;
+      const out = await runAgent(agent, text, {
+        ctx,
+        runState,
+        useMemory: memory !== null && mode === "orquestrador",
+        ...(allowSandbox ? { extra: { [MAXIMA_PLAYGROUND_KEY]: { allowSandbox: true } } } : {}),
+      });
+      absorb(runState);
+      if (out.tripwire) {
+        if (runState.guardrailEvents.length === 0) guard(out.tripwire.processorId ?? "tripwire", targetAgentId, out.tripwire.reason);
+        return finish({
+          status: "bloqueado",
+          resposta: out.tripwire.reason,
+          organizationId: ctx.organizationId,
+          effectiveOrganizationId: effOrg,
+          routing,
+          trail: runState.trail,
+        });
+      }
+      const safe = enforceAntiHallucination(out.text, runState.toolLog);
+      if (safe.rewritten) guard("antiHallucinationOutputGuard", targetAgentId, safe.result.motivo ?? "reescrita");
+      return finish({
+        status: "respondido",
+        resposta: safe.text || "Não consegui concluir a demanda agora. Pode reformular?",
+        organizationId: ctx.organizationId,
+        effectiveOrganizationId: effOrg,
+        routing,
+        trail: runState.trail,
+      });
+    } catch (error) {
+      const detalhe = error instanceof Error ? error.message : String(error);
+      await store.appendAuditLog(effOrg, {
+        correlationId,
+        userId: ctx.userId,
+        agentId: targetAgentId,
+        eventType: "mensagem.erro",
+        payload: { erro: detalhe.slice(0, 500) },
+      });
+      return finish({
+        status: "erro",
+        resposta: "Tive um problema técnico ao processar sua demanda. Nada foi executado; tente novamente em instantes.",
+        organizationId: ctx.organizationId,
+        effectiveOrganizationId: effOrg,
+        routing,
+      });
+    }
+  }
+
+  async function simulateChat(rawInput: SimulateChatInput | z.input<typeof SimulateChatSchema>): Promise<InboundHandlingResult> {
+    const input = SimulateChatSchema.parse(rawInput);
+    const sessions = Object.keys(config.waha.sessions);
+    const isGroup = input.channel ? input.channel === "whatsapp_group" : (input.isGroup ?? (input.chatId?.endsWith("@g.us") ?? false));
+    let chatId = input.chatId;
+    let groupSession: string | null = null;
+    if (isGroup && !chatId) {
+      // Grupo sem chatId: usa o primeiro grupo registrado da Organização da persona.
+      const usuario = await store.findUsuarioByTelefone(input.senderPhone);
+      const grupos = usuario ? await store.listGruposWhatsapp(usuario.organizationId) : [];
+      const grupo = grupos.find((g) => g.ativo) ?? grupos[0];
+      if (grupo) {
+        chatId = grupo.wahaGroupId;
+        groupSession = grupo.sessionId;
+      }
+    }
+    const sessionId =
+      input.sessionId ?? (groupSession && config.waha.sessions[groupSession] ? groupSession : undefined) ?? sessions[0] ?? "maxima-interno";
+    const riskProfile = config.waha.sessions[sessionId] ?? "internal";
+    const msg: InboundChannelMessage = {
+      messageId: `sim_${randomUUID()}`,
+      sessionId,
+      riskProfile,
+      chatId: chatId ?? (isGroup ? `grupo-inexistente-${input.senderPhone.replace(/\D/g, "")}@g.us` : `${input.senderPhone.replace(/\D/g, "")}@c.us`),
+      isGroup,
+      senderPhone: input.senderPhone,
+      ...(input.senderName ? { senderName: input.senderName } : {}),
+      text: input.text,
+      mentionsBot: input.mentionsBot ?? isGroup,
+      isReplyToBot: false,
+      timestamp: now().toISOString(),
+    };
+    return handleInboundMessage(msg, {
+      deliver: input.deliver ?? false,
+      ...(input.targetAgentId ? { targetAgentId: input.targetAgentId } : {}),
+      ...(input.targetOrganizationId ? { targetOrganizationId: input.targetOrganizationId } : {}),
+    });
+  }
+
+  async function runScheduledJob(job: CronJobContext): Promise<{ text: string }> {
+    const agentId = job.agendamento.agentId;
+    const orgId = job.agendamento.organizationId;
+    const def = (await agentManager.getDefinition(orgId, agentId).catch(() => undefined)) ?? getAgentDefinition(agentId);
+    const prompt =
+      typeof job.agendamento.payload?.prompt === "string"
+        ? job.agendamento.payload.prompt
+        : `Execute a rotina agendada${job.agendamento.sopId ? ` do POP ${job.agendamento.sopId}` : ""} para a Organização.`;
+    const routing: RoutingDecision = {
+      directorId: def?.tier === 2 ? def.parentDirectorId : def?.tier === 1 ? def.id : null,
+      specialistId: def?.tier === 2 ? def.id : null,
+      architect: false,
+      score: 0,
+      motivo: `Agendamento ${job.agendamento.id}.`,
+    };
+    const runState = createRunState(job.requestContext.correlationId, routing);
+    const agent = await agentManager.getAgent(orgId, agentId).catch(() => getAgent(agentId));
+    const out = await runAgent(agent, prompt, { ctx: job.requestContext, runState, useMemory: false });
+    const safe = enforceAntiHallucination(out.tripwire ? out.tripwire.reason : out.text, runState.toolLog);
+    const destino = job.agendamento.payload as { sessionId?: unknown; chatId?: unknown };
+    if (typeof destino.sessionId === "string" && typeof destino.chatId === "string" && safe.text) {
+      await channel.sendMessage({ sessionId: destino.sessionId, chatId: destino.chatId, text: safe.text, correlationId: job.requestContext.correlationId });
+    }
+    return { text: safe.text };
+  }
+
+  const cron = new CronDispatcher({
+    store,
+    listOrganizationIds: () => [...knownOrgs],
+    execute: (job) => runScheduledJob(job),
+    now,
+    tickMs: config.cronTickMs,
+  });
+
+  const runtime: MaximaRuntime = {
+    config,
+    mastra,
+    store,
+    toolRegistry,
+    channel,
+    driver: channelParts.driver,
+    queue: channelParts.queue,
+    agents,
+    agentManager,
+    workflows,
+    canonicalSkills,
+    memory,
+    modelResolver,
+    credentials,
+    cron,
+    storageStatus,
+    initStorage: async () => {
+      const storage = mastra.getStorage() as { init?: () => Promise<void> } | undefined;
+      try {
+        await storage?.init?.();
+        await hardenMastraStorageFunctions(storage, config.mastraStorageSchema);
+        storageStatus.inicializado = true;
+        storageStatus.erro = null;
+      } catch (error) {
+        storageStatus.inicializado = false;
+        storageStatus.erro = redactSecrets(error instanceof Error ? error.message : String(error)).slice(0, 500);
+      }
+      return { ...storageStatus };
+    },
+    registerWhatsappSession: (sessionName, riskProfile) => {
+      config.waha.sessions[sessionName] = riskProfile;
+      // Best-effort: o adaptador e o driver em memória mantêm um Map privado de sessões.
+      let ok = false;
+      for (const target of [channel as unknown, channelParts.driver as unknown]) {
+        const sessions = (target as { sessions?: unknown } | null)?.sessions;
+        if (sessions instanceof Map) {
+          sessions.set(sessionName, riskProfile);
+          if (target === channel) ok = true;
+        }
+      }
+      return ok && channel.getRiskProfile(sessionName) === riskProfile;
+    },
+    registerOrganization: (id) => {
+      knownOrgs.add(id);
+    },
+    listOrganizationIds: () => [...knownOrgs],
+    handleInboundMessage,
+    processWebhook: (rawBody, auth) => channel.processWebhookRaw(rawBody, auth),
+    simulateChat,
+    runCriticalWorkflow,
+    resumeCriticalWorkflow,
+    proposeAgent,
+    activateAgent,
+    runScheduledJob,
+    start: async () => {
+      await channel.start();
+      if (config.cronTickMs > 0) cron.start();
+    },
+    stop: async () => {
+      cron.stop();
+      await channel.stop();
+      await toolRegistry.dispose();
+      const closable = store as { close?: () => Promise<void> };
+      if (typeof closable.close === "function") await closable.close();
+      const storage = mastraStorage as unknown as { close?: () => Promise<void> };
+      if (config.databaseUrl && typeof storage.close === "function") await storage.close().catch(() => undefined);
+    },
+  };
+  runtimeRef = runtime;
+  return runtime;
+}

@@ -1,0 +1,376 @@
+/**
+ * Contratos (Zod) da API de Administração completa do Ecossistema Máxima IA
+ * (migration 0003): Usuários & Papéis, Carteiras, Grupos WhatsApp, Sessões WAHA,
+ * Concessões (edição/teste), Provedores de IA (cofre Cross-Model), Rotinas (agendamentos),
+ * Auditoria (métricas) e perfil do operador autenticado (Supabase Auth).
+ *
+ * Regra de ouro: NENHUM schema de resposta carrega segredo em texto puro — chaves de
+ * provedores e credenciais de Ferramentas Externas saem apenas como `hasKey`/`keyHint`.
+ */
+import { z } from "zod";
+import { NivelPermissaoSchema, OrganizacaoTipoSchema } from "./domain.js";
+import { ConcessaoModoSchema, ConcessaoTipoSchema } from "./tools.js";
+import { SessionRiskProfileSchema } from "./channel.js";
+
+const Uuid = z.string().uuid();
+const IsoDate = z.string();
+/** E-mail opcional: string vazia (campo limpo no formulário) vira `null`. */
+const EmailOpcional = z
+  .union([z.literal("").transform(() => null), z.string().trim().email()])
+  .nullable()
+  .optional();
+/** URL base de gateway/proxy: somente http(s). */
+const HttpUrl = z
+  .string()
+  .trim()
+  .url()
+  .refine((u) => /^https?:\/\//i.test(u), { message: "Use uma URL http(s)." });
+
+// ---------------------------------------------------------------------------
+// Usuários & Papéis
+// ---------------------------------------------------------------------------
+export const CreateUsuarioRequestSchema = z.object({
+  nome: z.string().trim().min(2).max(120),
+  telefoneWhatsapp: z.string().trim().min(10).max(24),
+  email: EmailOpcional,
+  ativo: z.boolean().optional(),
+});
+export type CreateUsuarioRequest = z.input<typeof CreateUsuarioRequestSchema>;
+
+export const UpdateUsuarioRequestSchema = z
+  .object({
+    nome: z.string().trim().min(2).max(120).optional(),
+    telefoneWhatsapp: z.string().trim().min(10).max(24).optional(),
+    email: EmailOpcional,
+    ativo: z.boolean().optional(),
+    authUserId: Uuid.nullable().optional(),
+  })
+  .refine((v) => Object.keys(v).length > 0, { message: "Informe ao menos um campo para atualizar." });
+export type UpdateUsuarioRequest = z.input<typeof UpdateUsuarioRequestSchema>;
+
+export const UsuarioResponseSchema = z.object({
+  id: Uuid,
+  organizationId: Uuid,
+  nome: z.string(),
+  telefoneWhatsapp: z.string(),
+  email: z.string().nullable(),
+  ativo: z.boolean(),
+  authUserId: Uuid.nullable(),
+  criadoEm: IsoDate,
+});
+export type UsuarioResponse = z.infer<typeof UsuarioResponseSchema>;
+
+export const PapelResponseSchema = z.object({
+  id: Uuid,
+  organizationId: Uuid,
+  nome: z.string(),
+  nivelPermissao: NivelPermissaoSchema,
+  unidadeIds: z.array(z.string()),
+  centroCustoIds: z.array(z.string()),
+});
+export type PapelResponse = z.infer<typeof PapelResponseSchema>;
+
+export const CreatePapelRequestSchema = z.object({
+  nome: z.string().trim().min(2).max(120),
+  nivelPermissao: NivelPermissaoSchema,
+  unidadeIds: z.array(Uuid).optional(),
+  centroCustoIds: z.array(Uuid).optional(),
+});
+export type CreatePapelRequest = z.input<typeof CreatePapelRequestSchema>;
+
+/** `GET /organizacoes/:orgId/usuarios` — cada usuário com seus Papéis. */
+export const UsuarioComPapeisSchema = UsuarioResponseSchema.extend({
+  papeis: z.array(PapelResponseSchema),
+  maxNivelPermissao: NivelPermissaoSchema.nullable(),
+});
+export type UsuarioComPapeis = z.infer<typeof UsuarioComPapeisSchema>;
+
+export const AtribuirPapelRequestSchema = z.object({ papelId: Uuid });
+export type AtribuirPapelRequest = z.input<typeof AtribuirPapelRequestSchema>;
+
+// ---------------------------------------------------------------------------
+// Carteiras (orgId = Organização interna)
+// ---------------------------------------------------------------------------
+export const CreateCarteiraRequestSchema = z.object({
+  usuarioId: Uuid,
+  targetOrganizationId: Uuid,
+  nivelPermissao: NivelPermissaoSchema,
+});
+export type CreateCarteiraRequest = z.input<typeof CreateCarteiraRequestSchema>;
+
+export const CarteiraDetalhadaSchema = z.object({
+  id: Uuid,
+  organizationId: Uuid,
+  usuarioId: Uuid,
+  usuarioNome: z.string(),
+  targetOrganizationId: Uuid,
+  targetOrganizationNome: z.string(),
+  targetOrganizationSlug: z.string(),
+  nivelPermissao: NivelPermissaoSchema,
+});
+export type CarteiraDetalhada = z.infer<typeof CarteiraDetalhadaSchema>;
+
+// ---------------------------------------------------------------------------
+// Grupos WhatsApp e Sessões WAHA
+// ---------------------------------------------------------------------------
+export const CreateGrupoWhatsappRequestSchema = z.object({
+  wahaGroupId: z
+    .string()
+    .trim()
+    .regex(/^[0-9A-Za-z-]+@g\.us$/, "O id do grupo WAHA deve terminar em @g.us."),
+  nome: z.string().trim().min(2).max(160),
+  sessionId: z.string().trim().min(1),
+  unidadeId: Uuid.nullable().optional(),
+});
+export type CreateGrupoWhatsappRequest = z.input<typeof CreateGrupoWhatsappRequestSchema>;
+
+export const SessaoWahaStatusSchema = z.enum(["STOPPED", "STARTING", "SCAN_QR_CODE", "WORKING", "FAILED"]);
+export type SessaoWahaStatusValue = z.infer<typeof SessaoWahaStatusSchema>;
+
+export const CreateSessaoWahaRequestSchema = z.object({
+  sessionName: z
+    .string()
+    .trim()
+    .regex(/^[a-z0-9][a-z0-9_-]{1,62}$/, "Use letras minúsculas, números, '-' ou '_' (2–63 caracteres)."),
+  riskProfile: SessionRiskProfileSchema,
+});
+export type CreateSessaoWahaRequest = z.input<typeof CreateSessaoWahaRequestSchema>;
+
+export const SessaoWahaResponseSchema = z.object({
+  id: Uuid,
+  organizationId: Uuid,
+  sessionName: z.string(),
+  riskProfile: SessionRiskProfileSchema,
+  status: SessaoWahaStatusSchema,
+  ultimoEventoEm: IsoDate.nullable(),
+});
+export type SessaoWahaResponse = z.infer<typeof SessaoWahaResponseSchema>;
+
+// ---------------------------------------------------------------------------
+// Concessões de Ferramenta — edição, exclusão e teste de conexão
+// ---------------------------------------------------------------------------
+export const UpdateConcessaoRequestSchema = z
+  .object({
+    nome: z.string().trim().min(2).max(160).optional(),
+    modo: ConcessaoModoSchema.optional(),
+    tipo: ConcessaoTipoSchema.optional(),
+    agentId: z.string().nullable().optional(),
+    minNivelPermissao: NivelPermissaoSchema.optional(),
+    endpointUrl: z.string().url().nullable().optional(),
+    capabilities: z.array(z.string()).optional(),
+    config: z.record(z.string(), z.unknown()).optional(),
+    ativa: z.boolean().optional(),
+    /** Rotação de segredo (cifrado pelo store; nunca retorna). */
+    secret: z.string().min(1).optional(),
+  })
+  .refine((v) => Object.keys(v).length > 0, { message: "Informe ao menos um campo para atualizar." });
+export type UpdateConcessaoRequest = z.input<typeof UpdateConcessaoRequestSchema>;
+
+export const TestarConexaoResponseSchema = z.object({
+  ok: z.boolean(),
+  latencyMs: z.number().int().nonnegative(),
+  statusCode: z.number().int().nullable(),
+  mensagem: z.string(),
+  testadoEm: IsoDate,
+});
+export type TestarConexaoResponse = z.infer<typeof TestarConexaoResponseSchema>;
+
+// ---------------------------------------------------------------------------
+// Provedores de IA (cofre Cross-Model)
+// ---------------------------------------------------------------------------
+export const LLM_PROVIDERS = ["anthropic", "google", "openai", "deepseek"] as const;
+export const LlmProviderSchema = z.enum(LLM_PROVIDERS);
+export type LlmProvider = z.infer<typeof LlmProviderSchema>;
+
+export const LLM_PROVIDER_LABELS: Record<LlmProvider, string> = {
+  anthropic: "Anthropic (Claude)",
+  google: "Google Gemini",
+  openai: "OpenAI",
+  deepseek: "DeepSeek",
+};
+
+/** Variável de ambiente de fallback de cada provedor. */
+export const LLM_PROVIDER_ENV_KEYS: Record<LlmProvider, string> = {
+  anthropic: "ANTHROPIC_API_KEY",
+  google: "GOOGLE_GENERATIVE_AI_API_KEY",
+  openai: "OPENAI_API_KEY",
+  deepseek: "DEEPSEEK_API_KEY",
+};
+
+export const UpsertProvedorLlmRequestSchema = z.object({
+  provider: LlmProviderSchema,
+  nome: z.string().trim().min(2).max(120).optional(),
+  /** Obrigatória na criação; opcional na edição (mantém a chave atual). Nunca retorna. */
+  apiKey: z
+    .string()
+    .trim()
+    .min(8)
+    .max(512)
+    .regex(/^\S+$/, "A chave de API não pode conter espaços.")
+    .optional(),
+  baseUrl: HttpUrl.nullable().optional(),
+  ativo: z.boolean().optional(),
+});
+export type UpsertProvedorLlmRequest = z.input<typeof UpsertProvedorLlmRequestSchema>;
+
+export const ProvedorLlmTesteStatusSchema = z.enum(["ok", "falha"]);
+
+export const ProvedorLlmResponseSchema = z.object({
+  id: Uuid,
+  organizationId: Uuid,
+  provider: LlmProviderSchema,
+  nome: z.string(),
+  baseUrl: z.string().nullable(),
+  ativo: z.boolean(),
+  /** Sempre `true` quando há chave no cofre — o texto puro nunca sai do servidor. */
+  hasKey: z.boolean(),
+  /** Dica mascarada, ex.: `sk-ant-…a1b2`. */
+  keyHint: z.string().nullable(),
+  ultimoTesteEm: IsoDate.nullable(),
+  ultimoTesteStatus: z.string().nullable(),
+  criadoEm: IsoDate,
+  atualizadoEm: IsoDate,
+});
+export type ProvedorLlmResponse = z.infer<typeof ProvedorLlmResponseSchema>;
+
+/** Estado consolidado de um provedor (cofre da Organização OU variável de ambiente). */
+export const ProvedorLlmStatusSchema = z.object({
+  provider: LlmProviderSchema,
+  label: z.string(),
+  origem: z.enum(["cofre", "ambiente", "ausente"]),
+  configurado: z.boolean(),
+  ativo: z.boolean(),
+  registro: ProvedorLlmResponseSchema.nullable(),
+});
+export type ProvedorLlmStatus = z.infer<typeof ProvedorLlmStatusSchema>;
+
+/** `GET /organizacoes/:orgId/provedores-llm`. */
+export const ListProvedoresLlmResponseSchema = z.object({
+  provedores: z.array(ProvedorLlmStatusSchema),
+  /** Famílias de modelo independentes disponíveis (ativas, com chave). */
+  familiasAtivas: z.array(LlmProviderSchema),
+  /** `true` quando há ≥ 2 famílias independentes (Executor ≠ Auditor). */
+  auditoriaCrossModelPronta: z.boolean(),
+  executorModel: z.string(),
+  auditorModel: z.string(),
+});
+export type ListProvedoresLlmResponse = z.infer<typeof ListProvedoresLlmResponseSchema>;
+
+export const TestarProvedorLlmResponseSchema = z.object({
+  ok: z.boolean(),
+  provider: LlmProviderSchema,
+  origem: z.enum(["cofre", "ambiente", "ausente"]),
+  latencyMs: z.number().int().nonnegative(),
+  statusCode: z.number().int().nullable(),
+  modelsSample: z.array(z.string()).optional(),
+  mensagem: z.string(),
+  testadoEm: IsoDate,
+});
+export type TestarProvedorLlmResponse = z.infer<typeof TestarProvedorLlmResponseSchema>;
+
+// ---------------------------------------------------------------------------
+// Rotinas (agendamentos_org)
+// ---------------------------------------------------------------------------
+const CronExprSchema = z
+  .string()
+  .trim()
+  .regex(/^(\S+\s+){4}\S+$/, "Expressão cron deve ter 5 campos (min hora dia mês dia-semana).");
+
+export const CreateAgendamentoRequestSchema = z.object({
+  agentId: z.string().trim().min(2),
+  sopId: z.string().trim().min(1).nullable().optional(),
+  cronExpr: CronExprSchema,
+  timezone: z.string().trim().min(3).default("America/Sao_Paulo"),
+  payload: z.record(z.string(), z.unknown()).optional(),
+  ativo: z.boolean().optional(),
+});
+export type CreateAgendamentoRequest = z.input<typeof CreateAgendamentoRequestSchema>;
+
+export const UpdateAgendamentoRequestSchema = z
+  .object({
+    agentId: z.string().trim().min(2).optional(),
+    sopId: z.string().trim().min(1).nullable().optional(),
+    cronExpr: CronExprSchema.optional(),
+    timezone: z.string().trim().min(3).optional(),
+    payload: z.record(z.string(), z.unknown()).optional(),
+    ativo: z.boolean().optional(),
+  })
+  .refine((v) => Object.keys(v).length > 0, { message: "Informe ao menos um campo para atualizar." });
+export type UpdateAgendamentoRequest = z.input<typeof UpdateAgendamentoRequestSchema>;
+
+export const AgendamentoResponseSchema = z.object({
+  id: Uuid,
+  organizationId: Uuid,
+  agentId: z.string(),
+  sopId: z.string().nullable(),
+  cronExpr: z.string(),
+  timezone: z.string(),
+  payload: z.record(z.string(), z.unknown()),
+  ativo: z.boolean(),
+  ultimaExecucaoEm: IsoDate.nullable(),
+});
+export type AgendamentoResponse = z.infer<typeof AgendamentoResponseSchema>;
+
+export const ExecutarAgendamentoResponseSchema = z.object({
+  ok: z.boolean(),
+  agendamento: AgendamentoResponseSchema,
+  correlationId: z.string(),
+  texto: z.string(),
+  latencyMs: z.number().int().nonnegative(),
+  executadoEm: IsoDate,
+  erro: z.string().optional(),
+});
+export type ExecutarAgendamentoResponse = z.infer<typeof ExecutarAgendamentoResponseSchema>;
+
+// ---------------------------------------------------------------------------
+// Auditoria — métricas
+// ---------------------------------------------------------------------------
+export const MetricasAuditoriaResponseSchema = z.object({
+  organizationId: Uuid,
+  totalEventos: z.number().int().nonnegative(),
+  porEventType: z.array(z.object({ eventType: z.string(), total: z.number().int().nonnegative() })),
+  porAgente: z.array(z.object({ agentId: z.string(), total: z.number().int().nonnegative() })),
+  guardrails: z.object({
+    total: z.number().int().nonnegative(),
+    porTipo: z.array(z.object({ eventType: z.string(), total: z.number().int().nonnegative() })),
+  }),
+  telasVermelhas: z.object({
+    abertas: z.number().int().nonnegative(),
+    aprovadas: z.number().int().nonnegative(),
+    rejeitadas: z.number().int().nonnegative(),
+  }),
+  /** Últimos 7 dias (YYYY-MM-DD, fuso America/Sao_Paulo), do mais antigo ao mais recente. */
+  ultimos7Dias: z.array(z.object({ dia: z.string(), total: z.number().int().nonnegative() })),
+  geradoEm: IsoDate,
+});
+export type MetricasAuditoriaResponse = z.infer<typeof MetricasAuditoriaResponseSchema>;
+
+// ---------------------------------------------------------------------------
+// Perfil do operador autenticado (Supabase Auth -> usuarios)
+// ---------------------------------------------------------------------------
+export const AuthMeQuerySchema = z.object({
+  authUserId: Uuid,
+  email: z.string().email().optional(),
+});
+export type AuthMeQuery = z.infer<typeof AuthMeQuerySchema>;
+
+export const AuthMeResponseSchema = z.object({
+  authUserId: Uuid,
+  email: z.string().nullable(),
+  /** `null` quando o operador autenticado ainda não está vinculado a um `usuarios`. */
+  usuario: UsuarioResponseSchema.nullable(),
+  organizacoes: z.array(
+    z.object({
+      id: Uuid,
+      slug: z.string(),
+      nome: z.string(),
+      tipo: OrganizacaoTipoSchema,
+      nivelPermissao: NivelPermissaoSchema,
+      via: z.enum(["propria", "carteira"]),
+    }),
+  ),
+  maxNivelPermissao: NivelPermissaoSchema.nullable(),
+  /** `true` quando o vínculo `auth_user_id` foi criado nesta chamada. */
+  vinculadoAgora: z.boolean(),
+});
+export type AuthMeResponse = z.infer<typeof AuthMeResponseSchema>;

@@ -1,0 +1,41 @@
+/* Estilos específicos da página (governanca). Use apenas os tokens de globals.css. */
+
+/* Linha de Organização clicável (<button> com aparência de .card-row) */
+.gov-row-btn {
+  width: 100%;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  color: inherit;
+  font: inherit;
+}
+.gov-row-btn.is-current {
+  cursor: default;
+}
+.gov-row-btn:focus-visible {
+  outline: 2px solid var(--accent-ring);
+  outline-offset: -2px;
+}
+.gov-row-btn .card-row-main {
+  display: flex;
+  flex-direction: column;
+}
+.gov-row-desc {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+/* Valor de parâmetro alinhado à direita */
+.gov .gov-param-value {
+  max-width: 50%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  display: block;
+  text-align: right;
+  color: var(--text-1);
+  font-size: 12.5px;
+}

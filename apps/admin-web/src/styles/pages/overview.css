@@ -1,0 +1,123 @@
+/* Estilos específicos da página (overview). Use apenas os tokens de globals.css. */
+
+.ov {
+  max-width: 1080px;
+  margin: 0 auto;
+}
+
+/* Faixa de status */
+.ov .stat-value.ov-stat-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  line-height: 30px;
+}
+.ov .stat-value {
+  line-height: 30px;
+}
+.ov .stat-value.ov-is-alert {
+  color: var(--red-text);
+}
+.ov-skel-value {
+  display: block;
+  width: 36px;
+  height: 22px;
+  margin: 4px 0;
+}
+.ov-stat-link {
+  border-top-right-radius: var(--radius-md);
+  border-bottom-right-radius: var(--radius-md);
+  transition: background 0.12s ease;
+}
+.ov-stat-link:hover {
+  background: var(--bg-subtle);
+}
+.ov-stat-chevron {
+  margin-left: auto;
+  color: var(--text-3);
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+.ov-stat-link:hover .ov-stat-chevron,
+.ov-stat-link:focus-visible .ov-stat-chevron {
+  opacity: 1;
+}
+
+/* Listas compactas dentro de cartões */
+.ov-list {
+  padding: 4px;
+}
+.ov .list-row.ov-row {
+  height: 38px;
+  padding: 0 10px 0 12px;
+}
+.ov-row .row-title {
+  font-weight: 500;
+}
+.ov-row-resumo {
+  font-weight: 400;
+  color: var(--text-2);
+}
+.ov .row-date.ov-row-date {
+  width: 72px;
+}
+.ov .list-group-header.ov-group-header {
+  height: 32px;
+  padding: 0 10px 0 12px;
+  font-size: 12.5px;
+}
+.ov .list-group + .list-group {
+  margin-top: 4px;
+}
+
+.ov-empty {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px;
+  font-size: 13px;
+  color: var(--text-2);
+}
+.ov-empty svg {
+  flex: 0 0 auto;
+  color: var(--text-3);
+}
+.ov-empty svg.text-green {
+  color: var(--green-text);
+}
+
+.ov-skeleton-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 38px;
+  padding: 0 12px;
+}
+
+/* Grade inferior: agentes | infraestrutura + atalhos */
+.ov-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+  margin-top: 36px;
+}
+.ov-grid > .section,
+.ov-side > .section:first-child {
+  margin-top: 0;
+}
+.ov-side > .section + .section {
+  margin-top: 24px;
+}
+.ov-side .card-row.is-compact {
+  gap: 12px;
+}
+
+@media (max-width: 1100px) {
+  .ov-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

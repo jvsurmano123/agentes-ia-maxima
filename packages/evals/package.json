@@ -1,0 +1,24 @@
+{
+  "name": "@maxima/evals",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@mastra/core": "^1.89.0",
+    "@maxima/channel-whatsapp": "workspace:*",
+    "@maxima/deterministic-tools": "workspace:*",
+    "@maxima/governance-db": "workspace:*",
+    "@maxima/mastra-server": "workspace:*",
+    "@maxima/shared-types": "workspace:*",
+    "@maxima/sop-engine": "workspace:*",
+    "@maxima/tool-registry": "workspace:*",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "vitest": "^5.1.2"
+  }
+}

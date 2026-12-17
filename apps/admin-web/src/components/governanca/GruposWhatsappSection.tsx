@@ -1,0 +1,363 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { Loader2, MessagesSquare, Plus, RefreshCw, Trash2 } from "lucide-react";
+import type { Unidade } from "@maxima/shared-types";
+import { Modal } from "@/components/Modal";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { ErrorAlert } from "@/components/ErrorAlert";
+import { useOrg } from "@/components/OrgContext";
+import { useToast } from "@/components/Toast";
+import { api } from "@/lib/api";
+import { ROTULOS_PERFIL_RISCO } from "@/lib/labels";
+import type { ApiErrorInfo, GrupoWhatsappView, WahaSession } from "@/lib/types";
+import { LinhasCarregando } from "./OrganizacoesTab";
+
+const MOTIVO_OFFLINE = "mastra-server indisponível — vincular grupos fica bloqueado.";
+export const REGEX_GRUPO_WAHA = /^[0-9A-Za-z-]+@g\.us$/;
+
+/**
+ * Grupos de WhatsApp vinculados a uma Sessão WAHA (e opcionalmente a uma Unidade).
+ * Usado na aba "Grupos WhatsApp" de Organizações & Acessos e na página WhatsApp.
+ */
+export function GruposWhatsappSection({
+  titulo = "Grupos WhatsApp",
+  descricao,
+  recarregarSessoes = 0,
+}: {
+  titulo?: string;
+  descricao?: string;
+  /** Incrementado quando a página cria uma sessão nova (atualiza o seletor). */
+  recarregarSessoes?: number;
+}) {
+  const { activeOrg, source } = useOrg();
+  const toast = useToast();
+  const orgId = activeOrg.id;
+  const offline = source !== "live";
+
+  const [grupos, setGrupos] = useState<GrupoWhatsappView[] | null>(null);
+  const [erro, setErro] = useState<ApiErrorInfo | null>(null);
+  const [sessoes, setSessoes] = useState<WahaSession[]>([]);
+  const [unidades, setUnidades] = useState<Unidade[]>([]);
+  const [novoAberto, setNovoAberto] = useState(false);
+  const [removendo, setRemovendo] = useState<GrupoWhatsappView | null>(null);
+
+  const carregar = useCallback(async () => {
+    const resposta = await api.listGrupos(orgId);
+    if (resposta.ok) {
+      setGrupos(resposta.data);
+      setErro(null);
+    } else {
+      setErro(resposta.error);
+    }
+  }, [orgId]);
+
+  useEffect(() => {
+    void carregar();
+  }, [carregar]);
+
+  useEffect(() => {
+    let ativo = true;
+    void Promise.all([api.listSessoesWaha(orgId), api.listUnidades(orgId)]).then(([listaSessoes, listaUnidades]) => {
+      if (!ativo) return;
+      // Sessões de demonstração não servem para vincular grupos reais.
+      setSessoes(listaSessoes.source === "live" ? listaSessoes.data : []);
+      setUnidades(listaUnidades.data);
+    });
+    return () => {
+      ativo = false;
+    };
+  }, [orgId, recarregarSessoes]);
+
+  const nomeUnidade = useMemo(() => new Map(unidades.map((unidade) => [unidade.id, unidade.nome])), [unidades]);
+  const perfilSessao = useMemo(
+    () => new Map(sessoes.map((sessao) => [sessao.sessionName, sessao.riskProfile])),
+    [sessoes],
+  );
+  const ordenados = useMemo(
+    () => [...(grupos ?? [])].sort((a, b) => Number(b.ativo) - Number(a.ativo) || a.nome.localeCompare(b.nome, "pt-BR")),
+    [grupos],
+  );
+
+  return (
+    <section className="section">
+      <div className="section-head">
+        <div className="grow">
+          <h2 className="section-title">{titulo}</h2>
+          <p className="section-desc">
+            {descricao ??
+              "Grupos atendidos pelos agentes. Cada grupo responde por uma Sessão WAHA e, opcionalmente, por uma Unidade."}
+          </p>
+        </div>
+        <button
+          type="button"
+          className="btn btn-sm"
+          onClick={() => setNovoAberto(true)}
+          disabled={offline}
+          title={offline ? MOTIVO_OFFLINE : undefined}
+        >
+          <Plus size={14} /> Vincular grupo
+        </button>
+      </div>
+      {erro ? (
+        <div className="stack">
+          <ErrorAlert erro={erro} titulo="Não foi possível carregar os grupos" />
+          <div>
+            <button type="button" className="btn btn-sm" onClick={() => void carregar()}>
+              <RefreshCw size={12} /> Tentar novamente
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="card">
+          {grupos === null ? (
+            <LinhasCarregando quantidade={2} />
+          ) : ordenados.length === 0 ? (
+            <div className="empty">
+              <MessagesSquare size={20} />
+              <span className="empty-title">Nenhum grupo vinculado</span>
+              <span>Vincule um grupo (id terminado em @g.us) a uma Sessão WAHA desta Organização.</span>
+            </div>
+          ) : (
+            ordenados.map((grupo) => {
+              const perfil = perfilSessao.get(grupo.sessionId);
+              return (
+                <div key={grupo.id} className="card-row is-compact" data-grupo-id={grupo.id}>
+                  <span className="card-row-icon" aria-hidden="true">
+                    <MessagesSquare size={15} />
+                  </span>
+                  <div className="card-row-main">
+                    <div className="card-row-title">
+                      <span className="truncate">{grupo.nome}</span>
+                      {grupo.unidadeId ? <span className="badge">{nomeUnidade.get(grupo.unidadeId) ?? "Unidade"}</span> : null}
+                      {!grupo.ativo ? <span className="badge">Inativo</span> : null}
+                    </div>
+                    <div className="card-row-desc truncate">
+                      <span className="mono">{grupo.wahaGroupId}</span>
+                    </div>
+                  </div>
+                  <span className="card-row-control">
+                    <span className="chip is-mono" title={perfil ? ROTULOS_PERFIL_RISCO[perfil] : "Sessão WAHA"}>
+                      {grupo.sessionId || "—"}
+                    </span>
+                    <button
+                      type="button"
+                      className="icon-btn is-sm"
+                      title="Desvincular grupo"
+                      aria-label={`Desvincular ${grupo.nome}`}
+                      disabled={offline}
+                      onClick={() => setRemovendo(grupo)}
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  </span>
+                </div>
+              );
+            })
+          )}
+        </div>
+      )}
+
+      <NovoGrupoModal
+        open={novoAberto}
+        orgId={orgId}
+        sessoes={sessoes}
+        unidades={unidades}
+        existentes={grupos ?? []}
+        offline={offline}
+        onClose={() => setNovoAberto(false)}
+        onCriado={(nome) => {
+          setNovoAberto(false);
+          toast.success("Grupo vinculado", nome);
+          void carregar();
+        }}
+      />
+      <ConfirmDialog
+        open={removendo !== null}
+        titulo={removendo ? `Desvincular “${removendo.nome}”?` : "Desvincular grupo"}
+        descricao={
+          removendo ? `Os agentes deixam de responder em ${removendo.wahaGroupId}. O grupo no WhatsApp não é apagado.` : undefined
+        }
+        rotuloConfirmar="Desvincular"
+        bloqueado={offline}
+        motivoBloqueio={MOTIVO_OFFLINE}
+        onClose={() => setRemovendo(null)}
+        onConfirmar={() => api.removerGrupo(orgId, removendo!.id)}
+        onConcluido={() => {
+          const alvo = removendo;
+          setRemovendo(null);
+          if (alvo) {
+            setGrupos((atual) => (atual ? atual.filter((item) => item.id !== alvo.id) : atual));
+            toast.success("Grupo desvinculado", alvo.nome);
+          }
+        }}
+      />
+    </section>
+  );
+}
+
+function NovoGrupoModal({
+  open,
+  orgId,
+  sessoes,
+  unidades,
+  existentes,
+  offline,
+  onClose,
+  onCriado,
+}: {
+  open: boolean;
+  orgId: string;
+  sessoes: WahaSession[];
+  unidades: Unidade[];
+  existentes: GrupoWhatsappView[];
+  offline: boolean;
+  onClose: () => void;
+  onCriado: (nome: string) => void;
+}) {
+  const [wahaGroupId, setWahaGroupId] = useState("");
+  const [nome, setNome] = useState("");
+  const [sessionId, setSessionId] = useState("");
+  const [unidadeId, setUnidadeId] = useState("");
+  const [erroLocal, setErroLocal] = useState<string | null>(null);
+  const [erroApi, setErroApi] = useState<ApiErrorInfo | null>(null);
+  const [enviando, setEnviando] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    setWahaGroupId("");
+    setNome("");
+    setSessionId(sessoes[0]?.sessionName ?? "");
+    setUnidadeId("");
+    setErroLocal(null);
+    setErroApi(null);
+  }, [open, sessoes]);
+
+  async function criar(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (enviando || offline) return;
+    const id = wahaGroupId.trim();
+    if (!REGEX_GRUPO_WAHA.test(id)) return setErroLocal("O id do grupo WAHA deve terminar em @g.us (ex.: 120363025@g.us).");
+    if (existentes.some((grupo) => grupo.wahaGroupId === id)) return setErroLocal("Este grupo já está vinculado.");
+    if (nome.trim().length < 2) return setErroLocal("Informe o nome do grupo com pelo menos 2 caracteres.");
+    if (!sessionId) return setErroLocal("Escolha a Sessão WAHA que atende o grupo.");
+    setErroLocal(null);
+    setErroApi(null);
+    setEnviando(true);
+    const resposta = await api.criarGrupo(orgId, {
+      wahaGroupId: id,
+      nome: nome.trim(),
+      sessionId,
+      ...(unidadeId ? { unidadeId } : {}),
+    });
+    setEnviando(false);
+    if (!resposta.ok) {
+      setErroApi(resposta.error);
+      return;
+    }
+    onCriado(nome.trim());
+  }
+
+  return (
+    <Modal
+      open={open}
+      title="Vincular grupo WhatsApp"
+      subtitle="Mensagens do grupo passam a ser atendidas pelos agentes desta Organização."
+      size="sm"
+      onClose={() => (enviando ? undefined : onClose())}
+      footer={
+        <>
+          <button type="button" className="btn" onClick={onClose} disabled={enviando}>
+            Cancelar
+          </button>
+          <button
+            type="submit"
+            form="form-grupo"
+            className="btn btn-primary"
+            disabled={enviando || offline}
+            title={offline ? MOTIVO_OFFLINE : undefined}
+          >
+            {enviando ? <Loader2 size={14} className="spin" /> : null}
+            Vincular grupo
+          </button>
+        </>
+      }
+    >
+      <form id="form-grupo" className="form-stack" onSubmit={criar} noValidate>
+        {erroApi ? <ErrorAlert erro={erroApi} /> : null}
+        <div className="field">
+          <label htmlFor="grupo-id" className="field-label">
+            ID do grupo (WAHA) <span className="req">*</span>
+          </label>
+          <input
+            id="grupo-id"
+            className="input input-mono"
+            value={wahaGroupId}
+            onChange={(event) => {
+              setWahaGroupId(event.target.value);
+              setErroLocal(null);
+            }}
+            placeholder="120363025123456789@g.us"
+            spellCheck={false}
+            autoComplete="off"
+            disabled={enviando}
+            data-autofocus
+          />
+        </div>
+        <div className="field">
+          <label htmlFor="grupo-nome" className="field-label">
+            Nome <span className="req">*</span>
+          </label>
+          <input
+            id="grupo-nome"
+            className="input"
+            value={nome}
+            onChange={(event) => setNome(event.target.value)}
+            placeholder="Fazenda Santa Clara · Operação"
+            autoComplete="off"
+            disabled={enviando}
+          />
+        </div>
+        <div className="field">
+          <label htmlFor="grupo-sessao" className="field-label">
+            Sessão WAHA <span className="req">*</span>
+          </label>
+          <select
+            id="grupo-sessao"
+            className="select"
+            value={sessionId}
+            onChange={(event) => setSessionId(event.target.value)}
+            disabled={enviando}
+          >
+            <option value="">{sessoes.length === 0 ? "Nenhuma sessão — crie uma em WhatsApp" : "Selecione…"}</option>
+            {sessoes.map((sessao) => (
+              <option key={sessao.id} value={sessao.sessionName}>
+                {sessao.sessionName} · {ROTULOS_PERFIL_RISCO[sessao.riskProfile]}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="field">
+          <label htmlFor="grupo-unidade" className="field-label">
+            Unidade
+          </label>
+          <select
+            id="grupo-unidade"
+            className="select"
+            value={unidadeId}
+            onChange={(event) => setUnidadeId(event.target.value)}
+            disabled={enviando}
+          >
+            <option value="">Toda a Organização</option>
+            {unidades.map((unidade) => (
+              <option key={unidade.id} value={unidade.id}>
+                {unidade.nome}
+              </option>
+            ))}
+          </select>
+        </div>
+        {erroLocal ? <p className="field-error">{erroLocal}</p> : null}
+      </form>
+    </Modal>
+  );
+}

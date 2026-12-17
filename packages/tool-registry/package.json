@@ -1,0 +1,23 @@
+{
+  "name": "@maxima/tool-registry",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@mastra/core": "^1.89.0",
+    "@mastra/mcp": "^2.13.0",
+    "@maxima/deterministic-tools": "workspace:*",
+    "@maxima/shared-types": "workspace:*",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "vitest": "^5.1.2"
+  }
+}

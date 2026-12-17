@@ -1,0 +1,34 @@
+services:
+  waha:
+    image: devlikeapro/waha-plus:latest
+    restart: unless-stopped
+    ports:
+      # Publicado apenas em loopback do host (nunca 0.0.0.0).
+      - "127.0.0.1:3000:3000"
+    environment:
+      WHATSAPP_DEFAULT_ENGINE: GOWS
+      WAHA_API_KEY: ${WAHA_API_KEY:-waha-secret-key}
+      WAHA_WEBHOOK_URL: http://mastra-server:4111/webhooks/waha
+      WAHA_WEBHOOK_EVENTS: message,session.status
+    volumes:
+      - waha_sessions:/app/.sessions
+
+  mastra-server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    ports:
+      # Publicado apenas em loopback do host (nunca 0.0.0.0).
+      - "127.0.0.1:4111:4111"
+    env_file:
+      - .env
+    environment:
+      # Dentro do contêiner é preciso ouvir em todas as interfaces para o port-forward do Docker;
+      # a exposição externa fica restrita pelo bind 127.0.0.1 acima.
+      MASTRA_SERVER_HOST: 0.0.0.0
+    depends_on:
+      - waha
+
+volumes:
+  waha_sessions:

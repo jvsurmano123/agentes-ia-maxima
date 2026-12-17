@@ -1,0 +1,363 @@
+/**
+ * Contratos do Máxima Agent Studio (CRUD em tempo real de Agentes e POPs + Playground).
+ *
+ * Fonte única dos formatos trocados entre `@maxima/governance-db`, `@maxima/mastra-server`
+ * (REST `/api/admin/organizacoes/:orgId/agentes|skills` e `POST /api/chat/simulate`) e
+ * `@maxima/admin-web`. Termos canônicos em português conforme `GLOSSARY.md`.
+ */
+import { z } from "zod";
+import { CarteiraEntrySchema, NivelPermissaoSchema } from "./domain.js";
+import { AgentDefinitionSchema, AgentFrontSchema, CANONICAL_AGENT_IDS } from "./hierarchy.js";
+import { SkillPopFrontmatterSchema } from "./governance.js";
+
+// ---------------------------------------------------------------------------
+// Agentes estruturais (Nível 0) — nunca podem ser apagados (ADR-0010)
+// ---------------------------------------------------------------------------
+export const STRUCTURAL_AGENT_IDS = [
+  CANONICAL_AGENT_IDS.ORQUESTRADOR,
+  CANONICAL_AGENT_IDS.AUDITOR_CROSS_MODEL,
+  CANONICAL_AGENT_IDS.ARQUITETO_AGENTES,
+] as const;
+export type StructuralAgentId = (typeof STRUCTURAL_AGENT_IDS)[number];
+
+export function isStructuralAgentId(agentId: string): agentId is StructuralAgentId {
+  return (STRUCTURAL_AGENT_IDS as readonly string[]).includes(agentId);
+}
+
+const CANONICAL_ID_SET = new Set<string>(Object.values(CANONICAL_AGENT_IDS));
+export function isCanonicalAgentId(agentId: string): boolean {
+  return CANONICAL_ID_SET.has(agentId);
+}
+
+/** Slug de id de agente customizado: minúsculas, dígitos e hífens (ex.: `fazenda-sanidade-lote`). */
+export const AgentIdSlugSchema = z
+  .string()
+  .min(3)
+  .max(64)
+  .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, "Use apenas letras minúsculas, números e hífens.");
+
+// ---------------------------------------------------------------------------
+// Família de modelo (independência cross-model do Auditor)
+// ---------------------------------------------------------------------------
+/** Família do modelo a partir do id do Model Router (`anthropic/claude-sonnet-5-5` → `anthropic`). */
+export function modelFamilyOf(modelId: string): string {
+  const id = modelId.trim().toLowerCase();
+  const slash = id.indexOf("/");
+  if (slash > 0) return id.slice(0, slash);
+  if (id.startsWith("claude")) return "anthropic";
+  if (id.startsWith("gemini")) return "google";
+  if (id.startsWith("gpt") || id.startsWith("o1") || id.startsWith("o3") || id.startsWith("o4")) return "openai";
+  if (id.startsWith("grok")) return "xai";
+  return id;
+}
+
+/** `true` quando executor e auditor pertencem a famílias DIFERENTES (exigência do ADR-0007). */
+export function isCrossModelIndependent(executorModel: string, auditorModel: string): boolean {
+  return modelFamilyOf(executorModel) !== modelFamilyOf(auditorModel);
+}
+
+/** Catálogo de modelos oferecido no Studio (strings do Mastra Model Router). */
+export const STUDIO_MODEL_OPTIONS = [
+  { id: "anthropic/claude-sonnet-5-5", label: "Claude Sonnet 5.5", family: "anthropic" },
+  { id: "anthropic/claude-haiku-5-5", label: "Claude Haiku 5.5", family: "anthropic" },
+  { id: "anthropic/claude-opus-5-5", label: "Claude Opus 5.5", family: "anthropic" },
+  { id: "google/gemini-3.1-pro-preview", label: "Gemini 3.1 Pro", family: "google" },
+  { id: "openai/gpt-5.2", label: "GPT-5.2", family: "openai" },
+] as const;
+
+// ---------------------------------------------------------------------------
+// Treinamento do agente
+// ---------------------------------------------------------------------------
+export const FewShotExampleSchema = z.object({
+  /** Mensagem do usuário exatamente como chega no WhatsApp. */
+  userMessage: z.string().min(1),
+  /** Comportamento esperado (ex.: "pergunta o lote antes de calcular"). */
+  expectedBehavior: z.string().min(1),
+  /** Resposta padrão-ouro, concisa, no tom Máxima. */
+  idealResponse: z.string().min(1),
+});
+export type FewShotExample = z.infer<typeof FewShotExampleSchema>;
+
+export const AgentTrainingConfigSchema = z.object({
+  systemInstructions: z.string().default(""),
+  toneRules: z.array(z.string().min(1)).default([]),
+  antiOverflowRules: z.array(z.string().min(1)).default([]),
+  fewShotExamples: z.array(FewShotExampleSchema).default([]),
+  customParameters: z.record(z.string(), z.unknown()).default({}),
+});
+export type AgentTrainingConfig = z.infer<typeof AgentTrainingConfigSchema>;
+
+export function emptyTrainingConfig(): AgentTrainingConfig {
+  return { systemInstructions: "", toneRules: [], antiOverflowRules: [], fewShotExamples: [], customParameters: {} };
+}
+
+// ---------------------------------------------------------------------------
+// Origem e visão efetiva do agente
+// ---------------------------------------------------------------------------
+/** Origem persistida no GovernanceStore (`agentes_dinamicos.origin`). */
+export const AgentOriginSchema = z.enum(["canonical_override", "custom", "architect_sandbox"]);
+export type AgentOrigin = z.infer<typeof AgentOriginSchema>;
+
+/** Origem exibida no Studio: `canonical` = template do Git sem override na Organização. */
+export const AgentSourceSchema = z.enum(["canonical", "canonical_override", "custom", "architect_sandbox"]);
+export type AgentSource = z.infer<typeof AgentSourceSchema>;
+
+export const AgentStatusSchema = z.enum(["ativo", "sandbox", "inativo"]);
+export type AgentStatus = z.infer<typeof AgentStatusSchema>;
+
+/** Agente efetivo de uma Organização (catálogo canônico ⊕ overrides/customizados − tombstones). */
+export const EffectiveAgentSchema = AgentDefinitionSchema.extend({
+  trainingConfig: AgentTrainingConfigSchema,
+  source: AgentSourceSchema,
+  /** Nível 0 estrutural: treinamento editável, exclusão proibida. */
+  isStructural: z.boolean(),
+  /** Pode ser apagado (custom/arquiteto: hard delete; canônico: tombstone na Organização). */
+  deletable: z.boolean(),
+  irreversibleActions: z.array(z.string()).default([]),
+  dynamicRecordId: z.string().nullable().default(null),
+  atualizadoEm: z.string().nullable().default(null),
+});
+export type EffectiveAgent = z.infer<typeof EffectiveAgentSchema>;
+
+// ---------------------------------------------------------------------------
+// Requests REST do Studio — Agentes
+// ---------------------------------------------------------------------------
+/** Identidade de quem aprova/atua (Nível efetivo sempre recalculado pelo GovernanceStore). */
+export const AtorRefSchema = z.object({ userId: z.string().uuid(), organizationId: z.string().uuid() });
+export type AtorRef = z.infer<typeof AtorRefSchema>;
+
+const EditableAgentFields = {
+  nome: z.string().min(2),
+  descricao: z.string().min(5),
+  front: AgentFrontSchema,
+  parentDirectorId: z.string().nullable(),
+  minNivelPermissao: NivelPermissaoSchema,
+  defaultModel: z.string().min(3),
+  auditorModel: z.string().min(3).optional(),
+  deterministicToolIds: z.array(z.string()),
+  requiredExternalCapabilities: z.array(z.string()),
+  skillIds: z.array(z.string()),
+  requiresCrossModelAudit: z.boolean(),
+  hasIrreversibleActions: z.boolean(),
+  status: AgentStatusSchema,
+};
+
+/** `POST /api/admin/organizacoes/:orgId/agentes` — cria agente customizado (Nível 1 ou 2). */
+export const CreateAgentRequestSchema = z.object({
+  id: AgentIdSlugSchema,
+  nome: EditableAgentFields.nome,
+  descricao: EditableAgentFields.descricao,
+  tier: z.union([z.literal(1), z.literal(2)]),
+  front: AgentFrontSchema.exclude(["estrutural"]),
+  parentDirectorId: z.string().nullable().default(null),
+  minNivelPermissao: NivelPermissaoSchema.default(0),
+  defaultModel: z.string().min(3).optional(),
+  auditorModel: z.string().min(3).optional(),
+  deterministicToolIds: z.array(z.string()).default([]),
+  requiredExternalCapabilities: z.array(z.string()).default([]),
+  skillIds: z.array(z.string()).default([]),
+  requiresCrossModelAudit: z.boolean().default(false),
+  hasIrreversibleActions: z.boolean().default(false),
+  /** `ativo` = publicação imediata (exige Nível 4 do ator); `sandbox` = padrão seguro. */
+  status: AgentStatusSchema.default("sandbox"),
+  trainingConfig: AgentTrainingConfigSchema.optional(),
+  ator: AtorRefSchema.optional(),
+});
+export type CreateAgentRequest = z.input<typeof CreateAgentRequestSchema>;
+
+/** `PUT /api/admin/organizacoes/:orgId/agentes/:agentId` — patch parcial. */
+export const UpdateAgentRequestSchema = z
+  .object({ ...EditableAgentFields, trainingConfig: AgentTrainingConfigSchema })
+  .partial()
+  .extend({ ator: AtorRefSchema.optional() });
+export type UpdateAgentRequest = z.input<typeof UpdateAgentRequestSchema>;
+
+/** `POST /api/admin/organizacoes/:orgId/agentes/:agentId/clonar`. */
+export const CloneAgentRequestSchema = z.object({
+  novoAgentId: AgentIdSlugSchema,
+  novoNome: z.string().min(2),
+  parentDirectorId: z.string().nullable().optional(),
+  status: AgentStatusSchema.default("sandbox"),
+  ator: AtorRefSchema.optional(),
+});
+export type CloneAgentRequest = z.input<typeof CloneAgentRequestSchema>;
+
+export const DeleteAgentResultSchema = z.object({
+  agentId: z.string(),
+  /** `hard_delete` (custom/arquiteto) ou `tombstone` (template canônico oculto nesta Organização). */
+  modo: z.enum(["hard_delete", "tombstone"]),
+});
+export type DeleteAgentResult = z.infer<typeof DeleteAgentResultSchema>;
+
+// ---------------------------------------------------------------------------
+// POPs / Skills (`SKILL.md`) com histórico de versões
+// ---------------------------------------------------------------------------
+export const SkillSourceSchema = z.enum(["canonical_git", "organization_override", "custom"]);
+export type SkillSource = z.infer<typeof SkillSourceSchema>;
+
+/** Snapshot imutável de uma versão de POP da Organização (`skills_dinamicas`). */
+export const SkillVersionRecordSchema = z.object({
+  id: z.string(),
+  organizationId: z.string(),
+  skillName: z.string(),
+  agentId: z.string(),
+  versao: z.number().int().min(1),
+  status: AgentStatusSchema,
+  frontmatter: SkillPopFrontmatterSchema,
+  instructions: z.string(),
+  references: z.record(z.string(), z.string()).default({}),
+  notaVersao: z.string().nullable().default(null),
+  criadoPor: z.string().nullable().default(null),
+  criadoEm: z.string(),
+  deletedAt: z.string().nullable().default(null),
+});
+export type SkillVersionRecord = z.infer<typeof SkillVersionRecordSchema>;
+
+/** Entrada da listagem `GET /api/admin/organizacoes/:orgId/skills`. */
+export const SkillCatalogEntrySchema = z.object({
+  name: z.string(),
+  agentId: z.string(),
+  directorId: z.string(),
+  description: z.string(),
+  source: SkillSourceSchema,
+  status: AgentStatusSchema,
+  /** Versão semântica do frontmatter (`version`). */
+  version: z.string(),
+  /** Número da versão na Organização (null = apenas Git). */
+  versao: z.number().int().nullable(),
+  /** Existe versão da Organização sobrepondo o POP canônico do Git. */
+  hasOverride: z.boolean(),
+  deletable: z.boolean(),
+  frontmatter: SkillPopFrontmatterSchema,
+  instructions: z.string(),
+  references: z.record(z.string(), z.string()).default({}),
+  atualizadoEm: z.string().nullable().default(null),
+});
+export type SkillCatalogEntry = z.infer<typeof SkillCatalogEntrySchema>;
+
+/**
+ * `POST /skills` e `PUT /skills/:skillName`. Aceita o `SKILL.md` bruto (`skillMarkdown`)
+ * OU o par estruturado (`frontmatter` + `instructions`). Sempre validado por
+ * `validateSkillPopDocument` do `@maxima/sop-engine` antes de persistir.
+ */
+export const UpsertSkillRequestSchema = z.object({
+  skillMarkdown: z.string().min(20).optional(),
+  frontmatter: SkillPopFrontmatterSchema.optional(),
+  instructions: z.string().min(20).optional(),
+  references: z.record(z.string(), z.string()).optional(),
+  status: AgentStatusSchema.optional(),
+  notaVersao: z.string().max(500).optional(),
+  ator: AtorRefSchema.optional(),
+});
+export type UpsertSkillRequest = z.input<typeof UpsertSkillRequestSchema>;
+
+// ---------------------------------------------------------------------------
+// Playground Multi-Persona (`POST /api/chat/simulate`)
+// ---------------------------------------------------------------------------
+export const PlaygroundChannelSchema = z.enum(["whatsapp_dm", "whatsapp_group"]);
+export type PlaygroundChannel = z.infer<typeof PlaygroundChannelSchema>;
+
+export const PlaygroundSimulateRequestSchema = z.object({
+  senderPhone: z.string().min(8),
+  text: z.string().min(1),
+  sessionId: z.string().optional(),
+  chatId: z.string().optional(),
+  isGroup: z.boolean().optional(),
+  /** Atalho para `isGroup` (o Playground envia `channel`). */
+  channel: PlaygroundChannelSchema.optional(),
+  mentionsBot: z.boolean().optional(),
+  senderName: z.string().optional(),
+  deliver: z.boolean().optional(),
+  /** `orquestrador` (padrão, Ponto Único com roteamento) ou id de um agente específico (teste direto). */
+  targetAgentId: z.string().optional(),
+  /** Organização cliente alvo da Carteira (pula a desambiguação). */
+  targetOrganizationId: z.string().uuid().optional(),
+});
+export type PlaygroundSimulateRequest = z.input<typeof PlaygroundSimulateRequestSchema>;
+
+export const PlaygroundToolCallSchema = z.object({
+  agentId: z.string(),
+  toolId: z.string(),
+  input: z.unknown(),
+  output: z.unknown(),
+  organizationId: z.string(),
+  at: z.string(),
+  error: z.string().optional(),
+  /** `deterministica` (função pura TS) ou `externa` (Concessão de Ferramenta / MCP / HTTP). */
+  kind: z.enum(["deterministica", "externa"]),
+});
+export type PlaygroundToolCall = z.infer<typeof PlaygroundToolCallSchema>;
+
+export const PlaygroundLoadedSkillSchema = z.object({
+  name: z.string(),
+  agentId: z.string(),
+  version: z.string(),
+  source: z.enum(["canonical_git", "organization_override", "architect_sandbox"]),
+});
+export type PlaygroundLoadedSkill = z.infer<typeof PlaygroundLoadedSkillSchema>;
+
+export const PlaygroundGuardrailEventSchema = z.object({
+  guard: z.string(),
+  agentId: z.string(),
+  motivo: z.string(),
+});
+export type PlaygroundGuardrailEvent = z.infer<typeof PlaygroundGuardrailEventSchema>;
+
+export const PlaygroundRoutingSchema = z.object({
+  directorId: z.string().nullable(),
+  specialistId: z.string().nullable(),
+  architect: z.boolean(),
+  score: z.number(),
+  motivo: z.string(),
+});
+
+export const PlaygroundSimulateResponseSchema = z.object({
+  correlationId: z.string(),
+  status: z.enum([
+    "respondido",
+    "negado",
+    "desambiguacao",
+    "bloqueado",
+    "nao_autorizado",
+    "aguardando_aprovacao",
+    "erro",
+  ]),
+  resposta: z.string(),
+  chatId: z.string(),
+  sessionId: z.string(),
+  organizationId: z.string().nullable(),
+  effectiveOrganizationId: z.string().nullable(),
+  routing: PlaygroundRoutingSchema.nullable(),
+  /** Trilha de delegação (ex.: orquestrador → dir-negocios-pecuaria → fazenda-confinamento). */
+  trail: z.array(z.string()),
+  loadedSkills: z.array(PlaygroundLoadedSkillSchema),
+  /** Registro completo (input + output) de cada Ferramenta Determinística/Externa executada. */
+  toolLog: z.array(PlaygroundToolCallSchema),
+  toolCalls: z.array(z.object({ agentId: z.string(), toolId: z.string(), input: z.unknown(), kind: z.enum(["deterministica", "externa"]) })),
+  toolResults: z.array(z.object({ agentId: z.string(), toolId: z.string(), output: z.unknown(), error: z.string().optional() })),
+  toolResolutions: z.array(
+    z.object({ agentId: z.string(), organizationId: z.string(), toolIds: z.array(z.string()), missing: z.array(z.string()) }),
+  ),
+  guardrailEvents: z.array(PlaygroundGuardrailEventSchema),
+  telaVermelhaId: z.string().nullable(),
+  workflowRunId: z.string().nullable(),
+  delivered: z.boolean(),
+  latencyMs: z.number().nonnegative(),
+  modelUsed: z.string().nullable(),
+  targetAgentId: z.string(),
+  mode: z.enum(["orquestrador", "direto"]),
+});
+export type PlaygroundSimulateResponse = z.infer<typeof PlaygroundSimulateResponseSchema>;
+
+/** Persona selecionável no Playground (`GET /api/admin/organizacoes/:orgId/personas`). */
+export const PlaygroundPersonaSchema = z.object({
+  userId: z.string(),
+  organizationId: z.string(),
+  nome: z.string(),
+  telefoneWhatsapp: z.string(),
+  maxNivelPermissao: NivelPermissaoSchema,
+  papeis: z.array(z.string()),
+  carteira: z.array(CarteiraEntrySchema),
+  grupos: z.array(z.object({ wahaGroupId: z.string(), nome: z.string() })),
+});
+export type PlaygroundPersona = z.infer<typeof PlaygroundPersonaSchema>;

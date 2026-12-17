@@ -1,0 +1,386 @@
+"use client";
+
+import { useState, type ReactNode } from "react";
+import { AlertTriangle, ChevronDown, Copy, Lock, Trash2 } from "lucide-react";
+import {
+  NIVEL_PERMISSAO_LABELS,
+  STUDIO_MODEL_OPTIONS,
+  type AgentFront,
+  type AgentStatus,
+  type EffectiveAgent,
+  type NivelPermissao,
+} from "@maxima/shared-types";
+import { FERRAMENTAS_DETERMINISTICAS } from "@/lib/deterministic-tools";
+import { ROTULOS_FRONT, ROTULOS_TIER, formatarDataHora } from "@/lib/labels";
+import {
+  ROTULOS_STATUS_AGENTE,
+  avisoCrossModel,
+  familiaModelo,
+  guardaExclusaoAgente,
+  type AgenteRascunho,
+} from "@/lib/studio";
+import { OrigemAgenteBadge, StatusDot } from "./StudioBadges";
+import { TagInput } from "./TagInput";
+
+const NIVEIS: NivelPermissao[] = [0, 1, 2, 3, 4];
+const STATUS: AgentStatus[] = ["ativo", "sandbox", "inativo"];
+const FRENTES: AgentFront[] = ["interna", "cliente", "ponte_b2b"];
+
+function opcoesModelo(atual: string) {
+  const lista: Array<{ id: string; label: string; family: string }> = STUDIO_MODEL_OPTIONS.map((opcao) => ({
+    id: opcao.id,
+    label: opcao.label,
+    family: opcao.family,
+  }));
+  if (atual && !lista.some((opcao) => opcao.id === atual)) {
+    lista.unshift({ id: atual, label: atual, family: familiaModelo(atual) });
+  }
+  return lista;
+}
+
+const ROTULO_FAMILIA: Record<string, string> = { anthropic: "Anthropic", google: "Google", openai: "OpenAI" };
+
+function SelectModelo({
+  id,
+  valor,
+  onChange,
+  disabled,
+  vazio,
+}: {
+  id: string;
+  valor: string;
+  onChange: (valor: string) => void;
+  disabled?: boolean;
+  vazio?: string;
+}) {
+  const opcoes = opcoesModelo(valor);
+  const familias = [...new Set(opcoes.map((opcao) => opcao.family))];
+  return (
+    <select id={id} className="prop-select" value={valor} onChange={(event) => onChange(event.target.value)} disabled={disabled}>
+      {vazio !== undefined ? <option value="">{vazio}</option> : null}
+      {familias.map((familia) => (
+        <optgroup key={familia} label={ROTULO_FAMILIA[familia] ?? familia}>
+          {opcoes
+            .filter((opcao) => opcao.family === familia)
+            .map((opcao) => (
+              <option key={opcao.id} value={opcao.id}>
+                {opcao.label}
+              </option>
+            ))}
+        </optgroup>
+      ))}
+    </select>
+  );
+}
+
+function Secao({ titulo, children, inicialAberta = true }: { titulo: string; children: ReactNode; inicialAberta?: boolean }) {
+  const [aberta, setAberta] = useState(inicialAberta);
+  return (
+    <section className="aside-section">
+      <button
+        type="button"
+        className="aside-title"
+        style={{ border: 0, background: "transparent", width: "100%" }}
+        aria-expanded={aberta}
+        onClick={() => setAberta((valor) => !valor)}
+      >
+        {titulo}
+        <ChevronDown size={12} style={{ transform: aberta ? undefined : "rotate(-90deg)", transition: "transform .12s" }} />
+      </button>
+      {aberta ? children : null}
+    </section>
+  );
+}
+
+export function PropertiesPanel({
+  agente,
+  rascunho,
+  agentes,
+  onChange,
+  onClonar,
+  onApagar,
+  desabilitado,
+}: {
+  agente: EffectiveAgent;
+  rascunho: AgenteRascunho;
+  agentes: readonly EffectiveAgent[];
+  onChange: (parcial: Partial<AgenteRascunho>) => void;
+  onClonar: () => void;
+  onApagar: () => void;
+  /** Backend offline: nada pode ser alterado. */
+  desabilitado: boolean;
+}) {
+  const estrutural = agente.isStructural;
+  const travado = estrutural || desabilitado;
+  const diretores = agentes.filter((item) => item.tier === 1 && item.id !== agente.id);
+  const subordinados = agentes.filter((item) => item.parentDirectorId === agente.id).length;
+  const guarda = guardaExclusaoAgente(agente, subordinados);
+  const aviso = avisoCrossModel({
+    agentId: agente.id,
+    defaultModel: rascunho.defaultModel,
+    auditorModel: rascunho.auditorModel,
+    requiresCrossModelAudit: rascunho.requiresCrossModelAudit,
+    agentes,
+  });
+
+  function alternarFerramenta(toolId: string) {
+    const atual = rascunho.deterministicToolIds;
+    onChange({
+      deterministicToolIds: atual.includes(toolId) ? atual.filter((id) => id !== toolId) : [...atual, toolId],
+    });
+  }
+
+  return (
+    <aside className="split-aside" aria-label="Propriedades do agente">
+      <Secao titulo="Propriedades">
+        <div className="prop-row">
+          <label className="prop-label" htmlFor="prop-status">
+            Status
+          </label>
+          <div className="prop-value">
+            <StatusDot status={rascunho.status} />
+            <select
+              id="prop-status"
+              className="prop-select"
+              style={{ marginLeft: -4 }}
+              value={rascunho.status}
+              disabled={travado}
+              onChange={(event) => onChange({ status: event.target.value as AgentStatus })}
+            >
+              {STATUS.map((status) => (
+                <option key={status} value={status}>
+                  {ROTULOS_STATUS_AGENTE[status]}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+        <div className="prop-row">
+          <span className="prop-label">Nível</span>
+          <span className="prop-static">{ROTULOS_TIER[agente.tier]}</span>
+        </div>
+        <div className="prop-row">
+          <label className="prop-label" htmlFor="prop-diretor">
+            Diretor pai
+          </label>
+          {agente.tier === 2 ? (
+            <select
+              id="prop-diretor"
+              className="prop-select"
+              value={rascunho.parentDirectorId ?? ""}
+              disabled={travado}
+              onChange={(event) => onChange({ parentDirectorId: event.target.value || null })}
+            >
+              <option value="">Sem Diretor</option>
+              {diretores.map((diretor) => (
+                <option key={diretor.id} value={diretor.id}>
+                  {diretor.nome}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <span className="prop-static text-3">{agente.tier === 1 ? "— (Diretor)" : "— (Estrutural)"}</span>
+          )}
+        </div>
+        <div className="prop-row">
+          <label className="prop-label" htmlFor="prop-frente">
+            Frente
+          </label>
+          {estrutural ? (
+            <span className="prop-static">{ROTULOS_FRONT[agente.front]}</span>
+          ) : (
+            <select
+              id="prop-frente"
+              className="prop-select"
+              value={rascunho.front}
+              disabled={travado}
+              onChange={(event) => onChange({ front: event.target.value as AgentFront })}
+            >
+              {FRENTES.map((frente) => (
+                <option key={frente} value={frente}>
+                  {ROTULOS_FRONT[frente]}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+        <div className="prop-row">
+          <label className="prop-label" htmlFor="prop-nivel">
+            Nível mínimo
+          </label>
+          <select
+            id="prop-nivel"
+            className="prop-select"
+            value={rascunho.minNivelPermissao}
+            disabled={travado}
+            onChange={(event) => onChange({ minNivelPermissao: Number(event.target.value) as NivelPermissao })}
+          >
+            {NIVEIS.map((nivel) => (
+              <option key={nivel} value={nivel}>
+                {NIVEL_PERMISSAO_LABELS[nivel]}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="prop-row">
+          <span className="prop-label">Origem</span>
+          <span className="prop-static">
+            <OrigemAgenteBadge source={agente.source} />
+          </span>
+        </div>
+        <div className="prop-row">
+          <span className="prop-label">Atualizado</span>
+          <span className="prop-static text-2">
+            {agente.atualizadoEm ? formatarDataHora(agente.atualizadoEm) : "Template do Git"}
+          </span>
+        </div>
+      </Secao>
+
+      <Secao titulo="Modelos">
+        <div className="prop-row">
+          <label className="prop-label" htmlFor="prop-modelo">
+            Modelo executor
+          </label>
+          <SelectModelo
+            id="prop-modelo"
+            valor={rascunho.defaultModel}
+            disabled={desabilitado}
+            onChange={(defaultModel) => onChange({ defaultModel })}
+          />
+        </div>
+        <div className="prop-row">
+          <label className="prop-label" htmlFor="prop-cross">
+            Auditoria cross-model
+          </label>
+          <div className="prop-value" style={{ paddingLeft: 8 }}>
+            <button
+              id="prop-cross"
+              type="button"
+              role="switch"
+              className="toggle"
+              aria-checked={rascunho.requiresCrossModelAudit}
+              disabled={travado}
+              onClick={() => onChange({ requiresCrossModelAudit: !rascunho.requiresCrossModelAudit })}
+            />
+          </div>
+        </div>
+        {rascunho.requiresCrossModelAudit ? (
+          <div className="prop-row">
+            <label className="prop-label" htmlFor="prop-auditor">
+              Modelo auditor
+            </label>
+            <SelectModelo
+              id="prop-auditor"
+              valor={rascunho.auditorModel}
+              vazio="Auditor efetivo"
+              disabled={travado}
+              onChange={(auditorModel) => onChange({ auditorModel })}
+            />
+          </div>
+        ) : null}
+        <div className="prop-row">
+          <label className="prop-label" htmlFor="prop-irrev">
+            Ação irreversível
+          </label>
+          <div className="prop-value" style={{ paddingLeft: 8 }}>
+            <button
+              id="prop-irrev"
+              type="button"
+              role="switch"
+              className="toggle"
+              aria-checked={rascunho.hasIrreversibleActions}
+              disabled={travado}
+              onClick={() => onChange({ hasIrreversibleActions: !rascunho.hasIrreversibleActions })}
+            />
+            <span className="text-3 text-sm" style={{ whiteSpace: "nowrap" }}>exige HITL</span>
+          </div>
+        </div>
+        {aviso ? (
+          <div className="alert alert-warn" style={{ margin: "6px 6px 0" }}>
+            <AlertTriangle size={13} />
+            <div className="alert-body">{aviso}</div>
+          </div>
+        ) : null}
+      </Secao>
+
+      <Secao titulo={`Ferramentas determinísticas · ${rascunho.deterministicToolIds.length}`}>
+        <div className="checklist" style={{ padding: "0 2px" }}>
+          {FERRAMENTAS_DETERMINISTICAS.map((ferramenta) => (
+            <label key={ferramenta.id} className={`check${travado ? " is-disabled" : ""}`} title={ferramenta.id}>
+              <input
+                type="checkbox"
+                checked={rascunho.deterministicToolIds.includes(ferramenta.id)}
+                disabled={travado}
+                onChange={() => alternarFerramenta(ferramenta.id)}
+              />
+              <span className="grow truncate">{ferramenta.rotulo}</span>
+              <span className="text-3 text-xs">{ferramenta.grupo}</span>
+            </label>
+          ))}
+        </div>
+      </Secao>
+
+      <Secao titulo="Capacidades externas">
+        <div style={{ padding: "0 6px" }}>
+          <TagInput
+            id="prop-capacidades"
+            value={rascunho.requiredExternalCapabilities}
+            onChange={(requiredExternalCapabilities) => onChange({ requiredExternalCapabilities })}
+            placeholder="ex.: erp_ob_financeiro"
+            disabled={travado}
+          />
+          <p className="field-hint" style={{ marginTop: 6 }}>
+            Resolvidas por Concessões de Ferramenta da Organização.
+          </p>
+        </div>
+      </Secao>
+
+      <section className="aside-section">
+        <div className="aside-title">Danger zone</div>
+        <div className="card">
+          <div className="card-row is-compact">
+            <div className="card-row-main">
+              <div className="card-row-title">Clonar agente</div>
+              <div className="card-row-desc">Cópia customizada em Sandbox.</div>
+            </div>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={onClonar}
+              disabled={estrutural || desabilitado}
+              title={estrutural ? "Agentes estruturais de Nível 0 não podem ser clonados." : undefined}
+            >
+              <Copy size={12} /> Clonar…
+            </button>
+          </div>
+          <div className="card-row is-compact">
+            <div className="card-row-main">
+              <div className="card-row-title">{guarda.modo === "tombstone" ? "Ocultar agente" : "Apagar agente"}</div>
+              <div className="card-row-desc">
+                {guarda.permitido
+                  ? guarda.modo === "tombstone"
+                    ? "Template canônico: some só desta Organização."
+                    : "Remove definição e Treinamento."
+                  : "Bloqueado."}
+              </div>
+            </div>
+            <button
+              type="button"
+              className="btn btn-sm btn-danger-text"
+              onClick={onApagar}
+              disabled={!guarda.permitido || desabilitado}
+            >
+              {guarda.permitido ? <Trash2 size={12} /> : <Lock size={12} />} Apagar…
+            </button>
+          </div>
+        </div>
+        {!guarda.permitido ? (
+          <div className="lock-note" style={{ marginTop: 8 }}>
+            <Lock size={12} />
+            <span>{guarda.motivo}</span>
+          </div>
+        ) : null}
+      </section>
+    </aside>
+  );
+}

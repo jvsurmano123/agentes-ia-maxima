@@ -1,0 +1,399 @@
+/* Estilos das telas da API de Administração completa (login, Rotinas, Auditoria, Provedores,
+   Usuários & Papéis). Use apenas os tokens de globals.css. */
+
+/* --------------------------------------------------------------------------
+   Login (sem o shell)
+   -------------------------------------------------------------------------- */
+.auth-page {
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-height: 100vh;
+  padding: 32px 16px;
+  background: var(--bg-shell);
+}
+.auth-theme {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+}
+.auth-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  max-width: 380px;
+  padding: 28px 28px 20px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-canvas);
+  box-shadow: var(--shadow-pop);
+}
+.auth-brand img {
+  display: block;
+  border-radius: 8px;
+}
+.auth-title {
+  margin-top: 14px;
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  text-align: center;
+}
+.auth-subtitle {
+  margin-top: 6px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text-2);
+  text-align: center;
+}
+.auth-tabs {
+  margin-top: 18px;
+  justify-content: center;
+}
+.auth-form {
+  width: 100%;
+  margin-top: 16px;
+}
+.auth-submit {
+  width: 100%;
+}
+.auth-foot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 18px;
+  font-size: 11.5px;
+  color: var(--text-3);
+  text-align: center;
+}
+
+/* --------------------------------------------------------------------------
+   Sidebar · operador logado
+   -------------------------------------------------------------------------- */
+.op-user {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 6px;
+  padding: 6px 6px 6px 8px;
+  border-top: 1px solid var(--hairline);
+  min-width: 0;
+}
+.op-user-avatar {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: 10.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+}
+.op-user-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1 1 auto;
+  line-height: 1.3;
+}
+.op-user-name {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-1);
+}
+.op-user-sub {
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+
+/* --------------------------------------------------------------------------
+   Linhas de lista com toggle/ações sempre visíveis (Rotinas, Usuários)
+   -------------------------------------------------------------------------- */
+.list-row.is-static {
+  cursor: default;
+}
+.list-row.is-tall {
+  height: auto;
+  min-height: 46px;
+  padding-top: 7px;
+  padding-bottom: 7px;
+}
+.row-stack {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  line-height: 1.35;
+}
+.row-stack .row-title {
+  flex: 0 0 auto;
+}
+.row-sub {
+  font-size: 12px;
+  color: var(--text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.row-when {
+  flex: 0 0 auto;
+  width: 128px;
+  text-align: right;
+  font-size: 12px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+.row-actions-fixed {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+}
+
+/* Seletor de presets de agenda (Rotinas) */
+.preset-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.preset-grid .pill-tab {
+  height: 26px;
+  font-size: 12.5px;
+}
+.cron-preview {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+.cron-preview strong {
+  color: var(--text-1);
+  font-weight: 500;
+}
+.exec-output {
+  max-height: 280px;
+  overflow: auto;
+}
+
+/* --------------------------------------------------------------------------
+   Auditoria · KPI + sparkline + timeline
+   -------------------------------------------------------------------------- */
+.kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  border-bottom: 1px solid var(--hairline);
+}
+.kpi {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 16px;
+  min-width: 0;
+}
+.kpi + .kpi {
+  border-left: 1px solid var(--hairline);
+}
+.kpi-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+.kpi-value {
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-1);
+}
+.kpi-sub {
+  font-size: 11.5px;
+  color: var(--text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.kpi-tv {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  font-variant-numeric: tabular-nums;
+}
+.kpi-tv span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+  color: var(--text-1);
+  font-weight: 500;
+}
+.spark {
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+  height: 30px;
+}
+.spark-bar {
+  flex: 1 1 0;
+  min-width: 6px;
+  min-height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: var(--accent);
+  opacity: 0.75;
+}
+.spark-bar.is-empty {
+  background: var(--border-strong);
+  opacity: 0.6;
+}
+.spark-bar:last-child {
+  opacity: 1;
+}
+
+.audit-split .list-row.is-selected,
+.audit-split .list-row.is-selected:hover {
+  background: var(--bg-muted);
+}
+.audit-type {
+  flex: 0 0 auto;
+  max-width: 210px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.audit-day {
+  padding: 12px 10px 4px 16px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-2);
+}
+.audit-json {
+  max-height: none;
+}
+
+/* --------------------------------------------------------------------------
+   Provedores de IA (Cross-Model)
+   -------------------------------------------------------------------------- */
+.prov-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.prov-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--border-card);
+  border-radius: var(--radius-md);
+  background: var(--bg-canvas);
+  min-width: 0;
+}
+.prov-card.is-off {
+  background: var(--bg-subtle);
+}
+.prov-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.prov-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-1);
+}
+.prov-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.prov-test {
+  font-size: 12px;
+  color: var(--text-2);
+}
+.xmodel-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  padding: 12px 16px;
+  border: 1px solid var(--border-card);
+  border-radius: var(--radius-md);
+  background: var(--bg-canvas);
+  margin-bottom: 12px;
+}
+.xmodel-banner.is-ready {
+  border-color: rgba(76, 183, 130, 0.35);
+}
+.xmodel-models {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+/* Seleção múltipla em chips (Unidades do Papel) */
+.chip-select {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.chip-select .chip {
+  cursor: pointer;
+  border-style: solid;
+}
+.chip-select .chip[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent-ring);
+  color: var(--accent-text);
+}
+
+/* Resultado de teste de conexão */
+.test-result {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+@media (max-width: 1100px) {
+  .kpi-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .kpi:nth-child(odd) {
+    border-left: 0;
+  }
+  .prov-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Concessões: badges/chips de estado na linha do título nunca encolhem — só o nome trunca. */
+.card-row-title > .badge,
+.card-row-title > .chip {
+  flex: 0 0 auto;
+}
+
+/* Título da Concessão: o nome tem prioridade e os chips quebram para a linha seguinte. */
+.card-row-title.concessao-title {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+.card-row-title.concessao-title > .concessao-nome {
+  flex: 0 1 auto;
+  max-width: 100%;
+}
