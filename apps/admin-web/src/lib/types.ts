@@ -221,6 +221,34 @@ export interface NovoGrupoWhatsappInput {
   unidadeId?: string | null;
 }
 
+// ---------------------------------------------------------------------------
+// CRUD completo (migration 0004)
+// ---------------------------------------------------------------------------
+
+/** Contagens do que saiu em cascata junto com a Organização apagada. */
+export interface ContagemRemocaoOrganizacao {
+  unidades: number;
+  papeis: number;
+  concessoes: number;
+  provedoresLlm: number;
+  agendamentos: number;
+  agentesDinamicos: number;
+  skillsDinamicas: number;
+}
+
+/** Resposta de `DELETE /organizacoes/:orgId`. */
+export interface ResultadoExcluirOrganizacao {
+  organizationId: string;
+  slug: string;
+  removidos: ContagemRemocaoOrganizacao;
+}
+
+/** Resposta de `PUT /sessoes-waha/:sessionName` (sessão + registro no canal em memória). */
+export type SessaoWahaAtualizada = WahaSession & {
+  /** `true` quando o canal WAHA do mastra-server já usa o novo perfil de risco. */
+  registradoNoCanal: boolean | null;
+};
+
 /** Evento de `audit_logs` (payload JSON livre, já sem segredos). */
 export interface AuditLogView {
   id: string;

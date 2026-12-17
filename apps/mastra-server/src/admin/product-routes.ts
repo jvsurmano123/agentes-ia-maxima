@@ -1,9 +1,11 @@
 /**
- * API de Administração completa (migration 0003) — montada sob `/api/admin` (Bearer).
+ * API de Administração completa (migrations 0003 e 0004) — montada sob `/api/admin` (Bearer).
  *
- * Usuários & Papéis, Carteiras, Grupos WhatsApp, Sessões WAHA, Concessões (edição,
- * exclusão e teste de conexão), Provedores de IA (cofre Cross-Model), Rotinas
- * (agendamentos), Auditoria (filtros e métricas) e perfil do operador autenticado.
+ * Organizações e Unidades (CRUD completo, com exclusão em cascata protegida), Usuários &
+ * Papéis, Carteiras, Grupos WhatsApp, Sessões WAHA (registro/remoção no canal em tempo
+ * real), Concessões (edição, exclusão e teste de conexão), Provedores de IA (cofre
+ * Cross-Model), Rotinas (agendamentos), Auditoria (filtros e métricas) e perfil do
+ * operador autenticado.
  *
  * Regra de ouro: nenhuma resposta, log ou audit log carrega segredo em texto puro.
  */
@@ -14,9 +16,13 @@ import {
   type AgendamentoOrgRecord,
   type AuditLogRecord,
   type CarteiraDetalhadaRecord,
+  type CarteiraRecord,
+  type GrupoWhatsappRecord,
   type OrganizacaoRecord,
   type PapelRecord,
   type ProvedorLlmRecord,
+  type SessaoWahaRecord,
+  type UnidadeRecord,
   type UsuarioRecord,
 } from "@maxima/governance-db";
 import {
@@ -31,8 +37,15 @@ import {
   LLM_PROVIDER_LABELS,
   LLM_PROVIDERS,
   LlmProviderSchema,
+  UnidadeTipoSchema,
   UpdateAgendamentoRequestSchema,
+  UpdateCarteiraRequestSchema,
   UpdateConcessaoRequestSchema,
+  UpdateGrupoWhatsappRequestSchema,
+  UpdateOrganizacaoRequestSchema,
+  UpdatePapelRequestSchema,
+  UpdateSessaoWahaRequestSchema,
+  UpdateUnidadeRequestSchema,
   UpdateUsuarioRequestSchema,
   UpsertProvedorLlmRequestSchema,
   type AgendamentoResponse,
@@ -72,6 +85,45 @@ const AUDIT_FETCH_MAX = 1000;
 // ---------------------------------------------------------------------------
 // Mapeadores (campos explícitos — nada além do contrato sai na resposta)
 // ---------------------------------------------------------------------------
+function toOrganizacao(o: OrganizacaoRecord) {
+  return {
+    id: o.id,
+    slug: o.slug,
+    nome: o.nome,
+    tipo: o.tipo,
+    ativa: o.ativa,
+    parametrosMetodologia: o.parametrosMetodologia ?? {},
+    criadoEm: o.criadoEm,
+  };
+}
+
+function toUnidade(u: UnidadeRecord) {
+  return { id: u.id, organizationId: u.organizationId, nome: u.nome, tipo: u.tipo, ativa: u.ativa, criadoEm: u.criadoEm };
+}
+
+function toGrupo(g: GrupoWhatsappRecord) {
+  return {
+    id: g.id,
+    organizationId: g.organizationId,
+    unidadeId: g.unidadeId,
+    wahaGroupId: g.wahaGroupId,
+    nome: g.nome,
+    sessionId: g.sessionId,
+    ativo: g.ativo,
+  };
+}
+
+function toSessao(s: SessaoWahaRecord) {
+  return {
+    id: s.id,
+    organizationId: s.organizationId,
+    sessionName: s.sessionName,
+    riskProfile: s.riskProfile,
+    status: s.status,
+    ultimoEventoEm: s.ultimoEventoEm,
+  };
+}
+
 function toUsuario(u: UsuarioRecord): UsuarioResponse {
   return {
     id: u.id,
@@ -105,6 +157,16 @@ function toCarteira(c: CarteiraDetalhadaRecord): CarteiraDetalhada {
     targetOrganizationId: c.targetOrganizationId,
     targetOrganizationNome: c.targetOrganizationNome,
     targetOrganizationSlug: c.targetOrganizationSlug,
+    nivelPermissao: c.nivelPermissao,
+  };
+}
+
+function toCarteiraBasica(c: CarteiraRecord) {
+  return {
+    id: c.id,
+    organizationId: c.organizationId,
+    usuarioId: c.usuarioId,
+    targetOrganizationId: c.targetOrganizationId,
     nivelPermissao: c.nivelPermissao,
   };
 }
@@ -190,12 +252,83 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
   }
 
   // -------------------------------------------------------------------------
-  // Organizações (todas as do GovernanceStore)
+  // Organizações (todas as do GovernanceStore) — CRUD completo
   // -------------------------------------------------------------------------
   admin.get("/organizacoes", async (c) => {
     const organizacoes = await store.listAllOrganizacoes();
     for (const org of organizacoes) runtime.registerOrganization(org.id);
     return c.json({ organizacoes });
+  });
+  admin.post("/organizacoes", async (c) => {
+    const input = await body(
+      c,
+      z.object({
+        id: z.string().uuid().optional(),
+        slug: z.string(),
+        nome: z.string(),
+        tipo: z.enum(["interna", "cliente"]),
+        parametrosMetodologia: z.record(z.string(), z.unknown()).optional(),
+      }),
+    );
+    const org = await store.createOrganizacao(input);
+    runtime.registerOrganization(org.id);
+    return c.json(toOrganizacao(org), 201);
+  });
+  admin.get("/organizacoes/:orgId", async (c) => c.json(toOrganizacao(await requireOrg(c.req.param("orgId")))));
+  admin.put("/organizacoes/:orgId", async (c) => {
+    const orgId = c.req.param("orgId");
+    const input = await body(c, UpdateOrganizacaoRequestSchema);
+    await requireOrg(orgId);
+    // `interna` com `ativa: false` => ORGANIZACAO_INTERNA_PROTEGIDA (422), aplicado pelo store.
+    const org = await store.updateOrganizacao(orgId, input);
+    // Parâmetros da Metodologia/estado podem alterar o grafo efetivo: reconstrói sob demanda.
+    manager.invalidate(orgId);
+    return c.json(toOrganizacao(org));
+  });
+  admin.delete("/organizacoes/:orgId", async (c) => {
+    const orgId = c.req.param("orgId");
+    const alvo = await requireOrg(orgId);
+    // `interna` => 422; ainda com usuários/grupos/sessões/Telas Vermelhas pendentes/auditoria => 409.
+    const resultado = await store.deleteOrganizacao(orgId);
+    runtime.unregisterOrganization(orgId);
+    // Best-effort: a trilha da exclusão vai para a Organização interna (a própria deixou de existir).
+    try {
+      const interna = (await store.listAllOrganizacoes()).find((o) => o.tipo === "interna" && o.id !== orgId);
+      if (interna) {
+        await store.appendAuditLog(interna.id, {
+          correlationId: `admin:organizacao-excluida:${orgId}:${Date.now()}`,
+          eventType: "organizacao.excluida",
+          payload: { organizationId: orgId, slug: alvo.slug, nome: alvo.nome, removidos: resultado.removidos },
+        });
+      }
+    } catch (error) {
+      console.warn(
+        `[maxima] falha ao auditar a exclusão da Organização ${orgId}: ${redactSecrets(error instanceof Error ? error.message : String(error)).slice(0, 300)}`,
+      );
+    }
+    return c.json({ ok: true, ...resultado });
+  });
+
+  // -------------------------------------------------------------------------
+  // Unidades
+  // -------------------------------------------------------------------------
+  admin.get("/organizacoes/:orgId/unidades", async (c) => c.json({ unidades: await store.listUnidades(c.req.param("orgId")) }));
+  admin.post("/organizacoes/:orgId/unidades", async (c) => {
+    const input = await body(c, z.object({ nome: z.string(), tipo: UnidadeTipoSchema }));
+    return c.json(await store.createUnidade(c.req.param("orgId"), input), 201);
+  });
+  admin.put("/organizacoes/:orgId/unidades/:unidadeId", async (c) => {
+    const orgId = c.req.param("orgId");
+    const input = await body(c, UpdateUnidadeRequestSchema);
+    await requireOrg(orgId);
+    return c.json(toUnidade(await store.updateUnidade(orgId, c.req.param("unidadeId"), input)));
+  });
+  admin.delete("/organizacoes/:orgId/unidades/:unidadeId", async (c) => {
+    const orgId = c.req.param("orgId");
+    await requireOrg(orgId);
+    // Referenciada por grupo WhatsApp ou por escopo de Papel => CONFLITO (409).
+    await store.deleteUnidade(orgId, c.req.param("unidadeId"));
+    return c.json({ ok: true });
   });
 
   // -------------------------------------------------------------------------
@@ -225,6 +358,13 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
     await requireOrg(orgId);
     return c.json(toUsuario(await store.updateUsuario(orgId, c.req.param("userId"), input)));
   });
+  admin.delete("/organizacoes/:orgId/usuarios/:userId", async (c) => {
+    const orgId = c.req.param("orgId");
+    await requireOrg(orgId);
+    // Cascata: `usuario_papeis` e Carteiras do usuário.
+    await store.deleteUsuario(orgId, c.req.param("userId"));
+    return c.json({ ok: true });
+  });
   admin.get("/organizacoes/:orgId/usuarios/:userId/papeis", async (c) =>
     c.json({ papeis: (await store.listPapeisDoUsuario(c.req.param("orgId"), c.req.param("userId"))).map(toPapel) }),
   );
@@ -249,6 +389,19 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
     const input = await body(c, CreatePapelRequestSchema);
     return c.json(toPapel(await store.createPapel(c.req.param("orgId"), input)), 201);
   });
+  admin.put("/organizacoes/:orgId/papeis/:papelId", async (c) => {
+    const orgId = c.req.param("orgId");
+    const input = await body(c, UpdatePapelRequestSchema);
+    await requireOrg(orgId);
+    return c.json(toPapel(await store.updatePapel(orgId, c.req.param("papelId"), input)));
+  });
+  admin.delete("/organizacoes/:orgId/papeis/:papelId", async (c) => {
+    const orgId = c.req.param("orgId");
+    await requireOrg(orgId);
+    // Cascata: `usuario_papeis`.
+    await store.deletePapel(orgId, c.req.param("papelId"));
+    return c.json({ ok: true });
+  });
 
   // -------------------------------------------------------------------------
   // Carteiras (orgId = Organização interna)
@@ -264,6 +417,14 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
     runtime.registerOrganization(input.targetOrganizationId);
     return c.json(carteira, 201);
   });
+  admin.put("/organizacoes/:orgId/carteiras/:carteiraId", async (c) => {
+    const orgId = c.req.param("orgId");
+    const input = await body(c, UpdateCarteiraRequestSchema);
+    await requireOrg(orgId);
+    const carteira = await store.updateCarteira(orgId, c.req.param("carteiraId"), input.nivelPermissao);
+    const detalhada = (await store.listCarteirasDaOrg(orgId)).find((x) => x.id === carteira.id);
+    return c.json(detalhada ? toCarteira(detalhada) : toCarteiraBasica(carteira));
+  });
   admin.delete("/organizacoes/:orgId/carteiras/:carteiraId", async (c) => {
     await store.deleteCarteira(c.req.param("orgId"), c.req.param("carteiraId"));
     return c.json({ ok: true });
@@ -276,6 +437,12 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
   admin.post("/organizacoes/:orgId/grupos", async (c) => {
     const input = await body(c, CreateGrupoWhatsappRequestSchema);
     return c.json(await store.registrarGrupoWhatsapp(c.req.param("orgId"), input), 201);
+  });
+  admin.put("/organizacoes/:orgId/grupos/:grupoId", async (c) => {
+    const orgId = c.req.param("orgId");
+    const input = await body(c, UpdateGrupoWhatsappRequestSchema);
+    await requireOrg(orgId);
+    return c.json(toGrupo(await store.updateGrupoWhatsapp(orgId, c.req.param("grupoId"), input)));
   });
   admin.delete("/organizacoes/:orgId/grupos/:grupoId", async (c) => {
     await store.deleteGrupoWhatsapp(c.req.param("orgId"), c.req.param("grupoId"));
@@ -298,6 +465,29 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
     const sessao = await store.registrarSessaoWaha(orgId, input);
     const registradoNoCanal = runtime.registerWhatsappSession(sessao.sessionName, sessao.riskProfile);
     return c.json({ ...sessao, registradoNoCanal }, 201);
+  });
+  admin.put("/organizacoes/:orgId/sessoes-waha/:sessionName", async (c) => {
+    const orgId = c.req.param("orgId");
+    const sessionName = c.req.param("sessionName");
+    const input = await body(c, UpdateSessaoWahaRequestSchema);
+    await requireOrg(orgId);
+    // Sessão de outra Organização => NAO_ENCONTRADO (404), aplicado pelo store.
+    const sessao = await store.updateSessaoWaha(orgId, sessionName, input);
+    // Perfil de risco mudou (ou a sessão não estava no canal): re-registra em tempo real.
+    if (runtime.channel.getRiskProfile(sessao.sessionName) !== sessao.riskProfile) {
+      runtime.registerWhatsappSession(sessao.sessionName, sessao.riskProfile);
+    }
+    const registradoNoCanal = runtime.channel.getRiskProfile(sessao.sessionName) === sessao.riskProfile;
+    return c.json({ ...toSessao(sessao), registradoNoCanal });
+  });
+  admin.delete("/organizacoes/:orgId/sessoes-waha/:sessionName", async (c) => {
+    const orgId = c.req.param("orgId");
+    const sessionName = c.req.param("sessionName");
+    await requireOrg(orgId);
+    // Outra Organização => 404; ainda usada por grupo WhatsApp => CONFLITO (409).
+    await store.deleteSessaoWaha(orgId, sessionName);
+    runtime.unregisterWhatsappSession(sessionName);
+    return c.json({ ok: true });
   });
   admin.post("/organizacoes/:orgId/sessoes-waha/:sessionName/qr", async (c) => {
     const sessionName = c.req.param("sessionName");

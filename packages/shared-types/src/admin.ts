@@ -147,6 +147,93 @@ export const SessaoWahaResponseSchema = z.object({
 export type SessaoWahaResponse = z.infer<typeof SessaoWahaResponseSchema>;
 
 // ---------------------------------------------------------------------------
+// CRUD completo (migration 0004): Organizações, Unidades, Papéis, Carteiras,
+// Grupos WhatsApp e Sessões WAHA — edição e exclusão.
+// ---------------------------------------------------------------------------
+const AoMenosUmCampo = { message: "Informe ao menos um campo para atualizar." };
+
+/**
+ * Parâmetros da Metodologia Máxima por Organização (JSON livre, chaves conhecidas tipadas).
+ * Ex.: `margemMinimaPct`, `toleranciaBalancaKg`, `metaConsumoPctPv`, `horarioBriefing` (HH:MM).
+ */
+export const ParametrosMetodologiaSchema = z
+  .object({
+    margemMinimaPct: z.number().min(0).max(100).optional(),
+    toleranciaBalancaKg: z.number().min(0).max(100_000).optional(),
+    metaConsumoPctPv: z.number().min(0).max(100).optional(),
+    horarioBriefing: z
+      .string()
+      .regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Use o formato HH:MM (24h).")
+      .optional(),
+  })
+  .catchall(z.unknown())
+  .refine((v) => JSON.stringify(v).length <= 16_384, { message: "parametrosMetodologia excede 16 KB." });
+export type ParametrosMetodologia = z.infer<typeof ParametrosMetodologiaSchema>;
+
+/** `PUT /organizacoes/:orgId` — `slug` e `tipo` são imutáveis. `parametrosMetodologia` substitui o objeto inteiro. */
+export const UpdateOrganizacaoRequestSchema = z
+  .object({
+    nome: z.string().trim().min(2).max(160).optional(),
+    ativa: z.boolean().optional(),
+    parametrosMetodologia: ParametrosMetodologiaSchema.optional(),
+  })
+  .strict()
+  .refine((v) => Object.keys(v).length > 0, AoMenosUmCampo);
+export type UpdateOrganizacaoRequest = z.input<typeof UpdateOrganizacaoRequestSchema>;
+
+export const UnidadeTipoSchema = z.enum(["fazenda", "fabrica", "filial", "holding"]);
+export type UnidadeTipoValue = z.infer<typeof UnidadeTipoSchema>;
+
+/** `PUT /organizacoes/:orgId/unidades/:unidadeId`. */
+export const UpdateUnidadeRequestSchema = z
+  .object({
+    nome: z.string().trim().min(2).max(160).optional(),
+    tipo: UnidadeTipoSchema.optional(),
+    ativa: z.boolean().optional(),
+  })
+  .strict()
+  .refine((v) => Object.keys(v).length > 0, AoMenosUmCampo);
+export type UpdateUnidadeRequest = z.input<typeof UpdateUnidadeRequestSchema>;
+
+/** `PUT /organizacoes/:orgId/papeis/:papelId` — `unidadeIds`/`centroCustoIds` substituem a lista inteira. */
+export const UpdatePapelRequestSchema = z
+  .object({
+    nome: z.string().trim().min(2).max(120).optional(),
+    nivelPermissao: NivelPermissaoSchema.optional(),
+    unidadeIds: z.array(Uuid).optional(),
+    centroCustoIds: z.array(Uuid).optional(),
+  })
+  .strict()
+  .refine((v) => Object.keys(v).length > 0, AoMenosUmCampo);
+export type UpdatePapelRequest = z.input<typeof UpdatePapelRequestSchema>;
+
+/** `PUT /organizacoes/:orgId/carteiras/:carteiraId` — muda o Nível sem recriar a Carteira. */
+export const UpdateCarteiraRequestSchema = z.object({ nivelPermissao: NivelPermissaoSchema }).strict();
+export type UpdateCarteiraRequest = z.input<typeof UpdateCarteiraRequestSchema>;
+
+/** `PUT /organizacoes/:orgId/grupos/:grupoId` — `wahaGroupId` é imutável (identidade do grupo). */
+export const UpdateGrupoWhatsappRequestSchema = z
+  .object({
+    nome: z.string().trim().min(2).max(160).optional(),
+    unidadeId: Uuid.nullable().optional(),
+    sessionId: z.string().trim().min(1).optional(),
+    ativo: z.boolean().optional(),
+  })
+  .strict()
+  .refine((v) => Object.keys(v).length > 0, AoMenosUmCampo);
+export type UpdateGrupoWhatsappRequest = z.input<typeof UpdateGrupoWhatsappRequestSchema>;
+
+/** `PUT /organizacoes/:orgId/sessoes-waha/:sessionName` — `sessionName` é imutável. */
+export const UpdateSessaoWahaRequestSchema = z
+  .object({
+    riskProfile: SessionRiskProfileSchema.optional(),
+    status: SessaoWahaStatusSchema.optional(),
+  })
+  .strict()
+  .refine((v) => Object.keys(v).length > 0, AoMenosUmCampo);
+export type UpdateSessaoWahaRequest = z.input<typeof UpdateSessaoWahaRequestSchema>;
+
+// ---------------------------------------------------------------------------
 // Concessões de Ferramenta — edição, exclusão e teste de conexão
 // ---------------------------------------------------------------------------
 export const UpdateConcessaoRequestSchema = z

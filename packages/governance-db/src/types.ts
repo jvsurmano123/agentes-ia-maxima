@@ -275,6 +275,59 @@ export interface UpdateAgendamentoPatch {
 }
 
 // ---------------------------------------------------------------------------
+// Migration 0004 — CRUD completo (edição/exclusão de estrutura e canal)
+// ---------------------------------------------------------------------------
+/** `slug` e `tipo` são imutáveis. `parametrosMetodologia` substitui o objeto inteiro. */
+export interface UpdateOrganizacaoPatch {
+  nome?: string;
+  ativa?: boolean;
+  parametrosMetodologia?: Record<string, unknown>;
+}
+
+export interface UpdateUnidadePatch {
+  nome?: string;
+  tipo?: UnidadeTipo;
+  ativa?: boolean;
+}
+
+/** `unidadeIds`/`centroCustoIds` substituem a lista inteira. */
+export interface UpdatePapelPatch {
+  nome?: string;
+  nivelPermissao?: NivelPermissao;
+  unidadeIds?: string[];
+  centroCustoIds?: string[];
+}
+
+/** `wahaGroupId` é imutável (identidade do grupo no WhatsApp). */
+export interface UpdateGrupoWhatsappPatch {
+  nome?: string;
+  unidadeId?: string | null;
+  sessionId?: string;
+  ativo?: boolean;
+}
+
+/** `sessionName` é imutável (chave do lookup cross-tenant do webhook). */
+export interface UpdateSessaoWahaPatch {
+  riskProfile?: SessionRiskProfile;
+  status?: SessaoWahaStatus;
+}
+
+/** Contagem do que foi removido em cascata junto com a Organização. */
+export interface DeleteOrganizacaoResult {
+  organizationId: string;
+  slug: string;
+  removidos: {
+    unidades: number;
+    papeis: number;
+    concessoes: number;
+    provedoresLlm: number;
+    agendamentos: number;
+    agentesDinamicos: number;
+    skillsDinamicas: number;
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Inputs
 // ---------------------------------------------------------------------------
 export interface CreateOrganizacaoInput {

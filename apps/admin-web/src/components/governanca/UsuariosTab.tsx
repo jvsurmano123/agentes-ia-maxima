@@ -1,9 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
-import { KeyRound, Loader2, Pencil, Plus, RefreshCw, ShieldCheck, UserCog, Users } from "lucide-react";
+import { KeyRound, Loader2, Pencil, Plus, RefreshCw, ShieldCheck, Trash2, UserCog, Users } from "lucide-react";
 import type { PapelResponse, Unidade, UsuarioComPapeis } from "@maxima/shared-types";
 import { Modal } from "@/components/Modal";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { ErrorAlert, resumoErro } from "@/components/ErrorAlert";
 import { useOrg } from "@/components/OrgContext";
 import { useToast } from "@/components/Toast";
@@ -39,7 +40,9 @@ export function UsuariosTab() {
   const [usuarioModal, setUsuarioModal] = useState<{ modo: "criar" } | { modo: "editar"; usuario: UsuarioComPapeis } | null>(
     null,
   );
-  const [papelModal, setPapelModal] = useState(false);
+  const [papelModal, setPapelModal] = useState<EstadoPapelModal>(null);
+  const [apagandoUsuario, setApagandoUsuario] = useState<UsuarioComPapeis | null>(null);
+  const [apagandoPapel, setApagandoPapel] = useState<PapelResponse | null>(null);
   const [gerenciando, setGerenciando] = useState<UsuarioComPapeis | null>(null);
   const [alternando, setAlternando] = useState<Set<string>>(() => new Set());
 
@@ -228,6 +231,16 @@ export function UsuariosTab() {
                   </button>
                   <button
                     type="button"
+                    className="icon-btn is-sm"
+                    title={offline ? MOTIVO_OFFLINE : "Apagar Usuário"}
+                    aria-label={`Apagar ${usuario.nome}`}
+                    disabled={offline}
+                    onClick={() => setApagandoUsuario(usuario)}
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                  <button
+                    type="button"
                     role="switch"
                     className="toggle"
                     aria-checked={usuario.ativo}
@@ -254,7 +267,7 @@ export function UsuariosTab() {
           <button
             type="button"
             className="btn btn-sm"
-            onClick={() => setPapelModal(true)}
+            onClick={() => setPapelModal({ modo: "criar" })}
             disabled={offline}
             title={offline ? MOTIVO_OFFLINE : undefined}
           >
@@ -290,6 +303,26 @@ export function UsuariosTab() {
                     <span className={`chip ${tomNivel(papel.nivelPermissao)}`} title={DESCRICOES_NIVEL[papel.nivelPermissao]}>
                       Nível {ROTULOS_NIVEL_CURTO[papel.nivelPermissao]}
                     </span>
+                    <button
+                      type="button"
+                      className="icon-btn is-sm"
+                      title={offline ? MOTIVO_OFFLINE : "Editar Papel"}
+                      aria-label={`Editar o Papel ${papel.nome}`}
+                      disabled={offline}
+                      onClick={() => setPapelModal({ modo: "editar", papel })}
+                    >
+                      <Pencil size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn is-sm"
+                      title={offline ? MOTIVO_OFFLINE : "Apagar Papel"}
+                      aria-label={`Apagar o Papel ${papel.nome}`}
+                      disabled={offline}
+                      onClick={() => setApagandoPapel(papel)}
+                    >
+                      <Trash2 size={13} />
+                    </button>
                   </span>
                 </div>
               );
@@ -310,14 +343,68 @@ export function UsuariosTab() {
         }}
       />
       <PapelModal
-        open={papelModal}
+        estado={papelModal}
         orgId={orgId}
         unidades={unidades}
+        usuariosComPapel={papelModal?.modo === "editar" ? (usuariosPorPapel.get(papelModal.papel.id) ?? 0) : 0}
         offline={offline}
-        onClose={() => setPapelModal(false)}
-        onCriado={(nome) => {
-          setPapelModal(false);
-          toast.success("Papel criado", nome);
+        onClose={() => setPapelModal(null)}
+        onSalvo={(titulo, nome) => {
+          setPapelModal(null);
+          toast.success(titulo, nome);
+          void carregar();
+        }}
+      />
+      <ConfirmDialog
+        open={apagandoUsuario !== null}
+        titulo={apagandoUsuario ? `Apagar ${apagandoUsuario.nome}?` : "Apagar Usuário"}
+        descricao={
+          apagandoUsuario
+            ? `Remove ${apagandoUsuario.nome} de ${activeOrg.nome} junto com os Papéis atribuídos e as Carteiras dele.`
+            : undefined
+        }
+        rotuloConfirmar="Apagar Usuário"
+        bloqueado={offline}
+        motivoBloqueio={MOTIVO_OFFLINE}
+        onClose={() => setApagandoUsuario(null)}
+        onConfirmar={() => api.excluirUsuario(orgId, apagandoUsuario!.id)}
+        onConcluido={() => {
+          const alvo = apagandoUsuario;
+          setApagandoUsuario(null);
+          if (alvo) {
+            setUsuarios((atual) => (atual ? atual.filter((item) => item.id !== alvo.id) : atual));
+            toast.success("Usuário apagado", alvo.nome);
+          }
+          void carregar();
+        }}
+      >
+        <p className="text-2 text-sm">
+          Para apenas bloquear o acesso e manter o histórico, desative o Usuário pelo interruptor da linha. Esta ação
+          não pode ser desfeita.
+        </p>
+      </ConfirmDialog>
+      <ConfirmDialog
+        open={apagandoPapel !== null}
+        titulo={apagandoPapel ? `Apagar o Papel “${apagandoPapel.nome}”?` : "Apagar Papel"}
+        descricao={
+          apagandoPapel
+            ? (() => {
+                const total = usuariosPorPapel.get(apagandoPapel.id) ?? 0;
+                return total === 0
+                  ? "Nenhum Usuário tem este Papel no momento."
+                  : `O Papel é desatribuído de ${total} ${total === 1 ? "Usuário" : "Usuários"}; quem ficar sem Papel perde o acesso aos agentes.`;
+              })()
+            : undefined
+        }
+        rotuloConfirmar="Apagar Papel"
+        bloqueado={offline}
+        motivoBloqueio={MOTIVO_OFFLINE}
+        onClose={() => setApagandoPapel(null)}
+        onConfirmar={() => api.excluirPapel(orgId, apagandoPapel!.id)}
+        onConcluido={() => {
+          const alvo = apagandoPapel;
+          setApagandoPapel(null);
+          if (alvo) toast.success("Papel apagado", alvo.nome);
           void carregar();
         }}
       />
@@ -500,20 +587,30 @@ function UsuarioModal({
   );
 }
 
+type EstadoPapelModal = { modo: "criar" } | { modo: "editar"; papel: PapelResponse } | null;
+
+function mesmoConjunto(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  const conjunto = new Set(a);
+  return b.every((item) => conjunto.has(item));
+}
+
 function PapelModal({
-  open,
+  estado,
   orgId,
   unidades,
+  usuariosComPapel,
   offline,
   onClose,
-  onCriado,
+  onSalvo,
 }: {
-  open: boolean;
+  estado: EstadoPapelModal;
   orgId: string;
   unidades: Unidade[];
+  usuariosComPapel: number;
   offline: boolean;
   onClose: () => void;
-  onCriado: (nome: string) => void;
+  onSalvo: (titulo: string, nome: string) => void;
 }) {
   const [nome, setNome] = useState("");
   const [nivel, setNivel] = useState<NivelPermissao>(2);
@@ -521,44 +618,82 @@ function PapelModal({
   const [erroLocal, setErroLocal] = useState<string | null>(null);
   const [erroApi, setErroApi] = useState<ApiErrorInfo | null>(null);
   const [enviando, setEnviando] = useState(false);
+  const editando = estado?.modo === "editar";
 
   useEffect(() => {
-    if (!open) return;
-    setNome("");
-    setNivel(2);
-    setUnidadeIds([]);
+    if (!estado) return;
+    const papel = estado.modo === "editar" ? estado.papel : null;
+    setNome(papel?.nome ?? "");
+    setNivel(papel?.nivelPermissao ?? 2);
+    setUnidadeIds(papel ? [...papel.unidadeIds] : []);
     setErroLocal(null);
     setErroApi(null);
-  }, [open]);
+  }, [estado]);
+
+  // Unidades do escopo que não estão mais na lista (ex.: desativadas/removidas) continuam visíveis para poder desmarcar.
+  const opcoesUnidade = useMemo(() => {
+    const conhecidas = new Set(unidades.map((unidade) => unidade.id));
+    const orfas = unidadeIds.filter((id) => !conhecidas.has(id)).map((id) => ({ id, nome: `Unidade ${id.slice(0, 8)}…` }));
+    return [...unidades.map((unidade) => ({ id: unidade.id, nome: unidade.nome })), ...orfas];
+  }, [unidades, unidadeIds]);
 
   function alternarUnidade(id: string) {
     setUnidadeIds((atual) => (atual.includes(id) ? atual.filter((item) => item !== id) : [...atual, id]));
   }
 
-  async function criar(event: FormEvent<HTMLFormElement>) {
+  async function salvar(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (enviando || offline) return;
-    if (nome.trim().length < 2) {
-      setErroLocal("Informe o nome do Papel com pelo menos 2 caracteres.");
+    if (!estado || enviando || offline) return;
+    const nomeLimpo = nome.trim();
+    if (nomeLimpo.length < 2 || nomeLimpo.length > 120) {
+      setErroLocal("Informe o nome do Papel com 2 a 120 caracteres.");
       return;
     }
     setErroLocal(null);
     setErroApi(null);
+    if (estado.modo === "editar") {
+      const papel = estado.papel;
+      // `centroCustoIds` não é enviado: o servidor preserva a lista atual.
+      const patch = {
+        ...(nomeLimpo !== papel.nome ? { nome: nomeLimpo } : {}),
+        ...(nivel !== papel.nivelPermissao ? { nivelPermissao: nivel } : {}),
+        ...(!mesmoConjunto(unidadeIds, papel.unidadeIds) ? { unidadeIds } : {}),
+      };
+      if (Object.keys(patch).length === 0) {
+        onClose();
+        return;
+      }
+      setEnviando(true);
+      const resposta = await api.atualizarPapel(orgId, papel.id, patch);
+      setEnviando(false);
+      if (!resposta.ok) {
+        setErroApi(resposta.error);
+        return;
+      }
+      onSalvo("Papel atualizado", nomeLimpo);
+      return;
+    }
     setEnviando(true);
-    const resposta = await api.criarPapel(orgId, { nome: nome.trim(), nivelPermissao: nivel, unidadeIds });
+    const resposta = await api.criarPapel(orgId, { nome: nomeLimpo, nivelPermissao: nivel, unidadeIds });
     setEnviando(false);
     if (!resposta.ok) {
       setErroApi(resposta.error);
       return;
     }
-    onCriado(nome.trim());
+    onSalvo("Papel criado", nomeLimpo);
   }
 
   return (
     <Modal
-      open={open}
-      title="Novo Papel"
-      subtitle="Papéis concedem um Nível de Permissão. Nível 4 aprova Ações Irreversíveis nas Telas Vermelhas."
+      open={estado !== null}
+      title={editando ? "Editar Papel" : "Novo Papel"}
+      subtitle={
+        editando
+          ? usuariosComPapel > 0
+            ? `As alterações valem imediatamente para ${usuariosComPapel} ${usuariosComPapel === 1 ? "Usuário" : "Usuários"} com este Papel.`
+            : "Nenhum Usuário tem este Papel no momento."
+          : "Papéis concedem um Nível de Permissão. Nível 4 aprova Ações Irreversíveis nas Telas Vermelhas."
+      }
       size="md"
       onClose={() => (enviando ? undefined : onClose())}
       footer={
@@ -574,12 +709,12 @@ function PapelModal({
             title={offline ? MOTIVO_OFFLINE : undefined}
           >
             {enviando ? <Loader2 size={14} className="spin" /> : null}
-            Criar Papel
+            {editando ? "Salvar alterações" : "Criar Papel"}
           </button>
         </>
       }
     >
-      <form id="form-papel" className="form-stack" onSubmit={criar} noValidate>
+      <form id="form-papel" className="form-stack" onSubmit={salvar} noValidate>
         {erroApi ? <ErrorAlert erro={erroApi} /> : null}
         <div className="field">
           <label htmlFor="papel-nome" className="field-label">
@@ -616,12 +751,12 @@ function PapelModal({
         </div>
         <div className="field">
           <span className="field-label">Unidades</span>
-          {unidades.length === 0 ? (
+          {opcoesUnidade.length === 0 ? (
             <p className="field-hint">Esta Organização não tem Unidades — o Papel vale para toda a Organização.</p>
           ) : (
             <>
               <div className="chip-select">
-                {unidades.map((unidade) => (
+                {opcoesUnidade.map((unidade) => (
                   <button
                     key={unidade.id}
                     type="button"

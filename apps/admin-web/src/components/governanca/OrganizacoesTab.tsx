@@ -1,9 +1,10 @@
 "use client";
 
 import { useEffect, useState, type FormEvent } from "react";
-import { Building2, ChevronRight, Factory, Loader2, MapPin, Plus } from "lucide-react";
+import { AlertTriangle, Building2, ChevronRight, Factory, Loader2, MapPin, Pencil, Plus, Trash2 } from "lucide-react";
 import type { Organizacao, Unidade } from "@maxima/shared-types";
 import { Modal } from "@/components/Modal";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { ErrorAlert } from "@/components/ErrorAlert";
 import { useOrg } from "@/components/OrgContext";
 import { iniciaisOrg } from "@/components/Sidebar";
@@ -15,9 +16,21 @@ import {
   formatarData,
   formatarIntervaloMs,
 } from "@/lib/labels";
+import {
+  MOTIVO_INTERNA_NAO_APAGA,
+  MOTIVO_INTERNA_NAO_DESATIVA,
+  PARAMETROS_NUMERICOS,
+  formParametrosDe,
+  montarPatchOrganizacao,
+  podeApagarOrganizacao,
+  podeDesativarOrganizacao,
+  resumoRemocaoOrganizacao,
+  type FormParametros,
+} from "@/lib/organizacoes";
 import type { ApiErrorInfo } from "@/lib/types";
 
 const AVISO_OFFLINE = "mastra-server indisponível — criar Organizações fica bloqueado até a conexão voltar.";
+const AVISO_OFFLINE_EDICAO = "mastra-server indisponível — editar e apagar fica bloqueado até a conexão voltar.";
 
 function IconeUnidade({ tipo }: { tipo: Unidade["tipo"] }) {
   if (tipo === "fazenda") return <MapPin size={15} />;
@@ -106,13 +119,26 @@ interface FormOrganizacao {
 const FORM_INICIAL: FormOrganizacao = { nome: "", slug: "", tipo: "cliente" };
 
 export function OrganizacoesTab() {
-  const { activeOrg, activeOrgId, setActiveOrgId, organizacoes, registrarOrganizacao, source } = useOrg();
+  const {
+    activeOrg,
+    activeOrgId,
+    setActiveOrgId,
+    organizacoes,
+    registrarOrganizacao,
+    atualizarOrganizacaoLocal,
+    removerOrganizacaoLocal,
+    source,
+  } = useOrg();
   const toast = useToast();
   const offline = source === "preview";
 
   const [unidades, setUnidades] = useState<Unidade[] | null>(null);
   const [recarregarUnidades, setRecarregarUnidades] = useState(0);
   const [modalUnidade, setModalUnidade] = useState(false);
+  const [editandoUnidade, setEditandoUnidade] = useState<Unidade | null>(null);
+  const [apagandoUnidade, setApagandoUnidade] = useState<Unidade | null>(null);
+  const [editandoOrg, setEditandoOrg] = useState<Organizacao | null>(null);
+  const [apagandoOrg, setApagandoOrg] = useState<Organizacao | null>(null);
 
   const [modalAberta, setModalAberta] = useState(false);
   const [form, setForm] = useState<FormOrganizacao>(FORM_INICIAL);
@@ -201,43 +227,66 @@ export function OrganizacoesTab() {
           <div className="card">
             {organizacoes.map((org) => {
               const ativa = org.id === activeOrgId;
+              const apagavel = podeApagarOrganizacao(org);
+              const motivoApagar = offline ? AVISO_OFFLINE_EDICAO : apagavel ? `Apagar ${org.nome}` : MOTIVO_INTERNA_NAO_APAGA;
               return (
-                <button
-                  key={org.id}
-                  type="button"
-                  className={`card-row gov-row-btn${ativa ? " is-current" : " is-link"}`}
-                  onClick={() => {
-                    if (!ativa) setActiveOrgId(org.id);
-                  }}
-                  aria-current={ativa ? "true" : undefined}
-                  title={ativa ? undefined : `Tornar ${org.nome} a Organização ativa`}
-                >
-                  <OrgAvatar org={org} />
-                  <span className="card-row-main">
-                    <span className="card-row-title">
-                      <span className="truncate">{org.nome}</span>
-                      <span className={`badge${org.tipo === "interna" ? " is-accent" : ""}`}>
-                        {ROTULOS_TIPO_ORGANIZACAO[org.tipo]}
+                <div key={org.id} className={`card-row${ativa ? "" : " is-link"}`}>
+                  <button
+                    type="button"
+                    className={`gov-row-select${ativa ? " is-current" : ""}`}
+                    onClick={() => {
+                      if (!ativa) setActiveOrgId(org.id);
+                    }}
+                    aria-current={ativa ? "true" : undefined}
+                    title={ativa ? undefined : `Tornar ${org.nome} a Organização ativa`}
+                  >
+                    <OrgAvatar org={org} />
+                    <span className="card-row-main">
+                      <span className="card-row-title">
+                        <span className="truncate">{org.nome}</span>
+                        <span className={`badge${org.tipo === "interna" ? " is-accent" : ""}`}>
+                          {ROTULOS_TIPO_ORGANIZACAO[org.tipo]}
+                        </span>
+                        {!org.ativa ? <span className="badge">Inativa</span> : null}
                       </span>
-                      {!org.ativa ? <span className="badge">Inativa</span> : null}
+                      <span className="card-row-desc gov-row-desc">
+                        <span className="id-mono">{org.slug}</span>
+                        <span className="text-3">·</span>
+                        <span>criada em {formatarData(org.criadoEm)}</span>
+                      </span>
                     </span>
-                    <span className="card-row-desc gov-row-desc">
-                      <span className="id-mono">{org.slug}</span>
-                      <span className="text-3">·</span>
-                      <span>criada em {formatarData(org.criadoEm)}</span>
-                    </span>
-                  </span>
+                  </button>
                   <span className="card-row-control">
                     {ativa ? (
                       <span className="chip">
                         <span className="dot is-green" aria-hidden="true" />
                         Ativa
                       </span>
-                    ) : (
-                      <ChevronRight size={15} className="text-3" aria-hidden="true" />
-                    )}
+                    ) : null}
+                    <button
+                      type="button"
+                      className="icon-btn is-sm"
+                      title={offline ? AVISO_OFFLINE_EDICAO : "Editar Organização"}
+                      aria-label={`Editar ${org.nome}`}
+                      disabled={offline}
+                      onClick={() => setEditandoOrg(org)}
+                    >
+                      <Pencil size={13} />
+                    </button>
+                    <span className="gov-tooltip-alvo" title={motivoApagar}>
+                      <button
+                        type="button"
+                        className="icon-btn is-sm"
+                        aria-label={apagavel ? `Apagar ${org.nome}` : `Apagar ${org.nome} — ${MOTIVO_INTERNA_NAO_APAGA}`}
+                        disabled={offline || !apagavel}
+                        onClick={() => setApagandoOrg(org)}
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </span>
+                    {ativa ? null : <ChevronRight size={15} className="text-3" aria-hidden="true" />}
                   </span>
-                </button>
+                </div>
               );
             })}
           </div>
@@ -277,7 +326,29 @@ export function OrganizacoesTab() {
                     <div className="card-row-title">{unidade.nome}</div>
                     <div className="card-row-desc">{ROTULOS_TIPO_UNIDADE[unidade.tipo]}</div>
                   </div>
-                  <span className="card-row-control text-sm">{unidade.ativa ? "Ativa" : "Inativa"}</span>
+                  <span className="card-row-control text-sm">
+                    {unidade.ativa ? "Ativa" : <span className="badge">Inativa</span>}
+                    <button
+                      type="button"
+                      className="icon-btn is-sm"
+                      title={offline ? AVISO_OFFLINE_EDICAO : "Editar Unidade"}
+                      aria-label={`Editar ${unidade.nome}`}
+                      disabled={offline}
+                      onClick={() => setEditandoUnidade(unidade)}
+                    >
+                      <Pencil size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn is-sm"
+                      title={offline ? AVISO_OFFLINE_EDICAO : "Apagar Unidade"}
+                      aria-label={`Apagar ${unidade.nome}`}
+                      disabled={offline}
+                      onClick={() => setApagandoUnidade(unidade)}
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  </span>
                 </div>
               ))
             )}
@@ -293,6 +364,15 @@ export function OrganizacoesTab() {
                 Valores aplicados pelos agentes e ferramentas determinísticas desta Organização.
               </p>
             </div>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => setEditandoOrg(activeOrg)}
+              disabled={offline}
+              title={offline ? AVISO_OFFLINE_EDICAO : `Editar os parâmetros de ${activeOrg.nome}`}
+            >
+              <Pencil size={13} /> Editar parâmetros
+            </button>
           </div>
           <div className="card">
             {parametros.length === 0 ? (
@@ -418,6 +498,92 @@ export function OrganizacoesTab() {
           setRecarregarUnidades((valor) => valor + 1);
         }}
       />
+
+      <EditarUnidadeModal
+        unidade={editandoUnidade}
+        orgId={activeOrg.id}
+        offline={offline}
+        onClose={() => setEditandoUnidade(null)}
+        onSalva={(atualizada, nome) => {
+          setEditandoUnidade(null);
+          toast.success("Unidade atualizada", nome);
+          if (atualizada) {
+            setUnidades((atual) => (atual ? atual.map((item) => (item.id === atualizada.id ? atualizada : item)) : atual));
+          }
+          setRecarregarUnidades((valor) => valor + 1);
+        }}
+      />
+      <ConfirmDialog
+        open={apagandoUnidade !== null}
+        titulo={apagandoUnidade ? `Apagar a Unidade “${apagandoUnidade.nome}”?` : "Apagar Unidade"}
+        descricao={apagandoUnidade ? `A Unidade sai de ${activeOrg.nome}. Esta ação não pode ser desfeita.` : undefined}
+        rotuloConfirmar="Apagar Unidade"
+        bloqueado={offline}
+        motivoBloqueio={AVISO_OFFLINE_EDICAO}
+        onClose={() => setApagandoUnidade(null)}
+        onConfirmar={() => api.excluirUnidade(activeOrg.id, apagandoUnidade!.id)}
+        onConcluido={() => {
+          const alvo = apagandoUnidade;
+          setApagandoUnidade(null);
+          if (alvo) {
+            setUnidades((atual) => (atual ? atual.filter((item) => item.id !== alvo.id) : atual));
+            toast.success("Unidade apagada", alvo.nome);
+          }
+        }}
+      >
+        <p className="text-2 text-sm">
+          Se algum grupo WhatsApp ou Papel ainda estiver ligado a esta Unidade, a exclusão é recusada: ajuste-os antes
+          ou apenas desative a Unidade em Editar.
+        </p>
+      </ConfirmDialog>
+
+      <EditarOrganizacaoModal
+        org={editandoOrg}
+        offline={offline}
+        onClose={() => setEditandoOrg(null)}
+        onSalva={(atualizada, nome) => {
+          setEditandoOrg(null);
+          atualizarOrganizacaoLocal(atualizada);
+          toast.success("Organização atualizada", nome);
+        }}
+      />
+      <ConfirmDialog
+        open={apagandoOrg !== null}
+        titulo={apagandoOrg ? `Apagar a Organização “${apagandoOrg.nome}”?` : "Apagar Organização"}
+        descricao={
+          apagandoOrg
+            ? `Remove ${apagandoOrg.nome} (${apagandoOrg.slug}) e, em cascata, as Unidades, Papéis, Concessões, Provedores de IA, Rotinas, agentes e POPs dinâmicos e as Carteiras que apontam para ela.`
+            : undefined
+        }
+        rotuloConfirmar="Apagar Organização"
+        bloqueado={offline || (apagandoOrg !== null && !podeApagarOrganizacao(apagandoOrg))}
+        motivoBloqueio={offline ? AVISO_OFFLINE_EDICAO : MOTIVO_INTERNA_NAO_APAGA}
+        onClose={() => setApagandoOrg(null)}
+        onConfirmar={() => api.excluirOrganizacao(apagandoOrg!.id)}
+        onConcluido={(resultado) => {
+          const alvo = apagandoOrg;
+          setApagandoOrg(null);
+          if (!alvo) return;
+          const eraAtiva = alvo.id === activeOrgId;
+          const cascata = resultado ? resumoRemocaoOrganizacao(resultado.removidos) : null;
+          toast.success(
+            "Organização apagada",
+            [alvo.nome, cascata, eraAtiva ? "A Organização ativa passou para a interna Máxima." : null]
+              .filter(Boolean)
+              .join(" · "),
+          );
+          removerOrganizacaoLocal(alvo.id);
+        }}
+      >
+        <div className="alert alert-warn">
+          <AlertTriangle size={15} />
+          <div className="alert-body">
+            A exclusão é recusada enquanto a Organização tiver Usuários, grupos WhatsApp, sessões WAHA, Telas Vermelhas
+            pendentes ou histórico de auditoria (append-only). Nesses casos, desative-a em Editar.
+          </div>
+        </div>
+        <p className="text-2 text-sm">Esta ação não pode ser desfeita.</p>
+      </ConfirmDialog>
     </>
   );
 }
@@ -534,6 +700,378 @@ function NovaUnidadeModal({
         </div>
         {erroLocal ? <p className="field-error">{erroLocal}</p> : null}
         {erroApi ? <ErrorAlert erro={erroApi} titulo="Não foi possível criar a Unidade" /> : null}
+      </form>
+    </Modal>
+  );
+}
+
+function EditarUnidadeModal({
+  unidade,
+  orgId,
+  offline,
+  onClose,
+  onSalva,
+}: {
+  unidade: Unidade | null;
+  orgId: string;
+  offline: boolean;
+  onClose: () => void;
+  onSalva: (atualizada: Unidade | null, nome: string) => void;
+}) {
+  const [nome, setNome] = useState("");
+  const [tipo, setTipo] = useState<Unidade["tipo"]>("fazenda");
+  const [ativa, setAtiva] = useState(true);
+  const [erroLocal, setErroLocal] = useState<string | null>(null);
+  const [erroApi, setErroApi] = useState<ApiErrorInfo | null>(null);
+  const [enviando, setEnviando] = useState(false);
+
+  useEffect(() => {
+    if (!unidade) return;
+    setNome(unidade.nome);
+    setTipo(unidade.tipo);
+    setAtiva(unidade.ativa);
+    setErroLocal(null);
+    setErroApi(null);
+  }, [unidade]);
+
+  async function salvar(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!unidade || enviando || offline) return;
+    const nomeLimpo = nome.trim();
+    if (nomeLimpo.length < 2 || nomeLimpo.length > 160) {
+      setErroLocal("Informe o nome da Unidade com 2 a 160 caracteres.");
+      return;
+    }
+    const patch = {
+      ...(nomeLimpo !== unidade.nome ? { nome: nomeLimpo } : {}),
+      ...(tipo !== unidade.tipo ? { tipo } : {}),
+      ...(ativa !== unidade.ativa ? { ativa } : {}),
+    };
+    if (Object.keys(patch).length === 0) {
+      onClose();
+      return;
+    }
+    setErroLocal(null);
+    setErroApi(null);
+    setEnviando(true);
+    const resposta = await api.atualizarUnidade(orgId, unidade.id, patch);
+    setEnviando(false);
+    if (!resposta.ok) {
+      setErroApi(resposta.error);
+      return;
+    }
+    onSalva(resposta.data, nomeLimpo);
+  }
+
+  return (
+    <Modal
+      open={unidade !== null}
+      title="Editar Unidade"
+      subtitle={unidade ? `Ajuste nome, tipo e status de ${unidade.nome}.` : undefined}
+      size="sm"
+      onClose={() => (enviando ? undefined : onClose())}
+      footer={
+        <>
+          <button type="button" className="btn" onClick={onClose} disabled={enviando}>
+            Cancelar
+          </button>
+          <button
+            type="submit"
+            form="form-editar-unidade"
+            className="btn btn-primary"
+            disabled={enviando || offline}
+            title={offline ? AVISO_OFFLINE_EDICAO : undefined}
+          >
+            {enviando ? <Loader2 size={14} className="spin" /> : null}
+            Salvar alterações
+          </button>
+        </>
+      }
+    >
+      <form id="form-editar-unidade" className="form-stack" onSubmit={salvar} noValidate>
+        {erroApi ? <ErrorAlert erro={erroApi} titulo="Não foi possível salvar a Unidade" /> : null}
+        <div className="field">
+          <label htmlFor="editar-unidade-nome" className="field-label">
+            Nome <span className="req">*</span>
+          </label>
+          <input
+            id="editar-unidade-nome"
+            className="input"
+            value={nome}
+            onChange={(event) => {
+              setNome(event.target.value);
+              setErroLocal(null);
+            }}
+            disabled={enviando}
+            autoComplete="off"
+            data-autofocus
+          />
+        </div>
+        <div className="field">
+          <label htmlFor="editar-unidade-tipo" className="field-label">
+            Tipo
+          </label>
+          <select
+            id="editar-unidade-tipo"
+            className="select"
+            value={tipo}
+            onChange={(event) => setTipo(event.target.value as Unidade["tipo"])}
+            disabled={enviando}
+          >
+            {TIPOS_UNIDADE.map((item) => (
+              <option key={item} value={item}>
+                {ROTULOS_TIPO_UNIDADE[item]}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="field">
+          <span className="field-label" id="editar-unidade-status">
+            Status
+          </span>
+          <span className="row" style={{ gap: 8, minHeight: 32 }}>
+            <button
+              type="button"
+              role="switch"
+              className="toggle"
+              aria-checked={ativa}
+              aria-labelledby="editar-unidade-status"
+              onClick={() => setAtiva((valor) => !valor)}
+              disabled={enviando}
+            />
+            <span className="text-sm text-2">{ativa ? "Ativa" : "Inativa — preservada no histórico, fora da operação"}</span>
+          </span>
+        </div>
+        {erroLocal ? <p className="field-error">{erroLocal}</p> : null}
+      </form>
+    </Modal>
+  );
+}
+
+function EditarOrganizacaoModal({
+  org,
+  offline,
+  onClose,
+  onSalva,
+}: {
+  org: Organizacao | null;
+  offline: boolean;
+  onClose: () => void;
+  onSalva: (atualizada: Organizacao, nome: string) => void;
+}) {
+  const [nome, setNome] = useState("");
+  const [ativa, setAtiva] = useState(true);
+  const [parametros, setParametros] = useState<FormParametros>(() => formParametrosDe({}));
+  const [erros, setErros] = useState<string[]>([]);
+  const [erroApi, setErroApi] = useState<ApiErrorInfo | null>(null);
+  const [enviando, setEnviando] = useState(false);
+
+  useEffect(() => {
+    if (!org) return;
+    setNome(org.nome);
+    setAtiva(org.ativa);
+    setParametros(formParametrosDe(org.parametrosMetodologia));
+    setErros([]);
+    setErroApi(null);
+  }, [org]);
+
+  const protegida = org !== null && !podeDesativarOrganizacao(org);
+
+  function alterarParametro(chave: keyof FormParametros, valor: string) {
+    setParametros((atual) => ({ ...atual, [chave]: valor }));
+    setErros([]);
+  }
+
+  async function salvar(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!org || enviando || offline) return;
+    const resultado = montarPatchOrganizacao(org, { nome, ativa, parametros });
+    if (!resultado.ok) {
+      setErros(resultado.erros);
+      return;
+    }
+    if (resultado.patch === null) {
+      onClose();
+      return;
+    }
+    setErros([]);
+    setErroApi(null);
+    setEnviando(true);
+    const resposta = await api.atualizarOrganizacao(org.id, resultado.patch);
+    let atualizada = resposta.ok ? resposta.data : null;
+    if (resposta.ok && !atualizada) {
+      // Corpo em formato inesperado: o sucesso HTTP vale — relê a lista para refletir o estado real.
+      const lista = await api.listOrganizacoes();
+      atualizada =
+        (lista.source === "live" ? lista.data.find((item) => item.id === org.id) : undefined) ?? {
+          ...org,
+          ...(resultado.patch.nome !== undefined ? { nome: resultado.patch.nome } : {}),
+          ...(resultado.patch.ativa !== undefined ? { ativa: resultado.patch.ativa } : {}),
+          ...(resultado.patch.parametrosMetodologia !== undefined
+            ? { parametrosMetodologia: resultado.patch.parametrosMetodologia }
+            : {}),
+        };
+    }
+    setEnviando(false);
+    if (!resposta.ok) {
+      setErroApi(resposta.error);
+      return;
+    }
+    onSalva(atualizada!, atualizada!.nome);
+  }
+
+  return (
+    <Modal
+      open={org !== null}
+      title={org ? `Editar ${org.nome}` : "Editar Organização"}
+      subtitle={
+        org ? (
+          <>
+            <span className="id-mono">{org.slug}</span> · {ROTULOS_TIPO_ORGANIZACAO[org.tipo]} — slug e tipo não mudam
+            depois da criação.
+          </>
+        ) : undefined
+      }
+      size="md"
+      onClose={() => (enviando ? undefined : onClose())}
+      footer={
+        <>
+          <button type="button" className="btn" onClick={onClose} disabled={enviando}>
+            Cancelar
+          </button>
+          <button
+            type="submit"
+            form="form-editar-organizacao"
+            className="btn btn-primary"
+            disabled={enviando || offline}
+            title={offline ? AVISO_OFFLINE_EDICAO : undefined}
+          >
+            {enviando ? <Loader2 size={14} className="spin" /> : null}
+            {enviando ? "Salvando…" : "Salvar alterações"}
+          </button>
+        </>
+      }
+    >
+      <form id="form-editar-organizacao" className="form-stack" onSubmit={salvar} noValidate>
+        {erroApi ? <ErrorAlert erro={erroApi} titulo="Não foi possível salvar a Organização" /> : null}
+        <div className="field">
+          <label htmlFor="editar-org-nome" className="field-label">
+            Nome <span className="req">*</span>
+          </label>
+          <input
+            id="editar-org-nome"
+            className="input"
+            value={nome}
+            onChange={(event) => {
+              setNome(event.target.value);
+              setErros([]);
+            }}
+            disabled={enviando}
+            autoComplete="off"
+            data-autofocus
+          />
+        </div>
+        <div className="field">
+          <span className="field-label" id="editar-org-status">
+            Status
+          </span>
+          <span className="row" style={{ gap: 8, minHeight: 32 }}>
+            <button
+              type="button"
+              role="switch"
+              className="toggle"
+              aria-checked={ativa}
+              aria-labelledby="editar-org-status"
+              aria-describedby={protegida ? "editar-org-status-hint" : undefined}
+              onClick={() => setAtiva((valor) => !valor)}
+              disabled={enviando || protegida}
+              title={protegida ? MOTIVO_INTERNA_NAO_DESATIVA : undefined}
+            />
+            <span className="text-sm text-2">
+              {ativa ? "Ativa" : "Inativa — os agentes deixam de atender esta Organização"}
+            </span>
+          </span>
+          {protegida ? (
+            <p className="field-hint" id="editar-org-status-hint">
+              {MOTIVO_INTERNA_NAO_DESATIVA}
+            </p>
+          ) : (
+            <p className="field-hint">Desativar preserva Usuários, grupos e histórico — use no lugar de apagar.</p>
+          )}
+        </div>
+
+        <div className="field">
+          <span className="field-label">Parâmetros de Metodologia</span>
+          <p className="field-hint">
+            Campos vazios removem o parâmetro e os agentes voltam ao padrão da metodologia.
+          </p>
+        </div>
+        <div className="form-grid">
+          {PARAMETROS_NUMERICOS.map((item) => (
+            <div className="field" key={item.chave}>
+              <label htmlFor={`editar-org-${item.chave}`} className="field-label">
+                {item.rotulo} ({item.unidade})
+              </label>
+              <input
+                id={`editar-org-${item.chave}`}
+                className="input input-mono"
+                inputMode="decimal"
+                value={parametros[item.chave]}
+                onChange={(event) => alterarParametro(item.chave, event.target.value)}
+                placeholder="—"
+                disabled={enviando}
+                autoComplete="off"
+              />
+              <p className="field-hint">
+                <span className="id-mono">{item.chave}</span> · {item.min} a {item.max.toLocaleString("pt-BR")}
+              </p>
+            </div>
+          ))}
+          <div className="field">
+            <label htmlFor="editar-org-horarioBriefing" className="field-label">
+              Horário do briefing (HH:MM)
+            </label>
+            <input
+              id="editar-org-horarioBriefing"
+              className="input input-mono"
+              inputMode="numeric"
+              value={parametros.horarioBriefing}
+              onChange={(event) => alterarParametro("horarioBriefing", event.target.value)}
+              placeholder="06:30"
+              maxLength={5}
+              disabled={enviando}
+              autoComplete="off"
+            />
+            <p className="field-hint">
+              <span className="id-mono">horarioBriefing</span> · 24h
+            </p>
+          </div>
+        </div>
+        <div className="field">
+          <label htmlFor="editar-org-extras" className="field-label">
+            Parâmetros adicionais (JSON)
+          </label>
+          <textarea
+            id="editar-org-extras"
+            className="textarea input-mono"
+            value={parametros.extrasJson}
+            onChange={(event) => alterarParametro("extrasJson", event.target.value)}
+            placeholder={'{\n  "fusoHorario": "America/Cuiaba"\n}'}
+            rows={6}
+            spellCheck={false}
+            disabled={enviando}
+          />
+          <p className="field-hint">
+            Objeto JSON com as demais chaves da Organização — as existentes são preservadas. Deixe vazio se não houver.
+          </p>
+        </div>
+        {erros.length > 0 ? (
+          <ul className="field-error" role="alert" style={{ margin: 0, paddingLeft: 16 }}>
+            {erros.map((erro) => (
+              <li key={erro}>{erro}</li>
+            ))}
+          </ul>
+        ) : null}
       </form>
     </Modal>
   );

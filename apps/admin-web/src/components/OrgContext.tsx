@@ -10,6 +10,13 @@ export interface OrgContextValue {
   activeOrgId: string;
   setActiveOrgId: (id: string) => void;
   registrarOrganizacao: (org: Organizacao) => void;
+  /** Substitui a Organização editada na lista (nome, ativa, Parâmetros de Metodologia). */
+  atualizarOrganizacaoLocal: (org: Organizacao) => void;
+  /**
+   * Tira da lista a Organização apagada. Se era a ativa, a seleção passa para a
+   * Organização interna (ou a primeira restante).
+   */
+  removerOrganizacaoLocal: (id: string) => void;
   health: HealthStatus;
   /** `live` = mastra-server respondeu via /api/studio; `preview` = dados de demonstração. */
   source: ApiSource;

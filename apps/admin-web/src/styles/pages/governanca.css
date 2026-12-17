@@ -21,6 +21,46 @@
   display: flex;
   flex-direction: column;
 }
+/* Linha de Organização com ações: a área principal é o <button> de seleção e os
+   botões Editar/Apagar ficam em .card-row-control (sem botões aninhados). */
+.gov-row-select {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  text-align: left;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.gov-row-select.is-current {
+  cursor: default;
+}
+.gov-row-select:focus-visible {
+  outline: 2px solid var(--accent-ring);
+  outline-offset: 4px;
+}
+.gov-row-select .card-row-main {
+  display: flex;
+  flex-direction: column;
+}
+
+/* Wrapper que exibe o motivo (title) de um botão desabilitado. */
+.gov-tooltip-alvo {
+  display: inline-flex;
+}
+
+/* Seletor de Nível inline (Carteiras) — mais estreito que o .select padrão da linha. */
+.card-row-control .select.gov-nivel-select {
+  width: 236px;
+}
+
 .gov-row-desc {
   display: flex;
   align-items: center;

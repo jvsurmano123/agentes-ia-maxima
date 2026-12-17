@@ -7,17 +7,20 @@ import {
   CheckCircle2,
   Clock,
   Loader2,
+  Pencil,
   Plus,
   QrCode as QrCodeIcon,
   Radio,
   RefreshCw,
   Smartphone,
   Tractor,
+  Trash2,
   type LucideIcon,
 } from "lucide-react";
 import type { SessionRiskProfile } from "@maxima/shared-types";
 import { PageFrame } from "@/components/Topbar";
 import { Modal } from "@/components/Modal";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { ErrorAlert, resumoErro } from "@/components/ErrorAlert";
 import { useOrg } from "@/components/OrgContext";
 import { useToast } from "@/components/Toast";
@@ -35,6 +38,7 @@ import type {
   ApiErrorInfo,
   ApiSource,
   HealthBlock,
+  SessaoWahaAtualizada,
   WahaQrResponse,
   WahaSession,
   WahaSessionStatus,
@@ -43,6 +47,8 @@ import type {
 const CRUMBS = [{ label: "WhatsApp" }] as const;
 
 const PERFIS: SessionRiskProfile[] = ["internal", "farm", "commercial"];
+
+const STATUS_WAHA: WahaSessionStatus[] = ["WORKING", "SCAN_QR_CODE", "STARTING", "STOPPED", "FAILED"];
 
 const ICONE_PERFIL: Record<SessionRiskProfile, LucideIcon> = {
   internal: Building2,
@@ -66,6 +72,8 @@ const STATUS_HEALTH: Record<HealthBlock["status"], { rotulo: string; dot: string
 
 const MOTIVO_OFFLINE =
   "Backend offline: o mastra-server não respondeu via /api/studio. O pareamento fica bloqueado até a conexão voltar.";
+const MOTIVO_OFFLINE_EDICAO =
+  "Backend offline: o mastra-server não respondeu via /api/studio. Editar e apagar sessões fica bloqueado até a conexão voltar.";
 
 interface Pareamento {
   sessao: WahaSession;
@@ -104,6 +112,8 @@ export default function WhatsappPage() {
   const [agora, setAgora] = useState(() => Date.now());
   const [novaSessaoAberta, setNovaSessaoAberta] = useState(false);
   const [sessoesCriadas, setSessoesCriadas] = useState(0);
+  const [editandoSessao, setEditandoSessao] = useState<WahaSession | null>(null);
+  const [apagandoSessao, setApagandoSessao] = useState<WahaSession | null>(null);
 
   useEffect(() => {
     let ativo = true;
@@ -341,6 +351,26 @@ export default function WhatsappPage() {
                         {gerando ? <Loader2 size={13} className="spin" /> : <QrCodeIcon size={13} />}
                         Parear
                       </button>
+                      <button
+                        type="button"
+                        className="icon-btn is-sm"
+                        onClick={() => setEditandoSessao(sessao)}
+                        disabled={bloqueado}
+                        title={bloqueado ? MOTIVO_OFFLINE_EDICAO : "Editar perfil de risco e status"}
+                        aria-label={`Editar a sessão ${sessao.sessionName}`}
+                      >
+                        <Pencil size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-btn is-sm"
+                        onClick={() => setApagandoSessao(sessao)}
+                        disabled={bloqueado}
+                        title={bloqueado ? MOTIVO_OFFLINE_EDICAO : "Apagar sessão"}
+                        aria-label={`Apagar a sessão ${sessao.sessionName}`}
+                      >
+                        <Trash2 size={13} />
+                      </button>
                     </div>
                   </div>
                 );
@@ -478,6 +508,62 @@ export default function WhatsappPage() {
           </div>
         ) : null}
       </Modal>
+
+      <EditarSessaoModal
+        sessao={editandoSessao}
+        orgId={orgId}
+        bloqueado={bloqueado}
+        onClose={() => setEditandoSessao(null)}
+        onSalva={(atualizada, sessionName) => {
+          setEditandoSessao(null);
+          if (atualizada) {
+            setSessoes((atual) =>
+              atual.map((item) =>
+                item.sessionName === sessionName
+                  ? { ...item, riskProfile: atualizada.riskProfile, status: atualizada.status }
+                  : item,
+              ),
+            );
+          }
+          setSessoesCriadas((valor) => valor + 1);
+          setRefreshKey((valor) => valor + 1);
+          toast.success(
+            "Sessão WAHA atualizada",
+            atualizada?.registradoNoCanal === false
+              ? `${sessionName} · o canal WhatsApp do mastra-server ainda não aplicou o novo perfil de risco.`
+              : sessionName,
+          );
+        }}
+      />
+      <ConfirmDialog
+        open={apagandoSessao !== null}
+        titulo={apagandoSessao ? `Apagar a sessão ${apagandoSessao.sessionName}?` : "Apagar sessão WAHA"}
+        descricao={
+          apagandoSessao
+            ? `O registro da sessão sai de ${activeOrg.nome} e a fila de pacing deixa de usá-la. O número no WhatsApp não é desconectado por aqui.`
+            : undefined
+        }
+        rotuloConfirmar="Apagar sessão"
+        bloqueado={bloqueado}
+        motivoBloqueio={MOTIVO_OFFLINE_EDICAO}
+        onClose={() => setApagandoSessao(null)}
+        onConfirmar={() => api.excluirSessaoWaha(orgId, apagandoSessao!.sessionName)}
+        onConcluido={() => {
+          const alvo = apagandoSessao;
+          setApagandoSessao(null);
+          if (!alvo) return;
+          setSessoes((atual) => atual.filter((item) => item.sessionName !== alvo.sessionName));
+          setPareamento((atual) => (atual && atual.sessao.sessionName === alvo.sessionName ? null : atual));
+          setSessoesCriadas((valor) => valor + 1);
+          setRefreshKey((valor) => valor + 1);
+          toast.success("Sessão WAHA apagada", alvo.sessionName);
+        }}
+      >
+        <p className="text-2 text-sm">
+          Se algum grupo WhatsApp ainda usa esta sessão, a exclusão é recusada: edite ou desvincule os grupos em
+          “Grupos vinculados” antes. Esta ação não pode ser desfeita.
+        </p>
+      </ConfirmDialog>
 
       <NovaSessaoModal
         open={novaSessaoAberta}
@@ -628,6 +714,136 @@ function NovaSessaoModal({
           </div>
         </div>
         {erroLocal ? <p className="field-error">{erroLocal}</p> : null}
+      </form>
+    </Modal>
+  );
+}
+
+function EditarSessaoModal({
+  sessao,
+  orgId,
+  bloqueado,
+  onClose,
+  onSalva,
+}: {
+  sessao: WahaSession | null;
+  orgId: string;
+  bloqueado: boolean;
+  onClose: () => void;
+  onSalva: (atualizada: SessaoWahaAtualizada | null, sessionName: string) => void;
+}) {
+  const [riskProfile, setRiskProfile] = useState<SessionRiskProfile>("farm");
+  const [status, setStatus] = useState<WahaSessionStatus>("STOPPED");
+  const [erroApi, setErroApi] = useState<ApiErrorInfo | null>(null);
+  const [enviando, setEnviando] = useState(false);
+
+  useEffect(() => {
+    if (!sessao) return;
+    setRiskProfile(sessao.riskProfile);
+    setStatus(sessao.status);
+    setErroApi(null);
+  }, [sessao]);
+
+  async function salvar(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!sessao || enviando || bloqueado) return;
+    const patch = {
+      ...(riskProfile !== sessao.riskProfile ? { riskProfile } : {}),
+      ...(status !== sessao.status ? { status } : {}),
+    };
+    if (Object.keys(patch).length === 0) {
+      onClose();
+      return;
+    }
+    setErroApi(null);
+    setEnviando(true);
+    const resposta = await api.atualizarSessaoWaha(orgId, sessao.sessionName, patch);
+    setEnviando(false);
+    if (!resposta.ok) {
+      setErroApi(resposta.error);
+      return;
+    }
+    onSalva(resposta.data, sessao.sessionName);
+  }
+
+  return (
+    <Modal
+      open={sessao !== null}
+      title={sessao ? `Editar ${sessao.sessionName}` : "Editar sessão WAHA"}
+      subtitle="O nome da sessão é a chave dos webhooks da WAHA e não muda depois da criação."
+      size="sm"
+      onClose={() => (enviando ? undefined : onClose())}
+      footer={
+        <>
+          <button type="button" className="btn" onClick={onClose} disabled={enviando}>
+            Cancelar
+          </button>
+          <button
+            type="submit"
+            form="form-editar-sessao"
+            className="btn btn-primary"
+            disabled={enviando || bloqueado}
+            title={bloqueado ? MOTIVO_OFFLINE_EDICAO : undefined}
+          >
+            {enviando ? <Loader2 size={14} className="spin" /> : null}
+            Salvar alterações
+          </button>
+        </>
+      }
+    >
+      <form id="form-editar-sessao" className="form-stack" onSubmit={salvar} noValidate>
+        {erroApi ? <ErrorAlert erro={erroApi} /> : null}
+        <div className="field">
+          <span className="field-label">Perfil de risco</span>
+          <div className="stack-sm" role="radiogroup" aria-label="Perfil de risco">
+            {PERFIS.map((perfil) => {
+              const Icone = ICONE_PERFIL[perfil];
+              return (
+                <label key={perfil} className="row" style={{ gap: 8, cursor: "pointer", fontSize: 12.5, alignItems: "flex-start" }}>
+                  <input
+                    type="radio"
+                    name="editar-sessao-perfil"
+                    checked={riskProfile === perfil}
+                    onChange={() => setRiskProfile(perfil)}
+                    disabled={enviando}
+                    style={{ marginTop: 3 }}
+                  />
+                  <Icone size={14} className="text-2" style={{ marginTop: 2 }} />
+                  <span>
+                    <span className="fw-500">{ROTULOS_PERFIL_RISCO[perfil]}</span>{" "}
+                    <span className="id-mono">{perfil}</span>
+                    <span className="text-3" style={{ display: "block" }}>
+                      {DESCRICOES_PERFIL_RISCO[perfil]}
+                    </span>
+                  </span>
+                </label>
+              );
+            })}
+          </div>
+          <p className="field-hint">Mudar o perfil troca o pacing anti-ban e o limite por hora desta sessão.</p>
+        </div>
+        <div className="field">
+          <label htmlFor="editar-sessao-status" className="field-label">
+            Status
+          </label>
+          <select
+            id="editar-sessao-status"
+            className="select"
+            value={status}
+            onChange={(event) => setStatus(event.target.value as WahaSessionStatus)}
+            disabled={enviando}
+          >
+            {STATUS_WAHA.map((item) => (
+              <option key={item} value={item}>
+                {ROTULOS_STATUS_WAHA[item]}
+              </option>
+            ))}
+          </select>
+          <p className="field-hint">
+            Normalmente atualizado pelos webhooks da WAHA — ajuste manual só para corrigir o registro (ex.: marcar como
+            Parada).
+          </p>
+        </div>
       </form>
     </Modal>
   );

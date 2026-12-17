@@ -41,6 +41,7 @@ const ERROR_STATUS: Record<GovernanceErrorCode, number> = {
   SEGREDO_AUSENTE: 400,
   AGENTE_ESTRUTURAL_PROTEGIDO: 422,
   INDEPENDENCIA_CROSS_MODEL: 422,
+  ORGANIZACAO_INTERNA_PROTEGIDA: 422,
 };
 
 function safeEqual(a: string, b: string): boolean {
@@ -242,35 +243,6 @@ export function createApp(runtime: MaximaRuntime, options: CreateAppOptions = {}
   // Playground Multi-Persona
   admin.get("/organizacoes/:orgId/personas", async (c) => c.json(await manager.listPersonas(c.req.param("orgId"))));
 
-  // Organizações (a listagem completa vive em `admin/product-routes.ts`)
-  admin.post("/organizacoes", async (c) => {
-    const input = await body(
-      c,
-      z.object({
-        id: z.string().uuid().optional(),
-        slug: z.string(),
-        nome: z.string(),
-        tipo: z.enum(["interna", "cliente"]),
-        parametrosMetodologia: z.record(z.string(), z.unknown()).optional(),
-      }),
-    );
-    const org = await store.createOrganizacao(input);
-    runtime.registerOrganization(org.id);
-    return c.json(org, 201);
-  });
-  admin.get("/organizacoes/:orgId", async (c) => {
-    const org = await store.getOrganizacao(c.req.param("orgId"));
-    if (!org) throw new GovernanceError("NAO_ENCONTRADO", "Organização não encontrada.");
-    return c.json(org);
-  });
-
-  // Unidades
-  admin.get("/organizacoes/:orgId/unidades", async (c) => c.json({ unidades: await store.listUnidades(c.req.param("orgId")) }));
-  admin.post("/organizacoes/:orgId/unidades", async (c) => {
-    const input = await body(c, z.object({ nome: z.string(), tipo: z.enum(["fazenda", "fabrica", "filial", "holding"]) }));
-    return c.json(await store.createUnidade(c.req.param("orgId"), input), 201);
-  });
-
   // Concessões de Ferramenta (segredos nunca retornam)
   admin.get("/organizacoes/:orgId/concessoes", async (c) => {
     const agentId = c.req.query("agentId");
@@ -350,8 +322,9 @@ export function createApp(runtime: MaximaRuntime, options: CreateAppOptions = {}
     return c.json(out);
   });
 
-  // Usuários & Papéis, Carteiras, Grupos, Sessões WAHA, Concessões (edição/teste),
-  // Provedores de IA, Rotinas, Auditoria e perfil do operador (migration 0003).
+  // Organizações & Unidades (CRUD completo), Usuários & Papéis, Carteiras, Grupos,
+  // Sessões WAHA, Concessões (edição/teste), Provedores de IA, Rotinas, Auditoria e
+  // perfil do operador (migrations 0003 e 0004).
   registerProductAdminRoutes(admin, runtime, body, options);
 
   app.route("/api/admin", admin);

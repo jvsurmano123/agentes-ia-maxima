@@ -222,7 +222,18 @@ export interface MaximaRuntime {
    * se o adaptador passou a reconhecer a sessão.
    */
   registerWhatsappSession(sessionName: string, riskProfile: SessionRiskProfile): boolean;
+  /**
+   * Remove uma Sessão WAHA do canal em tempo de execução (best-effort; espelho de
+   * `registerWhatsappSession`). Retorna `true` se o adaptador deixou de reconhecer a sessão.
+   */
+  unregisterWhatsappSession(sessionName: string): boolean;
   registerOrganization(organizationId: string): void;
+  /**
+   * Esquece a Organização no runtime (após exclusão): sai do registro de Organizações
+   * conhecidas (CronDispatcher, catálogo) e limpa os caches por Organização (grafo de
+   * agentes, credenciais dos Provedores de IA e desambiguações de Carteira pendentes).
+   */
+  unregisterOrganization(organizationId: string): void;
   listOrganizationIds(): string[];
   handleInboundMessage(msg: InboundChannelMessage, options?: HandleInboundOptions): Promise<InboundHandlingResult>;
   processWebhook(rawBody: string, auth?: RawWebhookAuth): Promise<WebhookProcessResult>;
@@ -1104,8 +1115,23 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
       }
       return ok && channel.getRiskProfile(sessionName) === riskProfile;
     },
+    unregisterWhatsappSession: (sessionName) => {
+      delete config.waha.sessions[sessionName];
+      // Best-effort: remove dos Maps privados do adaptador e do driver.
+      for (const target of [channel as unknown, channelParts.driver as unknown]) {
+        const sessions = (target as { sessions?: unknown } | null)?.sessions;
+        if (sessions instanceof Map) sessions.delete(sessionName);
+      }
+      return channel.getRiskProfile(sessionName) === undefined;
+    },
     registerOrganization: (id) => {
       knownOrgs.add(id);
+    },
+    unregisterOrganization: (id) => {
+      knownOrgs.delete(id);
+      agentManager.invalidate(id);
+      credentials.invalidate(id);
+      for (const key of [...pending.keys()]) if (key.startsWith(`${id}:`)) pending.delete(key);
     },
     listOrganizationIds: () => [...knownOrgs],
     handleInboundMessage,

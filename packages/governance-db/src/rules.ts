@@ -24,7 +24,9 @@ export type GovernanceErrorCode =
   /** Tentativa de apagar agente estrutural de Nível 0 (ADR-0010). */
   | "AGENTE_ESTRUTURAL_PROTEGIDO"
   /** Executor e Auditor na mesma família de modelo (ADR-0007). */
-  | "INDEPENDENCIA_CROSS_MODEL";
+  | "INDEPENDENCIA_CROSS_MODEL"
+  /** Tentativa de apagar (ou desativar) a Organização `interna` raiz (migration 0004). */
+  | "ORGANIZACAO_INTERNA_PROTEGIDA";
 
 export class GovernanceError extends Error {
   readonly code: GovernanceErrorCode;

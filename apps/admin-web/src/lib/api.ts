@@ -89,7 +89,13 @@ import type {
   TestarConexaoResponse,
   TestarProvedorLlmResponse,
   UpdateAgendamentoRequest,
+  UpdateCarteiraRequest,
   UpdateConcessaoRequest,
+  UpdateGrupoWhatsappRequest,
+  UpdateOrganizacaoRequest,
+  UpdatePapelRequest,
+  UpdateSessaoWahaRequest,
+  UpdateUnidadeRequest,
   UpdateUsuarioRequest,
   UpsertProvedorLlmRequest,
   UsuarioComPapeis,
@@ -105,6 +111,7 @@ import type {
   ApiErrorInfo,
   ApiResult,
   ConcessaoFerramentaView,
+  ContagemRemocaoOrganizacao,
   DecidirTelaInput,
   DecidirTelaSimplificadaInput,
   ListaAgentesEfetivos,
@@ -116,6 +123,8 @@ import type {
   NovaConcessaoInput,
   NovaOrganizacaoInput,
   ProporArquitetoInput,
+  ResultadoExcluirOrganizacao,
+  SessaoWahaAtualizada,
   WahaQrResponse,
   WahaSession,
   WahaSessionStatus,
@@ -821,7 +830,44 @@ const MENSAGENS_ERRO_PADRAO: Record<string, string> = {
   INDEPENDENCIA_CROSS_MODEL: "Executor e Auditor Cross-Model não podem pertencer à mesma família de modelo.",
   NAO_AUTENTICADO: "Token de administração ausente ou inválido.",
   SESSAO_EXPIRADA: "Sessão ausente ou expirada. Entre novamente.",
+  ORGANIZACAO_INTERNA_PROTEGIDA: "A Organização interna Máxima é protegida: não pode ser apagada nem desativada.",
 };
+
+const CHAVES_REMOCAO_ORGANIZACAO = [
+  "unidades",
+  "papeis",
+  "concessoes",
+  "provedoresLlm",
+  "agendamentos",
+  "agentesDinamicos",
+  "skillsDinamicas",
+] as const satisfies ReadonlyArray<keyof ContagemRemocaoOrganizacao>;
+
+/** Normaliza `{ ok, organizationId, slug, removidos }` (contagens ausentes viram 0). */
+function normalizarExclusaoOrganizacao(raw: unknown, orgId: string): ResultadoExcluirOrganizacao {
+  const registro = isRecord(raw) ? raw : {};
+  const removidosRaw = isRecord(registro.removidos) ? registro.removidos : {};
+  const removidos = {} as ContagemRemocaoOrganizacao;
+  for (const chave of CHAVES_REMOCAO_ORGANIZACAO) {
+    const valor = asNumber(removidosRaw[chave]);
+    removidos[chave] = valor === undefined ? 0 : Math.max(0, Math.round(valor));
+  }
+  return {
+    organizationId: asString(registro.organizationId) ?? orgId,
+    slug: asString(registro.slug) ?? "",
+    removidos,
+  };
+}
+
+/** Copia só os campos definidos do patch (o servidor usa `.strict()` e exige ≥ 1 campo). */
+function corpoPatch<T extends object>(input: T): Record<string, unknown> {
+  const body: Record<string, unknown> = {};
+  for (const [chave, valor] of Object.entries(input)) {
+    if (valor === undefined) continue;
+    body[chave] = chave === "nome" && typeof valor === "string" ? valor.trim() : valor;
+  }
+  return body;
+}
 
 /** Converte uma falha HTTP/rede no erro exibível do Studio (inclui `mensagem` do envelope). */
 export function mapearErroApi(
@@ -1948,6 +1994,108 @@ export class AdminApiClient {
   getMetricasAuditoria(orgId: string): Promise<StudioResult<MetricasAuditoriaResponse>> {
     const agoraIso = this.now().toISOString();
     return this.leitura(`${this.orgPath(orgId)}/metricas-auditoria`, (data) => normalizarMetricasAuditoria(data, agoraIso));
+  }
+
+  // -------------------------------------------------------------------------
+  // CRUD completo (migration 0004): edição e exclusão de estrutura e canal.
+  // Como as demais mutações, nunca simulam sucesso: offline/preview, 404, 409
+  // CONFLITO e 422 ORGANIZACAO_INTERNA_PROTEGIDA chegam à UI com a `mensagem` real.
+  // -------------------------------------------------------------------------
+
+  /** `PUT /organizacoes/:orgId` — `parametrosMetodologia` substitui o objeto inteiro. */
+  atualizarOrganizacao(orgId: string, input: UpdateOrganizacaoRequest): Promise<StudioResult<Organizacao | null>> {
+    return this.mutacao(this.orgPath(orgId), "PUT", corpoPatch(input), (data) => {
+      const registro = registroDe(data, ["organizacao", "organization"]);
+      return registro ? normalizarOrganizacao(registro, 0) : null;
+    });
+  }
+
+  /** `DELETE /organizacoes/:orgId` — só Organizações cliente sem histórico; devolve a cascata removida. */
+  excluirOrganizacao(orgId: string): Promise<StudioResult<ResultadoExcluirOrganizacao | null>> {
+    return this.mutacao(this.orgPath(orgId), "DELETE", undefined, (data) => normalizarExclusaoOrganizacao(data, orgId));
+  }
+
+  private unidadePath(orgId: string, unidadeId: string): string {
+    return `${this.orgPath(orgId)}/unidades/${encodeURIComponent(unidadeId)}`;
+  }
+
+  atualizarUnidade(orgId: string, unidadeId: string, input: UpdateUnidadeRequest): Promise<StudioResult<Unidade | null>> {
+    return this.mutacao(this.unidadePath(orgId, unidadeId), "PUT", corpoPatch(input), (data) =>
+      normalizarUnidade(registroDe(data, ["unidade"])),
+    );
+  }
+
+  /** 409 CONFLITO quando a Unidade ainda é referenciada por grupo WhatsApp ou escopo de Papel. */
+  excluirUnidade(orgId: string, unidadeId: string): Promise<StudioResult<null>> {
+    return this.mutacao(this.unidadePath(orgId, unidadeId), "DELETE", undefined, () => null);
+  }
+
+  /** Remove o Usuário junto com seus Papéis atribuídos e Carteiras. */
+  excluirUsuario(orgId: string, userId: string): Promise<StudioResult<null>> {
+    return this.mutacao(`${this.orgPath(orgId)}/usuarios/${encodeURIComponent(userId)}`, "DELETE", undefined, () => null);
+  }
+
+  private papelPath(orgId: string, papelId: string): string {
+    return `${this.orgPath(orgId)}/papeis/${encodeURIComponent(papelId)}`;
+  }
+
+  /** `unidadeIds`/`centroCustoIds` substituem a lista inteira; omitidos, ficam como estão. */
+  atualizarPapel(orgId: string, papelId: string, input: UpdatePapelRequest): Promise<StudioResult<PapelResponse | null>> {
+    return this.mutacao(this.papelPath(orgId, papelId), "PUT", corpoPatch(input), (data) =>
+      normalizarPapel(registroDe(data, ["papel", "role"])),
+    );
+  }
+
+  /** Remove o Papel e o desatribui de todos os Usuários. */
+  excluirPapel(orgId: string, papelId: string): Promise<StudioResult<null>> {
+    return this.mutacao(this.papelPath(orgId, papelId), "DELETE", undefined, () => null);
+  }
+
+  /** `PUT /carteiras/:carteiraId` — muda só o Nível de Permissão (orgId = interna). */
+  atualizarCarteira(
+    orgId: string,
+    carteiraId: string,
+    nivelPermissao: NivelPermissao,
+  ): Promise<StudioResult<CarteiraDetalhada | null>> {
+    const body: UpdateCarteiraRequest = { nivelPermissao };
+    return this.mutacao(`${this.orgPath(orgId)}/carteiras/${encodeURIComponent(carteiraId)}`, "PUT", body, (data) =>
+      normalizarCarteiraDetalhada(registroDe(data, ["carteira"])),
+    );
+  }
+
+  /** `PUT /grupos/:grupoId` — `unidadeId: null` vincula o grupo à Organização inteira. */
+  atualizarGrupoWhatsapp(
+    orgId: string,
+    grupoId: string,
+    input: UpdateGrupoWhatsappRequest,
+  ): Promise<StudioResult<GrupoWhatsappView | null>> {
+    return this.mutacao(`${this.orgPath(orgId)}/grupos/${encodeURIComponent(grupoId)}`, "PUT", corpoPatch(input), (data) =>
+      normalizarGrupoWhatsapp(registroDe(data, ["grupo", "group"])),
+    );
+  }
+
+  private sessaoWahaPath(orgId: string, sessionName: string): string {
+    return `${this.orgPath(orgId)}/sessoes-waha/${encodeURIComponent(sessionName)}`;
+  }
+
+  /** `PUT /sessoes-waha/:sessionName` — responde a sessão + `registradoNoCanal`. */
+  atualizarSessaoWaha(
+    orgId: string,
+    sessionName: string,
+    input: UpdateSessaoWahaRequest,
+  ): Promise<StudioResult<SessaoWahaAtualizada | null>> {
+    return this.mutacao(this.sessaoWahaPath(orgId, sessionName), "PUT", corpoPatch(input), (data) => {
+      const registro = registroDe(data, ["sessao", "session"]);
+      const sessao = normalizarSessaoWaha(registro, orgId, 0);
+      if (!sessao) return null;
+      const raiz = isRecord(data) ? data : {};
+      return { ...sessao, registradoNoCanal: asBoolean(raiz.registradoNoCanal) ?? asBoolean(registro?.registradoNoCanal) ?? null };
+    });
+  }
+
+  /** 409 CONFLITO quando a sessão ainda atende grupos WhatsApp. */
+  excluirSessaoWaha(orgId: string, sessionName: string): Promise<StudioResult<null>> {
+    return this.mutacao(this.sessaoWahaPath(orgId, sessionName), "DELETE", undefined, () => null);
   }
 
   // -------------------------------------------------------------------------

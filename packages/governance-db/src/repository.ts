@@ -17,6 +17,7 @@
 import { randomUUID } from "node:crypto";
 import { and, desc, eq, isNull, lte, ne, or, sql, type SQL } from "drizzle-orm";
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
+import type { PgTable } from "drizzle-orm/pg-core";
 import pg from "pg";
 import {
   AgentDefinitionSchema,
@@ -104,6 +105,12 @@ import type {
   UpdateAgendamentoPatch,
   UpdateConcessaoPatch,
   UpdateUsuarioPatch,
+  UpdateOrganizacaoPatch,
+  UpdateUnidadePatch,
+  UpdatePapelPatch,
+  UpdateGrupoWhatsappPatch,
+  UpdateSessaoWahaPatch,
+  DeleteOrganizacaoResult,
   UpsertProvedorLlmInput,
   ConcessaoFerramentaRecord,
   CreateAgendamentoInput,
@@ -275,6 +282,37 @@ export interface GovernanceStore {
   getProvedorLlmSecret(organizationId: string, provider: LlmProviderId): Promise<{ apiKey: string; baseUrl: string | null } | null>;
   registrarTesteProvedorLlm(organizationId: string, provider: LlmProviderId, status: string, em?: Date): Promise<void>;
   deleteProvedorLlm(organizationId: string, provider: LlmProviderId): Promise<void>;
+
+  // -------------------------------------------------------------------------
+  // Migration 0004 — CRUD completo (edição/exclusão de estrutura e canal)
+  // -------------------------------------------------------------------------
+  /**
+   * Edita `nome`, `ativa` e `parametrosMetodologia` (slug/tipo imutáveis).
+   * Desativar a Organização `interna` => `ORGANIZACAO_INTERNA_PROTEGIDA`.
+   */
+  updateOrganizacao(organizationId: string, patch: UpdateOrganizacaoPatch): Promise<OrganizacaoRecord>;
+  /**
+   * Hard delete de Organização `cliente` com cascata (unidades, papéis, concessões, provedores,
+   * agendamentos, agentes/skills dinâmicos e Carteiras que apontam para ela).
+   * - `interna` => `ORGANIZACAO_INTERNA_PROTEGIDA` (também barrado pela policy RLS de DELETE).
+   * - Ainda possui usuários, grupos WhatsApp, sessões WAHA, Telas Vermelhas pendentes ou
+   *   histórico de auditoria (append-only, FK RESTRICT) => `CONFLITO` (desative em vez de apagar).
+   */
+  deleteOrganizacao(organizationId: string): Promise<DeleteOrganizacaoResult>;
+  updateUnidade(organizationId: string, unidadeId: string, patch: UpdateUnidadePatch): Promise<UnidadeRecord>;
+  /** Referenciada por grupos WhatsApp ou por escopo de Papel (`unidadeIds`) => `CONFLITO`. */
+  deleteUnidade(organizationId: string, unidadeId: string): Promise<void>;
+  /** Remove o usuário com cascata de `usuario_papeis` e `carteiras` dele. */
+  deleteUsuario(organizationId: string, usuarioId: string): Promise<void>;
+  updatePapel(organizationId: string, papelId: string, patch: UpdatePapelPatch): Promise<PapelRecord>;
+  /** Remove o Papel com cascata de `usuario_papeis`. */
+  deletePapel(organizationId: string, papelId: string): Promise<void>;
+  updateCarteira(organizationId: string, carteiraId: string, nivelPermissao: NivelPermissao): Promise<CarteiraRecord>;
+  updateGrupoWhatsapp(organizationId: string, grupoId: string, patch: UpdateGrupoWhatsappPatch): Promise<GrupoWhatsappRecord>;
+  /** Edita `riskProfile`/`status` da sessão `sessionName` DESTA Organização (outra Organização => NAO_ENCONTRADO). */
+  updateSessaoWaha(organizationId: string, sessionName: string, patch: UpdateSessaoWahaPatch): Promise<SessaoWahaRecord>;
+  /** Sessão ainda usada por grupos WhatsApp (`session_id`) => `CONFLITO`. */
+  deleteSessaoWaha(organizationId: string, sessionName: string): Promise<void>;
 }
 
 // ===========================================================================
@@ -968,6 +1006,245 @@ function prepararPatchAgendamento(atual: AgendamentoOrgRecord, patch: UpdateAgen
     payload: patch.payload ?? atual.payload,
     ativo: patch.ativo ?? atual.ativo,
   });
+}
+
+// ---- Migration 0004: CRUD completo (validação compartilhada) ------------------
+const NOME_MAX = 160;
+const UNIDADE_TIPOS = new Set<string>(["fazenda", "fabrica", "filial", "holding"]);
+const RISK_PROFILES = new Set<string>(["internal", "farm", "commercial"]);
+/** Status de Tela Vermelha ainda pendente de decisão (`TelaVermelhaStatus`). */
+const TELA_VERMELHA_PENDENTE: TelaVermelhaStatus = "aberta";
+
+function assertNome(value: unknown, campo = "nome", max = NOME_MAX): asserts value is string {
+  if (typeof value !== "string" || value.trim().length < 2 || value.trim().length > max) {
+    throw new GovernanceError("ENTRADA_INVALIDA", `${campo} deve ter de 2 a ${max} caracteres.`);
+  }
+}
+
+/** Objeto JSON "plano" (literal), nunca array, null, Date, Map etc. */
+function assertObjetoPlano(value: unknown, campo: string): asserts value is Record<string, unknown> {
+  assertObjeto(value, campo);
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) {
+    throw new GovernanceError("ENTRADA_INVALIDA", `${campo} deve ser um objeto simples (JSON).`);
+  }
+}
+
+/** Campos imutáveis informados no patch => ENTRADA_INVALIDA (defesa além do Zod `.strict()` do servidor). */
+function rejeitarImutaveis(patch: object, imutaveis: readonly string[]): void {
+  for (const campo of imutaveis) {
+    if ((patch as Record<string, unknown>)[campo] !== undefined) {
+      throw new GovernanceError("ENTRADA_INVALIDA", `${campo} é imutável.`);
+    }
+  }
+}
+
+/** Patch sem nenhum campo => ENTRADA_INVALIDA. Devolve os campos alterados (ordenados). */
+function exigirCampos(dados: object): string[] {
+  const campos = camposDoPatch(dados);
+  if (campos.length === 0) {
+    throw new GovernanceError("ENTRADA_INVALIDA", "Informe ao menos um campo para atualizar.");
+  }
+  return campos;
+}
+
+function validarPatchOrganizacao(patch: UpdateOrganizacaoPatch): { dados: UpdateOrganizacaoPatch; campos: string[] } {
+  assertObjeto(patch as unknown, "patch");
+  rejeitarImutaveis(patch, ["id", "slug", "tipo"]);
+  const dados: UpdateOrganizacaoPatch = {};
+  if (patch.nome !== undefined) {
+    assertNome(patch.nome);
+    dados.nome = patch.nome.trim();
+  }
+  if (patch.ativa !== undefined) {
+    assertBooleano(patch.ativa, "ativa");
+    dados.ativa = patch.ativa;
+  }
+  if (patch.parametrosMetodologia !== undefined) {
+    assertObjetoPlano(patch.parametrosMetodologia as unknown, "parametrosMetodologia");
+    dados.parametrosMetodologia = clone(patch.parametrosMetodologia);
+  }
+  return { dados, campos: exigirCampos(dados) };
+}
+
+/** Desativar a Organização `interna` (raiz das Carteiras) trancaria toda a plataforma. */
+function assertOrganizacaoEditavel(org: Pick<OrganizacaoRecord, "tipo">, dados: UpdateOrganizacaoPatch): void {
+  if (org.tipo === "interna" && dados.ativa === false) {
+    throw new GovernanceError(
+      "ORGANIZACAO_INTERNA_PROTEGIDA",
+      "A Organização interna não pode ser desativada: ela é a raiz das Carteiras e do acesso à plataforma.",
+    );
+  }
+}
+
+/** Payload de auditoria da Organização: de `parametrosMetodologia`, apenas as chaves. */
+function auditPatchOrganizacao(organizationId: string, dados: UpdateOrganizacaoPatch, campos: string[]) {
+  return {
+    organizationId,
+    campos,
+    ...(dados.nome !== undefined ? { nome: dados.nome } : {}),
+    ...(dados.ativa !== undefined ? { ativa: dados.ativa } : {}),
+    ...(dados.parametrosMetodologia !== undefined
+      ? { parametrosMetodologiaChaves: Object.keys(dados.parametrosMetodologia).sort() }
+      : {}),
+  };
+}
+
+function erroInternaProtegida(): GovernanceError {
+  return new GovernanceError(
+    "ORGANIZACAO_INTERNA_PROTEGIDA",
+    "A Organização interna não pode ser apagada: ela é a raiz das Carteiras e do acesso à plataforma.",
+  );
+}
+
+interface VinculosOrganizacao {
+  usuarios: number;
+  gruposWhatsapp: number;
+  sessoesWaha: number;
+  telasPendentes: number;
+  auditLogs: number;
+}
+
+/** Organização com vínculos vivos ou histórico => CONFLITO listando as contagens (pt-BR). */
+function assertOrganizacaoSemVinculos(v: VinculosOrganizacao): void {
+  const itens = [
+    v.usuarios > 0 ? `${v.usuarios} usuário(s)` : null,
+    v.gruposWhatsapp > 0 ? `${v.gruposWhatsapp} grupo(s) WhatsApp` : null,
+    v.sessoesWaha > 0 ? `${v.sessoesWaha} sessão(ões) WAHA` : null,
+    v.telasPendentes > 0 ? `${v.telasPendentes} Tela(s) Vermelha(s) pendente(s)` : null,
+    v.auditLogs > 0 ? `${v.auditLogs} registro(s) de auditoria` : null,
+  ].filter((x): x is string => x !== null);
+  if (itens.length === 0) return;
+  throw new GovernanceError(
+    "CONFLITO",
+    `A Organização ainda possui ${itens.join(", ")}. O histórico de auditoria nunca é apagado: ` +
+      "desative a Organização em vez de apagar.",
+  );
+}
+
+function validarPatchUnidade(patch: UpdateUnidadePatch): { dados: UpdateUnidadePatch; campos: string[] } {
+  assertObjeto(patch as unknown, "patch");
+  const dados: UpdateUnidadePatch = {};
+  if (patch.nome !== undefined) {
+    assertNome(patch.nome);
+    dados.nome = patch.nome.trim();
+  }
+  if (patch.tipo !== undefined) {
+    if (!UNIDADE_TIPOS.has(patch.tipo as string)) {
+      throw new GovernanceError("ENTRADA_INVALIDA", "tipo de Unidade inválido.");
+    }
+    dados.tipo = patch.tipo;
+  }
+  if (patch.ativa !== undefined) {
+    assertBooleano(patch.ativa, "ativa");
+    dados.ativa = patch.ativa;
+  }
+  return { dados, campos: exigirCampos(dados) };
+}
+
+/** Escopo de Papel contém a Unidade (comparação sem diferenciar maiúsculas, como o tipo uuid). */
+function papelReferenciaUnidade(p: Pick<PapelRecord, "unidadeIds">, unidadeId: string): boolean {
+  const alvo = unidadeId.toLowerCase();
+  return p.unidadeIds.some((u) => u.toLowerCase() === alvo);
+}
+
+function erroUnidadeReferenciada(grupos: number, papeisComEscopo: number): GovernanceError {
+  const itens = [
+    grupos > 0 ? `${grupos} grupo(s) WhatsApp` : null,
+    papeisComEscopo > 0 ? `${papeisComEscopo} Papel(is) com escopo nesta Unidade` : null,
+  ].filter((x): x is string => x !== null);
+  return new GovernanceError(
+    "CONFLITO",
+    `A Unidade ainda é referenciada por ${itens.join(" e ")}. Remova as referências (ou desative a Unidade) antes de apagar.`,
+  );
+}
+
+function assertListaUuid(value: unknown, campo: string): asserts value is string[] {
+  if (!Array.isArray(value)) throw new GovernanceError("ENTRADA_INVALIDA", `${campo} deve ser uma lista.`);
+  value.forEach((v) => assertUuid(v, `${campo}[]`));
+}
+
+function validarPatchPapel(patch: UpdatePapelPatch): { dados: UpdatePapelPatch; campos: string[] } {
+  assertObjeto(patch as unknown, "patch");
+  const dados: UpdatePapelPatch = {};
+  if (patch.nome !== undefined) {
+    // Mesma regra de `validarPapel` (criação).
+    assertTexto(patch.nome, "nome", 2);
+    dados.nome = patch.nome.trim();
+  }
+  if (patch.nivelPermissao !== undefined) {
+    assertNivel(patch.nivelPermissao, "nivelPermissao");
+    dados.nivelPermissao = patch.nivelPermissao;
+  }
+  if (patch.unidadeIds !== undefined) {
+    assertListaUuid(patch.unidadeIds, "unidadeIds");
+    dados.unidadeIds = [...patch.unidadeIds];
+  }
+  if (patch.centroCustoIds !== undefined) {
+    assertListaUuid(patch.centroCustoIds, "centroCustoIds");
+    dados.centroCustoIds = [...patch.centroCustoIds];
+  }
+  return { dados, campos: exigirCampos(dados) };
+}
+
+function erroPapelDuplicado(nome: string): GovernanceError {
+  return new GovernanceError("CONFLITO", `Papel '${nome}' já existe nesta Organização.`);
+}
+
+function validarPatchGrupo(patch: UpdateGrupoWhatsappPatch): { dados: UpdateGrupoWhatsappPatch; campos: string[] } {
+  assertObjeto(patch as unknown, "patch");
+  rejeitarImutaveis(patch, ["wahaGroupId"]);
+  const dados: UpdateGrupoWhatsappPatch = {};
+  if (patch.nome !== undefined) {
+    assertNome(patch.nome);
+    dados.nome = patch.nome.trim();
+  }
+  if (patch.unidadeId !== undefined) {
+    if (patch.unidadeId !== null) assertUuid(patch.unidadeId, "unidadeId");
+    dados.unidadeId = patch.unidadeId;
+  }
+  if (patch.sessionId !== undefined) {
+    // Mesma regra de `registrarGrupoWhatsapp` (criação).
+    assertTexto(patch.sessionId, "sessionId", 2);
+    dados.sessionId = patch.sessionId;
+  }
+  if (patch.ativo !== undefined) {
+    assertBooleano(patch.ativo, "ativo");
+    dados.ativo = patch.ativo;
+  }
+  return { dados, campos: exigirCampos(dados) };
+}
+
+function erroUnidadeNaoEncontrada(): GovernanceError {
+  return new GovernanceError("NAO_ENCONTRADO", "Unidade não encontrada nesta Organização.");
+}
+
+function validarPatchSessao(patch: UpdateSessaoWahaPatch): { dados: UpdateSessaoWahaPatch; campos: string[] } {
+  assertObjeto(patch as unknown, "patch");
+  rejeitarImutaveis(patch, ["sessionName"]);
+  const dados: UpdateSessaoWahaPatch = {};
+  if (patch.riskProfile !== undefined) {
+    if (!RISK_PROFILES.has(patch.riskProfile as string)) {
+      throw new GovernanceError("ENTRADA_INVALIDA", "riskProfile deve ser internal, farm ou commercial.");
+    }
+    dados.riskProfile = patch.riskProfile;
+  }
+  if (patch.status !== undefined) {
+    assertSessaoStatus(patch.status);
+    dados.status = patch.status;
+  }
+  return { dados, campos: exigirCampos(dados) };
+}
+
+function erroSessaoNaoEncontrada(): GovernanceError {
+  return new GovernanceError("NAO_ENCONTRADO", "Sessão WAHA não encontrada nesta Organização.");
+}
+
+function erroSessaoEmUso(grupos: number): GovernanceError {
+  return new GovernanceError(
+    "CONFLITO",
+    `A sessão WAHA ainda é usada por ${grupos} grupo(s) WhatsApp. Mova ou apague os grupos antes de apagar a sessão.`,
+  );
 }
 
 // ---- Provedores de IA (cofre) -------------------------------------------------
@@ -2360,6 +2637,250 @@ export class InMemoryGovernanceStore implements GovernanceStore {
   /** Apenas para testes/diagnóstico: envelope cifrado bruto da chave do provedor (nunca texto puro). */
   peekEncryptedApiKey(organizationId: string, provider: LlmProviderId): string | null {
     return this.ler(organizationId).provedores.get(provider)?.encryptedApiKey ?? null;
+  }
+
+  // ---- Migration 0004 — CRUD completo ---------------------------------------
+  async updateOrganizacao(organizationId: string, patch: UpdateOrganizacaoPatch): Promise<OrganizacaoRecord> {
+    assertUuid(organizationId, "organizationId");
+    const { dados, campos } = validarPatchOrganizacao(patch);
+    const atual = this.orgs.get(organizationId);
+    if (!atual) throw new GovernanceError("NAO_ENCONTRADO", "Organização não encontrada.");
+    assertOrganizacaoEditavel(atual, dados);
+    const record: OrganizacaoRecord = { ...atual, ...dados };
+    this.orgs.set(organizationId, clone(record));
+    this.registrarAudit(organizationId, {
+      correlationId: `governance:${organizationId}`,
+      eventType: "organizacao.atualizada",
+      payload: auditPatchOrganizacao(organizationId, dados, campos),
+    });
+    return clone(record);
+  }
+
+  async deleteOrganizacao(organizationId: string): Promise<DeleteOrganizacaoResult> {
+    assertUuid(organizationId, "organizationId");
+    const org = this.orgs.get(organizationId);
+    if (!org) throw new GovernanceError("NAO_ENCONTRADO", "Organização não encontrada.");
+    if (org.tipo === "interna") throw erroInternaProtegida();
+    const bucket = this.escrever(organizationId);
+    assertOrganizacaoSemVinculos({
+      usuarios: bucket.usuarios.size,
+      gruposWhatsapp: bucket.grupos.size,
+      sessoesWaha: bucket.sessoes.size,
+      telasPendentes: [...bucket.telas.values()].filter((t) => t.status === TELA_VERMELHA_PENDENTE).length,
+      auditLogs: bucket.audit.length,
+    });
+    const result: DeleteOrganizacaoResult = {
+      organizationId,
+      slug: org.slug,
+      removidos: {
+        unidades: bucket.unidades.size,
+        papeis: bucket.papeis.size,
+        concessoes: bucket.concessoes.size,
+        provedoresLlm: bucket.provedores.size,
+        agendamentos: bucket.agendamentos.size,
+        agentesDinamicos: bucket.agentes.size,
+        skillsDinamicas: bucket.skills.size,
+      },
+    };
+    // Cascata (espelha os FKs ON DELETE CASCADE): Carteiras de OUTRAS Organizações que apontam para ela.
+    for (const outro of this.buckets.values()) {
+      for (const [id, c] of outro.carteiras) if (c.targetOrganizationId === organizationId) outro.carteiras.delete(id);
+    }
+    // Índices globais (defensivo: sem usuários/grupos/sessões não deveria haver entradas).
+    for (const indice of [this.telefoneIndex, this.wahaGroupIndex, this.sessionIndex, this.authUserIndex]) {
+      for (const [chave, ref] of indice) if (ref.organizationId === organizationId) indice.delete(chave);
+    }
+    this.buckets.delete(organizationId);
+    this.slugIndex.delete(org.slug);
+    this.orgs.delete(organizationId);
+    return result;
+  }
+
+  async updateUnidade(organizationId: string, unidadeId: string, patch: UpdateUnidadePatch): Promise<UnidadeRecord> {
+    assertUuid(unidadeId, "unidadeId");
+    const { dados, campos } = validarPatchUnidade(patch);
+    const bucket = this.escrever(organizationId);
+    const atual = bucket.unidades.get(unidadeId);
+    if (!atual) throw erroUnidadeNaoEncontrada();
+    const record: UnidadeRecord = { ...atual, ...dados };
+    bucket.unidades.set(unidadeId, clone(record));
+    this.registrarAudit(organizationId, {
+      correlationId: `governance:${unidadeId}`,
+      eventType: "unidade.atualizada",
+      payload: { unidadeId, campos },
+    });
+    return clone(record);
+  }
+
+  async deleteUnidade(organizationId: string, unidadeId: string): Promise<void> {
+    assertUuid(unidadeId, "unidadeId");
+    const bucket = this.escrever(organizationId);
+    const atual = bucket.unidades.get(unidadeId);
+    if (!atual) throw erroUnidadeNaoEncontrada();
+    const grupos = [...bucket.grupos.values()].filter((g) => g.unidadeId === unidadeId).length;
+    const papeisComEscopo = [...bucket.papeis.values()].filter((p) => papelReferenciaUnidade(p, unidadeId)).length;
+    if (grupos > 0 || papeisComEscopo > 0) throw erroUnidadeReferenciada(grupos, papeisComEscopo);
+    bucket.unidades.delete(unidadeId);
+    this.registrarAudit(organizationId, {
+      correlationId: `governance:${unidadeId}`,
+      eventType: "unidade.excluida",
+      payload: { unidadeId, nome: atual.nome, tipo: atual.tipo },
+    });
+  }
+
+  async deleteUsuario(organizationId: string, usuarioId: string): Promise<void> {
+    assertUuid(usuarioId, "usuarioId");
+    const bucket = this.escrever(organizationId);
+    const atual = bucket.usuarios.get(usuarioId);
+    if (!atual) throw new GovernanceError("NAO_ENCONTRADO", "Usuário não encontrado nesta Organização.");
+    // Cascata (FKs compostas ON DELETE CASCADE): papéis atribuídos e Carteiras do usuário.
+    let papeisRemovidos = 0;
+    for (const [id, up] of bucket.usuarioPapeis) {
+      if (up.usuarioId === usuarioId) {
+        bucket.usuarioPapeis.delete(id);
+        papeisRemovidos++;
+      }
+    }
+    let carteirasRemovidas = 0;
+    for (const [id, c] of bucket.carteiras) {
+      if (c.usuarioId === usuarioId) {
+        bucket.carteiras.delete(id);
+        carteirasRemovidas++;
+      }
+    }
+    bucket.usuarios.delete(usuarioId);
+    this.telefoneIndex.delete(atual.telefoneWhatsapp);
+    if (atual.authUserId !== null) this.authUserIndex.delete(atual.authUserId);
+    // Sem telefone/e-mail no payload (PII).
+    this.registrarAudit(organizationId, {
+      correlationId: `governance:${usuarioId}`,
+      eventType: "usuario.excluido",
+      payload: { usuarioId, papeisRemovidos, carteirasRemovidas },
+    });
+  }
+
+  async updatePapel(organizationId: string, papelId: string, patch: UpdatePapelPatch): Promise<PapelRecord> {
+    assertUuid(papelId, "papelId");
+    const { dados, campos } = validarPatchPapel(patch);
+    const bucket = this.escrever(organizationId);
+    const atual = bucket.papeis.get(papelId);
+    if (!atual) throw new GovernanceError("NAO_ENCONTRADO", "Papel não encontrado nesta Organização.");
+    if (dados.nome !== undefined && [...bucket.papeis.values()].some((p) => p.id !== papelId && p.nome === dados.nome)) {
+      throw erroPapelDuplicado(dados.nome);
+    }
+    const record: PapelRecord = { ...atual, ...dados };
+    bucket.papeis.set(papelId, clone(record));
+    this.registrarAudit(organizationId, {
+      correlationId: `governance:${papelId}`,
+      eventType: "papel.atualizado",
+      payload: { papelId, campos, nivelPermissao: record.nivelPermissao },
+    });
+    return clone(record);
+  }
+
+  async deletePapel(organizationId: string, papelId: string): Promise<void> {
+    assertUuid(papelId, "papelId");
+    const bucket = this.escrever(organizationId);
+    const atual = bucket.papeis.get(papelId);
+    if (!atual) throw new GovernanceError("NAO_ENCONTRADO", "Papel não encontrado nesta Organização.");
+    let atribuicoesRemovidas = 0;
+    for (const [id, up] of bucket.usuarioPapeis) {
+      if (up.papelId === papelId) {
+        bucket.usuarioPapeis.delete(id);
+        atribuicoesRemovidas++;
+      }
+    }
+    bucket.papeis.delete(papelId);
+    this.registrarAudit(organizationId, {
+      correlationId: `governance:${papelId}`,
+      eventType: "papel.excluido",
+      payload: { papelId, nome: atual.nome, atribuicoesRemovidas },
+    });
+  }
+
+  async updateCarteira(organizationId: string, carteiraId: string, nivelPermissao: NivelPermissao): Promise<CarteiraRecord> {
+    assertUuid(carteiraId, "carteiraId");
+    assertNivel(nivelPermissao, "nivelPermissao");
+    const bucket = this.escrever(organizationId);
+    const atual = bucket.carteiras.get(carteiraId);
+    if (!atual) throw new GovernanceError("NAO_ENCONTRADO", "Carteira não encontrada.");
+    const record: CarteiraRecord = { ...atual, nivelPermissao };
+    bucket.carteiras.set(carteiraId, clone(record));
+    this.registrarAudit(organizationId, {
+      correlationId: `governance:${carteiraId}`,
+      eventType: "carteira.atualizada",
+      payload: {
+        carteiraId,
+        usuarioId: record.usuarioId,
+        targetOrganizationId: record.targetOrganizationId,
+        nivelAnterior: atual.nivelPermissao,
+        nivelPermissao,
+      },
+    });
+    return clone(record);
+  }
+
+  async updateGrupoWhatsapp(
+    organizationId: string,
+    grupoId: string,
+    patch: UpdateGrupoWhatsappPatch,
+  ): Promise<GrupoWhatsappRecord> {
+    assertUuid(grupoId, "grupoId");
+    const { dados, campos } = validarPatchGrupo(patch);
+    const bucket = this.escrever(organizationId);
+    const atual = bucket.grupos.get(grupoId);
+    if (!atual) throw new GovernanceError("NAO_ENCONTRADO", "Grupo WhatsApp não encontrado.");
+    // FK composta (organization_id, unidade_id): a Unidade precisa ser DESTA Organização.
+    if (dados.unidadeId != null && !bucket.unidades.has(dados.unidadeId)) throw erroUnidadeNaoEncontrada();
+    const record: GrupoWhatsappRecord = { ...atual, ...dados };
+    bucket.grupos.set(grupoId, clone(record));
+    this.registrarAudit(organizationId, {
+      correlationId: `governance:${grupoId}`,
+      eventType: "grupo_whatsapp.atualizado",
+      payload: { grupoId, wahaGroupId: record.wahaGroupId, campos },
+    });
+    return clone(record);
+  }
+
+  /** Sessão pelo nome DENTRO do bucket da Organização (nunca pelo índice cross-tenant). */
+  private sessaoDaOrg(bucket: TenantBucket, sessionName: string): SessaoWahaRecord | undefined {
+    return [...bucket.sessoes.values()].find((s) => s.sessionName === sessionName);
+  }
+
+  async updateSessaoWaha(
+    organizationId: string,
+    sessionName: string,
+    patch: UpdateSessaoWahaPatch,
+  ): Promise<SessaoWahaRecord> {
+    assertTexto(sessionName, "sessionName");
+    const { dados, campos } = validarPatchSessao(patch);
+    const bucket = this.escrever(organizationId);
+    const atual = this.sessaoDaOrg(bucket, sessionName);
+    if (!atual) throw erroSessaoNaoEncontrada();
+    const record: SessaoWahaRecord = { ...atual, ...dados };
+    bucket.sessoes.set(atual.id, clone(record));
+    this.registrarAudit(organizationId, {
+      correlationId: `governance:${atual.id}`,
+      eventType: "sessao_waha.atualizada",
+      payload: { sessionName, campos, riskProfile: record.riskProfile, status: record.status },
+    });
+    return clone(record);
+  }
+
+  async deleteSessaoWaha(organizationId: string, sessionName: string): Promise<void> {
+    assertTexto(sessionName, "sessionName");
+    const bucket = this.escrever(organizationId);
+    const atual = this.sessaoDaOrg(bucket, sessionName);
+    if (!atual) throw erroSessaoNaoEncontrada();
+    const grupos = [...bucket.grupos.values()].filter((g) => g.sessionId === sessionName).length;
+    if (grupos > 0) throw erroSessaoEmUso(grupos);
+    bucket.sessoes.delete(atual.id);
+    this.sessionIndex.delete(sessionName);
+    this.registrarAudit(organizationId, {
+      correlationId: `governance:${atual.id}`,
+      eventType: "sessao_waha.excluida",
+      payload: { sessionName, riskProfile: atual.riskProfile },
+    });
   }
 }
 
@@ -3987,4 +4508,306 @@ export class PostgresGovernanceStore implements GovernanceStore {
       });
     });
   }
+
+  // ---- Migration 0004 — CRUD completo ---------------------------------------
+  async updateOrganizacao(organizationId: string, patch: UpdateOrganizacaoPatch): Promise<OrganizacaoRecord> {
+    assertUuid(organizationId, "organizationId");
+    const { dados, campos } = validarPatchOrganizacao(patch);
+    return this.withTenant(organizationId, async (tx) => {
+      const where = eq(organizacoes.id, organizationId);
+      const [atual] = await tx.select({ tipo: organizacoes.tipo }).from(organizacoes).where(where).for("update");
+      if (!atual) throw new GovernanceError("NAO_ENCONTRADO", "Organização não encontrada.");
+      assertOrganizacaoEditavel(atual, dados);
+      const [row] = await tx.update(organizacoes).set(dados).where(where).returning();
+      if (!row) throw erroCorrida();
+      await this.audit(tx, organizationId, {
+        correlationId: `governance:${organizationId}`,
+        eventType: "organizacao.atualizada",
+        payload: auditPatchOrganizacao(organizationId, dados, campos),
+      });
+      return toOrganizacao(row);
+    });
+  }
+
+  /**
+   * Hard delete com cascata pelos FKs `ON DELETE CASCADE` (0001/0003). A linha da Organização é
+   * travada (`FOR UPDATE`) antes das contagens: qualquer INSERT concorrente que a referencie
+   * (usuário, grupo, sessão, audit...) precisa de `FOR KEY SHARE` nela e espera esta transação.
+   * A policy `organizacoes_delete` (0004) só permite apagar Organização `cliente` do próprio contexto.
+   */
+  async deleteOrganizacao(organizationId: string): Promise<DeleteOrganizacaoResult> {
+    assertUuid(organizationId, "organizationId");
+    return this.withTenant(organizationId, async (tx) => {
+      const [org] = await tx
+        .select({ slug: organizacoes.slug, tipo: organizacoes.tipo })
+        .from(organizacoes)
+        .where(eq(organizacoes.id, organizationId))
+        .for("update");
+      if (!org) throw new GovernanceError("NAO_ENCONTRADO", "Organização não encontrada.");
+      if (org.tipo === "interna") throw erroInternaProtegida();
+      assertOrganizacaoSemVinculos({
+        usuarios: await contar(tx, usuarios, eq(usuarios.organizationId, organizationId)),
+        gruposWhatsapp: await contar(tx, gruposWhatsapp, eq(gruposWhatsapp.organizationId, organizationId)),
+        sessoesWaha: await contar(tx, sessoesWaha, eq(sessoesWaha.organizationId, organizationId)),
+        telasPendentes: await contar(
+          tx,
+          telasVermelhas,
+          and(eq(telasVermelhas.organizationId, organizationId), eq(telasVermelhas.status, TELA_VERMELHA_PENDENTE)),
+        ),
+        auditLogs: await contar(tx, auditLogs, eq(auditLogs.organizationId, organizationId)),
+      });
+      const removidos: DeleteOrganizacaoResult["removidos"] = {
+        unidades: await contar(tx, unidades, eq(unidades.organizationId, organizationId)),
+        papeis: await contar(tx, papeis, eq(papeis.organizationId, organizationId)),
+        concessoes: await contar(tx, concessoesFerramenta, eq(concessoesFerramenta.organizationId, organizationId)),
+        provedoresLlm: await contar(tx, provedoresLlm, eq(provedoresLlm.organizationId, organizationId)),
+        agendamentos: await contar(tx, agendamentosOrg, eq(agendamentosOrg.organizationId, organizationId)),
+        agentesDinamicos: await contar(tx, agentesDinamicos, eq(agentesDinamicos.organizationId, organizationId)),
+        skillsDinamicas: await contar(tx, skillsDinamicas, eq(skillsDinamicas.organizationId, organizationId)),
+      };
+      const apagadas = await tx
+        .delete(organizacoes)
+        .where(and(eq(organizacoes.id, organizationId), eq(organizacoes.tipo, "cliente")))
+        .returning({ id: organizacoes.id });
+      if (apagadas.length === 0) {
+        // Linha visível e `cliente`, mas o DELETE não a alcançou: policy de DELETE ausente (0004 não aplicada).
+        throw new GovernanceError("NAO_AUTORIZADO", "Exclusão de Organização bloqueada pela política de isolamento (RLS).");
+      }
+      return { organizationId, slug: org.slug, removidos };
+    });
+  }
+
+  async updateUnidade(organizationId: string, unidadeId: string, patch: UpdateUnidadePatch): Promise<UnidadeRecord> {
+    assertUuid(unidadeId, "unidadeId");
+    const { dados, campos } = validarPatchUnidade(patch);
+    return this.withTenant(organizationId, async (tx) => {
+      const [row] = await tx
+        .update(unidades)
+        .set(dados)
+        .where(and(eq(unidades.organizationId, organizationId), eq(unidades.id, unidadeId)))
+        .returning();
+      if (!row) throw erroUnidadeNaoEncontrada();
+      await this.audit(tx, organizationId, {
+        correlationId: `governance:${unidadeId}`,
+        eventType: "unidade.atualizada",
+        payload: { unidadeId, campos },
+      });
+      return toUnidade(row);
+    });
+  }
+
+  async deleteUnidade(organizationId: string, unidadeId: string): Promise<void> {
+    assertUuid(unidadeId, "unidadeId");
+    await this.withTenant(organizationId, async (tx) => {
+      const where = and(eq(unidades.organizationId, organizationId), eq(unidades.id, unidadeId));
+      const [atual] = await tx.select().from(unidades).where(where).for("update");
+      if (!atual) throw erroUnidadeNaoEncontrada();
+      const grupos = await contar(
+        tx,
+        gruposWhatsapp,
+        and(eq(gruposWhatsapp.organizationId, organizationId), eq(gruposWhatsapp.unidadeId, unidadeId)),
+      );
+      // Remover a Unidade do escopo de um Papel AMPLIARIA o acesso dele (escalada de privilégio).
+      const papeisComEscopo = await contar(
+        tx,
+        papeis,
+        and(
+          eq(papeis.organizationId, organizationId),
+          sql`exists (select 1 from jsonb_array_elements_text(${papeis.unidadeIds}) as e(v) where lower(e.v) = lower(${unidadeId}))`,
+        ),
+      );
+      if (grupos > 0 || papeisComEscopo > 0) throw erroUnidadeReferenciada(grupos, papeisComEscopo);
+      await tx.delete(unidades).where(where);
+      await this.audit(tx, organizationId, {
+        correlationId: `governance:${unidadeId}`,
+        eventType: "unidade.excluida",
+        payload: { unidadeId, nome: atual.nome, tipo: atual.tipo },
+      });
+    });
+  }
+
+  async deleteUsuario(organizationId: string, usuarioId: string): Promise<void> {
+    assertUuid(usuarioId, "usuarioId");
+    await this.withTenant(organizationId, async (tx) => {
+      const where = and(eq(usuarios.organizationId, organizationId), eq(usuarios.id, usuarioId));
+      const [atual] = await tx.select({ id: usuarios.id }).from(usuarios).where(where).for("update");
+      if (!atual) throw new GovernanceError("NAO_ENCONTRADO", "Usuário não encontrado nesta Organização.");
+      const papeisRemovidos = await contar(
+        tx,
+        usuarioPapeis,
+        and(eq(usuarioPapeis.organizationId, organizationId), eq(usuarioPapeis.usuarioId, usuarioId)),
+      );
+      const carteirasRemovidas = await contar(
+        tx,
+        carteiras,
+        and(eq(carteiras.organizationId, organizationId), eq(carteiras.usuarioId, usuarioId)),
+      );
+      // usuario_papeis e carteiras saem pelos FKs compostos ON DELETE CASCADE.
+      await tx.delete(usuarios).where(where);
+      await this.audit(tx, organizationId, {
+        correlationId: `governance:${usuarioId}`,
+        eventType: "usuario.excluido",
+        payload: { usuarioId, papeisRemovidos, carteirasRemovidas },
+      });
+    });
+  }
+
+  async updatePapel(organizationId: string, papelId: string, patch: UpdatePapelPatch): Promise<PapelRecord> {
+    assertUuid(papelId, "papelId");
+    const { dados, campos } = validarPatchPapel(patch);
+    return this.withTenant(organizationId, async (tx) => {
+      const where = and(eq(papeis.organizationId, organizationId), eq(papeis.id, papelId));
+      const [atual] = await tx.select({ id: papeis.id }).from(papeis).where(where).for("update");
+      if (!atual) throw new GovernanceError("NAO_ENCONTRADO", "Papel não encontrado nesta Organização.");
+      if (dados.nome !== undefined) {
+        const duplicados = await contar(
+          tx,
+          papeis,
+          and(eq(papeis.organizationId, organizationId), eq(papeis.nome, dados.nome), ne(papeis.id, papelId)),
+        );
+        if (duplicados > 0) throw erroPapelDuplicado(dados.nome);
+      }
+      // UNIQUE (organization_id, nome) continua sendo a barreira final (23505 => CONFLITO).
+      const [row] = await tx.update(papeis).set(dados).where(where).returning();
+      if (!row) throw erroCorrida();
+      const record = toPapel(row);
+      await this.audit(tx, organizationId, {
+        correlationId: `governance:${papelId}`,
+        eventType: "papel.atualizado",
+        payload: { papelId, campos, nivelPermissao: record.nivelPermissao },
+      });
+      return record;
+    });
+  }
+
+  async deletePapel(organizationId: string, papelId: string): Promise<void> {
+    assertUuid(papelId, "papelId");
+    await this.withTenant(organizationId, async (tx) => {
+      const where = and(eq(papeis.organizationId, organizationId), eq(papeis.id, papelId));
+      const [atual] = await tx.select({ nome: papeis.nome }).from(papeis).where(where).for("update");
+      if (!atual) throw new GovernanceError("NAO_ENCONTRADO", "Papel não encontrado nesta Organização.");
+      const atribuicoesRemovidas = await contar(
+        tx,
+        usuarioPapeis,
+        and(eq(usuarioPapeis.organizationId, organizationId), eq(usuarioPapeis.papelId, papelId)),
+      );
+      // usuario_papeis sai pelo FK composto ON DELETE CASCADE.
+      await tx.delete(papeis).where(where);
+      await this.audit(tx, organizationId, {
+        correlationId: `governance:${papelId}`,
+        eventType: "papel.excluido",
+        payload: { papelId, nome: atual.nome, atribuicoesRemovidas },
+      });
+    });
+  }
+
+  async updateCarteira(organizationId: string, carteiraId: string, nivelPermissao: NivelPermissao): Promise<CarteiraRecord> {
+    assertUuid(carteiraId, "carteiraId");
+    assertNivel(nivelPermissao, "nivelPermissao");
+    return this.withTenant(organizationId, async (tx) => {
+      const where = and(eq(carteiras.organizationId, organizationId), eq(carteiras.id, carteiraId));
+      const [atual] = await tx.select({ nivelPermissao: carteiras.nivelPermissao }).from(carteiras).where(where).for("update");
+      if (!atual) throw new GovernanceError("NAO_ENCONTRADO", "Carteira não encontrada.");
+      const [row] = await tx.update(carteiras).set({ nivelPermissao }).where(where).returning();
+      if (!row) throw erroCorrida();
+      await this.audit(tx, organizationId, {
+        correlationId: `governance:${carteiraId}`,
+        eventType: "carteira.atualizada",
+        payload: {
+          carteiraId,
+          usuarioId: row.usuarioId,
+          targetOrganizationId: row.targetOrganizationId,
+          nivelAnterior: atual.nivelPermissao,
+          nivelPermissao,
+        },
+      });
+      return toCarteira(row);
+    });
+  }
+
+  async updateGrupoWhatsapp(
+    organizationId: string,
+    grupoId: string,
+    patch: UpdateGrupoWhatsappPatch,
+  ): Promise<GrupoWhatsappRecord> {
+    assertUuid(grupoId, "grupoId");
+    const { dados, campos } = validarPatchGrupo(patch);
+    return this.withTenant(organizationId, async (tx) => {
+      const where = and(eq(gruposWhatsapp.organizationId, organizationId), eq(gruposWhatsapp.id, grupoId));
+      const [atual] = await tx.select({ id: gruposWhatsapp.id }).from(gruposWhatsapp).where(where).for("update");
+      if (!atual) throw new GovernanceError("NAO_ENCONTRADO", "Grupo WhatsApp não encontrado.");
+      if (dados.unidadeId != null) {
+        // O FK composto (organization_id, unidade_id) também barra Unidade de outra Organização.
+        const existe = await contar(
+          tx,
+          unidades,
+          and(eq(unidades.organizationId, organizationId), eq(unidades.id, dados.unidadeId)),
+        );
+        if (existe === 0) throw erroUnidadeNaoEncontrada();
+      }
+      const [row] = await tx.update(gruposWhatsapp).set(dados).where(where).returning();
+      if (!row) throw erroCorrida();
+      await this.audit(tx, organizationId, {
+        correlationId: `governance:${grupoId}`,
+        eventType: "grupo_whatsapp.atualizado",
+        payload: { grupoId, wahaGroupId: row.wahaGroupId, campos },
+      });
+      return toGrupo(row);
+    });
+  }
+
+  /** Sempre `withTenant` + filtro por Organização: NUNCA o lookup cross-tenant por nome. */
+  async updateSessaoWaha(
+    organizationId: string,
+    sessionName: string,
+    patch: UpdateSessaoWahaPatch,
+  ): Promise<SessaoWahaRecord> {
+    assertTexto(sessionName, "sessionName");
+    const { dados, campos } = validarPatchSessao(patch);
+    return this.withTenant(organizationId, async (tx) => {
+      const [row] = await tx
+        .update(sessoesWaha)
+        .set(dados)
+        .where(and(eq(sessoesWaha.organizationId, organizationId), eq(sessoesWaha.sessionName, sessionName)))
+        .returning();
+      if (!row) throw erroSessaoNaoEncontrada();
+      await this.audit(tx, organizationId, {
+        correlationId: `governance:${row.id}`,
+        eventType: "sessao_waha.atualizada",
+        payload: { sessionName, campos, riskProfile: row.riskProfile, status: row.status },
+      });
+      return toSessao(row);
+    });
+  }
+
+  async deleteSessaoWaha(organizationId: string, sessionName: string): Promise<void> {
+    assertTexto(sessionName, "sessionName");
+    await this.withTenant(organizationId, async (tx) => {
+      const where = and(eq(sessoesWaha.organizationId, organizationId), eq(sessoesWaha.sessionName, sessionName));
+      const [atual] = await tx
+        .select({ id: sessoesWaha.id, riskProfile: sessoesWaha.riskProfile })
+        .from(sessoesWaha)
+        .where(where)
+        .for("update");
+      if (!atual) throw erroSessaoNaoEncontrada();
+      const grupos = await contar(
+        tx,
+        gruposWhatsapp,
+        and(eq(gruposWhatsapp.organizationId, organizationId), eq(gruposWhatsapp.sessionId, sessionName)),
+      );
+      if (grupos > 0) throw erroSessaoEmUso(grupos);
+      await tx.delete(sessoesWaha).where(where);
+      await this.audit(tx, organizationId, {
+        correlationId: `governance:${atual.id}`,
+        eventType: "sessao_waha.excluida",
+        payload: { sessionName, riskProfile: atual.riskProfile },
+      });
+    });
+  }
+}
+
+/** `count(*)` tipado dentro da transação corrente (sujeito ao RLS do contexto). */
+async function contar(tx: GovernanceTx, tabela: PgTable, where: SQL | undefined): Promise<number> {
+  const [r] = await tx.select({ n: sql<number>`count(*)::int` }).from(tabela).where(where);
+  return Number(r?.n ?? 0);
 }

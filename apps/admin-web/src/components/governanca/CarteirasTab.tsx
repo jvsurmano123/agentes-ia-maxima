@@ -5,7 +5,7 @@ import { ArrowRight, Loader2, Plus, RefreshCw, Trash2, Wallet } from "lucide-rea
 import type { CarteiraDetalhada, UsuarioComPapeis } from "@maxima/shared-types";
 import { Modal } from "@/components/Modal";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
-import { ErrorAlert } from "@/components/ErrorAlert";
+import { ErrorAlert, resumoErro } from "@/components/ErrorAlert";
 import { useOrg } from "@/components/OrgContext";
 import { useToast } from "@/components/Toast";
 import { api } from "@/lib/api";
@@ -28,6 +28,7 @@ export function CarteirasTab() {
   const [erro, setErro] = useState<ApiErrorInfo | null>(null);
   const [novaAberta, setNovaAberta] = useState(false);
   const [removendo, setRemovendo] = useState<CarteiraDetalhada | null>(null);
+  const [salvandoNivel, setSalvandoNivel] = useState<Set<string>>(() => new Set());
 
   const carregar = useCallback(async () => {
     if (!ehInterna) return;
@@ -54,6 +55,34 @@ export function CarteirasTab() {
       ativo = false;
     };
   }, [orgId, ehInterna]);
+
+  /** Troca o Nível na hora (otimista) e desfaz visualmente se o servidor recusar. */
+  async function alterarNivel(carteira: CarteiraDetalhada, nivel: NivelPermissao) {
+    if (offline || nivel === carteira.nivelPermissao || salvandoNivel.has(carteira.id)) return;
+    const anterior = carteira.nivelPermissao;
+    const aplicar = (valor: NivelPermissao) =>
+      setCarteiras((atual) =>
+        atual ? atual.map((item) => (item.id === carteira.id ? { ...item, nivelPermissao: valor } : item)) : atual,
+      );
+    aplicar(nivel);
+    setSalvandoNivel((atual) => new Set(atual).add(carteira.id));
+    const resposta = await api.atualizarCarteira(orgId, carteira.id, nivel);
+    setSalvandoNivel((atual) => {
+      const proximo = new Set(atual);
+      proximo.delete(carteira.id);
+      return proximo;
+    });
+    if (!resposta.ok) {
+      aplicar(anterior);
+      toast.error("Não foi possível alterar o Nível", resumoErro(resposta.error));
+      return;
+    }
+    if (resposta.data) aplicar(resposta.data.nivelPermissao);
+    toast.success(
+      "Nível da Carteira atualizado",
+      `${carteira.usuarioNome} → ${carteira.targetOrganizationNome} · Nível ${ROTULOS_NIVEL_CURTO[resposta.data?.nivelPermissao ?? nivel]}`,
+    );
+  }
 
   const grupos = useMemo(() => {
     const mapa = new Map<string, { nome: string; itens: CarteiraDetalhada[] }>();
@@ -164,9 +193,24 @@ export function CarteirasTab() {
                       </div>
                     </div>
                     <span className="card-row-control">
-                      <span className="chip" title={DESCRICOES_NIVEL[carteira.nivelPermissao]}>
-                        Nível {ROTULOS_NIVEL_CURTO[carteira.nivelPermissao]}
-                      </span>
+                      {salvandoNivel.has(carteira.id) ? (
+                        <Loader2 size={13} className="spin text-3" aria-label="Salvando Nível…" />
+                      ) : null}
+                      <select
+                        className="select input-sm gov-nivel-select"
+                        value={carteira.nivelPermissao}
+                        onChange={(event) => void alterarNivel(carteira, Number(event.target.value) as NivelPermissao)}
+                        disabled={offline || salvandoNivel.has(carteira.id)}
+                        aria-label={`Nível de Permissão de ${carteira.usuarioNome} em ${carteira.targetOrganizationNome}`}
+                        aria-busy={salvandoNivel.has(carteira.id)}
+                        title={offline ? MOTIVO_OFFLINE : DESCRICOES_NIVEL[carteira.nivelPermissao]}
+                      >
+                        {NIVEIS_PERMISSAO.map((item) => (
+                          <option key={item} value={item}>
+                            Nível {ROTULOS_NIVEL_CURTO[item]}
+                          </option>
+                        ))}
+                      </select>
                       <button
                         type="button"
                         className="icon-btn is-sm"

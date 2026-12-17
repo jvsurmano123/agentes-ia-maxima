@@ -110,6 +110,31 @@ function AppProviders({ children }: { children: ReactNode }) {
     [setActiveOrgId],
   );
 
+  const atualizarOrganizacaoLocal = useCallback((org: Organizacao) => {
+    setEstado((atual) =>
+      atual
+        ? { ...atual, organizacoes: atual.organizacoes.map((item) => (item.id === org.id ? org : item)) }
+        : atual,
+    );
+  }, []);
+
+  const removerOrganizacaoLocal = useCallback(
+    (id: string) => {
+      if (!estado) return;
+      const restantes = estado.organizacoes.filter((org) => org.id !== id);
+      // A Organização interna nunca é apagada: a lista jamais fica vazia.
+      if (restantes.length === 0) return;
+      setEstado((atual) =>
+        atual ? { ...atual, organizacoes: atual.organizacoes.filter((org) => org.id !== id) } : atual,
+      );
+      if (estado.activeOrgId === id) {
+        const proxima = restantes.find((org) => org.tipo === "interna") ?? restantes[0]!;
+        setActiveOrgId(proxima.id);
+      }
+    },
+    [estado, setActiveOrgId],
+  );
+
   const refreshHealth = useCallback(async () => {
     const resposta = await api.getHealth();
     setEstado((atual) => (atual ? { ...atual, health: resposta.data, healthSource: resposta.source } : atual));
@@ -138,6 +163,8 @@ function AppProviders({ children }: { children: ReactNode }) {
       activeOrgId: activeOrg.id,
       setActiveOrgId,
       registrarOrganizacao,
+      atualizarOrganizacaoLocal,
+      removerOrganizacaoLocal,
       health: estado.health ?? getPreviewHealth(),
       source,
       healthSource: estado.healthSource,
@@ -146,7 +173,17 @@ function AppProviders({ children }: { children: ReactNode }) {
       telasAbertas,
       refreshTelas,
     };
-  }, [estado, source, setActiveOrgId, registrarOrganizacao, refreshHealth, telasAbertas, refreshTelas]);
+  }, [
+    estado,
+    source,
+    setActiveOrgId,
+    registrarOrganizacao,
+    atualizarOrganizacaoLocal,
+    removerOrganizacaoLocal,
+    refreshHealth,
+    telasAbertas,
+    refreshTelas,
+  ]);
 
   if (!value) return <ShellCarregando />;
 
