@@ -96,13 +96,28 @@ importers:
       '@maxima/tool-registry':
         specifier: workspace:*
         version: link:../../packages/tool-registry
+      drizzle-orm:
+        specifier: ^0.45.4
+        version: 0.45.4(@opentelemetry/api@1.10.0)(@types/pg@8.23.1)(pg@8.23.1)
       hono:
         specifier: ^5.0.3
         version: 5.0.3
+      pg:
+        specifier: ^8.23.1
+        version: 8.23.1
+      pg-boss:
+        specifier: ^12.42.2
+        version: 12.42.2(@opentelemetry/api@1.10.0)
+      yaml:
+        specifier: ^2.9.1
+        version: 2.9.1
       zod:
         specifier: ^4.6.7
         version: 4.6.7
     devDependencies:
+      esbuild:
+        specifier: ^0.25.12
+        version: 0.25.12
       mastra:
         specifier: ^1.44.0
         version: 1.44.0(@bufbuild/protobuf@2.17.0)(@mastra/core@1.89.0(@bufbuild/protobuf@2.17.0)(@opentelemetry/api@1.10.0)(express@5.3.0)(zod@4.6.7))(@mastra/mcp@2.13.0(@mastra/core@1.89.0(@bufbuild/protobuf@2.17.0)(@opentelemetry/api@1.10.0)(express@5.3.0)(zod@4.6.7))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(tsx@4.23.16)(zod@4.6.7))(@mastra/pg@1.40.1(@mastra/core@1.89.0(@bufbuild/protobuf@2.17.0)(@opentelemetry/api@1.10.0)(express@5.3.0)(zod@4.6.7)))(@opentelemetry/api@1.10.0)(bare-buffer@3.7.4)(express@5.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(tsx@4.23.16)(zod@4.6.7)
@@ -111,7 +126,7 @@ importers:
         version: 4.23.16
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.12)(vite@8.4.4(@types/node@26.6.12)(esbuild@0.28.2)(tsx@4.23.16)(yaml@2.9.1))
+        version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.12)(vite@8.4.4(@types/node@26.6.12)(esbuild@0.25.12)(tsx@4.23.16)(yaml@2.9.1))
 
   packages/channel-whatsapp:
     dependencies:
@@ -6132,6 +6147,15 @@ snapshots:
   '@typescript/typescript-win32-x64@7.0.2':
     optional: true
 
+  '@vitest/mocker@5.1.2(vite@8.4.4(@types/node@26.6.12)(esbuild@0.25.12)(tsx@4.23.16)(yaml@2.9.1))':
+    dependencies:
+      '@jridgewell/trace-mapping': 0.3.31
+      '@vitest/spy': 5.1.2
+      estree-walker: 3.0.3
+      magic-string: 1.5.1
+    optionalDependencies:
+      vite: 8.4.4(@types/node@26.6.12)(esbuild@0.25.12)(tsx@4.23.16)(yaml@2.9.1)
+
   '@vitest/mocker@5.1.2(vite@8.4.4(@types/node@26.6.12)(esbuild@0.28.2)(tsx@4.23.16)(yaml@2.9.1))':
     dependencies:
       '@jridgewell/trace-mapping': 0.3.31
@@ -8341,6 +8365,21 @@ snapshots:
       '@types/unist': 3.0.3
       vfile-message: 4.0.4
 
+  vite@8.4.4(@types/node@26.6.12)(esbuild@0.25.12)(tsx@4.23.16)(yaml@2.9.1):
+    dependencies:
+      lightningcss: 1.33.0
+      picomatch: 4.0.7
+      postcss: 8.5.35
+      rolldown: 1.5.1
+      tinyglobby: 0.2.17
+    optionalDependencies:
+      '@types/node': 26.6.12
+      esbuild: 0.25.12
+      fsevents: 2.3.3
+      napi-windows-process-start-time: 0.1.0
+      tsx: 4.23.16
+      yaml: 2.9.1
+
   vite@8.4.4(@types/node@26.6.12)(esbuild@0.28.2)(tsx@4.23.16)(yaml@2.9.1):
     dependencies:
       lightningcss: 1.33.0
@@ -8355,6 +8394,28 @@ snapshots:
       napi-windows-process-start-time: 0.1.0
       tsx: 4.23.16
       yaml: 2.9.1
+
+  vitest@5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.12)(vite@8.4.4(@types/node@26.6.12)(esbuild@0.25.12)(tsx@4.23.16)(yaml@2.9.1)):
+    dependencies:
+      '@types/chai': 5.2.3
+      '@vitest/mocker': 5.1.2(vite@8.4.4(@types/node@26.6.12)(esbuild@0.25.12)(tsx@4.23.16)(yaml@2.9.1))
+      chai: 6.3.0
+      es-module-lexer: 2.3.2
+      expect-type: 1.4.0
+      magic-string: 1.5.1
+      obug: 3.0.0
+      picomatch: 4.0.7
+      std-env: 4.3.0
+      tinybench: 6.2.5
+      tinyexec: 1.5.1
+      tinyglobby: 0.2.17
+      vite: 8.4.4(@types/node@26.6.12)(esbuild@0.25.12)(tsx@4.23.16)(yaml@2.9.1)
+      why-is-node-running: 3.2.1
+    optionalDependencies:
+      '@opentelemetry/api': 1.10.0
+      '@types/node': 26.6.12
+    transitivePeerDependencies:
+      - msw
 
   vitest@5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.12)(vite@8.4.4(@types/node@26.6.12)(esbuild@0.28.2)(tsx@4.23.16)(yaml@2.9.1)):
     dependencies:

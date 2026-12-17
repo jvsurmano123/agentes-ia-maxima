@@ -6,8 +6,12 @@ coverage/
 .env.local
 .mastra/
 .vercel/
+apps/mastra-server/api/index.mjs
+apps/mastra-server/api/index.mjs.map
 *.log
 .DS_Store
 *.tsbuildinfo
 next-env.d.ts
 scratch/
+.vercel
+.env*

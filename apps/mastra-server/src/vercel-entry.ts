@@ -1,19 +1,14 @@
 /**
- * Entrypoint Vercel Serverless para o `@maxima/mastra-server` (Hono).
- *
- * Inicializa o runtime + storage + bootstrap de Organizações uma única vez por
- * instância aquecida (sem iniciar cron em loop infinito em serverless) e delega
- * cada requisição HTTP ao `app.fetch` do Hono.
+ * Entrypoint Vercel Serverless (Web Fetch API nativo) para o `@maxima/mastra-server`.
  */
 import { existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Hono } from "hono";
-import { handle } from "hono/vercel";
-import { createApp } from "../src/app.js";
-import { loadConfig } from "../src/config.js";
-import { bootstrapOrganizations } from "../src/dev-seed.js";
-import { createMaximaRuntime } from "../src/runtime.js";
+import type { Hono } from "hono";
+import { createApp } from "./app.js";
+import { loadConfig } from "./config.js";
+import { bootstrapOrganizations } from "./dev-seed.js";
+import { createMaximaRuntime } from "./runtime.js";
 
 function resolveSopsDir(): string {
   const roots = [process.cwd(), dirname(fileURLToPath(import.meta.url))];
@@ -51,18 +46,15 @@ async function getApp(): Promise<Hono> {
   return appPromise;
 }
 
-const gateway = new Hono();
-gateway.all("*", async (c) => {
+async function dispatch(request: Request): Promise<Response> {
   const inner = await getApp();
-  return inner.fetch(c.req.raw);
-});
+  return inner.fetch(request);
+}
 
-const vercelHandler = handle(gateway);
-
-export const GET = vercelHandler;
-export const POST = vercelHandler;
-export const PUT = vercelHandler;
-export const PATCH = vercelHandler;
-export const DELETE = vercelHandler;
-export const OPTIONS = vercelHandler;
-export default vercelHandler;
+export const GET = dispatch;
+export const POST = dispatch;
+export const PUT = dispatch;
+export const PATCH = dispatch;
+export const DELETE = dispatch;
+export const OPTIONS = dispatch;
+export default { fetch: dispatch };
