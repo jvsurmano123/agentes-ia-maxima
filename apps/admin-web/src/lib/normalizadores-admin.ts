@@ -188,6 +188,7 @@ export function normalizarTesteConexao(raw: unknown, agoraIso: string): TestarCo
     statusCode: num(registro.statusCode) ?? null,
     mensagem: str(registro.mensagem) ?? str(registro.message) ?? (registro.ok ? "Conexão OK." : "Falha na conexão."),
     testadoEm: str(registro.testadoEm) ?? agoraIso,
+    ...(typeof registro.requiresOAuth === "boolean" ? { requiresOAuth: registro.requiresOAuth } : {}),
   };
 }
 

@@ -83,6 +83,8 @@ import type {
   ExecutarAgendamentoResponse,
   ListProvedoresLlmResponse,
   LlmProvider,
+  McpOAuthStartRequest,
+  McpOAuthStartResponse,
   MetricasAuditoriaResponse,
   PapelResponse,
   ProvedorLlmResponse,
@@ -1881,6 +1883,31 @@ export class AdminApiClient {
       "POST",
       undefined,
       (data) => normalizarTesteConexao(data, agoraIso),
+    );
+  }
+
+  iniciarOAuthConcessao(
+    orgId: string,
+    concessaoId: string,
+    input: McpOAuthStartRequest,
+  ): Promise<StudioResult<McpOAuthStartResponse>> {
+    return this.escrita(
+      `${this.orgPath(orgId)}/concessoes/${encodeURIComponent(concessaoId)}/oauth/start`,
+      "POST",
+      input,
+      (data) => {
+        if (!isRecord(data) || typeof data.authorizeUrl !== "string" || !isRecord(data.discovered)) return null;
+        return data as unknown as McpOAuthStartResponse;
+      },
+    );
+  }
+
+  desconectarOAuthConcessao(orgId: string, concessaoId: string): Promise<StudioResult<ConcessaoFerramentaView | null>> {
+    return this.mutacao(
+      `${this.orgPath(orgId)}/concessoes/${encodeURIComponent(concessaoId)}/oauth/disconnect`,
+      "POST",
+      undefined,
+      (data) => normalizarConcessao(registroDe(data, ["concessao", "grant"])),
     );
   }
 

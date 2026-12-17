@@ -165,9 +165,43 @@ async function discardBody(response: Response): Promise<void> {
 // Concessões de Ferramenta
 // ---------------------------------------------------------------------------
 export interface ConcessaoProbeInput {
-  concessao: Pick<ConcessaoFerramentaRecord, "tipo" | "endpointUrl" | "toolKey">;
-  /** Segredo decifrado (server-side). Enviado apenas como Bearer quando apropriado. */
+  concessao: Pick<ConcessaoFerramentaRecord, "tipo" | "endpointUrl" | "toolKey"> & { config?: Record<string, unknown> };
+  /** Segredo decifrado (server-side). Enviado conforme `config.auth` (Bearer, API Key, Basic ou OAuth2). */
   secret: string | null;
+}
+
+function buildProbeAuthHeaders(
+  config: Record<string, unknown> | undefined,
+  secretRaw: string | null,
+): Record<string, string> {
+  if (!secretRaw) return {};
+  let parsed: Record<string, string> = {};
+  try {
+    const obj = JSON.parse(secretRaw) as unknown;
+    if (obj && typeof obj === "object" && !Array.isArray(obj)) {
+      parsed = Object.fromEntries(Object.entries(obj as Record<string, unknown>).map(([k, v]) => [k, String(v)]));
+    }
+  } catch {
+    parsed = { token: secretRaw, apiKey: secretRaw, access_token: secretRaw, secret: secretRaw };
+  }
+  const auth = (config?.auth && typeof config.auth === "object" ? config.auth : {}) as Record<string, unknown>;
+  const tipo = typeof auth.tipo === "string" ? auth.tipo : "bearer";
+  if (tipo === "none") return {};
+  if (tipo === "oauth2") {
+    const token = parsed[String(auth.secretKey ?? "access_token")] ?? parsed.access_token ?? parsed.token;
+    return token ? { authorization: `Bearer ${token}` } : {};
+  }
+  if (tipo === "api_key_header" && typeof auth.headerName === "string" && auth.headerName.trim()) {
+    const val = parsed[String(auth.secretKey ?? "apiKey")] ?? parsed.apiKey ?? parsed.token;
+    return val ? { [auth.headerName.trim()]: `${typeof auth.prefix === "string" ? auth.prefix : ""}${val}` } : {};
+  }
+  if (tipo === "basic") {
+    const user = parsed[String(auth.usernameKey ?? "username")] ?? parsed.username;
+    const pass = parsed[String(auth.passwordKey ?? "password")] ?? parsed.password;
+    return user && pass ? { authorization: `Basic ${Buffer.from(`${user}:${pass}`).toString("base64")}` } : {};
+  }
+  const token = parsed[String(auth.secretKey ?? "token")] ?? parsed.token ?? parsed.access_token ?? secretRaw;
+  return token ? { authorization: `Bearer ${token}` } : {};
 }
 
 const HTTP_TIPOS = new Set(["mcp_http", "rest_api", "ingestion_pipeline"]);
@@ -202,19 +236,32 @@ export async function probeConcessao(input: ConcessaoProbeInput, deps: ProbeDeps
 
   const headers: Record<string, string> = { accept: "application/json, text/event-stream, */*" };
   // Pluggy autentica por clientId/clientSecret em /auth: o probe testa apenas alcance.
-  if (input.secret && concessao.tipo !== "open_finance_pluggy") headers.authorization = `Bearer ${input.secret}`;
+  if (input.secret && concessao.tipo !== "open_finance_pluggy") {
+    Object.assign(headers, buildProbeAuthHeaders(concessao.config, input.secret));
+  }
 
   const raw = await timedFetch(url.toString(), { method: "GET", headers }, CONCESSAO_PROBE_TIMEOUT_MS, deps);
   if (!raw.response) return { ...base, ok: false, latencyMs: raw.latencyMs, statusCode: null, mensagem: raw.falha ?? "Falha de rede." };
   const status = raw.response.status;
+  const wwwAuth = raw.response.headers.get("www-authenticate") ?? "";
   await discardBody(raw.response);
   if (status === 401 || status === 403) {
+    const authCfg = (concessao.config?.auth && typeof concessao.config.auth === "object" ? concessao.config.auth : {}) as Record<string, unknown>;
+    const looksOAuth =
+      status === 401 &&
+      (authCfg.tipo === "oauth2" || /resource_metadata|bearer|oauth/i.test(wwwAuth) || concessao.tipo === "mcp_http");
     return {
       ...base,
       ok: false,
       latencyMs: raw.latencyMs,
       statusCode: status,
-      mensagem: `Endpoint alcançável, mas a credencial foi recusada (HTTP ${status}). Verifique ou rotacione o segredo da Concessão.`,
+      ...(looksOAuth ? { requiresOAuth: true } : {}),
+      mensagem:
+        authCfg.tipo === "oauth2"
+          ? `Autenticação OAuth pendente ou expirada (HTTP ${status}). Clique em “Fazer login” para autenticar pela aplicação.`
+          : looksOAuth && !input.secret
+            ? `Endpoint alcançável, mas exige autenticação (HTTP ${status}). Configure OAuth 2.1 para fazer login pela aplicação ou informe a credencial.`
+            : `Endpoint alcançável, mas a credencial foi recusada (HTTP ${status}). Verifique/rotacione o segredo ou use login OAuth 2.1.`,
     };
   }
   if (status >= 500) {

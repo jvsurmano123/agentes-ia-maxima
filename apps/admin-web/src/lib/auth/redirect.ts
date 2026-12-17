@@ -28,9 +28,11 @@ export type ClassificacaoRota = "publica" | "api-auth" | "api-studio" | "protegi
 /** Classifica um pathname para o `proxy.ts`. */
 export function classificarRota(pathname: string): ClassificacaoRota {
   if (pathname === ROTA_LOGIN || pathname.startsWith(`${ROTA_LOGIN}/`)) return "publica";
+  if (pathname.startsWith("/.well-known/")) return "publica";
   if (pathname.startsWith("/_next/") || pathname === "/icon.svg" || pathname === "/favicon.ico") return "publica";
   if (/\.(?:svg|png|jpe?g|gif|webp|ico|txt|xml|woff2?|map)$/i.test(pathname)) return "publica";
   if (pathname === "/api/auth" || pathname.startsWith("/api/auth/")) return "api-auth";
+  if (pathname === "/api/oauth" || pathname.startsWith("/api/oauth/")) return "api-auth";
   if (pathname === "/api/studio" || pathname.startsWith("/api/studio/")) return "api-studio";
   return "protegida";
 }

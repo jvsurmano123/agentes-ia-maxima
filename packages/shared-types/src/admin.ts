@@ -259,8 +259,66 @@ export const TestarConexaoResponseSchema = z.object({
   statusCode: z.number().int().nullable(),
   mensagem: z.string(),
   testadoEm: IsoDate,
+  /** `true` quando o servidor respondeu 401 indicando autenticação OAuth (RFC 9728 / WWW-Authenticate). */
+  requiresOAuth: z.boolean().optional(),
 });
 export type TestarConexaoResponse = z.infer<typeof TestarConexaoResponseSchema>;
+
+// ---------------------------------------------------------------------------
+// OAuth 2.1 para Concessões MCP / HTTP (RFC 9728 + RFC 8414 + RFC 7591 + PKCE)
+// ---------------------------------------------------------------------------
+export const McpOAuthStatusSchema = z.object({
+  conectado: z.boolean(),
+  conectadoEm: IsoDate.nullable().optional(),
+  expiresAt: IsoDate.nullable().optional(),
+  scope: z.string().nullable().optional(),
+  issuer: z.string().nullable().optional(),
+  clientId: z.string().nullable().optional(),
+  hasRefreshToken: z.boolean().optional(),
+});
+export type McpOAuthStatus = z.infer<typeof McpOAuthStatusSchema>;
+
+export const McpOAuthStartRequestSchema = z.object({
+  redirectUri: HttpUrl,
+  /** URL pública do Client ID Metadata Document (SEP-991), usado se não houver clientId nem DCR. */
+  clientMetadataUrl: HttpUrl.optional(),
+  /** Escopos adicionais/override para esta autorização. */
+  scopes: z.array(z.string().trim().min(1)).optional(),
+});
+export type McpOAuthStartRequest = z.input<typeof McpOAuthStartRequestSchema>;
+
+export const McpOAuthStartResponseSchema = z.object({
+  authorizeUrl: z.string().url(),
+  discovered: z.object({
+    issuer: z.string().nullable(),
+    authorizationEndpoint: z.string().url(),
+    tokenEndpoint: z.string().url(),
+    registrationEndpoint: z.string().url().nullable(),
+    clientId: z.string().min(1),
+    scopes: z.array(z.string()),
+    registrationMode: z.enum(["manual", "dcr", "client_metadata_url"]),
+  }),
+});
+export type McpOAuthStartResponse = z.infer<typeof McpOAuthStartResponseSchema>;
+
+export const McpOAuthCallbackRequestSchema = z.object({
+  code: z.string().min(1).optional(),
+  state: z.string().min(1),
+  error: z.string().optional(),
+  errorDescription: z.string().optional(),
+});
+export type McpOAuthCallbackRequest = z.input<typeof McpOAuthCallbackRequestSchema>;
+
+export const McpOAuthCallbackResponseSchema = z.object({
+  ok: z.boolean(),
+  organizationId: Uuid,
+  concessaoId: Uuid,
+  concessaoNome: z.string(),
+  scope: z.string().nullable(),
+  expiresAt: IsoDate.nullable(),
+  mensagem: z.string(),
+});
+export type McpOAuthCallbackResponse = z.infer<typeof McpOAuthCallbackResponseSchema>;
 
 // ---------------------------------------------------------------------------
 // Provedores de IA (cofre Cross-Model)

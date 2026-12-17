@@ -3,16 +3,21 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   Beef,
+  Check,
   CheckCircle2,
+  Copy,
   Cpu,
   FileText,
   KeyRound,
   Landmark,
   Loader2,
   Lock,
+  LogIn,
+  LogOut,
   Pencil,
   Plug,
   Plus,
+  ShieldCheck,
   Trash2,
   Wallet,
   Workflow,
@@ -24,6 +29,7 @@ import type {
   ConcessaoModo,
   ConcessaoTipo,
   EffectiveAgent,
+  McpOAuthStatus,
   NivelPermissao,
   TestarConexaoResponse,
 } from "@maxima/shared-types";
@@ -57,6 +63,56 @@ const MODOS: ConcessaoModo[] = ["leitura", "escrita_hitl"];
 const NIVEIS: NivelPermissao[] = [0, 1, 2, 3, 4];
 const TIERS = [0, 1, 2] as const;
 const TIPOS_COM_ENDPOINT: ConcessaoTipo[] = ["mcp_http", "open_finance_pluggy", "rest_api"];
+const TIPOS_COM_AUTH_HTTP: ConcessaoTipo[] = ["mcp_http", "rest_api"];
+
+type AuthTipoUi = "none" | "oauth2" | "bearer" | "api_key_header" | "basic";
+
+const ROTULOS_AUTH_UI: Record<AuthTipoUi, string> = {
+  none: "Sem autenticação",
+  oauth2: "OAuth 2.1 (Login pela aplicação)",
+  bearer: "Bearer Token",
+  api_key_header: "API Key no Header",
+  basic: "Basic Auth (Usuário e senha)",
+};
+
+function authDeConfig(config: Record<string, unknown> | undefined): Record<string, unknown> {
+  const auth = config && typeof config.auth === "object" && config.auth !== null && !Array.isArray(config.auth)
+    ? (config.auth as Record<string, unknown>)
+    : {};
+  return auth;
+}
+
+function authTipoDeConcessao(concessao: Pick<ConcessaoFerramentaView, "config" | "hasSecret">): AuthTipoUi {
+  const tipo = authDeConfig(concessao.config).tipo;
+  if (tipo === "oauth2" || tipo === "bearer" || tipo === "api_key_header" || tipo === "basic" || tipo === "none") {
+    return tipo;
+  }
+  return concessao.hasSecret ? "bearer" : "none";
+}
+
+function oauthStatusDeConcessao(concessao: Pick<ConcessaoFerramentaView, "config">): McpOAuthStatus | null {
+  const raw = concessao.config?.oauthStatus;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.conectado !== "boolean") return null;
+  return {
+    conectado: obj.conectado,
+    conectadoEm: typeof obj.conectadoEm === "string" ? obj.conectadoEm : null,
+    expiresAt: typeof obj.expiresAt === "string" ? obj.expiresAt : null,
+    scope: typeof obj.scope === "string" ? obj.scope : null,
+    issuer: typeof obj.issuer === "string" ? obj.issuer : null,
+    clientId: typeof obj.clientId === "string" ? obj.clientId : null,
+    hasRefreshToken: typeof obj.hasRefreshToken === "boolean" ? obj.hasRefreshToken : false,
+  };
+}
+
+function oauthUrlsDaOrigem(): { redirectUri: string; clientMetadataUrl: string } {
+  const origin = typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:3001";
+  return {
+    redirectUri: `${origin}/api/oauth/mcp/callback`,
+    clientMetadataUrl: `${origin}/.well-known/mcp-oauth-client.json`,
+  };
+}
 
 const GRUPOS_DETERMINISTICOS: Array<{ grupo: string; icone: LucideIcon }> = [
   { grupo: "Zootecnia", icone: Beef },
@@ -84,11 +140,21 @@ interface FormConcessao {
   agentId: string;
   endpointUrl: string;
   capabilities: string[];
+  authTipo: AuthTipoUi;
+  headerName: string;
+  headerPrefix: string;
+  basicUsername: string;
+  basicPassword: string;
+  oauthClientId: string;
+  oauthClientSecret: string;
+  oauthScopes: string;
+  oauthAuthUrl: string;
+  oauthTokenUrl: string;
   secret: string;
   ativa: boolean;
 }
 
-type CampoValidado = "nome" | "toolKey" | "endpointUrl";
+type CampoValidado = "nome" | "toolKey" | "endpointUrl" | "headerName";
 
 const FORM_INICIAL: FormConcessao = {
   nome: "",
@@ -99,11 +165,23 @@ const FORM_INICIAL: FormConcessao = {
   agentId: "",
   endpointUrl: "",
   capabilities: [],
+  authTipo: "none",
+  headerName: "X-API-Key",
+  headerPrefix: "",
+  basicUsername: "",
+  basicPassword: "",
+  oauthClientId: "",
+  oauthClientSecret: "",
+  oauthScopes: "",
+  oauthAuthUrl: "",
+  oauthTokenUrl: "",
   secret: "",
   ativa: true,
 };
 
 function formDeConcessao(concessao: ConcessaoFerramentaView): FormConcessao {
+  const auth = authDeConfig(concessao.config);
+  const scopes = Array.isArray(auth.scopes) ? auth.scopes.filter((s): s is string => typeof s === "string").join(" ") : "";
   return {
     nome: concessao.nome,
     toolKey: concessao.toolKey,
@@ -113,9 +191,82 @@ function formDeConcessao(concessao: ConcessaoFerramentaView): FormConcessao {
     agentId: concessao.agentId ?? "",
     endpointUrl: concessao.endpointUrl ?? "",
     capabilities: [...concessao.capabilities],
+    authTipo: authTipoDeConcessao(concessao),
+    headerName: typeof auth.headerName === "string" && auth.headerName ? auth.headerName : "X-API-Key",
+    headerPrefix: typeof auth.prefix === "string" ? auth.prefix : "",
+    basicUsername: "",
+    basicPassword: "",
+    oauthClientId: typeof auth.clientId === "string" ? auth.clientId : "",
+    oauthClientSecret: "",
+    oauthScopes: scopes,
+    oauthAuthUrl: typeof auth.authorizationEndpoint === "string" ? auth.authorizationEndpoint : "",
+    oauthTokenUrl: typeof auth.tokenEndpoint === "string" ? auth.tokenEndpoint : "",
     secret: "",
     ativa: concessao.ativa,
   };
+}
+
+function montarConfigAuth(form: FormConcessao, configExistente?: Record<string, unknown>): Record<string, unknown> {
+  const base: Record<string, unknown> = { ...(configExistente ?? {}) };
+  if (!TIPOS_COM_AUTH_HTTP.includes(form.tipo)) return base;
+  const authAnterior = authDeConfig(configExistente);
+  switch (form.authTipo) {
+    case "none":
+      base.auth = { tipo: "none" };
+      break;
+    case "bearer":
+      base.auth = { tipo: "bearer", secretKey: "token" };
+      break;
+    case "api_key_header":
+      base.auth = {
+        tipo: "api_key_header",
+        headerName: form.headerName.trim() || "X-API-Key",
+        secretKey: "apiKey",
+        ...(form.headerPrefix ? { prefix: form.headerPrefix } : {}),
+      };
+      break;
+    case "basic":
+      base.auth = { tipo: "basic", usernameKey: "username", passwordKey: "password" };
+      break;
+    case "oauth2": {
+      const scopes = form.oauthScopes
+        .split(/[\s,]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      base.auth = {
+        ...authAnterior,
+        tipo: "oauth2",
+        secretKey: "access_token",
+        ...(form.oauthClientId.trim() ? { clientId: form.oauthClientId.trim() } : { clientId: undefined }),
+        ...(form.oauthAuthUrl.trim() ? { authorizationEndpoint: form.oauthAuthUrl.trim() } : { authorizationEndpoint: undefined }),
+        ...(form.oauthTokenUrl.trim() ? { tokenEndpoint: form.oauthTokenUrl.trim() } : { tokenEndpoint: undefined }),
+        ...(scopes.length > 0 ? { scopes } : { scopes: undefined }),
+      };
+      break;
+    }
+  }
+  return base;
+}
+
+function montarSegredoInicial(form: FormConcessao): string | undefined {
+  if (!TIPOS_COM_AUTH_HTTP.includes(form.tipo)) {
+    const raw = form.secret.trim();
+    return raw || undefined;
+  }
+  if (form.authTipo === "basic") {
+    const u = form.basicUsername.trim();
+    const p = form.basicPassword;
+    return u && p ? JSON.stringify({ username: u, password: p }) : undefined;
+  }
+  if (form.authTipo === "oauth2") {
+    const cs = form.oauthClientSecret.trim();
+    return cs ? JSON.stringify({ client_secret: cs }) : undefined;
+  }
+  if (form.authTipo === "bearer" || form.authTipo === "api_key_header") {
+    const raw = form.secret.trim();
+    return raw || undefined;
+  }
+  return undefined;
 }
 
 function hostDe(url: string): string {
@@ -143,6 +294,9 @@ function validar(form: FormConcessao): Partial<Record<CampoValidado, string>> {
     } catch {
       erros.endpointUrl = "URL inválida. Ex.: https://servidor.exemplo/mcp";
     }
+  }
+  if (TIPOS_COM_AUTH_HTTP.includes(form.tipo) && form.authTipo === "api_key_header" && form.headerName.trim().length === 0) {
+    erros.headerName = "Informe o nome do cabeçalho (ex.: X-API-Key).";
   }
   return erros;
 }
@@ -177,6 +331,25 @@ export function ConcessoesTab({
   const [apagando, setApagando] = useState<ConcessaoFerramentaView | null>(null);
   const [testando, setTestando] = useState<Set<string>>(() => new Set());
   const [testes, setTestes] = useState<Record<string, ResultadoTeste>>({});
+  const [autenticandoOAuth, setAutenticandoOAuth] = useState<Set<string>>(() => new Set());
+
+  // Escuta o retorno do popup de callback OAuth (`/api/oauth/mcp/callback`).
+  useEffect(() => {
+    function aoReceberMensagem(event: MessageEvent) {
+      if (event.origin !== window.location.origin) return;
+      const data = event.data as { type?: string; ok?: boolean; concessaoId?: string; concessaoNome?: string; mensagem?: string } | null;
+      if (!data || data.type !== "maxima:mcp-oauth") return;
+      if (data.ok) {
+        toast.success(data.concessaoNome ? `${data.concessaoNome}: OAuth conectado` : "OAuth conectado", data.mensagem ?? "Tokens salvos no cofre.");
+        setRecarregar((valor) => valor + 1);
+      } else {
+        toast.error("Falha no login OAuth", data.mensagem ?? "Não foi possível concluir a autorização.");
+      }
+    }
+    window.addEventListener("message", aoReceberMensagem);
+    return () => window.removeEventListener("message", aoReceberMensagem);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     let ativo = true;
@@ -258,6 +431,54 @@ export function ConcessoesTab({
     }
   }
 
+  async function iniciarLoginOAuth(concessao: Pick<ConcessaoFerramentaView, "id" | "nome">) {
+    if (bloqueado || autenticandoOAuth.has(concessao.id)) return;
+    setAutenticandoOAuth((atual) => new Set(atual).add(concessao.id));
+    const { redirectUri, clientMetadataUrl } = oauthUrlsDaOrigem();
+    const resposta = await api.iniciarOAuthConcessao(orgId, concessao.id, { redirectUri, clientMetadataUrl });
+    setAutenticandoOAuth((atual) => {
+      const proximo = new Set(atual);
+      proximo.delete(concessao.id);
+      return proximo;
+    });
+    if (!resposta.ok) {
+      toast.error(`Login OAuth de ${concessao.nome}`, resumoErro(resposta.error));
+      return;
+    }
+    const largura = 600;
+    const altura = 720;
+    const left = Math.max(0, Math.round(window.screenX + (window.outerWidth - largura) / 2));
+    const top = Math.max(0, Math.round(window.screenY + (window.outerHeight - altura) / 2));
+    const popup = window.open(
+      resposta.data.authorizeUrl,
+      `maxima-mcp-oauth-${concessao.id}`,
+      `popup=yes,width=${largura},height=${altura},left=${left},top=${top}`,
+    );
+    if (!popup) {
+      // Popup bloqueado pelo navegador: redireciona na mesma aba.
+      window.location.assign(resposta.data.authorizeUrl);
+    } else {
+      toast.info(`Continue o login de ${concessao.nome}`, "Autorize o acesso na janela aberta para salvar os tokens no cofre.");
+    }
+  }
+
+  async function desconectarOAuth(concessao: ConcessaoFerramentaView) {
+    if (bloqueado || autenticandoOAuth.has(concessao.id)) return;
+    setAutenticandoOAuth((atual) => new Set(atual).add(concessao.id));
+    const resposta = await api.desconectarOAuthConcessao(orgId, concessao.id);
+    setAutenticandoOAuth((atual) => {
+      const proximo = new Set(atual);
+      proximo.delete(concessao.id);
+      return proximo;
+    });
+    if (!resposta.ok) {
+      toast.error(`Não foi possível desconectar ${concessao.nome}`, resumoErro(resposta.error));
+      return;
+    }
+    toast.success("Sessão OAuth encerrada", `${concessao.nome} · tokens removidos do cofre`);
+    setRecarregar((valor) => valor + 1);
+  }
+
   return (
     <>
       <section className="section">
@@ -302,7 +523,14 @@ export function ConcessoesTab({
                 concessao.capabilities.length > 0 ? concessao.capabilities.join(", ") : null,
               ].filter((item): item is string => item !== null);
               const emTeste = testando.has(concessao.id);
+              const emOAuth = autenticandoOAuth.has(concessao.id);
               const teste = testes[concessao.id];
+              const authTipo = authTipoDeConcessao(concessao);
+              const oauthStatus = oauthStatusDeConcessao(concessao);
+              const mostraBotaoOAuth =
+                TIPOS_COM_AUTH_HTTP.includes(concessao.tipo) &&
+                Boolean(concessao.endpointUrl) &&
+                (authTipo === "oauth2" || (teste?.ok === true && teste.data.requiresOAuth === true));
               return (
                 <div className="card-row" key={concessao.id} data-concessao-id={concessao.id}>
                   <span className="card-row-icon" aria-hidden="true">
@@ -313,7 +541,28 @@ export function ConcessoesTab({
                       <span className="truncate concessao-nome">{concessao.nome}</span>
                       <span className="badge">{ROTULOS_TIPO_CONCESSAO[concessao.tipo]}</span>
                       {!concessao.ativa ? <span className="badge">Inativa</span> : null}
-                      {concessao.hasSecret ? (
+                      {authTipo === "oauth2" ? (
+                        oauthStatus?.conectado ? (
+                          <span
+                            className="chip"
+                            title={
+                              [
+                                oauthStatus.conectadoEm ? `Conectado em ${formatarDataHora(oauthStatus.conectadoEm)}` : null,
+                                oauthStatus.expiresAt ? `Expira em ${formatarDataHora(oauthStatus.expiresAt)}` : null,
+                                oauthStatus.hasRefreshToken ? "Renovação automática ativa" : null,
+                              ]
+                                .filter(Boolean)
+                                .join(" · ") || "Autenticado via OAuth 2.1"
+                            }
+                          >
+                            <ShieldCheck size={11} className="text-green" /> OAuth conectado
+                          </span>
+                        ) : (
+                          <span className="chip" title="Clique em Fazer login para autenticar via OAuth 2.1">
+                            <span className="dot is-yellow" aria-hidden="true" /> OAuth pendente
+                          </span>
+                        )
+                      ) : concessao.hasSecret ? (
                         <span className="chip" title="Segredo cifrado no cofre; nunca exibido">
                           <KeyRound size={11} /> Credencial cifrada
                         </span>
@@ -343,6 +592,36 @@ export function ConcessoesTab({
                     {teste ? <LinhaResultadoTeste resultado={teste} /> : null}
                   </div>
                   <div className="card-row-control">
+                    {mostraBotaoOAuth ? (
+                      <button
+                        type="button"
+                        className={`btn btn-sm${oauthStatus?.conectado ? "" : " btn-primary"}`}
+                        onClick={() => void iniciarLoginOAuth(concessao)}
+                        disabled={bloqueado || emOAuth}
+                        title={
+                          bloqueado
+                            ? MOTIVO_OFFLINE_CONCESSOES
+                            : oauthStatus?.conectado
+                              ? "Refazer login OAuth 2.1 pela aplicação"
+                              : "Fazer login OAuth 2.1 pela aplicação"
+                        }
+                      >
+                        {emOAuth ? <Loader2 size={12} className="spin" /> : <LogIn size={12} />}
+                        {emOAuth ? "Conectando…" : oauthStatus?.conectado ? "Reconectar OAuth" : "Fazer login"}
+                      </button>
+                    ) : null}
+                    {authTipo === "oauth2" && oauthStatus?.conectado ? (
+                      <button
+                        type="button"
+                        className="icon-btn is-sm"
+                        title="Desconectar OAuth (remover tokens)"
+                        aria-label={`Desconectar OAuth de ${concessao.nome}`}
+                        disabled={bloqueado || emOAuth}
+                        onClick={() => void desconectarOAuth(concessao)}
+                      >
+                        <LogOut size={13} />
+                      </button>
+                    ) : null}
                     <button
                       type="button"
                       className="btn btn-sm"
@@ -451,10 +730,13 @@ export function ConcessoesTab({
         agentes={agentes}
         bloqueado={bloqueado}
         onClose={() => setModal(null)}
-        onSalvo={(titulo, descricao) => {
+        onSalvo={(titulo, descricao, iniciarOAuthPara) => {
           setModal(null);
           toast.success(titulo, descricao);
           setRecarregar((valor) => valor + 1);
+          if (iniciarOAuthPara) {
+            void iniciarLoginOAuth(iniciarOAuthPara);
+          }
         }}
       />
       <RotacionarModal
@@ -537,19 +819,23 @@ function ConcessaoModal({
   agentes: EffectiveAgent[];
   bloqueado: boolean;
   onClose: () => void;
-  onSalvo: (titulo: string, descricao: string) => void;
+  onSalvo: (titulo: string, descricao: string, iniciarOAuthPara?: Pick<ConcessaoFerramentaView, "id" | "nome">) => void;
 }) {
   const [form, setForm] = useState<FormConcessao>(FORM_INICIAL);
   const [erros, setErros] = useState<Partial<Record<CampoValidado, string>>>({});
   const [erroApi, setErroApi] = useState<ApiErrorInfo | null>(null);
   const [enviando, setEnviando] = useState(false);
+  const [copiadoRedirect, setCopiadoRedirect] = useState(false);
   const editando = estado?.modo === "editar";
+  const suportaAuthHttp = TIPOS_COM_AUTH_HTTP.includes(form.tipo);
+  const { redirectUri } = oauthUrlsDaOrigem();
 
   useEffect(() => {
     if (!estado) return;
     setForm(estado.modo === "editar" ? formDeConcessao(estado.concessao) : FORM_INICIAL);
     setErros({});
     setErroApi(null);
+    setCopiadoRedirect(false);
   }, [estado]);
 
   function atualizar<K extends keyof FormConcessao>(campo: K, valor: FormConcessao[K]) {
@@ -567,6 +853,10 @@ function ConcessaoModal({
     setEnviando(true);
     const endpointUrl = form.endpointUrl.trim();
     if (estado.modo === "editar") {
+      const config = montarConfigAuth(form, estado.concessao.config);
+      const secretOAuth = form.authTipo === "oauth2" && form.oauthClientSecret.trim()
+        ? JSON.stringify({ client_secret: form.oauthClientSecret.trim() })
+        : undefined;
       const resultado = await api.atualizarConcessao(orgId, estado.concessao.id, {
         nome: form.nome.trim(),
         tipo: form.tipo,
@@ -575,7 +865,9 @@ function ConcessaoModal({
         agentId: form.agentId || null,
         endpointUrl: endpointUrl || null,
         capabilities: form.capabilities,
+        config,
         ativa: form.ativa,
+        ...(secretOAuth ? { secret: secretOAuth } : {}),
       });
       setEnviando(false);
       if (!resultado.ok) {
@@ -585,7 +877,8 @@ function ConcessaoModal({
       onSalvo("Concessão atualizada", `${form.nome.trim()} · ${ROTULOS_MODO_CONCESSAO[form.modo]}`);
       return;
     }
-    const secret = form.secret.trim();
+    const config = montarConfigAuth(form);
+    const secret = montarSegredoInicial(form);
     const resultado = await api.createConcessao(orgId, {
       nome: form.nome.trim(),
       toolKey: form.toolKey.trim(),
@@ -595,6 +888,7 @@ function ConcessaoModal({
       agentId: form.agentId || null,
       ...(endpointUrl ? { endpointUrl } : {}),
       capabilities: form.capabilities,
+      config,
       ...(secret ? { secret } : {}),
     });
     setEnviando(false);
@@ -602,7 +896,12 @@ function ConcessaoModal({
       setErroApi(resultado.error);
       return;
     }
-    onSalvo("Concessão criada", `${resultado.data.nome} · ${ROTULOS_MODO_CONCESSAO[resultado.data.modo]}`);
+    const abrirLoginAgora = suportaAuthHttp && form.authTipo === "oauth2" && Boolean(endpointUrl);
+    onSalvo(
+      "Concessão criada",
+      `${resultado.data.nome} · ${ROTULOS_MODO_CONCESSAO[resultado.data.modo]}`,
+      abrirLoginAgora ? { id: resultado.data.id, nome: resultado.data.nome } : undefined,
+    );
   }
 
   return (
@@ -630,7 +929,11 @@ function ConcessaoModal({
             title={bloqueado ? MOTIVO_OFFLINE_CONCESSOES : undefined}
           >
             {enviando ? <Loader2 size={14} className="spin" /> : null}
-            {editando ? "Salvar alterações" : "Criar concessão"}
+            {editando
+              ? "Salvar alterações"
+              : suportaAuthHttp && form.authTipo === "oauth2"
+                ? "Criar e fazer login (OAuth)"
+                : "Criar concessão"}
           </button>
         </>
       }
@@ -787,6 +1090,175 @@ function ConcessaoModal({
             <p className="field-hint">Separe por vírgula ou Enter.</p>
           </div>
 
+          {suportaAuthHttp ? (
+            <div className="field span-2">
+              <label htmlFor="concessao-auth" className="field-label">
+                Autenticação
+              </label>
+              <select
+                id="concessao-auth"
+                className="select"
+                value={form.authTipo}
+                onChange={(event) => atualizar("authTipo", event.target.value as AuthTipoUi)}
+                disabled={enviando}
+              >
+                {(Object.keys(ROTULOS_AUTH_UI) as AuthTipoUi[]).map((tipoAuth) => (
+                  <option key={tipoAuth} value={tipoAuth}>
+                    {ROTULOS_AUTH_UI[tipoAuth]}
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : null}
+
+          {suportaAuthHttp && form.authTipo === "api_key_header" ? (
+            <>
+              <div className="field">
+                <label htmlFor="concessao-header-name" className="field-label">
+                  Nome do Header <span className="req">*</span>
+                </label>
+                <input
+                  id="concessao-header-name"
+                  className={`input input-mono${erros.headerName ? " is-invalid" : ""}`}
+                  value={form.headerName}
+                  onChange={(event) => atualizar("headerName", event.target.value)}
+                  placeholder="X-API-Key"
+                  spellCheck={false}
+                  disabled={enviando}
+                />
+                {erros.headerName ? <p className="field-error">{erros.headerName}</p> : null}
+              </div>
+              <div className="field">
+                <label htmlFor="concessao-header-prefix" className="field-label">
+                  Prefixo (opcional)
+                </label>
+                <input
+                  id="concessao-header-prefix"
+                  className="input input-mono"
+                  value={form.headerPrefix}
+                  onChange={(event) => atualizar("headerPrefix", event.target.value)}
+                  placeholder="ApiKey "
+                  spellCheck={false}
+                  disabled={enviando}
+                />
+              </div>
+            </>
+          ) : null}
+
+          {suportaAuthHttp && form.authTipo === "oauth2" ? (
+            <div className="field span-2">
+              <div className="alert">
+                <ShieldCheck size={14} />
+                <div className="alert-body" style={{ display: "grid", gap: 8 }}>
+                  <div>
+                    <strong>Login OAuth 2.1 direto pelo painel:</strong> descobrimos automaticamente os endpoints
+                    OAuth (<code>.well-known</code>) e registramos o cliente quando o servidor MCP suportar DCR. Os
+                    tokens e o refresh automático ficam cifrados no cofre desta Organização.
+                  </div>
+                  <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                    <span className="text-xs text-3">Redirect URI:</span>
+                    <code className="mono text-xs" style={{ wordBreak: "break-all" }}>
+                      {redirectUri}
+                    </code>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(redirectUri);
+                        setCopiadoRedirect(true);
+                        setTimeout(() => setCopiadoRedirect(false), 1800);
+                      }}
+                    >
+                      {copiadoRedirect ? <Check size={11} /> : <Copy size={11} />}
+                      {copiadoRedirect ? "Copiado" : "Copiar"}
+                    </button>
+                  </div>
+                </div>
+              </div>
+              <details style={{ marginTop: 8 }}>
+                <summary className="text-xs text-2" style={{ cursor: "pointer", userSelect: "none" }}>
+                  Configuração manual de OAuth (opcional — use só se o servidor não suportar descoberta/DCR automático)
+                </summary>
+                <div className="form-grid" style={{ marginTop: 10 }}>
+                  <div className="field">
+                    <label htmlFor="concessao-oauth-client-id" className="field-label">
+                      Client ID
+                    </label>
+                    <input
+                      id="concessao-oauth-client-id"
+                      className="input input-mono"
+                      value={form.oauthClientId}
+                      onChange={(event) => atualizar("oauthClientId", event.target.value)}
+                      placeholder="Opcional com DCR automático"
+                      spellCheck={false}
+                      disabled={enviando}
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="concessao-oauth-client-secret" className="field-label">
+                      Client Secret
+                    </label>
+                    <input
+                      id="concessao-oauth-client-secret"
+                      className="input input-mono"
+                      type="password"
+                      autoComplete="new-password"
+                      value={form.oauthClientSecret}
+                      onChange={(event) => atualizar("oauthClientSecret", event.target.value)}
+                      placeholder="Opcional (cifrado no cofre)"
+                      spellCheck={false}
+                      disabled={enviando}
+                    />
+                  </div>
+                  <div className="field span-2">
+                    <label htmlFor="concessao-oauth-scopes" className="field-label">
+                      Escopos (separados por espaço)
+                    </label>
+                    <input
+                      id="concessao-oauth-scopes"
+                      className="input input-mono"
+                      value={form.oauthScopes}
+                      onChange={(event) => atualizar("oauthScopes", event.target.value)}
+                      placeholder="Ex.: read write offline_access"
+                      spellCheck={false}
+                      disabled={enviando}
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="concessao-oauth-auth-url" className="field-label">
+                      Authorization URL
+                    </label>
+                    <input
+                      id="concessao-oauth-auth-url"
+                      className="input input-mono"
+                      type="url"
+                      value={form.oauthAuthUrl}
+                      onChange={(event) => atualizar("oauthAuthUrl", event.target.value)}
+                      placeholder="https://auth.exemplo/authorize"
+                      spellCheck={false}
+                      disabled={enviando}
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="concessao-oauth-token-url" className="field-label">
+                      Token URL
+                    </label>
+                    <input
+                      id="concessao-oauth-token-url"
+                      className="input input-mono"
+                      type="url"
+                      value={form.oauthTokenUrl}
+                      onChange={(event) => atualizar("oauthTokenUrl", event.target.value)}
+                      placeholder="https://auth.exemplo/token"
+                      spellCheck={false}
+                      disabled={enviando}
+                    />
+                  </div>
+                </div>
+              </details>
+            </div>
+          ) : null}
+
           {editando ? (
             <div className="field span-2">
               <span className="field-label">Status</span>
@@ -805,10 +1277,41 @@ function ConcessaoModal({
                 </span>
               </span>
             </div>
-          ) : (
+          ) : suportaAuthHttp && form.authTipo === "basic" ? (
+            <>
+              <div className="field">
+                <label htmlFor="concessao-basic-user" className="field-label">
+                  Usuário (Basic Auth)
+                </label>
+                <input
+                  id="concessao-basic-user"
+                  className="input input-mono"
+                  value={form.basicUsername}
+                  onChange={(event) => atualizar("basicUsername", event.target.value)}
+                  autoComplete="off"
+                  spellCheck={false}
+                  disabled={enviando}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="concessao-basic-pass" className="field-label">
+                  Senha (Basic Auth)
+                </label>
+                <input
+                  id="concessao-basic-pass"
+                  className="input input-mono"
+                  type="password"
+                  autoComplete="new-password"
+                  value={form.basicPassword}
+                  onChange={(event) => atualizar("basicPassword", event.target.value)}
+                  disabled={enviando}
+                />
+              </div>
+            </>
+          ) : !suportaAuthHttp || form.authTipo === "bearer" || form.authTipo === "api_key_header" ? (
             <div className="field span-2">
               <label htmlFor="concessao-secret" className="field-label">
-                Credencial
+                {form.authTipo === "api_key_header" ? "API Key" : form.authTipo === "bearer" ? "Bearer Token" : "Credencial"}
               </label>
               <input
                 id="concessao-secret"
@@ -818,7 +1321,13 @@ function ConcessaoModal({
                 spellCheck={false}
                 value={form.secret}
                 onChange={(event) => atualizar("secret", event.target.value)}
-                placeholder="Token ou segredo (opcional)"
+                placeholder={
+                  form.authTipo === "api_key_header"
+                    ? "Chave de API enviada no header"
+                    : form.authTipo === "bearer"
+                      ? "Token Bearer"
+                      : "Token ou segredo (opcional)"
+                }
                 disabled={enviando}
               />
               <p className="field-hint">
@@ -826,7 +1335,7 @@ function ConcessaoModal({
                 credencial existe.
               </p>
             </div>
-          )}
+          ) : null}
         </div>
 
         {form.modo === "escrita_hitl" ? (

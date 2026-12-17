@@ -88,6 +88,17 @@ export const RestAuthSchema = z.discriminatedUnion("tipo", [
     usernameKey: z.string().min(1).default("username"),
     passwordKey: z.string().min(1).default("password"),
   }),
+  z.object({
+    tipo: z.literal("oauth2"),
+    secretKey: z.string().min(1).default("access_token"),
+    issuer: z.string().url().optional(),
+    authorizationEndpoint: z.string().url().optional(),
+    tokenEndpoint: z.string().url().optional(),
+    registrationEndpoint: z.string().url().optional(),
+    clientId: z.string().min(1).optional(),
+    scopes: z.array(z.string().min(1)).optional(),
+    resource: z.string().url().optional(),
+  }),
 ]);
 export type RestAuth = z.infer<typeof RestAuthSchema>;
 
@@ -198,6 +209,20 @@ export function buildAuthMaterial(
     case "basic":
       headers.authorization = `Basic ${Buffer.from(`${need(auth.usernameKey)}:${need(auth.passwordKey)}`).toString("base64")}`;
       break;
+    case "oauth2": {
+      const token = secrets[auth.secretKey] ?? secrets.access_token ?? secrets.token;
+      if (!token) {
+        throw new HttpToolError(
+          `Autenticação OAuth pendente: faça login nesta concessão pelo painel antes de usar.`,
+          "SEGREDO_AUSENTE",
+        );
+      }
+      if (hasUnsafeHeaderChars(token)) {
+        throw new HttpToolError(`Token OAuth contém caracteres inválidos.`, "SEGREDO_INVALIDO");
+      }
+      headers.authorization = `Bearer ${token}`;
+      break;
+    }
     default:
       break;
   }

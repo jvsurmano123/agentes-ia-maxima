@@ -37,6 +37,8 @@ import {
   LLM_PROVIDER_LABELS,
   LLM_PROVIDERS,
   LlmProviderSchema,
+  McpOAuthCallbackRequestSchema,
+  McpOAuthStartRequestSchema,
   UnidadeTipoSchema,
   UpdateAgendamentoRequestSchema,
   UpdateCarteiraRequestSchema,
@@ -63,6 +65,12 @@ import {
 } from "@maxima/shared-types";
 import { z } from "zod";
 import { redactSecrets } from "../env.js";
+import {
+  completeMcpOAuthCallback,
+  disconnectMcpOAuth,
+  refreshMcpOAuthIfNeeded,
+  startMcpOAuthFlow,
+} from "./mcp-oauth.js";
 import type { MaximaRuntime } from "../runtime.js";
 import { CronParseError, parseCron } from "../scheduler/cron-dispatcher.js";
 import { probeConcessao, probeProvedorLlm, type FetchLike, type LookupLike } from "./probes.js";
@@ -524,9 +532,16 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
     await requireOrg(orgId);
     const concessao = (await store.listConcessoes(orgId)).find((x) => x.id === concessaoId);
     if (!concessao) throw new GovernanceError("NAO_ENCONTRADO", "Concessão não encontrada nesta Organização.");
-    const secret = concessao.hasSecret ? await store.getConcessaoSecret(orgId, concessaoId).catch(() => null) : null;
+    const rawSecret = concessao.hasSecret ? await store.getConcessaoSecret(orgId, concessaoId).catch(() => null) : null;
+    const secret = await refreshMcpOAuthIfNeeded({
+      store,
+      organizationId: orgId,
+      concessao,
+      secretRaw: rawSecret,
+      deps: probeDeps,
+    });
     const resultado = await probeConcessao(
-      { concessao: { tipo: concessao.tipo, endpointUrl: concessao.endpointUrl, toolKey: concessao.toolKey }, secret },
+      { concessao: { tipo: concessao.tipo, endpointUrl: concessao.endpointUrl, toolKey: concessao.toolKey, config: concessao.config }, secret },
       probeDeps,
     );
     let host: string | null = null;
@@ -549,6 +564,40 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
       },
     });
     return c.json(resultado);
+  });
+
+  // -------------------------------------------------------------------------
+  // OAuth 2.1 para Concessões MCP / HTTP
+  // -------------------------------------------------------------------------
+  admin.post("/organizacoes/:orgId/concessoes/:concessaoId/oauth/start", async (c) => {
+    const orgId = c.req.param("orgId");
+    const concessaoId = c.req.param("concessaoId");
+    await requireOrg(orgId);
+    const input = await body(c, McpOAuthStartRequestSchema);
+    const res = await startMcpOAuthFlow({
+      store,
+      organizationId: orgId,
+      concessaoId,
+      input,
+      deps: { ...probeDeps, now, encryptionKeyHex: runtime.config.encryptionKey },
+    });
+    return c.json(res);
+  });
+  admin.post("/organizacoes/:orgId/concessoes/:concessaoId/oauth/disconnect", async (c) => {
+    const orgId = c.req.param("orgId");
+    const concessaoId = c.req.param("concessaoId");
+    await requireOrg(orgId);
+    const updated = await disconnectMcpOAuth({ store, organizationId: orgId, concessaoId, now });
+    return c.json(updated);
+  });
+  admin.post("/oauth/mcp/callback", async (c) => {
+    const input = await body(c, McpOAuthCallbackRequestSchema);
+    const res = await completeMcpOAuthCallback({
+      store,
+      input,
+      deps: { ...probeDeps, now, encryptionKeyHex: runtime.config.encryptionKey },
+    });
+    return c.json(res);
   });
 
   // -------------------------------------------------------------------------

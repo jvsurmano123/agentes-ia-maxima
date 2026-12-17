@@ -43,6 +43,7 @@ import {
   promptInjectionGuard,
   rbacGuard,
 } from "../processors/guardrails.js";
+import { refreshMcpOAuthIfNeeded } from "../admin/mcp-oauth.js";
 
 export interface AgentFactoryDeps {
   store: GovernanceStore;
@@ -136,8 +137,14 @@ async function loadSecrets(
   const out: DecryptedSecrets = {};
   for (const g of grants) {
     if (!g.hasSecret || !g.ativa) continue;
-    const secret = await store.getConcessaoSecret(organizationId, g.id);
-    if (secret) out[g.id] = parseSecret(secret);
+    const rawSecret = await store.getConcessaoSecret(organizationId, g.id);
+    const fresh = await refreshMcpOAuthIfNeeded({
+      store,
+      organizationId,
+      concessao: { id: g.id, toolKey: g.toolKey, config: g.config, hasSecret: true },
+      secretRaw: rawSecret,
+    });
+    if (fresh) out[g.id] = parseSecret(fresh);
   }
   return out;
 }
