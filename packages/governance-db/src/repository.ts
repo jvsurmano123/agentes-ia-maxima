@@ -1402,6 +1402,8 @@ const BUCKET_VAZIO: TenantBucket = Object.freeze(novoBucket()) as TenantBucket;
 
 export interface InMemoryGovernanceStoreOptions {
   vaultKey: VaultKeyInput;
+  /** Limite máximo de conexões no pool criado internamente (padrão: 3, seguro para serverless/Supavisor). */
+  poolMax?: number;
   now?: () => Date;
 }
 
@@ -2900,6 +2902,8 @@ export interface PostgresGovernanceStoreOptions {
    * Padrão `maxima_app` (criado pela migration). `null` desativa (a conexão já usa um papel sem BYPASSRLS).
    */
   runtimeRole?: string | null;
+  /** Limite máximo de conexões no pool criado internamente (padrão: 3, seguro para serverless/Supavisor). */
+  poolMax?: number;
   now?: () => Date;
 }
 
@@ -3026,7 +3030,12 @@ export class PostgresGovernanceStore implements GovernanceStore {
       this.pool = options.pool;
       this.ownsPool = false;
     } else if (options.connectionString) {
-      this.pool = new pg.Pool({ connectionString: options.connectionString });
+      this.pool = new pg.Pool({
+        connectionString: options.connectionString,
+        max: options.poolMax ?? 3,
+        idleTimeoutMillis: 3_000,
+        allowExitOnIdle: true,
+      });
       this.ownsPool = true;
     } else {
       throw new GovernanceError("ENTRADA_INVALIDA", "Informe `pool` ou `connectionString`.");

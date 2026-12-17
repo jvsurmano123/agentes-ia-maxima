@@ -69,7 +69,7 @@ import { getAgentDefinition, requireAgentDefinition, type MaximaAgentDefinition 
 import { detectIrreversibleAction, requiresCriticalWorkflow, routeDemand } from "./hierarchy/router.js";
 import { createMaximaMemory, hardenMastraStorageFunctions, type MaximaMemory } from "./memory/memory.js";
 import { createRouterModelResolver, type ModelResolver } from "./models/model-resolver.js";
-import { ProviderCredentialResolver } from "./models/provider-credentials.js";
+import { ProviderCredentialResolver, providerForModelId } from "./models/provider-credentials.js";
 import {
   checkCarteiraDisambiguation,
   checkRbac,
@@ -443,6 +443,19 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
       const def = (await definitionFor(id, ctx)) ?? requireAgentDefinition(id);
       return agentManager.describeModel(def);
     },
+    hasAuditorCredentials: options.modelResolver
+      ? undefined
+      : async (ctx, auditorModelId) => {
+          const orgs = [effectiveOrganizationId(ctx), ctx.organizationId];
+          const candidates = [auditorModelId, config.models.auditorFallback];
+          for (const modelId of candidates) {
+            const prov = providerForModelId(modelId);
+            if (!prov) return true;
+            const resolved = await credentials.resolve(orgs, prov);
+            if (resolved) return true;
+          }
+          return false;
+        },
     memory,
     now,
     executeApprovedTool: async ({ contexto, specialistId, toolId, payload, approval }) => {

@@ -74,7 +74,7 @@ export function resolveMemoryScope(
   return {
     escopo: "pessoa",
     resource: `${ctx.organizationId}:${ctx.userId}`,
-    thread: `pessoa:${ctx.organizationId}:${ctx.userId}:org:${effOrg}${suffix}`,
+    thread: `pessoa:${ctx.organizationId}:${ctx.userId}${suffix}`,
   };
 }
 
@@ -144,6 +144,8 @@ export function createMemoryStorage(
         connectionString: conn.connectionString,
         ...(conn.ssl !== undefined ? { ssl: conn.ssl } : {}),
         schemaName: options.schemaName ?? DEFAULT_MASTRA_STORAGE_SCHEMA,
+        max: 3,
+        idleTimeoutMillis: 3_000,
       }),
       kind: "postgres",
     };

@@ -45,6 +45,10 @@ export function allowedFrontsFor(organizationTipo: OrganizacaoTipo, hasTarget: b
 const ARCHITECT_PATTERN =
   /\b(cri(ar|e|em)|gerar|gere|montar|monte|desenh(ar|e)|novo|nova)\b.{0,40}\b(agente|pop|metodologia|skill|especialista)\b/;
 
+/** Perguntas estritamente sobre o histórico recente da própria conversa (respondidas pelo orquestrador via memória). */
+const CONVERSATION_RECALL_PATTERN =
+  /\b(acabamos de|a gente acabou de|que falamos|que discutimos|que mencionei|que eu disse|nesta conversa|na conversa anterior|agora pouco|mais cedo|lembra qual|qual foi o nome)\b/;
+
 export interface RouteDemandOptions {
   organizationTipo: OrganizacaoTipo;
   hasTarget: boolean;
@@ -89,6 +93,15 @@ export function routeDemand(text: string, options: RouteDemandOptions): RoutingD
   const normalized = normalizeText(text);
   if (ARCHITECT_PATTERN.test(normalized)) {
     return { directorId: null, specialistId: null, architect: true, score: 10, motivo: "Pedido de criação de agente/POP." };
+  }
+  if (CONVERSATION_RECALL_PATTERN.test(normalized)) {
+    return {
+      directorId: null,
+      specialistId: null,
+      architect: false,
+      score: 0,
+      motivo: "Pergunta sobre o histórico recente da conversa (memória do orquestrador).",
+    };
   }
   const fronts = options.fronts ?? allowedFrontsFor(options.organizationTipo, options.hasTarget);
   const skills = options.skills ?? [];

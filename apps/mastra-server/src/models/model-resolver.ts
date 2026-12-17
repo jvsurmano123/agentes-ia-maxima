@@ -106,7 +106,7 @@ export function createRouterModelResolver(models: ModelConfig, options: RouterMo
         const entry: WidenedMastraModelConfig | ReturnType<typeof dynamicModelFor> = options.credentials
           ? dynamicModelFor(model, options.credentials)
           : model;
-        return { model: entry as ModelWithRetries["model"], maxRetries: 2 };
+        return { model: entry as ModelWithRetries["model"], maxRetries: 1 };
       }),
     describe: (req) => {
       const modelId = chainFor(req)[0]!;

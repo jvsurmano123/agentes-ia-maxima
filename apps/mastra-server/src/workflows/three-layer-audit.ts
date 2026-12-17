@@ -179,6 +179,8 @@ export interface ThreeLayerAuditDeps {
   ) => MaximaAgentDefinition | undefined | Promise<MaximaAgentDefinition | undefined>;
   /** Descrição do modelo efetivo (modelo explícito do agente). Padrão: `modelResolver.describe`. */
   describeAgentModel?: (agentId: string, contexto: RequestContextData) => ModelDescription | Promise<ModelDescription>;
+  /** Verifica rapidamente se existe credencial configurada para o auditor (evita retries longos sem chave do 2º provedor). */
+  hasAuditorCredentials?: (contexto: RequestContextData, auditorModelId: string) => Promise<boolean>;
   memory?: MaximaMemory | null;
   /** Executa uma tool HITL liberada (re-resolve as tools do especialista com a aprovação). */
   executeApprovedTool?: (args: {
@@ -368,21 +370,11 @@ export function createThreeLayerAuditWorkflow(deps: ThreeLayerAuditDeps) {
       });
       // Contexto novo e isolado: nenhum histórico, nenhuma memória, nenhuma trilha do executor.
       const auditRun = createRunState(`${inputData.correlationId}:auditoria`);
-      let resultText: string;
-      try {
-        const result = await runAgent(await deps.getAgent("auditor-cross-model", inputData.contexto), prompt, {
-          ctx: { ...inputData.contexto, activeAgentId: "auditor-cross-model" },
-          runState: auditRun,
-          useMemory: false,
-          maxSteps: 1,
-        });
-        resultText = result.text;
-      } catch (error) {
-        const msg = error instanceof Error ? error.message : String(error);
-        const semCredencial = /api.?key|missing.*key|credentials|unauthorized|401|not configured|GOOGLE_GENERATIVE_AI_API_KEY|OPENAI_API_KEY/i.test(msg);
+      const handleAuditorUnavailable = (semCredencial: boolean, msg: string) => {
+        const realToolCalls = inputData.toolLog.filter((t) => t.toolId !== "verificar_ferramenta_disponivel");
         const conceitualSemDados =
           semCredencial &&
-          inputData.toolLog.length === 0 &&
+          realToolCalls.length === 0 &&
           inputData.requestedAction === null &&
           inputData.validacao.ok &&
           inputData.validacao.irreversibleAction === null;
@@ -417,6 +409,23 @@ export function createThreeLayerAuditWorkflow(deps: ThreeLayerAuditDeps) {
             historicoExecutorCompartilhado: false as const,
           },
         };
+      };
+      if (deps.hasAuditorCredentials && !(await deps.hasAuditorCredentials(inputData.contexto, auditorModel.modelId))) {
+        return handleAuditorUnavailable(true, "Chave de API do auditor não configurada.");
+      }
+      let resultText: string;
+      try {
+        const result = await runAgent(await deps.getAgent("auditor-cross-model", inputData.contexto), prompt, {
+          ctx: { ...inputData.contexto, activeAgentId: "auditor-cross-model" },
+          runState: auditRun,
+          useMemory: false,
+          maxSteps: 1,
+        });
+        resultText = result.text;
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        const semCredencial = /api.?key|missing.*key|credentials|unauthorized|401|not configured|GOOGLE_GENERATIVE_AI_API_KEY|OPENAI_API_KEY/i.test(msg);
+        return handleAuditorUnavailable(semCredencial, msg);
       }
       const parsed = parseAuditorVerdict(resultText);
       const divergencias = [...parsed.divergencias];
