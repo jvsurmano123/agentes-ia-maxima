@@ -8,7 +8,9 @@ import {
   Copy,
   FileText,
   FlaskConical,
+  List,
   Lock,
+  Network,
   Pencil,
   Plus,
   Search,
@@ -22,10 +24,13 @@ import { useOrg } from "@/components/OrgContext";
 import { useToast } from "@/components/Toast";
 import { Topbar } from "@/components/Topbar";
 import { CloneAgentModal, DeleteAgentModal } from "@/components/studio/AgentActions";
+import { MapaHierarquia } from "@/components/studio/MapaHierarquia";
 import { NovoAgenteModal, type PresetNovoAgente } from "@/components/studio/NovoAgenteModal";
 import { OrigemAgenteBadge, StatusDot } from "@/components/studio/StudioBadges";
 import { api } from "@/lib/api";
+import { assinaturaAgentes } from "@/lib/mapa-hierarquia";
 import { linkPlaygroundAgente } from "@/lib/playground";
+import { useAtualizacaoPeriodica } from "@/lib/useAtualizacaoPeriodica";
 import {
   FILTRO_AGENTES_PADRAO,
   construirOrganograma,
@@ -33,6 +38,11 @@ import {
   rotuloModelo,
   type FiltroAgentes,
 } from "@/lib/studio";
+
+type Visao = "lista" | "mapa";
+
+/** Intervalo da busca periódica: mudanças de outro operador/Arquiteto aparecem em até ~15 s. */
+const INTERVALO_ATUALIZACAO_MS = 15_000;
 
 type Segmento = "todos" | "interna" | "fazendas" | "ponte" | "sandbox";
 
@@ -160,6 +170,7 @@ export default function StudioAgentesPage() {
   const [skills, setSkills] = useState<SkillCatalogEntry[]>([]);
   const [carregando, setCarregando] = useState(true);
   const [segmento, setSegmento] = useState<Segmento>("todos");
+  const [visao, setVisao] = useState<Visao>("lista");
   const [busca, setBusca] = useState("");
   const [recolhidos, setRecolhidos] = useState<Set<string>>(() => new Set());
   const [novoAberto, setNovoAberto] = useState(false);
@@ -169,7 +180,9 @@ export default function StudioAgentesPage() {
 
   const carregar = useCallback(async () => {
     const [lista, catalogo] = await Promise.all([api.listarAgentes(activeOrg.id), api.listarSkills(activeOrg.id)]);
-    setAgentes(lista.data.agentes);
+    const novos = lista.data.agentes;
+    // Só troca o estado quando algo mudou: evita reaquecer o Mapa a cada busca periódica.
+    setAgentes((atual) => (assinaturaAgentes(atual) === assinaturaAgentes(novos) ? atual : novos));
     setSkills(catalogo.data);
     setCarregando(false);
   }, [activeOrg.id]);
@@ -177,6 +190,21 @@ export default function StudioAgentesPage() {
   useEffect(() => {
     void carregar();
   }, [carregar]);
+
+  useAtualizacaoPeriodica(carregar, INTERVALO_ATUALIZACAO_MS);
+
+  // Visão inicial pela URL (?visao=mapa) para link direto; sem useSearchParams (evita Suspense).
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get("visao") === "mapa") setVisao("mapa");
+  }, []);
+
+  function trocarVisao(proxima: Visao) {
+    setVisao(proxima);
+    const url = new URL(window.location.href);
+    if (proxima === "mapa") url.searchParams.set("visao", "mapa");
+    else url.searchParams.delete("visao");
+    window.history.replaceState(window.history.state, "", url);
+  }
 
   const popsPorAgente = useMemo(() => {
     const mapa = new Map<string, number>();
@@ -248,6 +276,26 @@ export default function StudioAgentesPage() {
           ))}
         </div>
         <span className="spacer" />
+        <div className="segmented" role="tablist" aria-label="Visão">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={visao === "lista"}
+            className={`segmented-item${visao === "lista" ? " is-active" : ""}`}
+            onClick={() => trocarVisao("lista")}
+          >
+            <List size={13} /> Lista
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={visao === "mapa"}
+            className={`segmented-item${visao === "mapa" ? " is-active" : ""}`}
+            onClick={() => trocarVisao("mapa")}
+          >
+            <Network size={13} /> Mapa
+          </button>
+        </div>
         <label className="search-input">
           <Search size={13} />
           <input
@@ -265,6 +313,9 @@ export default function StudioAgentesPage() {
         ) : null}
       </div>
 
+      {visao === "mapa" && !carregando ? (
+        <MapaHierarquia agentes={agentes} filtro={filtro} />
+      ) : (
       <div className="canvas-scroll">
         {carregando ? (
           <div className="list">
@@ -377,6 +428,7 @@ export default function StudioAgentesPage() {
           </div>
         )}
       </div>
+      )}
 
       <NovoAgenteModal
         open={novoAberto}

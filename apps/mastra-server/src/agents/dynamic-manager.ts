@@ -48,6 +48,7 @@ import {
   type CloneAgentRequestSchema,
   type CreateAgentRequestSchema,
   type DeleteAgentResult,
+  type DiretoriaAgente,
   type EffectiveAgent,
   type NivelPermissao,
   type PlaygroundPersona,
@@ -63,6 +64,8 @@ import type { z } from "zod";
 import { DEFAULT_EXECUTOR_MODEL, type MaximaServerConfig } from "../config.js";
 import { AGENT_CATALOG, getAgentDefinition, type MaximaAgentDefinition } from "../hierarchy/catalog.js";
 import { defaultTrainingConfigFor } from "../hierarchy/default-training.js";
+import { resolverDiretorias } from "../hierarchy/diretoria.js";
+import { IDENTIDADES } from "../hierarchy/identidades.js";
 import { roleForAgent, type ModelDescription } from "../models/model-resolver.js";
 import {
   createHierarchyAgents,
@@ -322,7 +325,10 @@ export class DynamicAgentManager {
       if (m) explicitModels.set(d.id, m);
     }
 
-    const views = definitions.map((d) => this.toView(d, records.get(d.id), training.get(d.id) ?? emptyTrainingConfig()));
+    const diretorias = resolverDiretorias(definitions, IDENTIDADES);
+    const views = definitions.map((d) =>
+      this.toView(d, records.get(d.id), training.get(d.id) ?? emptyTrainingConfig(), diretorias.get(d.id) ?? "Outros"),
+    );
     return { organizationId, fingerprint, definitions, byId, training, explicitModels, records, hidden, orgSkills, views };
   }
 
@@ -393,7 +399,12 @@ export class DynamicAgentManager {
     };
   }
 
-  private toView(def: MaximaAgentDefinition, rec: AgenteDinamicoRecord | undefined, training: AgentTrainingConfig): EffectiveAgent {
+  private toView(
+    def: MaximaAgentDefinition,
+    rec: AgenteDinamicoRecord | undefined,
+    training: AgentTrainingConfig,
+    diretoria: DiretoriaAgente,
+  ): EffectiveAgent {
     const isStructural = isStructuralAgentId(def.id);
     const source: AgentSource = rec ? rec.origin : "canonical";
     return EffectiveAgentSchema.parse({
@@ -406,6 +417,7 @@ export class DynamicAgentManager {
       irreversibleActions: [...def.irreversibleActions],
       dynamicRecordId: rec?.id ?? null,
       atualizadoEm: rec?.atualizadoEm ?? null,
+      diretoria,
     });
   }
 

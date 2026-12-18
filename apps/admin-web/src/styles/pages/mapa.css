@@ -1,0 +1,229 @@
+/* --------------------------------------------------------------------------
+   Hierarquia — alternador Lista | Mapa e Mapa (grafo de física)
+   -------------------------------------------------------------------------- */
+.segmented {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  gap: 2px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-muted);
+}
+.segmented-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: var(--radius-sm);
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+.segmented-item:hover {
+  color: var(--text-1);
+}
+.segmented-item.is-active {
+  background: var(--bg-canvas);
+  color: var(--text-1);
+  font-weight: 500;
+  box-shadow: 0 0 0 1px var(--border);
+}
+
+.mapa-wrap {
+  --mapa-estrutural: #5e6ad2;
+  --mapa-operacoes: #4ea7fc;
+  --mapa-expansao: #a77bf3;
+  --mapa-fazenda: #3fa78a;
+  --mapa-ponte: #e07b9a;
+  --mapa-outros: #b4b7bd;
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  background:
+    radial-gradient(circle, var(--hairline) 1px, transparent 1px) 0 0 / 22px 22px,
+    var(--bg-canvas);
+}
+.mapa-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.mapa-svg:active {
+  cursor: grabbing;
+}
+
+/* Arestas */
+.mapa-aresta {
+  stroke: var(--border-strong);
+  stroke-width: 1.2;
+  transition: opacity 0.2s, stroke 0.2s;
+}
+.mapa-aresta.is-diretor {
+  stroke-width: 1.8;
+}
+.mapa-aresta.is-estrutural {
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+}
+.mapa-aresta.is-apagada {
+  opacity: 0.25;
+}
+.mapa-aresta.is-acesa {
+  stroke: var(--accent);
+  stroke-width: 2.2;
+  opacity: 1;
+}
+
+/* Nós */
+.mapa-no {
+  cursor: pointer;
+  transition: opacity 0.2s;
+}
+.mapa-no:focus {
+  outline: none;
+}
+.mapa-no:focus-visible .mapa-circulo {
+  stroke: var(--accent);
+  stroke-width: 3;
+}
+.mapa-circulo {
+  stroke: var(--bg-canvas);
+  stroke-width: 2;
+  transition: r 0.15s;
+}
+.mapa-no:hover .mapa-circulo,
+.mapa-no.is-no-caminho .mapa-circulo {
+  stroke: var(--text-1);
+  stroke-width: 1.5;
+}
+.mapa-no.is-max .mapa-circulo {
+  stroke: var(--bg-canvas);
+  stroke-width: 3;
+  filter: drop-shadow(0 2px 6px rgba(15, 16, 18, 0.22));
+}
+.mapa-no.is-orfao .mapa-circulo {
+  stroke: var(--red);
+  stroke-width: 2;
+  stroke-dasharray: 3 2;
+}
+.mapa-no.is-inativo {
+  opacity: 0.45;
+}
+.mapa-no.is-esmaecido {
+  opacity: 0.18;
+}
+.mapa-no.is-fora-do-caminho:not(.is-esmaecido) {
+  opacity: 0.4;
+}
+.mapa-no.is-no-caminho.is-esmaecido {
+  opacity: 0.8;
+}
+.mapa-no.is-saindo {
+  pointer-events: none;
+  animation: mapa-fade-saida 0.45s ease-in forwards;
+}
+
+.mapa-cor-estrutural { fill: var(--mapa-estrutural); background: var(--mapa-estrutural); }
+.mapa-cor-operacoes { fill: var(--mapa-operacoes); background: var(--mapa-operacoes); }
+.mapa-cor-expansao { fill: var(--mapa-expansao); background: var(--mapa-expansao); }
+.mapa-cor-fazenda { fill: var(--mapa-fazenda); background: var(--mapa-fazenda); }
+.mapa-cor-ponte { fill: var(--mapa-ponte); background: var(--mapa-ponte); }
+.mapa-cor-outros { fill: var(--mapa-outros); background: var(--mapa-outros); }
+
+.mapa-status {
+  stroke: var(--bg-canvas);
+  stroke-width: 1.4;
+}
+.mapa-status.is-ativo { fill: var(--green); }
+.mapa-status.is-sandbox { fill: var(--amber); }
+.mapa-status.is-inativo { fill: var(--gray); }
+
+.mapa-rotulo {
+  font-size: 11.5px;
+  fill: var(--text-1);
+  paint-order: stroke;
+  stroke: var(--bg-canvas);
+  stroke-width: 3.5px;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+.mapa-no.is-tier-1 .mapa-rotulo,
+.mapa-no.is-max .mapa-rotulo {
+  font-weight: 600;
+  font-size: 12px;
+}
+.mapa-no.is-tier-2 .mapa-rotulo {
+  fill: var(--text-2);
+}
+
+/* Agente que acabou de surgir */
+.mapa-pulso {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2;
+  animation: mapa-pulso 1.1s ease-out 3;
+  transform-origin: center;
+  transform-box: fill-box;
+}
+
+@keyframes mapa-pulso {
+  0% { opacity: 0.9; transform: scale(1); }
+  100% { opacity: 0; transform: scale(2.4); }
+}
+@keyframes mapa-fade-saida {
+  to { opacity: 0; transform: scale(0.4); }
+}
+
+/* Controles e legenda */
+.mapa-controles {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: var(--radius-lg);
+  background: var(--bg-canvas);
+  box-shadow: var(--shadow-pop);
+}
+.mapa-legenda {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  max-width: calc(100% - 24px);
+  padding: 7px 10px;
+  border-radius: var(--radius-lg);
+  background: var(--bg-canvas);
+  box-shadow: var(--shadow-pop);
+  font-size: 12px;
+  color: var(--text-2);
+}
+.mapa-legenda-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.mapa-legenda-cor {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+}
+.mapa-legenda-cor.is-orfao {
+  border: 1.5px dashed var(--red);
+  background: transparent;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mapa-pulso { animation: none; opacity: 0.8; }
+  .mapa-no.is-saindo { animation-duration: 0.01s; }
+  .mapa-aresta, .mapa-no { transition: none; }
+}

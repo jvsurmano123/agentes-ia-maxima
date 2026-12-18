@@ -105,6 +105,20 @@ export type AgentSource = z.infer<typeof AgentSourceSchema>;
 export const AgentStatusSchema = z.enum(["ativo", "sandbox", "inativo"]);
 export type AgentStatus = z.infer<typeof AgentStatusSchema>;
 
+/**
+ * Diretoria do organograma da Máxima a que o agente pertence (ADR-0011). Vem da identidade
+ * canônica; customizados herdam a do seu Diretor e, sem ela, caem em `Outros`.
+ */
+export const DiretoriaAgenteSchema = z.enum([
+  "Estrutural",
+  "Máxima — Diretoria de Operações",
+  "Máxima — Diretoria de Expansão",
+  "Fazenda",
+  "Ponte B2B",
+  "Outros",
+]);
+export type DiretoriaAgente = z.infer<typeof DiretoriaAgenteSchema>;
+
 /** Agente efetivo de uma Organização (catálogo canônico ⊕ overrides/customizados − tombstones). */
 export const EffectiveAgentSchema = AgentDefinitionSchema.extend({
   trainingConfig: AgentTrainingConfigSchema,
@@ -116,6 +130,8 @@ export const EffectiveAgentSchema = AgentDefinitionSchema.extend({
   irreversibleActions: z.array(z.string()).default([]),
   dynamicRecordId: z.string().nullable().default(null),
   atualizadoEm: z.string().nullable().default(null),
+  /** Ausente em respostas antigas/preview offline: o Admin Web herda do Diretor ou usa "Outros". */
+  diretoria: DiretoriaAgenteSchema.optional(),
 });
 export type EffectiveAgent = z.infer<typeof EffectiveAgentSchema>;
 

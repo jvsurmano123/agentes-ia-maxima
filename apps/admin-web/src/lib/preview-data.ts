@@ -12,6 +12,7 @@ import {
   type ConcessaoModo,
   type ConcessaoTipo,
   type NivelPermissao,
+  type DiretoriaAgente,
   type EffectiveAgent,
   type Organizacao,
   type PlaygroundPersona,
@@ -2853,6 +2854,18 @@ function irreversiveisDoAgente(agentId: string): string[] {
   return meta?.irreversibleAction ? [meta.irreversibleAction] : [];
 }
 
+/**
+ * Diretoria no modo preview (o mastra-server real resolve pela identidade canônica).
+ * Especialistas da Máxima ficam sem valor e herdam a do Diretor no Mapa da Hierarquia.
+ */
+function diretoriaPreview(agente: AgentDefinition): DiretoriaAgente | undefined {
+  if (agente.front === "estrutural") return "Estrutural";
+  if (agente.front === "cliente") return "Fazenda";
+  if (agente.front === "ponte_b2b") return "Ponte B2B";
+  if (agente.tier !== 1) return undefined;
+  return agente.descricao.includes("Diretoria de Expansão") ? "Máxima — Diretoria de Expansão" : "Máxima — Diretoria de Operações";
+}
+
 /** Agentes efetivos de preview: catálogo canônico ⊕ overrides ⊕ customizados da Organização. */
 export function getPreviewAgentesEfetivos(organizationId: string): EffectiveAgent[] {
   const overrides = OVERRIDES_PREVIEW[organizationId] ?? {};
@@ -2880,6 +2893,7 @@ export function getPreviewAgentesEfetivos(organizationId: string): EffectiveAgen
       irreversibleActions: irreversiveisDoAgente(agente.id),
       dynamicRecordId: override ? gerarIdPreview(`override:${organizationId}:${agente.id}`) : null,
       atualizadoEm: null,
+      diretoria: diretoriaPreview(agente),
       ...(override ?? {}),
     };
     return efetivo;

@@ -10,6 +10,7 @@
 @import "../styles/pages/operacao.css";
 @import "../styles/pages/playground.css";
 @import "../styles/pages/admin.css";
+@import "../styles/pages/mapa.css";
 
 :root {
   color-scheme: light;
