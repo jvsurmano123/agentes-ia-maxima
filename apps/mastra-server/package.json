@@ -11,7 +11,8 @@
     "studio": "PORT=4112 mastra dev --dir src/mastra",
     "build": "node scripts/build-vercel.mjs",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "docs:catalogo": "tsx scripts/gerar-docs-catalogo.ts"
   },
   "dependencies": {
     "@hono/node-server": "^2.1.13",

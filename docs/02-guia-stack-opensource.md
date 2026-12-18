@@ -1,6 +1,6 @@
 # Guia de Arquitetura & Stack Open-Source — Ecossistema Máxima IA
 
-> **Decisão Final Adotada:** após estudo técnico das docs do Mastra e rodadas de `/grill-with-docs`, a Máxima adotou a **Stack Unificada TypeScript com Mastra Nativo** (3 blocos em produção: **App Mastra/Hono + Supabase + WAHA Plus `GOWS`**), dispensando **LiteLLM Proxy** e **Langfuse self-hosted** na largada — mantendo ambos como plug-ins opcionais caso a escala futura exija. Ver [docs/adr/0001..0009](./adr/).
+> **Decisão Final Adotada:** após estudo técnico das docs do Mastra e rodadas de `/grill-with-docs`, a Máxima adotou a **Stack Unificada TypeScript com Mastra Nativo** (3 blocos em produção: **App Mastra/Hono + Supabase + WAHA Plus `GOWS`**), dispensando **LiteLLM Proxy** e **Langfuse self-hosted** na largada — mantendo ambos como plug-ins opcionais caso a escala futura exija. Ver [docs/adr/0001..0011](./adr/).
 
 ---
 
@@ -8,7 +8,7 @@
 
 Entre os três padrões de produção multi-agente (*Swarm livre*, *Supervisor puro* e *Híbrido*), adotamos o **Híbrido (Grafo Determinístico + Roteador Leve + Nós Agênticos Especializados)**:
 - **POPs críticos** rodam como **Mastra Workflows** determinísticos com **Auditoria em 3 Camadas** (`Executor → Validador Determinístico → Auditor Cross-Model`) e `suspend()/resume()` para **Tela Vermelha** e **Aprovação Humana**.
-- **LLMs** atuam dentro dos 10 agentes especialistas com **Ferramentas Externas** injetadas dinamicamente via `RequestContext` e **Ferramentas Determinísticas** puras agnósticas à origem dos dados.
+- **LLMs** atuam dentro dos agentes especialistas (um POP cada; lista em [03-catalogo-agentes-e-pops.md](03-catalogo-agentes-e-pops.md)) com **Ferramentas Externas** injetadas dinamicamente via `RequestContext` e **Ferramentas Determinísticas** puras agnósticas à origem dos dados.
 - **Ponto Único (Orquestrador)** faz roteamento leve respeitando **Organização**, **Carteira** e **Nível de Permissão (0–4)**.
 
 ---

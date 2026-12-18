@@ -1,6 +1,6 @@
 # Catálogo Hierárquico de Agentes, Diretores e POPs (Mastra Skills)
 
-> Gerado a partir de `apps/mastra-server/src/hierarchy/catalog.ts` (ADR-0010 e ADR-0011). A hierarquia **espelha o organograma real**: Nível 0 (estrutural) → Nível 1 (**12 Diretores de área**, que coordenam e delegam) → Nível 2 (**44 especialistas**, um POP cada). Total: **59 agentes canônicos**. Todo acesso passa pelo Ponto Único de Contato (o Max) no WhatsApp.
+> Gerado a partir de `apps/mastra-server/src/hierarchy/catalog.ts` (ADR-0010 e ADR-0011) com `pnpm docs:catalogo` — não edite à mão. A hierarquia **espelha o organograma real**: Nível 0 (estrutural) → Nível 1 (**12 Diretores de área**, que coordenam e delegam) → Nível 2 (**44 especialistas**, um POP cada). Total: **59 agentes canônicos**. Todo acesso passa pelo Ponto Único de Contato (o Max) no WhatsApp.
 
 ## O que todo agente recebe (metodologia em camadas)
 

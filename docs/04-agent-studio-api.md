@@ -69,11 +69,37 @@ Regras:
 | --- | --- | --- | --- |
 | GET | `/api/admin/organizacoes/:orgId/personas` | — | `{ personas: PlaygroundPersona[] }` |
 | POST | `/api/chat/simulate` | `PlaygroundSimulateRequest` | `PlaygroundSimulateResponse` (Raio-X) |
+| POST | `/api/chat/simulate/stream` | `PlaygroundSimulateRequest` | NDJSON de `PlaygroundStreamEvent` (ao vivo, termina em `final`) |
 
 - `targetAgentId` omitido ou `orquestrador` → fluxo completo do Ponto Único (identidade →
   anti prompt-injection → roteamento → Carteira → RBAC → execução). Outro id → teste direto do
   agente efetivo (mesmos guardrails de identidade/RBAC).
 - `targetOrganizationId` → aplica a Carteira diretamente (sem desambiguação).
+
+### Playground ao vivo (`/api/chat/simulate/stream`)
+
+Mesma entrada e mesmo resultado do `/api/chat/simulate`, mas a execução chega passo a passo.
+Autenticação e validação do corpo acontecem **antes** de abrir o stream: `401` e `400` continuam
+em JSON. Depois disso a resposta é `application/x-ndjson` (`cache-control: no-store`), com um
+evento por linha (`PlaygroundStreamEventSchema` em `shared-types/src/studio.ts`):
+
+| Evento | Quando |
+| --- | --- |
+| `start` | Sempre o primeiro: `correlationId`, `targetAgentId`, `mode`, `modelUsed` e `critico` |
+| `routing` | Decisão de roteamento (Diretor, especialista, pontuação, motivo) |
+| `agent` | Um agente começou a trabalhar (cada salto de delegação) |
+| `skills` | POPs carregados por um agente |
+| `tool-resolution` | Ferramentas concedidas e capacidades que faltam para o agente |
+| `tool-start` / `tool-end` | Chamada de ferramenta (`kind`: determinística ou externa), com saída ou erro e duração |
+| `guardrail` | Bloqueio de guardrail (prompt-injection, RBAC, catálogo…) |
+| `stage` | Etapas do Workflow Crítico: `executor` → `auditor` → `aprovacao_humana` → `finalizacao` |
+| `text-delta` | Texto parcial do agente de topo. **Nunca** no Workflow Crítico, que só mostra texto depois da auditoria |
+| `final` | Fonte da verdade: a mesma `PlaygroundSimulateResponse` do endpoint JSON, que substitui o texto parcial |
+| `error` | Falha depois de aberto o stream (`code`, `message`) |
+| `ping` | A cada 10 s, para manter a conexão viva |
+
+Se o cliente desconectar, a execução é cancelada. O Admin consome o stream pelo proxy
+same-origin `/api/studio/api/chat/simulate/stream`, que repassa NDJSON sem bufferizar.
 
 ## Telas Vermelhas
 

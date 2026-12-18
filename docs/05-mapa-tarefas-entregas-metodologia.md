@@ -1,20 +1,22 @@
 # Mapa de Tarefas, Entregas e Metodologia dos Agentes Máxima
 
-> **Status:** rascunho de trabalho (2026-12-17). Consolida o que hoje está espalhado em `docs/01`, `docs/03`, ADRs e nos 22 POPs de `sops/`, e lista as lacunas e decisões em aberto.
+> **Status:** mapa de trabalho, atualizado em 2026-12-18 depois que a Metodologia Máxima foi embutida nos agentes ([ADR-0011](adr/0011-metodologia-maxima-organograma-ficha-plano-de-acao.md)). O detalhe por especialista (POP, Nível, ferramentas, travas) é gerado do código em [03-catalogo-agentes-e-pops.md](03-catalogo-agentes-e-pops.md); a metodologia comum está em [metodologia/00-nucleo.md](metodologia/00-nucleo.md). Este documento junta a visão de tarefas e entregas, as lacunas e as decisões.
 > **Vocabulário:** ver [GLOSSARY.md](../GLOSSARY.md). Termos em **negrito** são canônicos.
 
 ---
 
 ## 1. A ideia do produto em uma frase
 
-**A metodologia da Máxima rodando 24/7 no WhatsApp**: um único contato por **Organização** que, por trás, é um organograma de agentes (Diretores → Especialistas) que **consultam os sistemas que o cliente já usa**, **calculam com código (nunca de cabeça)**, **questionam a decisão** e **travam tudo que é irreversível** até um humano autorizado aprovar.
+**A metodologia da Máxima rodando 24/7 no WhatsApp**: um único contato por **Organização** que, por trás, é um organograma de agentes (Diretores de área → especialistas) espelhando o organograma real, que **consultam os sistemas que o cliente já usa**, **calculam com código (nunca de cabeça)**, **comparam com a meta da própria fazenda**, **questionam a decisão**, **cobram o plano de ação** e **travam tudo que é irreversível** até um humano autorizado aprovar.
 
-A propriedade intelectual não está nos dados (não guardamos dado de negócio — ADR-0008), está em quatro coisas:
+A propriedade intelectual não está nos dados (não guardamos dado de negócio — ADR-0008), está em seis coisas:
 
 | Ativo | Onde mora | O que é |
 |---|---|---|
-| **Metodologia** | `sops/**/SKILL.md` | Como a Máxima pensa cada processo: gatilho, perguntas, procedimento, limiares, tom |
-| **Cálculo** | `packages/deterministic-tools` | Fórmulas da Máxima como funções puras (GMD, @, margem, farol, rateio…) |
+| **Metodologia** | `docs/metodologia/` + `sops/<frente>/<área>/<pop>/SKILL.md` | Como a Máxima pensa: núcleo comum (postura, PDCA, Indicadores Sagrados) e um POP por especialista (gatilho, perguntas, procedimento, tom) |
+| **Ficha da Organização** | `parametrosMetodologia` de cada Organização | Metas, tolerâncias, alçadas, organograma e estilo de cada empresa/fazenda — o agente pergunta e grava |
+| **Cálculo** | `packages/deterministic-tools` | Fórmulas da Máxima como funções puras (GMD, GDC, custo da @, margem, desvio contra a meta, DRE…) |
+| **Plano de Ação** | audit log (`plano_acao.evento`) + rotina de Cobrança | Quem, o quê, quando e prioridade, cobrado pela IA até a conclusão |
 | **Governança** | `governance-db` + processors | Quem pode o quê (Nível 0–4, Carteira, Unidade, Centro de Custo) |
 | **Auditoria** | `workflows/three-layer-audit.ts` | Executor → Validador determinístico → Auditor de outra família de modelo |
 
@@ -22,7 +24,7 @@ A propriedade intelectual não está nos dados (não guardamos dado de negócio 
 
 ## 2. A forma de pensar da Máxima (princípios transversais)
 
-Estes princípios aparecem repetidos em **todos** os 22 POPs. São o "DNA" que qualquer agente novo (inclusive os gerados pelo `arquiteto-agentes`) precisa herdar.
+Estes princípios estão no núcleo comum que todo agente recebe ([metodologia/00-nucleo.md](metodologia/00-nucleo.md)) e se repetem nos 44 POPs. São o "DNA" que qualquer agente novo (inclusive os gerados pelo `arquiteto-agentes`) precisa herdar.
 
 | # | Princípio | Na prática |
 |---|---|---|
@@ -36,78 +38,77 @@ Estes princípios aparecem repetidos em **todos** os 22 POPs. São o "DNA" que q
 | 8 | **Tela Vermelha é o freio** | Limiar violado ou auditor divergente → bloqueio + **Aprovação Humana** no nível certo. |
 | 9 | **Desambiguar a Organização** | No 1:1 de consultor com Carteira, sem Organização/Unidade explícita não lê nem grava nada. |
 | 10 | **Concisão de WhatsApp** | 6–8 linhas, uma ideia por linha, sem "Ótima pergunta!". Relatório longo só quando pedido. |
-| 11 | **Plano de ação = dono + prazo + evidência** | Nenhuma ação existe sem os três; nenhuma é encerrada sem evidência. |
-| 12 | **Parâmetro é da Organização** | Tolerâncias, metas e alçadas vêm dos parâmetros da Organização (com padrão documentado). Se o parâmetro crítico não existe, não valida — escala. |
+| 11 | **Plano de ação = quem, o quê, quando e prioridade** | Toda ação nasce com responsável do organograma, prazo e prioridade; a IA envia e **cobra** (Cobrança Ativa) e só encerra com evidência. |
+| 12 | **Meta é da Organização** | Metas, tolerâncias e alçadas vêm da **Ficha da Organização**; não existe benchmark universal. Sem meta, o agente pergunta, confirma e grava. Tolerância não combinada vale zero. |
+| 13 | **PDCA na veia** | Planejado × ocorrido → por quê → plano de ação. Mensal, conduzido pelo consultor da fazenda. |
+| 14 | **Responde conforme quem fala** | Os agentes são gerais, mas a resposta depende do papel, do Nível e do cargo de quem fala e do que essa pessoa pode acessar. |
 
 ---
 
 ## 3. Como um agente pensa (ciclo padrão)
 
-Todo turno de um Especialista segue o mesmo ciclo. Isso é o que devemos testar nos evals.
+Todo turno de um especialista segue o mesmo ciclo. Isso é o que devemos testar nos evals.
 
 ```
-1. Identidade    → Quem é? Qual Organização/Unidade? Qual Nível? (orquestrador / RequestContext)
+1. Identidade    → Quem é? Qual Organização/Unidade? Qual Nível e cargo no organograma? (RequestContext + Ficha)
 2. Permissão     → POP exige Nível X? Se não tem: recusa SEM consultar dado.
 3. Sondagem      → Faltou campo obrigatório? Pergunta tudo numa mensagem e PARA.
-4. Coleta        → Lê Ferramentas Externas concedidas (ao vivo).
-5. Cálculo       → Roda Ferramentas Determinísticas com parâmetros da Organização.
-6. Classificação → Compara com limiares do POP: Verde / Amarelo / Tela Vermelha.
-7. Auditoria     → Se POP exige: Validador determinístico + Auditor cross-model.
-8. Entrega       → Resposta no formato do POP, com origem de cada número.
-9. Trava/Follow  → Ação irreversível? suspend() + Aprovação Humana. Cobrança? sleepUntil().
-10. Memória      → Registra decisão/combinado/pendência (nunca o número).
+4. Meta          → Consulta a Ficha. Sem meta ou tolerância: pergunta, confirma e grava.
+5. Coleta        → Lê Ferramentas Externas concedidas (ao vivo).
+6. Cálculo       → Roda Ferramentas Determinísticas com a meta e os coeficientes da Ficha.
+7. Check (PDCA)  → avaliarDesvioMeta: dentro da tolerância ou fora? Fora → investiga a causa.
+8. Auditoria     → Se o POP exige: Validador determinístico + Auditor cross-model.
+9. Entrega       → Resposta no formato do POP, com origem de cada número, no tom de quem fala.
+10. Act          → Desvio relevante vira Plano de Ação (quem, o quê, quando, prioridade).
+11. Trava        → Ação irreversível? suspend() + Aprovação Humana (Tela Vermelha).
+12. Memória      → Registra decisão/combinado/pendência (nunca o número).
 ```
 
-O **Diretor** (Nível 1) faz um ciclo acima disso: entende a pergunta, escolhe 1+ Especialistas, consolida as respostas e responde em uma voz só. O **Orquestrador** (Nível 0) só resolve identidade e escolhe o Diretor.
+O **Diretor de área** (Nível 1) faz um ciclo acima disso: entende a pergunta, escolhe 1+ especialistas, consolida as respostas e responde em uma voz só. O **Orquestrador** (Nível 0) só resolve identidade e escolhe a área. A **Cobrança Ativa** roda fora da conversa: uma rotina agendada e determinística cobra o responsável no vencimento e a cada dia de atraso, e avisa o superior na 3ª cobrança do ciclo.
 
 ---
 
-## 4. Mapa de tarefas e entregas por frente
+## 4. Mapa de tarefas por área
 
-Legenda — **Nív.** = Nível de Permissão mínimo do POP · **Trava** = Ação Irreversível que exige Aprovação Humana · **Det.** = Ferramentas Determinísticas exigidas.
+Resumo por área do organograma. O detalhe por especialista está em [03-catalogo-agentes-e-pops.md](03-catalogo-agentes-e-pops.md).
 
-### 4.1 Frente Interna — Organização Máxima
+### 4.1 Máxima — Diretoria de Operações
 
-| Diretor | Especialista | Tarefa (o "job") | Entrega | Nív. | Det. | Trava |
-|---|---|---|---|---|---|---|
-| Financeiro & Controladoria | `max-caixa-orcamento` | Posição de caixa e previsto × ocorrido | Resumo de caixa + desvios por conta | 2 | `compararPrevistoOcorrido` | — |
-| | `max-faturamento-boletos` | Régua pós-carregamento: NF → boleto → envio → vencimento/prorrogação/cobrança | Boleto emitido (após aprovação) + cobranças agendadas | 3 | — | `emissao_boleto` |
-| | `max-contas-conciliacao` | Contas a pagar/receber, conciliação, classificação matricial | Lançamentos classificados + pré-pagamento | 3 | `ratearPlanoMatricial` | `pagamento_bancario` |
-| Operações & Indústria | `max-compras-materia-prima` | Radar de MP, última compra × média, câmbio, cotação ativa, pedido-mãe | Mapa de cotação + recomendação de timing + pedido (após aprovação) | 2 | `calcularImpactoCambialCompra`, `calcularEstoqueSeguranca` | `fechamento_compra` |
-| | `max-industria-pcp` | Carteira de pedidos, toneladas em aberto, produção → expedição | Status da carteira / da carga | 1 | — | — |
-| | `max-custos-estoque-fabrica` | Entrada de MP × bateladas × custo real de formulação | Custo real por formulação (alimenta trava de margem) | 2 | — | — |
-| Comercial & Crescimento | `max-sdr-expansao` | Atendimento SDR, qualificação de fazendas, inteligência territorial | Lead qualificado no CRM + roteiro de viagem | 1 | — | — |
-| | `max-proposta-margem` | Validar toda proposta contra margem mínima | Demonstrativo de margem Verde/Amarelo/Vermelho | 2 | `calcularMargemProposta` | `envio_proposta_abaixo_margem` |
-| | `max-marketing-conteudo` | Pauta, conteúdo técnico-comercial, campanhas | Rascunho de peça/calendário | 2 | — | `publicacao_marketing` |
-| Consultoria | `max-pre-visita-rota` | Dossiê pré-visita + agenda/rota semanal da Carteira | Dossiê da fazenda + roteiro | 2 | — | — |
-| | `max-relatorio-visita` | Áudio do consultor → relatório padrão Máxima | Relatório técnico-financeiro (rascunho → ok → Central) | 2 | — | ok do consultor |
-| | `max-planos-acao-onboarding` | Cobrança de planos de ação + onboarding de nova Organização em 5 marcos | Status dos planos + checklist de onboarding | 2 | — | — |
+| Área (Diretor) | Especialistas | O que resolve |
+|---|---|---|
+| Financeiro & Administrativo — `dir-financeiro-controladoria` | 6 | Caixa × meta, contas a pagar, boletos e cobrança, fiscal, controladoria gerencial e contratos |
+| Indústria — `dir-operacoes-industria` | 4 | PCP e toneladas em aberto, compra de matéria-prima, estoque e custo industrial, expedição e NF |
+| RH — Pessoas — `dir-pessoas-rh` | 2 | Departamento pessoal, recrutamento, treinamento e desenvolvimento |
+| Produto & Nutrição — `dir-produto-nutricao` | 2 | Formulação, custo de dieta e suporte técnico do portfólio MAX |
 
-### 4.2 Frente Externa — Organizações Clientes (Fazendas)
+### 4.2 Máxima — Diretoria de Expansão
 
-| Diretor | Especialista | Tarefa | Entrega | Nív. | Det. | Trava |
-|---|---|---|---|---|---|---|
-| Negócios & Pecuária | `fazenda-confinamento` | Auditoria diária: consumo, balança, GMD, custo da @, evidências | Fechamento do curral + Tela Vermelha técnica | 1 | `avaliarCurvaConsumo`, `validarDesvioBalanca`, `calcularGMD`, `calcularCustoArroba` | nunca altera dieta |
-| | `fazenda-pastagem-solo` | Farol de pastagem, lotação, rotação, uso do solo | Farol Azul/Verde/Amarelo/Vermelho por pasto + plano | 1 | `classificarFarolPasto` | — |
-| | `fazenda-sal-rotas` | Estoque e distribuição de sal, rotas GPS | Rota do dia + alerta de estoque | 1 | `calcularEstoqueSeguranca` | — |
-| | `fazenda-campo-rotina` | Registro por áudio (medicação, manejo, diesel, cerca) + rotina das 7h | Apontamento gravado + rotina diária | 1 | — | — |
-| | `fazenda-questionador` | Advogado do diabo: simular cenários e questionar decisões | Parecer em 4 pontos + matriz de sensibilidade | 2 | `simularCenarioPecuario`, `calcularCustoArroba` | Tela Vermelha consultiva |
-| Adm-Financeiro Fazenda | `fazenda-controladoria-matricial` | MaxScan (12m extratos), plano matricial, Open Finance | Diagnóstico matricial + previsto × ocorrido | 3 | `ratearPlanoMatricial`, `compararPrevistoOcorrido` | `pagamento_bancario` |
-| | `fazenda-compras-cotacoes` | Solicitação → cotação → aprovação → pedido-mãe → entregas parciais | Mapa de cotação + pedido (após aprovação) | 2 | — | `fechamento_compra` |
-| | `fazenda-estoque-recebimento` | NF por foto/XML → lançamento + estoque de segurança | Entrada lançada + alerta de reposição | 1 | `calcularEstoqueSeguranca` | — |
+| Área (Diretor) | Especialistas | O que resolve |
+|---|---|---|
+| Comercial — `dir-comercial-crescimento` | 3 | Prospecção, proposta com trava de margem e recompra da carteira |
+| Consultoria & CLC — `dir-consultoria` | 6 | PDCA mensal da carteira, orçamento da fazenda, diagnóstico e onboarding, visitas e comunicação de resultado |
+| Marketing — `dir-marketing` | 2 | Conteúdo, campanhas e inteligência de mercado pecuário |
+| Inovação & Experiência do Cliente — `dir-experiencia-cliente` | 2 | Saúde da carteira, adoção da IA e integrações de dados dos clientes |
 
-### 4.3 Ponte Comercial B2B (Fazenda ↔ Fábrica Máxima)
+### 4.3 Fazenda (Organizações clientes)
 
-| Especialista | Tarefa | Entrega | Nív. | Det. | Trava |
-|---|---|---|---|---|---|
-| `ponte-reposicao-pedido` | Estoque de núcleo na fazenda → cotação proativa → pré-pedido | Pré-pedido com dupla aprovação | 2 | `calcularEstoqueSeguranca`, `calcularMargemProposta` | `confirmacao_pedido_b2b` |
-| `ponte-rastreio-nf` | Carga fábrica → porteira, NF/boleto para provisão na fazenda | Status da carga + NF entregue à controladoria | 1 | — | — |
+| Área (Diretor) | Especialistas | O que resolve |
+|---|---|---|
+| Gestão & Resultado — `dir-resultado-fazenda` | 5 | PDCA mensal, compra e venda de gado, questionamento de decisões, comunicação com a equipe e organograma |
+| Pecuária — `dir-negocios-pecuaria` | 6 | Recria e suplementação a pasto, confinamento, pastagem, sanidade e mortalidade, evolução de rebanho e rotina de campo |
+| Administrativo & Financeiro — `dir-adm-financeiro-fazenda` | 4 | Controladoria e caixa, compras e cotações, estoque e recebimento de insumos, máquinas e benfeitorias |
 
-### 4.4 Nível 0 — Estrutura
+### 4.4 Ponte Comercial B2B (Fazenda ↔ Fábrica Máxima)
+
+| Área (Diretor) | Especialistas | O que resolve |
+|---|---|---|
+| Ponte Comercial — `dir-ponte-comercial` | 2 | Reposição de núcleo e pedido B2B com dupla aprovação, rastreio de carga, NF e boleto |
+
+### 4.5 Nível 0 — Estrutura
 
 | Agente | Tarefa | Entrega |
 |---|---|---|
-| `orquestrador` | Identidade, desambiguação, roteamento | Pergunta certa chega ao Diretor certo |
+| `orquestrador` | Identidade, desambiguação, roteamento | Pergunta certa chega à área certa |
 | `auditor-cross-model` | Conferir output contra dado bruto + POP sem ver a conversa | Aprovado / Tela Vermelha |
 | `arquiteto-agentes` | Entrevistar demanda → gerar agente + POP + concessões + testes | Rascunho em sandbox aguardando aprovação Nível 4 |
 
@@ -115,53 +116,70 @@ Legenda — **Nív.** = Nível de Permissão mínimo do POP · **Trava** = Açã
 
 ## 5. Catálogo de tipos de entrega
 
-Hoje cada POP define seu formato. Agrupando, existem **9 tipos de entrega** — vale padronizar o template de cada um (texto WhatsApp, e quando aplicável PDF no padrão visual Máxima).
+Cada POP define seu formato. Agrupando, existem **11 tipos de entrega** — vale padronizar o template de cada um (texto WhatsApp e, quando aplicável, PDF no padrão visual Máxima).
 
 | Tipo | Exemplo | Quem produz | Formato |
 |---|---|---|---|
 | **Resposta de consulta** | "Como tá o consumo do curral 3?" | quase todos | 3–6 linhas com origem |
 | **Sondagem** | "Pra validar a margem, me passa: 1… 2… 3…" | todos | 1 mensagem numerada |
-| **Parecer / veredito** | Questionador em 4 pontos; margem Verde/Amarelo | questionador, proposta-margem | 4–8 linhas |
-| **Tela Vermelha** | "*TELA VERMELHA — balança curral 5*" | todo POP com limiar | cabeçalho + motivo + fonte + próximo passo |
-| **Relatório** | Relatório de visita, fechamento de lote, MaxScan | relatorio-visita, confinamento, controladoria | rascunho → ok → gravação (candidato a PDF) |
-| **Rotina agendada** | Rotina das 7h, auditoria diária pós-trato | campo-rotina, confinamento | disparo por cron por Organização |
-| **Cobrança / follow-up** | Plano de ação 48h antes; fornecedor após 4h; pedido-mãe dia 8 | planos-acao, compras, ponte | `sleepUntil` + cadência anti-transbordamento |
-| **Registro em sistema externo** | Apontamento de manejo, NF lançada, relatório na Central | campo, estoque, relatorio | só após confirmação |
-| **Pré-ação irreversível** | Pré-pedido, pré-pagamento, boleto, proposta abaixo da margem | 6 POPs com trava | `suspend()` → Aprovação Humana → `resume()` |
+| **Pergunta de meta** | "Qual a meta de GMD da recria e quanto de desvio vocês toleram?" | todos, quando a meta falta na Ficha | pergunta, confirma e grava na Ficha |
+| **Parecer / veredito** | Questionador em 4 pontos; margem Verde/Amarelo | Gestão & Resultado, Comercial | 4–8 linhas |
+| **Tela Vermelha** | "*TELA VERMELHA — balança curral 5*" | todo POP com limiar ou trava | cabeçalho + motivo + fonte + próximo passo |
+| **Relatório** | Relatório de visita, fechamento mensal (PDCA), diagnóstico | Consultoria, Gestão & Resultado, controladoria | rascunho → ok → gravação (candidato a PDF) |
+| **Plano de Ação** | Desvio de GMD → ações com dono e prazo | todos os especialistas (Act do PDCA) | quem / o quê / quando / prioridade, com histórico |
+| **Rotina agendada** | Rotina das 7h, auditoria pós-trato, PDCA mensal | campo, confinamento, PDCA, carteira, caixa | cron por Organização (tela Rotinas) |
+| **Cobrança Ativa** | Ação do plano no vencimento e a cada dia de atraso | rotina "Cobrança" (determinística, sem LLM) | WhatsApp ao responsável; na 3ª cobrança do ciclo, avisa o superior |
+| **Registro em sistema externo** | Apontamento de manejo, NF lançada, relatório na Central | campo, estoque, consultoria | só após confirmação |
+| **Pré-ação irreversível** | Pré-pedido, pré-pagamento, boleto, nota fiscal, fechamento de compra, proposta abaixo da margem | 9 POPs com trava | `suspend()` → Aprovação Humana → `resume()` |
 
 ---
 
 ## 6. Números do catálogo atual
 
-- **32 agentes canônicos**: 3 estruturais + 7 Diretores + 22 Especialistas.
-- **22 POPs** (1 por Especialista): 12 internos, 8 fazenda, 2 ponte.
-- **11 Ferramentas Determinísticas** implementadas e usadas por **11 dos 22 POPs**.
-- **~47 capacidades externas distintas** referenciadas pelos POPs (`maxsync_*`, `erp_*`, `central_maxima_*`, `open_finance_*`, `crm_*`, `ingestao_*` …).
-- **6 Ações Irreversíveis** distintas em **8 POPs** com HITL.
+- **59 agentes canônicos**: 3 estruturais + 12 Diretores de área + 44 especialistas.
+- **44 POPs** (1 por especialista): 27 internos, 15 de fazenda, 2 da ponte — mais 4 referências (fórmulas de compra e venda, escore de cocho e fezes, alçadas de margem, estrutura do orçamento).
+- **18 Ferramentas Determinísticas**, todas usadas por algum POP. 31 dos 44 especialistas têm ferramenta própria, e todos recebem `avaliarDesvioMeta` (o Check do PDCA).
+- **5 ferramentas da metodologia** em todo especialista: consultar e registrar na Ficha, registrar, consultar e atualizar Planos de Ação.
+- **60 capacidades externas distintas** referenciadas pelos POPs (`maxsync_*`, `erp_*`, `central_maxima_*`, `open_finance_*`, `crm_*`, `ingestao_*` …).
+- **8 Ações Irreversíveis** distintas em **9 POPs** com Aprovação Humana; **9 POPs** com Auditoria Cross-Model.
 
 ---
 
 ## 7. Lacunas identificadas
 
-1. **Capacidades externas sem fonte real definida.** Os POPs pedem ~47 capacidades, mas o `tool-registry` só tem adapters genéricos (`rest-generic`, `http`, `pluggy`, `ingestion`, `xml-lite`). Falta o **mapa capacidade → sistema → endpoint** por Organização (ex.: `maxsync_confinamento_tratos` vem de qual API do MaxSync?). Sem isso, os agentes respondem "não tenho acesso" para quase tudo.
-2. **11 POPs sem Ferramenta Determinística.** Alguns são de fato textuais (relatório, SDR, marketing), mas outros têm conta escondida que hoje ficaria "de cabeça":
-   - `max-custos-estoque-fabrica` → custo real de formulação (custo médio ponderado por batelada).
-   - `max-industria-pcp` → toneladas em aberto / atraso de carteira.
-   - `max-faturamento-boletos` → régua de vencimento, juros/multa de prorrogação.
-   - `fazenda-compras-cotacoes` → mapa comparativo de cotação (preço × prazo × frete).
-   - `fazenda-sal-rotas` → consumo de sal g/cab/dia e tempo de rota.
-   - `max-pre-visita-rota` → priorização da Carteira (qual fazenda visitar primeiro).
-3. **Formatos de entrega não padronizados.** Cada POP define seu formato; falta um template único por tipo (seção 5), principalmente para Relatório e Tela Vermelha.
-4. **Parâmetros por Organização sem inventário.** Os limiares (`metaConsumoPctPv`, `toleranciaBalancaPct`, `margemMinimaPct`, `roiMinimoPct`…) estão espalhados nos POPs. Falta um catálogo único de parâmetros com padrão, unidade e quem pode alterar.
-5. **Sem backlog rastreável.** Não há issues no GitHub ainda; este mapa pode virar o primeiro conjunto de issues.
+1. **Capacidades externas sem fonte real definida.** Os POPs pedem 60 capacidades, mas o `tool-registry` só tem adapters genéricos (`rest-generic`, `http`, `pluggy`, `ingestion`, `xml-lite`). Falta o **mapa capacidade → sistema → endpoint** por Organização (ex.: `maxsync_confinamento_tratos` vem de qual API do MaxSync?). Sem isso, os agentes respondem "não tenho acesso" para quase tudo.
+2. **Ferramentas Determinísticas.** Passaram de 11 para 18 (entraram `avaliarDesvioMeta`, `calcularGanhoCarcaca`, `projetarCurvaPeso`, `calcularCustoDieta`, `calcularDreGerencial`, `calcularIndicadoresRebanho` e `calcularResultadoPorCabeca`) e deixaram de embutir benchmark universal. Ainda faltam contas que hoje ficariam "de cabeça": consumo de diesel por máquina (L/h), priorização da Carteira para visitas, mapa comparativo de cotação (preço × prazo × frete) e juros/multa de prorrogação de boleto.
+3. **Formatos de entrega não padronizados.** Falta um template único por tipo (seção 5), principalmente para Relatório, Tela Vermelha e Plano de Ação.
+4. **Parâmetros por Organização — resolvido em parte.** Metas, tolerâncias, alçadas e organograma ficam na **Ficha da Organização**, e o agente pergunta e grava o que falta. Falta o time validar o catálogo de ids de meta (seção 8).
+5. **Sem backlog rastreável.** Ainda não há issues no GitHub; este mapa e a seção 8 podem virar o primeiro conjunto (labels em [agents/triage-labels.md](agents/triage-labels.md)).
+6. **Conteúdo dos POPs sem validação do time.** Os 44 POPs e as 4 referências foram escritos a partir da entrevista, das transcrições da reunião de 15/12 e do orçamento da Agrochapada. Procedimentos, escalas e fórmulas precisam da revisão dos consultores.
+7. **Guard de prompt-injection amplo demais.** Bloqueia "todas as fazendas", "outro(s) cliente(s)", "senha" e "token", o que pode barrar pergunta legítima do CLC sobre a Carteira. Por isso o PDCA da carteira trabalha fazenda a fazenda.
+8. **Avisar alguém fora da conversa.** Só a Cobrança Ativa manda mensagem a terceiros; não há ferramenta para o agente avisar outra pessoa durante a conversa.
+9. **Rotinas e POPs antigos nas Organizações.** `fazenda-sal-rotas` e `max-planos-acao-onboarding` deixaram de existir. Rotinas ou POPs da Organização que apontem para eles falham até serem trocados (o equivalente de `fazenda-sal-rotas` é `fazenda-recria-suplementacao`).
 
 ---
 
-## 8. Decisões em aberto (para a Máxima responder)
+## 8. Decisões
 
-1. **Prioridade de frente:** qual frente entra em produção primeiro com um cliente real — Consultoria interna (relatório de visita + planos de ação) ou Confinamento de uma fazenda piloto?
-2. **Fonte de dados do piloto:** para a primeira fazenda, os dados vêm de MaxSync via API, de planilha, ou de áudio de campo? Isso define quais adapters construir primeiro.
-3. **Indicadores-chave da metodologia:** quais são os 5–10 indicadores que a Máxima olha em toda visita (GMD, custo da @, farol, lotação UA/ha, desembolso/cab/mês…)? Eles deveriam ser a espinha do relatório padrão.
-4. **Alçadas reais:** quem é Nível 3 e Nível 4 em cada frente (Máxima e fazenda piloto) e quais limites de valor exigem dupla aprovação?
-5. **Cadência e tom:** quantas mensagens por dia é aceitável por papel (peão × gerente × produtor) antes de virar "transbordamento"?
-6. **Entrega em PDF:** quais relatórios precisam sair em PDF no padrão visual Máxima (visita, fechamento de lote, MaxScan) e quais ficam só no WhatsApp?
+### Respondidas na entrevista (2026-12-18)
+
+1. **Prioridade de frente:** todas, de forma transversal — uma camada comum de metodologia para todos os agentes, em todos os níveis.
+2. **Fonte de dados:** várias fontes; a IA se conecta às diversas fontes para buscar e subir o ocorrido e fazer os cálculos. *Continua aberto:* qual fonte e qual fazenda entram primeiro.
+3. **Indicadores-chave:** os **Indicadores Sagrados** — GMD, GDC (ganho de carcaça), custo da @ produzida, EBITDA, CPV, lucro por hectare, custeio, desfrute, mortalidade, rendimento de carcaça, CMS, ágio de compra × venda e tempo de permanência —, sempre com meta específica por fazenda.
+4. **PDCA:** mensal, conduzido pelo consultor da fazenda; tolerância de desvio caso a caso; plano de ação com quem, o quê, quando e prioridade; a IA é ativa (envia e cobra as ações).
+5. **Organograma e acesso:** cada fazenda tem o próprio organograma; os agentes são gerais, mas respondem conforme quem fala e o que essa pessoa pode acessar. CLC = Consultor Líder de Contas.
+6. **Tom:** base comum, com tom diferente por frente (fazenda, interno, comercial).
+
+### Ainda em aberto
+
+7. **Alçadas reais:** quem é Nível 3 e Nível 4 em cada frente e quais limites de valor exigem dupla aprovação — inclusive quem aprova proposta abaixo do piso de margem (sugestão: guardar em `alcadasMargem` na Ficha).
+8. **Cadência:** quantas mensagens por dia é aceitável por papel (peão × gerente × produtor) antes de virar "transbordamento"?
+9. **Entrega em PDF:** quais relatórios precisam sair em PDF no padrão visual Máxima (visita, fechamento de lote, MaxScan) e quais ficam só no WhatsApp?
+
+### Decididas na implementação — precisam de validação do time
+
+10. **Conteúdo técnico dos 44 POPs e das 4 referências** (procedimentos, escalas e fórmulas).
+11. **Aviso ao superior na 3ª cobrança do ciclo:** número fixo, fora da Ficha. Se o responsável não usa a IA ou não tem telefone, o superior é avisado direto.
+12. **Tolerância não combinada = zero:** até a fazenda combinar folga, todo desvio vira alerta.
+13. **Ids novos de meta na Ficha:** `caixa_minimo`, `atraso_recebimento`, `divergencia_apuracao`, `antecedencia_aviso_contrato`, `reajuste_contrato`, `banco_horas`, `rotatividade`, `margem_seguranca_dias`, `custo_industrial_t`, `desvio_balanca`, `margem_proposta` e `consumo_diesel_l_h`.
+14. **Escalada da Tela Vermelha** por regra de processo, não por valor.

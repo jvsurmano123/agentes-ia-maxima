@@ -483,7 +483,7 @@ Testes (Mastra-nativos): `runEvals` multi-turn (`inputs: [...]`) cobrindo "pergu
 
 | Recurso | Para quê na Máxima | Fonte |
 |---|---|---|
-| Camada comum via `instructions` dinâmicas + `voz` por frente | Postura "amigo do produtor, foco na última linha", PDCA (planejado × realizado × causa), vocabulário (GMD, GDC, EBITDA, CPV, custo da @) iguais para os 32 agentes | /docs/server/request-context |
+| Camada comum via `instructions` dinâmicas + `voz` por frente | Postura "amigo do produtor, foco na última linha", PDCA (planejado × realizado × causa), vocabulário (GMD, GDC, EBITDA, CPV, custo da @) iguais para todos os agentes | /docs/server/request-context |
 | `OrgMemory` (working memory schema, resource `org:<id>`, `mergeWorkingMemory`) | Metas por empresa/fazenda: pergunta e lembra (seção 16) | /docs/memory/working-memory |
 | Knowledge (alpha) + pinned context | Futuro: metas/orçamento aprovado e "aprendizados do PDCA" como páginas/notas por Organização | /docs/knowledge/overview |
 | `processOutputStep` + `abort({ retry: true })` + `maxProcessorRetries` | Guardrail de **metodologia**: resposta com número sem fonte, sem comparação com a meta/orçamento, ou sem "próximo passo/dono/prazo" é refeita no mesmo turno | /docs/agents/processors |

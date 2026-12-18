@@ -14,7 +14,8 @@
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
     "db:generate": "pnpm --filter @maxima/governance-db db:generate",
-    "db:migrate": "pnpm --filter @maxima/governance-db db:migrate"
+    "db:migrate": "pnpm --filter @maxima/governance-db db:migrate",
+    "docs:catalogo": "pnpm --filter @maxima/mastra-server docs:catalogo"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",

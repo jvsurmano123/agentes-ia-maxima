@@ -3,6 +3,12 @@
  * Datas são sempre strings ISO-8601 para compatibilidade com `@maxima/shared-types`.
  */
 import type {
+  PlaygroundChannel,
+  PlaygroundConversaDetalhe,
+  PlaygroundConversaResumo,
+  PlaygroundEventoGravado,
+  PlaygroundSimulateResponse,
+  PlaygroundTurnoEstado,
   AcaoIrreversivelTipo,
   AgentDefinition,
   AgentOrigin,
@@ -576,3 +582,30 @@ export type ResolveRequestContextResult =
       operatingOrganizationId: string;
     }
   | { ok: false; code: IdentityDenialCode; mensagem: string };
+
+// ---------------------------------------------------------------------------
+// Conversas do Playground (migration 0006) — histórico por operador do Admin Web
+// ---------------------------------------------------------------------------
+export type PlaygroundConversaRecord = PlaygroundConversaResumo & { operadorId: string };
+export type PlaygroundConversaDetalheRecord = PlaygroundConversaDetalhe & { operadorId: string };
+
+export interface RegistrarTurnoPlaygroundInput {
+  /** = `sessionThreadId` do Playground (UUID). */
+  conversaId: string;
+  /** authUserId do Supabase (ou `local` com a auth desabilitada). */
+  operadorId: string;
+  personaUserId: string | null;
+  personaNome: string;
+  canal: PlaygroundChannel;
+  alvo: string;
+  targetOrganizationId: string | null;
+  /** Sessões a mesclar no mapa da conversa (`persona:canal` → sessionId). */
+  sessoes?: Record<string, string>;
+  texto: string;
+  enviadoEm: string;
+  estado: PlaygroundTurnoEstado;
+  resposta: PlaygroundSimulateResponse | null;
+  erro: { code: string; message: string } | null;
+  eventos: PlaygroundEventoGravado[];
+  duracaoMs: number | null;
+}
