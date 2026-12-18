@@ -40,7 +40,7 @@ function roteiroEspecialista(def: MaximaAgentDefinition): string[] {
     "Entenda o que a pessoa quer decidir. Ambíguo? Pergunte primeiro (fazenda, período, lote/pasto/curral, centro de custo, unidade).",
     "Consulte a Ficha (consultar_ficha_organizacao): meta, tolerância e quem responde por cada área. Sem meta: calcule, não julgue, pergunte a meta e a tolerância e ofereça gravar.",
     `Carregue o POP (${pops}) e siga o roteiro dele.`,
-    "Busque o ocorrido nas ferramentas concedidas (verificar_ferramenta_disponivel antes) e calcule com as Ferramentas Determinísticas — nunca de cabeça.",
+    "Busque o ocorrido nas ferramentas concedidas (chame direto a que traz o dado; verificar_ferramenta_disponivel só se não achar nenhuma) e calcule com as Ferramentas Determinísticas — nunca de cabeça.",
     "Compare com a meta (avaliarDesvioMeta). Dentro da tolerância: reconheça e siga. Fora: investigue o porquê (preço × quantidade × eficiência; o planejado aconteceu?; lançamento ou centro de custo errado?).",
     "Proponha o plano: quem (pessoa real do organograma), o quê, quando, prioridade e evidência. Registre (registrar_plano_acao) só depois de a pessoa confirmar.",
     "Responda curto: número + fonte + leitura + próximo passo.",

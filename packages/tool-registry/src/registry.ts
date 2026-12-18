@@ -43,7 +43,13 @@ export type MotivoIndisponibilidade =
 
 export type CapabilityCheckResult =
   | { disponivel: true; capacidade: string; ferramentas: string[] }
-  | (MissingToolSignal & { disponivel: false; motivo: MotivoIndisponibilidade; instrucaoAgente: string });
+  | (MissingToolSignal & {
+      disponivel: false;
+      motivo: MotivoIndisponibilidade;
+      instrucaoAgente: string;
+      /** O que ESTÁ concedido (toolKeys, capacidades e ids), para o agente escolher a ferramenta certa. */
+      capacidadesDisponiveis: string[];
+    });
 
 export interface ResolveToolsInput {
   requestContext: RequestContextData;
@@ -128,6 +134,20 @@ function normalizeCapability(value: string): string {
     .replace(/[\s-]+/g, "_");
 }
 
+/** Palavras que não identificam um dado (ficam fora do casamento por tokens). */
+const TOKENS_GENERICOS = new Set(["leitura", "escrita", "consulta", "consultar", "dados", "local"]);
+
+/**
+ * Família de uma concessão externa: o 1º token do `toolKey` (`maxsync_local` → `maxsync`).
+ * Liga o vocabulário do catálogo/POPs (`maxsync_pesagens`) à concessão cadastrada no Admin,
+ * que usa nomes livres. Concessões determinísticas não têm família (nomes de função genéricos).
+ */
+function familiaDaConcessao(grant: ConcessaoFerramenta): string | null {
+  if (grant.tipo === "deterministic") return null;
+  const familia = normalizeCapability(grant.toolKey).split("_")[0] ?? "";
+  return familia.length >= 3 ? familia : null;
+}
+
 function motivoFromReason(reason: string): MotivoIndisponibilidade {
   switch (reason) {
     case "CONCESSAO_INATIVA":
@@ -198,6 +218,14 @@ export class ToolRegistry {
     const skipped: SkippedItem[] = [];
     const available = new Map<string, Set<string>>();
     const blocked = new Map<string, Set<MotivoIndisponibilidade>>();
+    /** família → ids de ferramenta disponíveis / motivos de bloqueio (ver `familiaDaConcessao`). */
+    const familias = new Map<string, Set<string>>();
+    const familiasBloqueadas = new Map<string, Set<MotivoIndisponibilidade>>();
+    const bloquearFamilia = (familia: string | null, motivo: MotivoIndisponibilidade) => {
+      if (!familia) return;
+      if (!familiasBloqueadas.has(familia)) familiasBloqueadas.set(familia, new Set());
+      familiasBloqueadas.get(familia)!.add(motivo);
+    };
 
     const markAvailable = (caps: Iterable<string>, toolId: string) => {
       for (const c of caps) {
@@ -246,9 +274,11 @@ export class ToolRegistry {
       if (grant.organizationId !== organizationId) continue;
 
       const grantCaps = [grant.toolKey, ...grant.capabilities];
+      const familia = familiaDaConcessao(grant);
       const block = (reason: string, detalhe?: string) => {
         skipped.push({ grantId: grant.id, toolKey: grant.toolKey, reason, ...(detalhe ? { detalhe } : {}) });
         markBlocked(grantCaps, motivoFromReason(reason));
+        bloquearFamilia(familia, motivoFromReason(reason));
       };
 
       // 2) Concessão ativa.
@@ -290,6 +320,7 @@ export class ToolRegistry {
         skipped.push(s);
         const motivo = motivoFromReason(s.reason);
         markBlocked(s.item ? [s.item] : grantCaps, motivo);
+        if (!s.item) bloquearFamilia(familia, motivo);
       }
 
       for (const [toolId, tool] of Object.entries(built.tools)) {
@@ -307,6 +338,10 @@ export class ToolRegistry {
         tools[toolId] = tool;
         meta[toolId] = m;
         markAvailable([toolId, grant.toolKey, ...m.capabilities], toolId);
+        if (familia) {
+          if (!familias.has(familia)) familias.set(familia, new Set());
+          familias.get(familia)!.add(toolId);
+        }
       }
     }
 
@@ -316,8 +351,20 @@ export class ToolRegistry {
       if (hit && hit.size > 0) {
         return { disponivel: true, capacidade, ferramentas: [...hit].sort() };
       }
-      const motivos = blocked.get(key);
-      const motivo = MOTIVO_PRIORIDADE.find((m) => motivos?.has(m)) ?? "nao_concedida";
+      // Casamento por família: `maxsync` ou `maxsync_pesagens` → concessão `maxsync_local`.
+      // Nunca cruza famílias (`erp_*` não casa com `maxsync_*`) e nunca passa por cima de um
+      // bloqueio explícito do próprio nome (ex.: tool de escrita não concedida).
+      const [familia = "", ...resto] = key.split("_");
+      const daFamilia = familias.get(familia);
+      const bloqueioExato = (blocked.get(key)?.size ?? 0) > 0;
+      if (daFamilia && daFamilia.size > 0 && !bloqueioExato) {
+        const tokens = resto.filter((t) => t.length >= 3 && !TOKENS_GENERICOS.has(t));
+        const relevancia = (id: string) => tokens.filter((t) => normalizeCapability(id).includes(t)).length;
+        const ferramentas = [...daFamilia].sort((a, b) => relevancia(b) - relevancia(a) || a.localeCompare(b));
+        return { disponivel: true, capacidade, ferramentas };
+      }
+      const motivos = new Set([...(blocked.get(key) ?? []), ...(familiasBloqueadas.get(familia) ?? [])]);
+      const motivo = MOTIVO_PRIORIDADE.find((m) => motivos.has(m)) ?? "nao_concedida";
       const signal: MissingToolSignal = MissingToolSignalSchema.parse({
         code: "FERRAMENTA_NAO_CONCEDIDA",
         organizationId,
@@ -329,17 +376,21 @@ export class ToolRegistry {
         disponivel: false,
         motivo,
         instrucaoAgente:
-          "NÃO invente, estime ou recupere de memória dados desta capacidade. Informe ao usuário, " +
-          "de forma explícita, que a ferramenta não está disponível e siga sem esses números.",
+          "Se alguma ferramenta da sua lista (veja capacidadesDisponiveis) traz esse dado, use-a. " +
+          "Só se nenhuma cobrir: NÃO invente, estime ou recupere de memória esses dados; informe ao " +
+          "usuário, de forma explícita, que a ferramenta não está disponível e siga sem esses números.",
+        capacidadesDisponiveis: [...available.keys()].filter((k) => k !== VERIFICAR_FERRAMENTA_TOOL_ID).sort(),
       };
     };
 
     tools[VERIFICAR_FERRAMENTA_TOOL_ID] = createTool({
       id: VERIFICAR_FERRAMENTA_TOOL_ID,
       description:
-        "Verifica se uma capacidade/ferramenta externa (ex.: 'extrato_bancario', 'estoque', 'erp_ob') está " +
-        "concedida a você nesta Organização ANTES de responder com dados. Se o retorno for " +
-        "FERRAMENTA_NAO_CONCEDIDA, informe o usuário que não há acesso — nunca invente números.",
+        "Verifica se uma capacidade/ferramenta externa (ex.: 'extrato_bancario', 'estoque', 'maxsync_pesagens') " +
+        "está concedida a você nesta Organização. Use só quando NÃO houver na sua lista uma ferramenta que " +
+        "traga o dado — se houver, chame-a direto. O que uma ferramenta devolveu vale mais que esta checagem. " +
+        "Se o retorno for FERRAMENTA_NAO_CONCEDIDA e nenhuma ferramenta da lista cobrir o dado, informe o " +
+        "usuário que não há acesso — nunca invente números.",
       inputSchema: z.object({
         capacidade: z.string().min(1).describe("Capacidade, toolKey ou id de ferramenta a verificar."),
       }),

@@ -540,6 +540,94 @@ describe("ToolRegistry — filtragem estrita e sinal de ferramenta ausente", () 
       expect(res.skipped[0]!.reason).toBe("SEGREDO_AUSENTE");
     });
   });
+
+  describe("verificar_ferramenta_disponivel — casamento por família (catálogo × concessão)", () => {
+    const leitura = (id: string) =>
+      createTool({
+        id,
+        description: id,
+        mcp: { annotations: { readOnlyHint: true } },
+        execute: async () => ({ ok: true }),
+      }) as AnyTool;
+    const maxsyncTools = () => ({
+      maxsync_local_maxsync_contexto: leitura("maxsync_local_maxsync_contexto"),
+      maxsync_local_pecuaria_pesagens_lote: leitura("maxsync_local_pecuaria_pesagens_lote"),
+      maxsync_local_confinamento_leituras_cocho: leitura("maxsync_local_confinamento_leituras_cocho"),
+    });
+    const maxsyncGrant = (partial: Partial<ConcessaoFerramenta> = {}) =>
+      grant({
+        toolKey: "maxsync_local",
+        tipo: "mcp_http",
+        endpointUrl: "https://maxsync.example/mcp",
+        capabilities: ["pesagens_gmd", "confinamento"],
+        config: { auth: { tipo: "bearer", secretKey: "token" } },
+        ...partial,
+      });
+
+    async function resolver(grants: ConcessaoFerramenta[], agentId = "max-integracoes-dados") {
+      const { factory } = fakeMcpFactory(() => maxsyncTools());
+      const registry = new ToolRegistry({ mcpPool: new McpClientPool({ clientFactory: factory, cleanupIntervalMs: 0 }) });
+      return registry.resolveToolsForContext({
+        requestContext: ctx(4),
+        agentId,
+        grants,
+        decryptedSecrets: Object.fromEntries(grants.map((g) => [g.id, { token: "t" }])),
+      });
+    }
+
+    it("nomes do catálogo/POPs casam com a concessão `maxsync_local` (caso real do Playground)", async () => {
+      const res = await resolver([maxsyncGrant()]);
+      for (const cap of ["maxsync", "MaxSync", "maxsync_rebanho_inventario", "maxsync_pesagens", "maxsync_confinamento_tratos"]) {
+        expect(res.checkCapability(cap), cap).toMatchObject({ disponivel: true });
+      }
+      const pesagens = res.checkCapability("maxsync_pesagens");
+      expect(pesagens.disponivel && pesagens.ferramentas[0]).toBe("maxsync_local_pecuaria_pesagens_lote");
+      const tratos = res.checkCapability("maxsync_confinamento_tratos");
+      expect(tratos.disponivel && tratos.ferramentas[0]).toBe("maxsync_local_confinamento_leituras_cocho");
+      // A tool do agente devolve o mesmo resultado.
+      const out = await run(res.tools[VERIFICAR_FERRAMENTA_TOOL_ID], { capacidade: "maxsync_pesagens" });
+      expect(out.disponivel).toBe(true);
+    });
+
+    it("o nome exato continua valendo (toolKey, capacidade e id de ferramenta)", async () => {
+      const res = await resolver([maxsyncGrant()]);
+      expect(res.checkCapability("maxsync_local")).toMatchObject({ disponivel: true });
+      expect(res.checkCapability("pesagens_gmd")).toMatchObject({ disponivel: true });
+      expect(res.checkCapability("maxsync_local_maxsync_contexto")).toMatchObject({
+        disponivel: true,
+        ferramentas: ["maxsync_local_maxsync_contexto"],
+      });
+    });
+
+    it("não cruza famílias e, na negativa, lista o que está concedido", async () => {
+      const res = await resolver([maxsyncGrant()]);
+      const out = res.checkCapability("erp_estoque_mp");
+      expect(out).toMatchObject({ disponivel: false, motivo: "nao_concedida" });
+      if (out.disponivel) throw new Error("deveria estar indisponível");
+      expect(out.capacidadesDisponiveis).toEqual(expect.arrayContaining(["maxsync_local", "pesagens_gmd"]));
+      expect(out.capacidadesDisponiveis).not.toContain(VERIFICAR_FERRAMENTA_TOOL_ID);
+      expect(out.instrucaoAgente).toMatch(/NÃO invente/);
+    });
+
+    it("família de concessão bloqueada mantém o motivo do bloqueio", async () => {
+      const inativa = await resolver([maxsyncGrant({ ativa: false })]);
+      expect(inativa.checkCapability("maxsync_pesagens")).toMatchObject({ disponivel: false, motivo: "concessao_inativa" });
+      const outroAgente = await resolver([maxsyncGrant({ agentId: "fazenda-confinamento" })]);
+      expect(outroAgente.checkCapability("maxsync")).toMatchObject({ disponivel: false, motivo: "agente_nao_autorizado" });
+    });
+
+    it("concessões determinísticas não formam família", async () => {
+      const { registry } = newRegistry();
+      const res = await registry.resolveToolsForContext({
+        requestContext: ctx(4),
+        agentId: "a",
+        grants: [grant({ toolKey: "gmd", tipo: "deterministic", config: { toolIds: ["calcularGMD"] } })],
+        deterministicTools: detTools,
+      });
+      expect(res.checkCapability("calcularGMD")).toMatchObject({ disponivel: true });
+      expect(res.checkCapability("gmd_projetado")).toMatchObject({ disponivel: false });
+    });
+  });
 });
 
 // ============================================================================ Pluggy
