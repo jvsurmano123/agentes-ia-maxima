@@ -266,6 +266,111 @@
   white-space: pre-wrap;
   word-break: break-word;
 }
+/* Resposta em Markdown (RespostaMarkdown.tsx): o espaçamento vem dos blocos, não do pre-wrap. */
+.pg-agent-text.pg-md {
+  white-space: normal;
+}
+.pg-md > :first-child {
+  margin-top: 0;
+}
+.pg-md > :last-child {
+  margin-bottom: 0;
+}
+.pg-md p,
+.pg-md ul,
+.pg-md ol,
+.pg-md pre,
+.pg-md blockquote,
+.pg-md .pg-md-table {
+  margin: 0 0 8px;
+}
+.pg-md p:has(+ .pg-caret) {
+  display: inline;
+}
+.pg-md ul,
+.pg-md ol {
+  padding-left: 20px;
+}
+.pg-md ul {
+  list-style: disc;
+}
+.pg-md ol {
+  list-style: decimal;
+}
+.pg-md li + li {
+  margin-top: 2px;
+}
+.pg-md li > ul,
+.pg-md li > ol {
+  margin: 2px 0 0;
+}
+.pg-md h1,
+.pg-md h2,
+.pg-md h3,
+.pg-md h4 {
+  margin: 12px 0 6px;
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--text-1);
+}
+.pg-md h1 {
+  font-size: 15px;
+}
+.pg-md strong {
+  font-weight: 600;
+  color: var(--text-1);
+}
+.pg-md a {
+  color: var(--accent-text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.pg-md code {
+  padding: 1px 4px;
+  border-radius: var(--radius-xs);
+  background: var(--bg-muted);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+.pg-md pre {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-muted);
+  overflow-x: auto;
+}
+.pg-md pre code {
+  padding: 0;
+  background: none;
+}
+.pg-md blockquote {
+  padding-left: 10px;
+  border-left: 2px solid var(--border-strong);
+  color: var(--text-2);
+}
+.pg-md hr {
+  margin: 10px 0;
+  border: 0;
+  border-top: 1px solid var(--hairline);
+}
+.pg-md .pg-md-table {
+  overflow-x: auto;
+}
+.pg-md table {
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+.pg-md th,
+.pg-md td {
+  padding: 4px 8px;
+  border: 1px solid var(--hairline);
+  text-align: left;
+  vertical-align: top;
+}
+.pg-md th {
+  background: var(--bg-subtle);
+  font-weight: 600;
+}
 .pg-agent-text.is-empty {
   color: var(--text-3);
   font-style: italic;

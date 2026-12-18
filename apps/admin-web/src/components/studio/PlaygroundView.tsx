@@ -64,6 +64,7 @@ import {
   type ExecucaoAoVivo,
 } from "@/lib/playground";
 import type { ApiErrorInfo, ApiSource } from "@/lib/types";
+import { RespostaMarkdown } from "./RespostaMarkdown";
 import { ConversasPlayground } from "./ConversasPlayground";
 import { PassosExecucao } from "./PassosExecucao";
 import { ChipStatus, XRayPanel } from "./XRayPanel";
@@ -1095,10 +1096,7 @@ function MensagemTurno({
               </span>
             </p>
           ) : aoVivo.texto ? (
-            <p className="pg-agent-text">
-              {aoVivo.texto}
-              <span className="pg-caret" aria-hidden="true" />
-            </p>
+            <RespostaMarkdown texto={aoVivo.texto} cursor />
           ) : null}
         </div>
       </div>
@@ -1113,7 +1111,7 @@ function MensagemTurno({
         </span>
         <div className="pg-agent-body">
           {timeline}
-          {textoParcial ? <p className="pg-agent-text is-partial">{textoParcial}</p> : null}
+          {textoParcial ? <RespostaMarkdown texto={textoParcial} className="is-partial" /> : null}
           {interrompido ? (
             <div className="pg-interrupted">
               <CircleStop size={13} aria-hidden="true" />
@@ -1161,9 +1159,11 @@ function MensagemTurno({
             {botaoRaioX}
           </div>
           {timeline}
-          <p className={`pg-agent-text${resposta.resposta ? "" : " is-empty"}`}>
-            {resposta.resposta || "Sem texto de resposta."}
-          </p>
+          {resposta.resposta ? (
+            <RespostaMarkdown texto={resposta.resposta} />
+          ) : (
+            <p className="pg-agent-text is-empty">Sem texto de resposta.</p>
+          )}
           {resposta.trail.length > 1 ? (
             <div className="pg-agent-trail" aria-label="Trilha de delegação">
               {resposta.trail.map((passo, indice) => (
