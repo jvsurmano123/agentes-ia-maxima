@@ -39,7 +39,12 @@ export interface McpClientPoolOptions {
   clientFactory?: McpClientFactory;
   /** Relógio injetável para testes determinísticos. */
   now?: () => number;
-  /** Timeout padrão repassado ao MCPClient (padrão: 3.500ms). */
+  /**
+   * Timeout padrão por requisição MCP (listar e chamar ferramenta), repassado ao MCPClient
+   * (padrão: 15.000ms). Consultas reais de fazenda por túnel levam vários segundos (ex.: lotação
+   * de pastos ~4s); o antigo 3,5s estourava e virava `SdkError`. Servidor fora do ar falha rápido
+   * (conexão recusada) e entra no backoff; a concessão pode ajustar com `config.timeoutMs`.
+   */
   defaultTimeoutMs?: number;
   /** Backoff em ms para evitar re-sondagens de servidores MCP inacessíveis (padrão: 30.000ms; 0 desativa). */
   failureBackoffMs?: number;
@@ -66,6 +71,9 @@ interface FailedEntry {
   reason: string;
   until: number;
 }
+
+/** Timeout padrão por requisição MCP (ver `McpClientPoolOptions.defaultTimeoutMs`). */
+export const DEFAULT_MCP_TIMEOUT_MS = 15_000;
 
 export class McpPoolCapacityError extends Error {
   constructor(maxClients: number) {
@@ -130,7 +138,7 @@ export class McpClientPool {
     this.onCapacity = options.onCapacity ?? "evict_lru";
     this.factory = options.clientFactory ?? defaultMcpClientFactory;
     this.now = options.now ?? Date.now;
-    this.defaultTimeoutMs = options.defaultTimeoutMs ?? 3_500;
+    this.defaultTimeoutMs = options.defaultTimeoutMs ?? DEFAULT_MCP_TIMEOUT_MS;
     this.onError = options.onError;
     const interval = options.cleanupIntervalMs ?? 60_000;
     if (interval > 0) this.startCleanup(interval);

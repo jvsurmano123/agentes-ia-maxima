@@ -12,6 +12,7 @@ import {
   createPluggyHttpClient,
   createPluggyTools,
   createRestToolFromGrant,
+  DEFAULT_MCP_TIMEOUT_MS,
   hashPayload,
   McpClientPool,
   McpPoolCapacityError,
@@ -123,6 +124,23 @@ const httpDef = (token = "t1") => ({
 // ============================================================================ McpClientPool
 
 describe("McpClientPool", () => {
+  it("usa 15s por padrão em cada requisição MCP (consultas reais por túnel passam de 3,5s)", async () => {
+    const timeouts: Array<number | undefined> = [];
+    const { factory } = fakeMcpFactory();
+    const pool = new McpClientPool({
+      clientFactory: (args) => {
+        timeouts.push(args.timeoutMs);
+        return factory(args);
+      },
+      cleanupIntervalMs: 0,
+    });
+    await pool.acquire(ORG_A, "maxsync_local", httpDef());
+    await pool.acquire(ORG_A, "outro_mcp", httpDef(), { timeoutMs: 40_000 });
+    expect(timeouts).toEqual([DEFAULT_MCP_TIMEOUT_MS, 40_000]);
+    expect(DEFAULT_MCP_TIMEOUT_MS).toBe(15_000);
+    await pool.disposeAll();
+  });
+
   let clock = 0;
   const now = () => clock;
   beforeEach(() => {
