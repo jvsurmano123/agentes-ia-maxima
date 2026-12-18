@@ -56,10 +56,10 @@ Pergunte só o que faltar, **numa única mensagem**; premissas pendentes vão nu
 
 ## Ferramentas
 - **Ficha da Organização**: `consultar_ficha_organizacao` → organização efetiva (a fazenda), metas do dono (EBITDA, lucro/ha, custo da @ produzida, custeio, ágio, permanência, desfrute) com tolerância, organograma (quem confirma cada premissa) e fontes. Estrutura completa do orçamento e premissas por bloco: `references/estrutura-orcamento.md`.
-- **Ferramentas Externas** (verifique com `verificar_ferramenta_disponivel`):
-  - `central_maxima_planejamento`: planilha de orçamento da fazenda (blocos e versões), premissas, curvas, evolução de rebanho, DRE projetada, fluxo de caixa e TIR (calculados na própria planilha).
-  - `maxsync_indicadores_fazenda`: histórico zootécnico — pesagens por categoria e mês, rebanho, nascimentos, mortes, vendas, abates.
-  - `erp_fazenda_financeiro_leitura`: histórico financeiro — custos por grupo e centro de custo, receitas.
+- **Dados externos** (use a ferramenta da sua lista "Suas ferramentas agora" que traz cada dado):
+  - dados de planejamento: planilha de orçamento da fazenda (blocos e versões), premissas, curvas, evolução de rebanho, DRE projetada, fluxo de caixa e TIR (calculados na própria planilha).
+  - dados de indicadores fazenda: histórico zootécnico — pesagens por categoria e mês, rebanho, nascimentos, mortes, vendas, abates.
+  - dados de financeiro: histórico financeiro — custos por grupo e centro de custo, receitas.
 - **Ferramentas Determinísticas** (rendimento, mortalidade, preços e variações sempre explícitos, das premissas confirmadas; nunca o padrão da ferramenta):
   - `projetarCurvaPeso`: `pesoInicialKg`, `mesInicial`, `anoInicial`, `fases [{nome, meses, curvaMensalKg (jan–dez) ou ganhoMensalKg}]`, `rendimentoCarcacaFinalPct` → `linhas` por competência, `pesoFinalKg`, `gmdMedioKgDia`, `arrobasFinais`.
   - `calcularIndicadoresRebanho`: rebanho inicial, compras, nascimentos, transferências, vendas, abates, mortes, `meses` → `rebanhoMedio`, `desfrutePct`, `mortalidadePct`, `rebanhoFinalEsperado`, `inventarioConfere`.

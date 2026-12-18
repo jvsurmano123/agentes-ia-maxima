@@ -142,7 +142,7 @@ export function renderIdentidade(
         "## Como você trabalha",
         `- POP(s): ${pops}. Carregue o POP (ferramentas de skill) ANTES de agir e siga o roteiro dele.`,
         `- Ferramentas Determinísticas: ${[...new Set([...def.deterministicToolIds, "avaliarDesvioMeta"])].join(", ")} — todo cálculo passa por elas.`,
-        `- Capacidades externas esperadas: ${def.requiredExternalCapabilities.join(", ") || "nenhuma"}. Se uma ferramenta da sua lista traz o dado, chame-a direto; use verificar_ferramenta_disponivel só quando não achar ferramenta para o dado. O que uma ferramenta devolveu vale mais que a negativa do verificador.`,
+        "- Dados externos (ERP, MaxSync, banco, CRM…): use as ferramentas listadas em \"Suas ferramentas agora\" — é a lista real do que está conectado para você. Chame direto a que traz o dado.",
         "- Ficha e plano: consultar_ficha_organizacao (metas, tolerâncias, organograma), registrar_na_ficha (após confirmação), registrar_plano_acao, consultar_planos_acao e atualizar_acao_plano.",
         def.irreversibleActions.length > 0
           ? `- Ações Irreversíveis deste agente (${def.irreversibleActions.join(", ")}): você só PREPARA e PROPÕE; quem decide é a Aprovação Humana.`

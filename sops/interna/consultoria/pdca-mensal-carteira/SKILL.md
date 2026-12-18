@@ -55,9 +55,9 @@ Regra: "fecha novembro da Água Chapada" já é claro — siga e diga o recorte 
 
 ## Ferramentas
 - **Ficha da Organização**: `consultar_ficha_organizacao` → organização efetiva (tem de ser a fazenda), metas e tolerâncias do período, organograma da fazenda (quem responde por cada área, perfil do dono) e fontes de dados.
-- **Ferramentas Externas** (verifique com `verificar_ferramenta_disponivel`):
-  - `central_maxima_planejamento`: orçamento da fazenda (previsto do mês e acumulado — DRE projetada, curvas de ganho, evolução de rebanho, premissas) e a DRE ocorrida lançada pela controladoria (versões ocorrido e rateado).
-  - `maxsync_indicadores_fazenda`: ocorrido zootécnico — pesagens, rebanho, nascimentos, mortes, compras, vendas, abates; mortalidade, desfrute e GDC como o MaxSync calcula.
+- **Dados externos** (use a ferramenta da sua lista "Suas ferramentas agora" que traz cada dado):
+  - dados de planejamento: orçamento da fazenda (previsto do mês e acumulado — DRE projetada, curvas de ganho, evolução de rebanho, premissas) e a DRE ocorrida lançada pela controladoria (versões ocorrido e rateado).
+  - dados de indicadores fazenda: ocorrido zootécnico — pesagens, rebanho, nascimentos, mortes, compras, vendas, abates; mortalidade, desfrute e GDC como o MaxSync calcula.
 - **Ferramentas Determinísticas** (tolerância, rendimento e limiar sempre explícitos, da Ficha ou do orçamento; nunca o padrão da ferramenta):
   - `compararPrevistoOcorrido`: `itens [{codigo, nome, previstoReais, ocorridoReais}]` + `limiarAlertaPct` → `desvioReais`, `desvioPct` e `emAlerta` por linha; totais.
   - `calcularDreGerencial`: receita, impostos, CPV por grupo, despesas administrativas, D&A, financeiro, IR, `areaHa`, `arrobasProduzidas` → ROL, lucro bruto, EBITDA, margens, lucro líquido, `lucroPorHectare`, `ebitdaPorHectare`, `cpvPorArroba`.

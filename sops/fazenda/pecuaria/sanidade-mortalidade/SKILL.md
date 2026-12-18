@@ -52,7 +52,7 @@ Regra: pergunte só o que faltar, numa mensagem; quem encontrou o animal recebe 
 
 ## Ferramentas
 - **Ficha da Organização**: `consultar_ficha_organizacao` → metas `mortalidade` (%, menor é melhor, escopo por categoria, período por ano ou por ciclo) com tolerância; veterinário e responsáveis no organograma; fonte dos protocolos.
-- **Ferramentas Externas**: `verificar_ferramenta_disponivel` antes de `maxsync_manejo_sanitario` (protocolos e calendário por carimbo, aplicações por lote com produto, data e liberação da carência, mortes com causa e evidência) e `maxsync_rebanho_inventario` (rebanho inicial, compras, nascimentos, transferências, vendas, abates e mortes por categoria e período).
+- **Dados externos** (use a ferramenta da sua lista "Suas ferramentas agora" que traz cada dado): dados de manejo sanitário (protocolos e calendário por carimbo, aplicações por lote com produto, data e liberação da carência, mortes com causa e evidência) e dados de rebanho inventário (rebanho inicial, compras, nascimentos, transferências, vendas, abates e mortes por categoria e período).
 - **Ferramentas Determinísticas**:
   - `calcularIndicadoresRebanho` — `rebanhoInicial`, `rebanhoFinalContado`, `compras`, `nascimentos`, `transferenciasEntrada`, `vendas`, `abates`, `transferenciasSaida`, `mortes`, `meses` → `rebanhoMedio`, `mortalidadePct` (no período), `mortalidadeAnualizadaPct`.
   - `avaliarDesvioMeta` — mortalidade × meta (`sentido` menor_melhor, tolerância da Ficha) → `situacao`, `cobrar`, `prioridade`.

@@ -40,6 +40,33 @@ export interface RunAgentOptions {
 
 type TripwireLike = { reason?: string; processorId?: string; metadata?: unknown } | undefined;
 
+/** Nome da ferramenta de uma chamada do Mastra (chunk `{ payload: { toolName } }` ou `{ toolName }`). */
+function nomeDaChamada(call: unknown): string {
+  const c = call as { toolName?: unknown; payload?: { toolName?: unknown } } | null;
+  const nome = c?.payload?.toolName ?? c?.toolName;
+  return typeof nome === "string" ? nome : "";
+}
+
+type PassoLike = { text?: string | null; toolCalls?: ReadonlyArray<unknown> | null };
+
+/**
+ * Texto final do agente. O `text` do Mastra concatena todos os passos, então o rascunho que
+ * o Orquestrador/Diretor escreve ANTES de delegar ("Vou perguntar à área…") vazava para a
+ * resposta junto com a resposta de verdade. Descarta só o texto dos passos que terminam
+ * delegando a outro agente (`agent-*`); o resto (inclusive texto antes de uma ferramenta de
+ * dados) é preservado. Sem passos, ou se sobrar vazio, usa o `text` original.
+ */
+export function textoFinal(output: { text?: string | null; steps?: ReadonlyArray<PassoLike> | null }): string {
+  const steps = output.steps ?? [];
+  if (steps.length === 0) return output.text ?? "";
+  const semDelegacao = steps.filter((p) => !(p.toolCalls ?? []).some((c) => nomeDaChamada(c).startsWith("agent-")));
+  if (semDelegacao.length === steps.length) return output.text ?? "";
+  const partes = semDelegacao
+    .map((p) => (p.text ?? "").trim())
+    .filter(Boolean);
+  return partes.length > 0 ? partes.join("\n\n") : (output.text ?? "");
+}
+
 export async function runAgent(agent: Agent, prompt: string, options: RunAgentOptions): Promise<AgentRunResult> {
   const requestContext = buildMastraRequestContext(options.ctx, {
     runState: options.runState,
@@ -81,11 +108,11 @@ export async function runAgent(agent: Agent, prompt: string, options: RunAgentOp
       reader.releaseLock();
     }
     const full = await stream.getFullOutput();
-    text = full.text ?? "";
+    text = textoFinal(full as { text?: string; steps?: PassoLike[] });
     tripwire = (full as { tripwire?: TripwireLike }).tripwire ?? (stream as { tripwire?: TripwireLike }).tripwire;
   } else {
     const result = await agent.generate(prompt, execOptions);
-    text = result.text ?? "";
+    text = textoFinal(result as { text?: string; steps?: PassoLike[] });
     tripwire = (result as { tripwire?: TripwireLike }).tripwire;
   }
   return {

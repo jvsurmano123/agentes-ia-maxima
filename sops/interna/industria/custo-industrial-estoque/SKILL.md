@@ -53,10 +53,10 @@ Regra: "custo da tonelada do {produto} em novembro" é claro — siga e diga a b
 
 ## Ferramentas
 - **Ficha da Organização**: `consultar_ficha_organizacao` → custo-meta por tonelada (`custo_industrial_t`, escopo = produto) com tolerância, tolerância de divergência de inventário, margem de segurança por item (`margem_seguranca_dias`), organograma (Responsável pela Indústria, Almoxarifado, PCP, Compras, Controladoria).
-- **Ferramentas Externas** (verifique com `verificar_ferramenta_disponivel`):
-  - `erp_estoque_mp`: saldos de MP e produto acabado, entradas por NF, custo médio e última compra, consumo.
-  - `erp_bateladas_formulacao`: bateladas por produto, consumo teórico da fórmula × consumo real apontado, perdas apontadas.
-  - `erp_custos_industria`: custo apurado por produto e por tonelada (MP, embalagem, mão de obra, energia, manutenção, rateio fabril) e o orçado.
+- **Dados externos** (use a ferramenta da sua lista "Suas ferramentas agora" que traz cada dado):
+  - dados de estoque matéria-prima: saldos de MP e produto acabado, entradas por NF, custo médio e última compra, consumo.
+  - dados de bateladas formulação: bateladas por produto, consumo teórico da fórmula × consumo real apontado, perdas apontadas.
+  - dados de custos indústria: custo apurado por produto e por tonelada (MP, embalagem, mão de obra, energia, manutenção, rateio fabril) e o orçado.
 - **Ferramentas Determinísticas**:
   - `compararPrevistoOcorrido`: `itens [{codigo, nome, previstoReais, ocorridoReais}]` + `limiarAlertaPct` (tolerância da Ficha) → desvio por item e total, `itensEmAlerta`. Três usos: orçado × apurado por grupo de custo (R$/t); fórmula × consumo real por ingrediente (kg); saldo do sistema × contagem física (kg, ou R$ com o saldo valorizado do ERP).
   - `avaliarDesvioMeta`: custo por tonelada × meta da Ficha (`menor_melhor`, tolerância) → `ok/atencao/fora` e a ordem do que mais dói.
@@ -65,7 +65,7 @@ Regra: "custo da tonelada do {produto} em novembro" é claro — siga e diga a b
 
 ## Procedimento (Metodologia Máxima)
 1. **Contexto**: Ficha → metas e tolerâncias; quem responde por almoxarifado, produção, compras e custos. `consultar_planos_acao` → recontagens e correções ainda abertas.
-2. **Custo (PLAN × DO)**: `erp_custos_industria` → orçado e apurado do período, por produto e grupo de custo. Confira se todas as NFs de MP do período entraram (`erp_estoque_mp`): faltando NF ou baixa de batelada, o custo é parcial — diga isso.
+2. **Custo (PLAN × DO)**: dados de custos indústria → orçado e apurado do período, por produto e grupo de custo. Confira se todas as NFs de MP do período entraram (dados de estoque matéria-prima): faltando NF ou baixa de batelada, o custo é parcial — diga isso.
 3. **Check do custo**: `compararPrevistoOcorrido` por grupo (orçado × apurado em R$/t) e `avaliarDesvioMeta` no custo por tonelada contra a meta. Sem meta → mostre o apurado, não julgue e pergunte.
 4. **Investigar o porquê** (do que mais pesa na tonelada para o que menos):
    - preço: MP comprada mais cara ou dólar — compare última compra × custo médio com `compararPrevistoOcorrido`; o custo médio do ERP pode esconder a alta;

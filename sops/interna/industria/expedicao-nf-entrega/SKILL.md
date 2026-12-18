@@ -33,7 +33,7 @@ version: "3.0.0"
 
 ## Gatilho
 - Expedição, Indústria, Financeiro ou Comercial (Nível 1+): "o que carrega hoje?", "qual o frete pra {cidade}?", "o caminhão do {cliente} já saiu?", "emite a NF do pedido {n}".
-- Carregamento concluído no `erp_expedicao_carregamento` → conferir peso, preparar a NF para aprovação e o aviso ao cliente.
+- Carregamento concluído na ferramenta de expedição carregamento → conferir peso, preparar a NF para aprovação e o aviso ao cliente.
 - Rotina agendada da Expedição: cargas do dia, pedido pronto sem caminhão, caminhão sem carga pronta. Na rotina a IA avisa e propõe; o plano espera uma pessoa confirmar.
 
 ## Perguntas Obrigatórias
@@ -51,10 +51,10 @@ Regra: pedido com uma carga só programada não pede placa — siga e diga qual 
 
 ## Ferramentas
 - **Ficha da Organização**: `consultar_ficha_organizacao` → organograma (Expedição, Faturamento, Responsável pela Indústria, vendedor e CLC da conta), tolerância de peso carregado × pedido (`desvio_balanca`, escopo expedição) e tolerância de frete acima da tabela.
-- **Ferramentas Externas** (verifique com `verificar_ferramenta_disponivel`):
-  - `erp_expedicao_carregamento`: cargas programadas, doca, placa, transportadora, pedidos da carga, ticket de balança, status, previsão de saída e de entrega, com horário.
-  - `erp_faturamento_nf`: pré-nota da NF de saída (cliente, CNPJ, produto, quantidade, valor), status (aguardando aprovação, autorizada, rejeitada), PDF/XML e contato cadastrado do cliente.
-  - `tabela_fretes`: frete por rota, faixa de peso e transportadora, prazo de trânsito e vigência.
+- **Dados externos** (use a ferramenta da sua lista "Suas ferramentas agora" que traz cada dado):
+  - dados de expedição carregamento: cargas programadas, doca, placa, transportadora, pedidos da carga, ticket de balança, status, previsão de saída e de entrega, com horário.
+  - dados de faturamento NF: pré-nota da NF de saída (cliente, CNPJ, produto, quantidade, valor), status (aguardando aprovação, autorizada, rejeitada), PDF/XML e contato cadastrado do cliente.
+  - dados de tabela fretes: frete por rota, faixa de peso e transportadora, prazo de trânsito e vigência.
 - **Ferramentas Determinísticas**:
   - `validarDesvioBalanca`: peso do ticket × peso do pedido (`pesoPrevistoKg` = pedido, `pesoCarregadoKg` = ticket) com a tolerância `desvio_balanca` da Ficha — absoluta vira `toleranciaKg`, percentual vira `toleranciaPct`; a não combinada não vai → `desvioKg`, `desvioPct`, `dentroTolerancia`, `requerTelaVermelha`, `motivo`.
   - `avaliarDesvioMeta`: frete cotado × frete da tabela (`menor_melhor`, tolerância da Ficha) → `situacao` (`ok/atencao/fora`), `desvio`, `cobrar`.
@@ -62,10 +62,10 @@ Regra: pedido com uma carga só programada não pede placa — siga e diga qual 
 
 ## Procedimento (Metodologia Máxima)
 1. **Contexto**: Ficha → tolerâncias de peso e frete, quem fatura, quem aprova a NF, vendedor e CLC da conta.
-2. **Programação de carregamento**: `erp_expedicao_carregamento` → cargas do dia com placa, transportadora e pedidos; cruze com o status do pedido. Pedido pronto sem caminhão ou caminhão sem pedido pronto → ação para Expedição ou PCP.
-3. **Frete e rota**: `tabela_fretes` para a rota, a faixa de peso e a vigência. Rota fora da tabela → não estime: cotação com a transportadora. Cotação extra → `avaliarDesvioMeta` contra a tabela; `fora` vai para decisão do Responsável pela Indústria, e o vendedor da conta entra no plano (o frete pesa na margem do pedido).
+2. **Programação de carregamento**: dados de expedição carregamento → cargas do dia com placa, transportadora e pedidos; cruze com o status do pedido. Pedido pronto sem caminhão ou caminhão sem pedido pronto → ação para Expedição ou PCP.
+3. **Frete e rota**: dados de tabela fretes para a rota, a faixa de peso e a vigência. Rota fora da tabela → não estime: cotação com a transportadora. Cotação extra → `avaliarDesvioMeta` contra a tabela; `fora` vai para decisão do Responsável pela Indústria, e o vendedor da conta entra no plano (o frete pesa na margem do pedido).
 4. **Conferência de peso**: ticket da balança × pedido com `validarDesvioBalanca` (tolerância da Ficha). `requerTelaVermelha` → não preparar a NF: conferir sacos, lote e produto e repesar. Dentro da tolerância → segue; desvio de balança dentro do combinado não se cobra.
-5. **Preparar a NF**: pré-nota do `erp_faturamento_nf` × pedido × carga — cliente e CNPJ do pedido, produto, quantidade pelo peso conferido, valor do pedido, frete, transportadora e placa. Qualquer divergência → parar e apontar. Tudo certo → pacote para Aprovação Humana. A IA não emite.
+5. **Preparar a NF**: pré-nota da ferramenta de faturamento NF × pedido × carga — cliente e CNPJ do pedido, produto, quantidade pelo peso conferido, valor do pedido, frete, transportadora e placa. Qualquer divergência → parar e apontar. Tudo certo → pacote para Aprovação Humana. A IA não emite.
 6. **Aviso ao cliente**: com a NF autorizada, monte o aviso ao contato cadastrado do pedido — placa, transportadora, previsão de entrega e a NF (PDF/XML) para ele provisionar — pelo canal que a Organização definiu. A fazenda também consulta pelo Rastreio de Carga & NF. O boleto é do Financeiro (Recebíveis).
 7. **Prazo de entrega**: só a previsão que a Expedição registrou (saída programada + trânsito da tabela). Sem saída programada, não há data.
 8. **Investigar o porquê** de atraso, carga sem caminhão, peso fora ou frete acima: transportadora não veio, pedido não produzido (PCP), carga não fechada, documento pendente, balança.
@@ -73,7 +73,7 @@ Regra: pedido com uma carga só programada não pede placa — siga e diga qual 
 10. **Responder** no formato abaixo.
 
 ## Validações
-- Peso, placa, status e previsão vêm do `erp_expedicao_carregamento` com horário; frete só da `tabela_fretes` (com vigência) ou de cotação documentada.
+- Peso, placa, status e previsão vêm da ferramenta de expedição carregamento com horário; frete só da ferramenta de tabela fretes (com vigência) ou de cotação documentada.
 - Ferramenta não concedida (`FERRAMENTA_NAO_CONCEDIDA`) → diga "Não tenho acesso a {dado} por aqui" e siga só com o que tem fonte; nunca estime.
 - NF só com pedido, carga e cliente batendo: CNPJ do pedido = CNPJ da NF = cliente do contato que recebe. Documento de um cliente nunca vai para outro.
 - A NF usa o peso do ticket conferido, nunca o pedido "de cabeça".
@@ -99,7 +99,7 @@ Próximo passo: {ação — quem — até quando}
 
 ### 1 — Cargas do dia
 **Entrada (responsável pela expedição):** "o que carrega hoje?"
-**Comportamento:** Ficha → `erp_expedicao_carregamento` (hoje) → cruzar com status dos pedidos → apontar o furo.
+**Comportamento:** Ficha → dados de expedição carregamento (hoje) → cruzar com status dos pedidos → apontar o furo.
 **Resposta ideal:**
 ```text
 *Hoje ({data})* — ERP, {hora}: {n} cargas, {t} t.
@@ -129,7 +129,7 @@ Antes da NF: conferir sacos e lote e repesar até {hora}. Me mande o ticket novo
 
 ### 4 — Rota fora da tabela
 **Entrada (vendedor):** "qual o frete pra {cidade}? o cliente quer CIF"
-**Comportamento:** rota ausente na `tabela_fretes` → não estimar; cotação com a transportadora via Expedição.
+**Comportamento:** rota ausente na ferramenta de tabela fretes → não estimar; cotação com a transportadora via Expedição.
 **Resposta ideal:**
 ```text
 {cidade} não está na tabela de fretes vigente ({vigência}) — não tenho esse frete por aqui e não vou estimar.

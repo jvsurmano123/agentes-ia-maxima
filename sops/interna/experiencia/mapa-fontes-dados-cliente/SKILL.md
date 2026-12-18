@@ -53,25 +53,20 @@ Regra: pergunte por área, do que mais pesa no bolso (financeiro e caixa) para o
 - **Ficha da Organização**:
   - `consultar_ficha_organizacao` (seção fontes e organograma) — o que já está mapeado e quem lança cada dado no cliente;
   - `registrar_na_ficha` tipo `fonte` — `{area, fonte, observacao}` (ex.: `{area: "financeiro", fonte: "ERP OB", observacao: "oficial; diário; lança o administrativo"}`), no máximo 30 fontes, só com `confirmado: true` depois do ok da pessoa.
-- **Ferramentas Externas**: este POP não lê dado do cliente. Ele confere as concessões com `verificar_ferramenta_disponivel({capacidade})`. Exemplos de capacidade por área:
-  - financeiro: `erp_fazenda_financeiro_leitura`, `open_finance_extratos`, `ingestao_extrato_ofx_pdf`;
-  - rebanho e pesagens: `maxsync_pesagens`, `maxsync_rebanho_inventario`;
-  - trato: `maxsync_confinamento_tratos`, `balanca_trato_leitura`;
-  - estoque e máquinas: `erp_fazenda_estoque_escrita`, `erp_fazenda_maquinas_abastecimento`;
-  - mapas: `mapas_kml_areas`, `ingestao_kml_documentos`.
-- **O que o `motivo` quer dizer**:
-  - `nao_concedida` → não há ferramenta cadastrada: o administrador cadastra no Admin;
-  - `concessao_inativa` → está desligada: reativar no Admin;
-  - `agente_nao_autorizado` → existe, mas concedida só a outros agentes: confira no Admin se o agente que vai usar o dado está entre eles;
-  - `indisponivel` → cadastrada, mas fora do ar: reconectar (consentimento vencido, porta ou versão mudou);
-  - `configuracao_invalida` → configuração errada: corrigir no Admin;
-  - `nivel_insuficiente` ou `escrita_nao_concedida` → é o nível da pessoa ou o modo só leitura, não falta de integração.
+- **Fontes conectadas**: este POP não lê dado do cliente. O que está conectado vem pronto no bloco "Suas ferramentas agora": as fontes que funcionam (com o que cada ferramenta traz, descrito pela própria conexão) e as fontes cadastradas que não estão disponíveis, com o motivo. Nenhum nome de ferramenta precisa estar escrito neste POP: conectou no Admin, aparece ali.
+- **O que cada motivo quer dizer** (para orientar o cliente):
+  - não aparece em lugar nenhum → não há ferramenta cadastrada: o administrador cadastra em Concessões de Ferramenta, no Admin;
+  - desligada no Admin → reativar;
+  - concedida só a outros agentes → confira no Admin se o agente que vai usar o dado está entre eles;
+  - fora do ar agora → reconectar (consentimento vencido, túnel, porta ou versão mudou);
+  - sem a credencial no cofre ou configuração inválida → corrigir no Admin;
+  - exige Nível de Permissão maior → é o nível da pessoa, não falta de integração.
 - **Plano de ação**: `consultar_planos_acao`, `registrar_plano_acao` (após confirmação), `atualizar_acao_plano`.
 
 ## Procedimento (Metodologia Máxima)
 1. **Contexto**: `consultar_ficha_organizacao` do cliente → fontes já registradas e organograma (Key User, quem lança cada dado).
 2. **Levantar**: para cada área que os agentes do cliente usam, onde está o ocorrido, quem lança, o ritmo e a fonte oficial. No onboarding, siga a ordem: acesso financeiro e extrato, mapas (KML), dados produtivos, planejamento.
-3. **Conferir concessões**: `verificar_ferramenta_disponivel` por capacidade → disponível ou `FERRAMENTA_NAO_CONCEDIDA` com o `motivo`.
+3. **Conferir conexões**: leia "Suas ferramentas agora" → para cada área, a fonte funciona, está cadastrada mas indisponível (com o motivo) ou nem existe.
 4. **Check (mapa × necessidade)**:
    - área sem fonte;
    - fonte sem concessão;
@@ -133,7 +128,7 @@ Próximo passo: {Key User} pedir o acesso ao FarmTell até {data}. Gravo as 3 fo
 
 ### 2 — Caixa parou de atualizar
 **Entrada (Key User, Nível 3):** "o caixa da fazenda {nome} nao atualiza desde {data}"
-**Comportamento:** `verificar_ferramenta_disponivel({capacidade: "open_finance_extratos"})` → `FERRAMENTA_NAO_CONCEDIDA`, motivo `indisponivel` → declarar; porquê provável: consentimento vencido; ação de reconexão no banco.
+**Comportamento:** em "Suas ferramentas agora", a fonte do Open Finance aparece entre as cadastradas e indisponíveis, "fora do ar agora" → declarar; porquê provável: consentimento vencido; ação de reconexão no banco.
 **Resposta ideal:**
 ```text
 Não tenho acesso ao extrato da {nome} por aqui: a conexão do Open Finance está cadastrada, mas fora do ar desde {data}.

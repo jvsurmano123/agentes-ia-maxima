@@ -2,7 +2,8 @@
  * Contrato entre o catálogo de agentes e os POPs canônicos (ADR-0011).
  *
  * Em produção o especialista só enxerga as Ferramentas Determinísticas que o catálogo lhe
- * concede (mais as da metodologia) e só recebe as capacidades externas que o catálogo declara.
+ * concede (mais as da metodologia). As Ferramentas Externas vêm do que está CONECTADO na
+ * Organização (bloco "Suas ferramentas agora"), nunca de um nome escrito no POP.
  * Um POP que peça outra coisa — ou que cite uma ferramenta que não existe — ficaria pendurado
  * no WhatsApp. Este teste trava esse desencontro antes do deploy.
  */
@@ -93,6 +94,14 @@ describe("POPs canônicos × catálogo de agentes", () => {
       }
       if (def.irreversibleActions.length > 0) expect(fm.requiresHitl).toBe(true);
       expect(fm.requiresCrossModelAudit === true).toBe(def.requiresCrossModelAudit);
+    });
+
+    it("o corpo não cita Ferramenta Externa pelo nome nem o verificador (o agente vê a lista real)", () => {
+      // Conectar uma ferramenta no Admin basta: o POP descreve o DADO, nunca o nome da ferramenta.
+      const citadas = identificadoresCitados(skill).filter(
+        (id) => id === "verificar_ferramenta_disponivel" || CAPACIDADES_DO_CATALOGO.has(id),
+      );
+      expect(citadas).toEqual([]);
     });
 
     it("o corpo só cita ferramentas que existem e que o agente recebe", () => {

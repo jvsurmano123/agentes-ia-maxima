@@ -52,6 +52,10 @@ interface SpecialistSpec {
   skill: string;
   minNivelPermissao: NivelPermissao;
   deterministicToolIds: string[];
+  /**
+   * Fontes externas que o agente costuma usar — SÓ documentação (catálogo `docs/03`). Não entra
+   * no prompt nem decide acesso: o agente usa o que está conectado ("Suas ferramentas agora").
+   */
   requiredExternalCapabilities: string[];
   requiresCrossModelAudit: boolean;
   irreversibleActions: AcaoIrreversivelTipo[];

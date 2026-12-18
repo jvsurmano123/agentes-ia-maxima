@@ -49,9 +49,9 @@ Primeiro o rascunho; depois, **numa única mensagem**, só as lacunas:
 
 ## Ferramentas
 - **Ficha da Organização**: `consultar_ficha_organizacao` → organograma da fazenda (para casar "o Zé" do áudio com a pessoa real, cargo e telefone), metas e tolerâncias, estilo e formato preferido de quem vai receber.
-- **Ferramentas Externas** (verifique com `verificar_ferramenta_disponivel`):
-  - `central_maxima_relatorios`: modelo e histórico de relatórios e atas da fazenda; onde o relatório aprovado é salvo.
-  - `maxsync_indicadores_fazenda`: números do período (pesagens, GMD, mortes, rebanho) para conferir o que foi dito.
+- **Dados externos** (use a ferramenta da sua lista "Suas ferramentas agora" que traz cada dado):
+  - dados de relatórios: modelo e histórico de relatórios e atas da fazenda; onde o relatório aprovado é salvo.
+  - dados de indicadores fazenda: números do período (pesagens, GMD, mortes, rebanho) para conferir o que foi dito.
 - **Ferramentas Determinísticas**:
   - `avaliarDesvioMeta`: número com fonte × meta e tolerância da Ficha → `ok/atencao/fora`. Número só dito no áudio não entra como realizado.
 - **Plano de ação**: `consultar_planos_acao` (para não duplicar), `registrar_plano_acao` (Nível 2+, após confirmação), `atualizar_acao_plano` (concluir com evidência; Nível 1 só nas próprias ações).

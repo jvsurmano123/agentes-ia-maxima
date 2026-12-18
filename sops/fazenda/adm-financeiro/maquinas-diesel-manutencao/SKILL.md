@@ -60,7 +60,7 @@ Regra: se o organograma já diz quem cuida da máquina ou do setor, não pergunt
   - metas: consumo por máquina ou tipo (L/h, L/ha), tolerância, intervalo de revisão combinado;
   - organograma: responsável por cada máquina, encarregado de máquinas, mecânico, quem cuida de cada setor;
   - fontes: de onde vêm os abastecimentos (sistema, planilha, WhatsApp).
-- **Ferramenta Externa** (verifique antes com `verificar_ferramenta_disponivel`): `erp_fazenda_maquinas_abastecimento` traz:
+- **Dados externos** (da sua lista "Suas ferramentas agora") — dados de máquinas abastecimento:
   - abastecimentos: data, máquina, litros, horímetro e operador;
   - consumo consolidado (L/h, L/ha) quando o sistema calcula;
   - revisões programadas e feitas, ordens de serviço e custo de diesel e manutenção.
@@ -72,7 +72,7 @@ Regra: se o organograma já diz quem cuida da máquina ou do setor, não pergunt
 
 ## Procedimento (Metodologia Máxima)
 1. **Contexto**: Ficha → metas de consumo e tolerâncias, intervalos de revisão, dono de cada máquina e de cada setor.
-2. **Abastecimento lançado**: confirme máquina, litros, horímetro e operador. Peça a foto do horímetro ou da bomba quando a Ficha pedir evidência. Lance no `erp_fazenda_maquinas_abastecimento`. Concessão só de leitura → passe para Rotina & Lançamentos de Campo.
+2. **Abastecimento lançado**: confirme máquina, litros, horímetro e operador. Peça a foto do horímetro ou da bomba quando a Ficha pedir evidência. Lance na ferramenta de máquinas abastecimento. Concessão só de leitura → passe para Rotina & Lançamentos de Campo.
 3. **Dados**: abastecimentos, consumo consolidado, revisões e custos do período confirmado.
 4. **Consumo**: `avaliarDesvioMeta` com o consumo da fonte.
    - Sem meta na Ficha → mostre o número com fonte, não julgue, pergunte a meta e a folga e ofereça registrar.

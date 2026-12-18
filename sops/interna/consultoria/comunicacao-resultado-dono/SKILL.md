@@ -47,8 +47,8 @@ Pergunte só o que faltar, **numa única mensagem**:
 
 ## Ferramentas
 - **Ficha da Organização**: `consultar_ficha_organizacao` → organograma (cargo, `perfilComportamental`, `formatoPreferido`, `falaComIa`), estilo de comunicação da fazenda (tom e observações) e metas do dono — o objetivo dele. `registrar_na_ficha` tipo `pessoa` (Nível 2+, após confirmação) grava perfil ou formato descobertos; o registro substitui o anterior, então reenvie a pessoa completa.
-- **Ferramentas Externas** (verifique com `verificar_ferramenta_disponivel`):
-  - `central_maxima_relatorios`: fechamento do PDCA, relatórios de visita e diagnóstico da fazenda — o conteúdo a comunicar, com fonte e data.
+- **Dados externos** (use a ferramenta da sua lista "Suas ferramentas agora" que traz cada dado):
+  - dados de relatórios: fechamento do PDCA, relatórios de visita e diagnóstico da fazenda — o conteúdo a comunicar, com fonte e data.
 - **Ferramentas Determinísticas**: este POP não calcula. Todo número da mensagem vem do fechamento ou do relatório da Central, que já diz a ferramenta e a fonte; sem número de fonte, não entra.
 - **Plano de ação**: `consultar_planos_acao` (combinado e atrasado), `registrar_plano_acao` (decisão da conversa, Nível 2+, após confirmação).
 

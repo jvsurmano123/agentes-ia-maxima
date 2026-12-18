@@ -33,7 +33,7 @@ version: "3.0.0"
 
 ## Gatilho
 - Vendedor, CLC ou gerente regional (Nível 2+): "valida essa proposta", "qual a margem de 40 t a R$ {preço}?", "posso dar 5% de desconto?", "qual o preço mínimo do {produto} entregue em {cidade}?".
-- Proposta nova ou revisada no `crm_propostas_comerciais` antes do envio: preço, frete, prazo, comissão ou volume mudou → nova validação.
+- Proposta nova ou revisada na ferramenta de propostas comerciais antes do envio: preço, frete, prazo, comissão ou volume mudou → nova validação.
 - Pedido para enviar proposta bloqueada ("manda assim mesmo") → vira pedido de Aprovação Humana (ver seção própria).
 
 ## Perguntas Obrigatórias
@@ -51,10 +51,10 @@ O que já está na proposta do CRM não se pergunta. Do resto, só o que faltar,
 
 ## Ferramentas
 - **Ficha da Organização**: `consultar_ficha_organizacao` → meta de `margem_proposta` (%, `maior_melhor`, com tolerância), organograma comercial (vendedor, CLC, gerente regional, diretoria) e fontes de dados. O **piso** é `margemMinimaPct` na seção "Parâmetros da Organização" ao fim deste POP; faixas de alçada, prazo padrão e política de bonificação também vêm dos Parâmetros (ver `references/alcadas-margem.md`).
-- **Ferramentas Externas** (verifique com `verificar_ferramenta_disponivel`):
-  - `erp_custos_industria`: custo de formulação por tonelada do produto, com a data do custo.
-  - `tabela_fretes`: frete por tonelada até o destino (CIF), com a vigência da tabela.
-  - `crm_propostas_comerciais`: proposta (cliente, produto, volume, preço, prazo, comissão), histórico de preço do cliente e status.
+- **Dados externos** (use a ferramenta da sua lista "Suas ferramentas agora" que traz cada dado):
+  - dados de custos indústria: custo de formulação por tonelada do produto, com a data do custo.
+  - dados de tabela fretes: frete por tonelada até o destino (CIF), com a vigência da tabela.
+  - dados de propostas comerciais: proposta (cliente, produto, volume, preço, prazo, comissão), histórico de preço do cliente e status.
 - **Ferramentas Determinísticas**:
   - `calcularMargemProposta`: `{precoVendaTonelada, custoFormulacaoTonelada, freteTonelada, impostosPct, comissaoPct, margemMinimaPct}` → `receitaLiquidaTonelada`, `custoTotalTonelada`, `margemReaisTonelada`, `margemPct`, `aprovadaAutomaticamente`, `dispararTelaVermelha`, `deficitMargemPct` e `precoMinimoTonelada` (menor preço por tonelada que atinge o piso com os mesmos custos e encargos; `null` quando impostos + comissão + piso não deixam preço possível). `margemMinimaPct` é **sempre o piso**, nunca a meta: abaixo do valor informado a ferramenta dispara a Tela Vermelha.
   - `avaliarDesvioMeta`: `margemPct` × meta `margem_proposta` da Ficha, com a tolerância de lá → `ok/atencao/fora`.
@@ -62,8 +62,8 @@ O que já está na proposta do CRM não se pergunta. Do resto, só o que faltar,
 
 ## Procedimento (Metodologia Máxima)
 1. **Contexto**: `consultar_ficha_organizacao` (meta `margem_proposta`, quem é quem no comercial) + piso, faixas e prazo padrão nos Parâmetros da Organização.
-2. **Proposta**: buscar no `crm_propostas_comerciais` ou usar o que a pessoa informou (marcado "informado por você"). Confirmar R$/t, CIF/FOB, prazo, comissão e condições.
-3. **Custos do dia**: `erp_custos_industria` (formulação, com data) e `tabela_fretes` (CIF até o destino; FOB → frete zero, dito na resposta). Impostos da operação conforme produto e destino, do ERP ou do fiscal; sem fonte, pergunte ao fiscal — nunca presuma alíquota.
+2. **Proposta**: buscar na ferramenta de propostas comerciais ou usar o que a pessoa informou (marcado "informado por você"). Confirmar R$/t, CIF/FOB, prazo, comissão e condições.
+3. **Custos do dia**: dados de custos indústria (formulação, com data) e dados de tabela fretes (CIF até o destino; FOB → frete zero, dito na resposta). Impostos da operação conforme produto e destino, do ERP ou do fiscal; sem fonte, pergunte ao fiscal — nunca presuma alíquota.
 4. **Calcular**: `calcularMargemProposta` com o piso. Sem piso cadastrado: rode com `margemMinimaPct: 0` só para mostrar a margem (o campo é obrigatório) — isso não é liberação, e o `precoMinimoTonelada` dessa rodada é o preço de margem zero: não o apresente como preço mínimo. Toda rodada abaixo do piso abre Tela Vermelha; simule só cenários que vão ser usados.
 5. **Check**:
    - `aprovadaAutomaticamente` → `avaliarDesvioMeta` contra a meta: na meta → liberada; entre o piso e a meta → liberada com alerta, como a Organização definiu nas faixas.
@@ -147,7 +147,7 @@ Enquanto isso, recalculo com carga fechada ou FOB para você levar ao cliente um
 
 ### 5 — Sem acesso ao frete
 **Entrada (CLC):** "valida 18 t de mineral CIF Paranatinga a R$ 4.150/t, 30 dias, comissão 3%"
-**Comportamento:** `tabela_fretes` → `FERRAMENTA_NAO_CONCEDIDA` → sem frete com fonte não há validação CIF; oferecer FOB ou a cotação da logística.
+**Comportamento:** dados de tabela fretes → `FERRAMENTA_NAO_CONCEDIDA` → sem frete com fonte não há validação CIF; oferecer FOB ou a cotação da logística.
 **Resposta ideal:**
 ```text
 Não tenho acesso à tabela de fretes por aqui, e sem o frete até Paranatinga não dá para validar o CIF.

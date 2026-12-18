@@ -50,15 +50,15 @@ Regra: "quanto vence dia 25?" tem competência óbvia pelo calendário — não 
 
 ## Ferramentas
 - **Ficha da Organização**: `consultar_ficha_organizacao` — organograma (contador responsável, responsável pelo Financeiro e pelo fiscal, quem recebe notas de entrada), tolerância da conferência (meta própria, ex.: `divergencia_apuracao`, R$, alvo), fontes.
-- **Ferramentas Externas** (confira antes com `verificar_ferramenta_disponivel`):
-  - `erp_fiscal_apuracao`: calendário por tributo e Unidade, apuração por competência (base, débitos, créditos, saldo a recolher), guias e situação (gerada, provisionada, paga), notas de entrada pendentes de escrituração, obrigações acessórias com prazo e status.
-  - `erp_faturamento_nf`: notas de saída da competência (número, cliente, valor, situação, data), para conferir com a apuração e ver o que foi faturado e ainda não recebido.
+- **Dados externos** (use a ferramenta da sua lista "Suas ferramentas agora" que traz cada dado):
+  - dados de fiscal apuração: calendário por tributo e Unidade, apuração por competência (base, débitos, créditos, saldo a recolher), guias e situação (gerada, provisionada, paga), notas de entrada pendentes de escrituração, obrigações acessórias com prazo e status.
+  - dados de faturamento NF: notas de saída da competência (número, cliente, valor, situação, data), para conferir com a apuração e ver o que foi faturado e ainda não recebido.
 - **Ferramenta Determinística** — `avaliarDesvioMeta`: guia × apuração `{indicador: "guia {tributo} {competência}", realizado: valor da guia, meta: valor apurado, sentido: "alvo", tolerancia: {tipo: "absoluta", valor: tolerância da Ficha}}` → `desvio` exato e `situacao` (ok/fora). O mesmo para o total de saídas do faturamento × o total de saídas considerado na apuração.
 - **Plano de ação**: `consultar_planos_acao`, `registrar_plano_acao` (escriturar notas, levar divergência ao contador, provisionar — após confirmação), `atualizar_acao_plano`.
 
 ## Procedimento (Metodologia Máxima)
 1. **Contexto**: `consultar_ficha_organizacao` → contador, responsáveis, tolerância.
-2. **Calendário**: `erp_fiscal_apuracao` → guias e obrigações que vencem no horizonte (tributo, Unidade, competência, vencimento, valor, situação), por data e valor.
+2. **Calendário**: dados de fiscal apuração → guias e obrigações que vencem no horizonte (tributo, Unidade, competência, vencimento, valor, situação), por data e valor.
 3. **Conferência com a fonte**:
    - guia × apuração (`avaliarDesvioMeta`, alvo, tolerância da Ficha);
    - notas de saída do faturamento × notas consideradas na apuração (mesma competência e Unidade): nota faltando, cancelada ou fora da competência é a causa mais comum de diferença;

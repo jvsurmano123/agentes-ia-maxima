@@ -29,6 +29,7 @@ import {
 } from "@maxima/shared-types";
 import type { SkillDinamicaRecord } from "@maxima/governance-db";
 import { resolveSkillsForContext } from "@maxima/sop-engine";
+import { VERIFICAR_FERRAMENTA_TOOL_ID } from "@maxima/tool-registry";
 import type { AnyTool, DecryptedSecrets, HitlApproval, ToolRegistry, ToolSet } from "@maxima/tool-registry";
 import {
   effectiveOrganizationId,
@@ -108,7 +109,68 @@ function rotaTexto(run: RunState | undefined): string {
   if (!r) return "";
   if (r.architect) return "ROTA SUGERIDA: arquiteto-agentes";
   if (!r.directorId || !r.specialistId) return "ROTA SUGERIDA: nenhuma (responda ou peça esclarecimento sem consultar dados).";
-  return `ROTA SUGERIDA: diretor=${r.directorId} especialista=${r.specialistId}`;
+  return (
+    `ROTA SUGERIDA: diretor=${r.directorId} especialista=${r.specialistId} — ` +
+    "Pergunta sobre dados, números ou acesso a sistemas/fontes: delegue a essa área (`agent-" +
+    r.directorId +
+    "`) em vez de responder por conta própria."
+  );
+}
+
+/** Fontes de dados ativas da Organização efetiva, carregadas uma vez por requisição. */
+const fontesCache = new WeakMap<RunState, Map<string, Promise<string>>>();
+
+/**
+ * Camada dinâmica do Orquestrador: quais Ferramentas Externas a Organização conectou.
+ * O Max não tem ferramentas de dados — sem este bloco ele olhava o próprio painel vazio e
+ * respondia "não tenho acesso ao MaxSync" em vez de delegar ao especialista que tem.
+ */
+export function renderFontesConectadas(
+  concessoes: ReadonlyArray<Pick<ConcessaoFerramenta, "toolKey" | "nome" | "tipo" | "capabilities" | "ativa">>,
+  orgNome?: string,
+): string {
+  const ativas = concessoes.filter((c) => c.ativa && c.tipo !== "deterministic");
+  const titulo = `## Fontes de dados conectadas${orgNome ? ` em ${orgNome} (Organização desta resposta)` : " nesta Organização"}`;
+  const regra = [
+    "Você (Max) NÃO tem ferramentas de dados: quem consulta são os especialistas. Nunca responda " +
+      "\"não tenho acesso\" a um sistema ou dado olhando só o seu painel — delegue à área certa " +
+      "(integrações e fontes de dados: agent-dir-experiencia-cliente) e entregue o que ela devolver.",
+    "Cada Organização tem as próprias fontes: \"sem acesso\" numa Organização não desmente um dado trazido " +
+      "de outra. Nunca diga que uma resposta anterior foi falsa sem prova; diga de qual Organização veio cada dado.",
+  ].join("\n");
+  if (ativas.length === 0) {
+    return [titulo, "Nenhuma Ferramenta Externa ativa.", regra].join("\n");
+  }
+  return [
+    `${titulo} — acessadas pelos especialistas`,
+    ...ativas.map((c) => {
+      const caps = c.capabilities.length > 0 ? ` — ${c.capabilities.slice(0, 12).join(", ")}` : "";
+      return `- ${c.nome} (\`${c.toolKey}\`)${caps}`;
+    }),
+    regra,
+  ].join("\n");
+}
+
+function fontesDaRequisicao(deps: AgentFactoryDeps, requestContext: RequestContext): Promise<string> {
+  const ctx = getMaximaContext(requestContext);
+  if (!ctx) return Promise.resolve("");
+  const orgId = effectiveOrganizationId(ctx);
+  const load = () =>
+    Promise.all([deps.store.listConcessoes(orgId), fichaDaRequisicao(deps, requestContext)])
+      .then(([concessoes, carregada]) => renderFontesConectadas(concessoes, carregada?.org?.nome))
+      .catch(() => "");
+  const run = getRunState(requestContext);
+  if (!run) return load();
+  let porRun = fontesCache.get(run);
+  if (!porRun) {
+    porRun = new Map();
+    fontesCache.set(run, porRun);
+  }
+  const cached = porRun.get(orgId);
+  if (cached) return cached;
+  const promise = load();
+  porRun.set(orgId, promise);
+  return promise;
 }
 
 /** Ficha da Organização efetiva, carregada uma vez por requisição (`RunState`). */
@@ -137,15 +199,19 @@ function fichaDaRequisicao(deps: AgentFactoryDeps, requestContext: RequestContex
 async function camadasDinamicas(
   deps: AgentFactoryDeps,
   requestContext: RequestContext,
-  opts: { ficha: boolean; rota: boolean },
+  opts: { ficha: boolean; rota: boolean; fontes?: boolean },
 ): Promise<string[]> {
   const ctx = getMaximaContext(requestContext);
-  const carregada = await fichaDaRequisicao(deps, requestContext);
+  const [carregada, fontes] = await Promise.all([
+    fichaDaRequisicao(deps, requestContext),
+    opts.fontes ? fontesDaRequisicao(deps, requestContext) : Promise.resolve(""),
+  ]);
   const ficha = carregada?.ficha ?? null;
   const orgNome = carregada?.org?.nome;
   return [
     renderQuemFala(ctx, ficha, orgNome),
     opts.ficha && ctx ? renderContextoOrganizacao(ficha, { ...(orgNome ? { orgNome } : {}), descartados: carregada?.descartados ?? [] }) : "",
+    fontes,
     opts.rota ? rotaTexto(getRunState(requestContext)) : "",
   ];
 }
@@ -285,7 +351,7 @@ async function resolveSpecialistToolsUncached(
     grants,
     decryptedSecrets,
     deterministicTools: deps.deterministicTools ?? ALL_DETERMINISTIC_TOOLS,
-    requiredCapabilities: def.requiredExternalCapabilities,
+    // Sem `requiredCapabilities`: o acesso é o que está conectado, não um nome escrito no POP.
     hitlApprovals,
   });
   const deterministic = deps.deterministicTools ?? ALL_DETERMINISTIC_TOOLS;
@@ -299,6 +365,22 @@ async function resolveSpecialistToolsUncached(
   // Ferramentas da metodologia: Ficha da Organização e Plano de Ação (sempre na Organização efetiva).
   Object.assign(tools, createMetodologiaTools({ store: deps.store, agentId: def.id }));
   Object.assign(tools, resolved.tools);
+  // O agente enxerga a lista real ("Suas ferramentas agora"); o verificador por nome gerava
+  // negativas falsas (ex.: `maxsync_pesagens` × concessão `maxsync_local`).
+  delete tools[VERIFICAR_FERRAMENTA_TOOL_ID];
+  const nomeDaConcessao = new Map(grants.map((g) => [g.id, g.nome]));
+  const origens = new Map<string, string>();
+  for (const id of Object.keys(tools)) {
+    const m = resolved.meta[id];
+    origens.set(
+      id,
+      m && m.grantId !== "builtin" && m.tipo !== "deterministic"
+        ? `${nomeDaConcessao.get(m.grantId) ?? m.toolKey} (\`${m.toolKey}\`)`
+        : id in deterministic
+          ? "Ferramentas Determinísticas (cálculo)"
+          : "Ficha e Plano de Ação da Organização",
+    );
+  }
   const resolution = {
     agentId: def.id,
     organizationId: resolved.organizationId,
@@ -307,9 +389,74 @@ async function resolveSpecialistToolsUncached(
   };
   run?.toolResolutions.push(resolution);
   emitRun(run, { type: "tool-resolution", agentId: def.id, toolIds: resolution.toolIds, missing: resolution.missing });
-  return Object.fromEntries(
+  const toolset: ToolSet = Object.fromEntries(
     Object.entries(tools).map(([id, t]) => [id, withExecutionLog(t, def.id, resolved.organizationId, run)]),
   );
+  origemDasFerramentas.set(toolset, origens);
+  // Fontes cadastradas que NÃO entraram (desligadas, fora do ar, sem segredo…): o agente sabe
+  // que existem e por quê não funcionam, em vez de concluir que "não há integração".
+  const indisponiveis = new Map<string, string>();
+  for (const sk of resolved.skipped) {
+    if (sk.item) continue; // ferramenta isolada (ex.: escrita em concessão de leitura) — não derruba a fonte
+    const nome = grants.find((g) => g.id === sk.grantId)?.nome ?? sk.toolKey;
+    indisponiveis.set(`${nome} (\`${sk.toolKey}\`)`, MOTIVO_FONTE[sk.reason] ?? `indisponível (${sk.reason})`);
+  }
+  fontesIndisponiveis.set(toolset, indisponiveis);
+  return toolset;
+}
+
+/** Por que uma fonte cadastrada não está na lista do agente (linguagem do Admin). */
+const MOTIVO_FONTE: Record<string, string> = {
+  CONCESSAO_INATIVA: "desligada no Admin (reativar em Concessões de Ferramenta)",
+  AGENTE_NAO_AUTORIZADO: "concedida só a outros agentes (ajustar no Admin, se este agente precisar)",
+  NIVEL_INSUFICIENTE: "exige Nível de Permissão maior que o de quem perguntou",
+  FERRAMENTA_INDISPONIVEL: "cadastrada, mas fora do ar agora (reconectar: servidor, túnel ou consentimento)",
+  SEGREDO_AUSENTE: "cadastrada, mas sem a credencial no cofre (recadastrar o token no Admin)",
+  CONFIG_INVALIDA: "configuração inválida (corrigir no Admin)",
+  CONCESSAO_INVALIDA: "configuração inválida (corrigir no Admin)",
+};
+
+const fontesIndisponiveis = new WeakMap<ToolSet, Map<string, string>>();
+
+/** Origem (fonte) de cada ferramenta de um ToolSet resolvido — alimenta "Suas ferramentas agora". */
+const origemDasFerramentas = new WeakMap<ToolSet, Map<string, string>>();
+
+const DESCRICAO_MAX = 140;
+
+/**
+ * Camada dinâmica do especialista: as ferramentas que ele TEM nesta requisição, agrupadas por
+ * fonte, com a descrição que veio da própria conexão (MCP/REST). Conectar uma ferramenta no
+ * Admin basta para o agente saber que ela existe e para que serve — sem editar POP nem doc.
+ */
+export function renderFerramentasAgora(toolset: ToolSet, orgNome?: string): string {
+  const origens = origemDasFerramentas.get(toolset) ?? new Map<string, string>();
+  const grupos = new Map<string, string[]>();
+  for (const [id, tool] of Object.entries(toolset).sort(([a], [b]) => a.localeCompare(b))) {
+    const origem = origens.get(id) ?? "Outras";
+    const bruta = String((tool as { description?: unknown }).description ?? "").replace(/\s+/g, " ").trim();
+    const descricao = bruta.length > DESCRICAO_MAX ? `${bruta.slice(0, DESCRICAO_MAX - 1)}…` : bruta;
+    if (!grupos.has(origem)) grupos.set(origem, []);
+    grupos.get(origem)!.push(descricao ? `  - ${id}: ${descricao}` : `  - ${id}`);
+  }
+  const externas = [...grupos.keys()].filter((g) => !g.startsWith("Ferramentas Determinísticas") && !g.startsWith("Ficha e Plano"));
+  const ordem = [...externas.sort(), ...[...grupos.keys()].filter((g) => !externas.includes(g)).sort()];
+  return [
+    `## Suas ferramentas agora${orgNome ? ` (Organização: ${orgNome})` : ""}`,
+    "Esta lista é a verdade sobre o seu acesso nesta conversa. Para buscar um dado, chame direto a ferramenta " +
+      "da lista que o traz; nomes de ferramenta citados no POP são só exemplos. Se nenhuma ferramenta da lista " +
+      "traz o dado, diga isso com clareza e não invente.",
+    externas.length === 0 ? "Fontes de dados externas: nenhuma conectada para você nesta Organização." : "",
+    ...ordem.map((g) => `- ${g}:\n${grupos.get(g)!.join("\n")}`),
+    ...(() => {
+      const fora = [...(fontesIndisponiveis.get(toolset) ?? new Map<string, string>()).entries()];
+      return fora.length === 0
+        ? []
+        : ["Fontes cadastradas que NÃO estão disponíveis para você agora (diga isso e o motivo; não invente o dado):",
+           ...fora.map(([fonte, motivo]) => `- ${fonte}: ${motivo}`)];
+    })(),
+  ]
+    .filter(Boolean)
+    .join("\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -499,7 +646,14 @@ export function buildSpecialist(deps: AgentFactoryDeps, spec: EffectiveAgentSpec
     id: def.id,
     name: def.nome,
     description: `${def.nome}: ${def.descricao}`,
-    instructions: async ({ requestContext }) => blocos(estavel, await camadasDinamicas(deps, requestContext, { ficha: true, rota: false })),
+    instructions: async ({ requestContext }) => {
+      const [camadas, toolset, carregada] = await Promise.all([
+        camadasDinamicas(deps, requestContext, { ficha: true, rota: false }),
+        resolveSpecialistTools(deps, def, requestContext),
+        fichaDaRequisicao(deps, requestContext),
+      ]);
+      return blocos(estavel, [...camadas, renderFerramentasAgora(toolset, carregada?.org?.nome)]);
+    },
     model: modelFor(deps, spec),
     tools: async ({ requestContext }) => resolveSpecialistTools(deps, def, requestContext),
     skills: createSpecialistSkillsResolver(deps, def),
@@ -551,7 +705,8 @@ export function buildOrquestrador(
     id: def.id,
     name: def.nome,
     description: def.descricao,
-    instructions: async ({ requestContext }) => blocos(estavel, await camadasDinamicas(deps, requestContext, { ficha: false, rota: true })),
+    instructions: async ({ requestContext }) =>
+      blocos(estavel, await camadasDinamicas(deps, requestContext, { ficha: false, rota: true, fontes: true })),
     model: modelFor(deps, spec),
     // Apenas as áreas das frentes acessíveis à Organização efetiva ficam visíveis.
     agents: ({ requestContext }) => {

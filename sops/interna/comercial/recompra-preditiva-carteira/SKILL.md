@@ -51,9 +51,9 @@ Regra: "minha carteira essa semana" tem leitura óbvia — siga com a carteira d
 
 ## Ferramentas
 - **Ficha da Organização**: `consultar_ficha_organizacao` → organograma comercial (vendedor de cada conta, CLC, gerente regional, PCP e expedição), metas comerciais (indicador, escopo região ou vendedor, período, tolerância) e fontes de dados. Combinados da regional — prazo de entrega da fábrica por região, margem de segurança, prazo de "sem comprar", validade da contagem — vêm da seção "Parâmetros da Organização" deste POP.
-- **Ferramentas Externas** (verifique com `verificar_ferramenta_disponivel`):
-  - `crm_clientes_carteira`: clientes por vendedor, produto de uso contínuo, contagens de estoque (com data e quem contou), consumo diário cadastrado (com data e origem), histórico de contatos e ocorrências.
-  - `erp_carteira_pedidos`: pedidos e entregas (datas, quantidades), pedido em aberto, etapa (lançado, matéria-prima separada, em produção, carregado, faturado), data programada pelo PCP, NF, e totais de venda por vendedor e região.
+- **Dados externos** (use a ferramenta da sua lista "Suas ferramentas agora" que traz cada dado):
+  - dados de clientes carteira: clientes por vendedor, produto de uso contínuo, contagens de estoque (com data e quem contou), consumo diário cadastrado (com data e origem), histórico de contatos e ocorrências.
+  - dados de carteira pedidos: pedidos e entregas (datas, quantidades), pedido em aberto, etapa (lançado, matéria-prima separada, em produção, carregado, faturado), data programada pelo PCP, NF, e totais de venda por vendedor e região.
 - **Ferramentas Determinísticas**:
   - `calcularEstoqueSeguranca`: `{estoqueAtualKg, consumoDiarioKg, leadTimeFabricaDias, margemSegurancaDias}` → `diasCobertura`, `pontoReposicaoKg`, `precisaRepor`, `quantidadeSugeridaReposicaoKg` (mínimo para voltar ao ponto de reposição, não o pedido ideal) e `urgencia` (`normal`, `atencao`, `critica` — crítica quando a cobertura não passa do prazo de entrega). A conta é linear: estoque e consumo na **mesma unidade** da fonte (kg, t ou saco), dita na resposta.
   - `avaliarDesvioMeta`: realizado do período × meta comercial da Ficha, com sentido e tolerância → `ok/atencao/fora` e `cobrar`.
@@ -61,7 +61,7 @@ Regra: "minha carteira essa semana" tem leitura óbvia — siga com a carteira d
 
 ## Procedimento (Metodologia Máxima)
 1. **Contexto**: `consultar_ficha_organizacao` → quem atende cada conta, metas comerciais e fontes; combinados da regional nos Parâmetros. Nível 1 trabalha só a própria carteira.
-2. **Dados**: `crm_clientes_carteira` (contagem, consumo, última compra, ocorrências) e `erp_carteira_pedidos` (entregas, pedidos em aberto, etapa e data do PCP).
+2. **Dados**: dados de clientes carteira (contagem, consumo, última compra, ocorrências) e dados de carteira pedidos (entregas, pedidos em aberto, etapa e data do PCP).
 3. **Calcular a recompra**: para cada cliente com contagem válida e consumo com fonte → `calcularEstoqueSeguranca` com prazo de entrega e margem de segurança **explícitos** (combinados da regional; nunca o padrão da ferramenta). A cobertura conta a partir da data da contagem — diga a data, não calcule data de ruptura de cabeça.
 4. **Check**: `urgencia` `critica` → ligar já; `atencao` → ligar na semana; ordene da crítica para a de atenção e, dentro de cada uma, da menor cobertura para a maior. Cliente com pedido em aberto não entra na lista de venda: mostre a cobertura e a data do PCP lado a lado; sem data do PCP com cobertura crítica → avisar o PCP e o gerente regional.
 5. **Quem parou de comprar**: última compra (ERP) além do prazo combinado → investigar o porquê antes de concluir: estoque ainda alto (contagem), fim do ciclo (vendeu o gado, saiu da suplementação), preço ou concorrente (informado pelo cliente), problema de entrega ou qualidade (ocorrência no CRM), crédito bloqueado (financeiro). Vira pergunta para o vendedor fazer, não conclusão.

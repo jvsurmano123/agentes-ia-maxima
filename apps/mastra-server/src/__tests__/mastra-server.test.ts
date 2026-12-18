@@ -59,8 +59,11 @@ function respondExecutor(call: ScriptedCall): ScriptedReply {
     if (!last) {
       const grantTool = call.toolNames.find((t) => GRANT_TOOL_IDS.has(t));
       if (grantTool) return { toolCalls: [{ toolName: grantTool, input: GRANT_INPUTS[grantTool] ?? {} }] };
-      const cap = AGENT_CATALOG.find((a) => a.id === specId)?.requiredExternalCapabilities[0] ?? "desconhecida";
-      return { toolCalls: [{ toolName: "verificar_ferramenta_disponivel", input: { capacidade: cap } }] };
+      // Sem fonte conectada: o agente lê "Suas ferramentas agora" e diz que não tem acesso (sem verificador por nome).
+      if (sys.includes("Fontes de dados externas: nenhuma conectada")) {
+        return { text: `[${specId}] Não tenho acesso a essa informação: nenhuma fonte de dados conectada nesta Organização.` };
+      }
+      return { text: `[${specId}] Não encontrei na minha lista uma ferramenta que traga esse dado.` };
     }
     const out = last.output as Record<string, unknown> | null;
     if (out?.code === "FERRAMENTA_NAO_CONCEDIDA") {
@@ -450,7 +453,7 @@ describe("@maxima/mastra-server", () => {
       expect(r3.effectiveOrganizationId).toBe(h.fx.santaRita);
     });
 
-    it("com alvo explícito, effectiveOrgId chega ao ToolRegistry e falta de concessão vira FERRAMENTA_NAO_CONCEDIDA", async () => {
+    it("com alvo explícito, effectiveOrgId chega ao ToolRegistry e, sem fonte conectada, o agente diz que não tem acesso", async () => {
       const r = await h.runtime.handleInboundMessage(
         dm(PHONES.ana, "Na Fazenda Santa Rita, como está o consumo do trato no confinamento?", "maxima-interno"),
       );
@@ -466,6 +469,22 @@ describe("@maxima/mastra-server", () => {
 
   // -------------------------------------------------------------------------
   describe("autorização em grupos de WhatsApp (Nível de Permissão de quem perguntou)", () => {
+    it("o especialista enxerga a lista REAL de ferramentas no prompt, sem verificador por nome", async () => {
+      const r = await h.runtime.handleInboundMessage(groupMsg(PHONES.carlos, "@maxima como está o consumo do trato no confinamento?"));
+      expect(r.status).toBe("respondido");
+      const doEspecialista = h.executorCalls.filter((c) => c.system.includes('especialista de Nível 2 "fazenda-confinamento"'));
+      expect(doEspecialista.length).toBeGreaterThan(0);
+      const sys = doEspecialista[0]!.system;
+      // A fonte conectada aparece com o nome da concessão e a descrição vinda da própria conexão.
+      expect(sys).toContain("## Suas ferramentas agora (Organização: Fazenda Boa Vista)");
+      expect(sys).toContain("MaxSync Tratos (`maxsync_tratos`)");
+      expect(sys).toMatch(/- maxsync_tratos: .*Consulta os tratos do confinamento por curral/);
+      expect(sys).not.toContain("Fontes de dados externas: nenhuma conectada");
+      // Nenhum nome de capacidade do POP é cobrado e o verificador não é oferecido ao agente.
+      expect(doEspecialista[0]!.toolNames).not.toContain("verificar_ferramenta_disponivel");
+      expect(r.toolResolutions?.every((t) => t.missing.length === 0)).toBe(true);
+    });
+
     it("Nível 4 recebe a resposta NO GRUPO", async () => {
       const r = await h.runtime.handleInboundMessage(groupMsg(PHONES.carlos, "@maxima como está o consumo do trato no confinamento?"));
       expect(r.status).toBe("respondido");

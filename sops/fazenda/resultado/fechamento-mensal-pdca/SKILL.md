@@ -56,10 +56,10 @@ Regra: se a pergunta tem uma interpretação óbvia (ex.: "como fechou outubro?"
 
 ## Ferramentas
 - **Ficha da Organização**: `consultar_ficha_organizacao` (metas, tolerâncias, organograma, fontes de dados) — sempre antes de julgar desvio.
-- **Ferramentas Externas** (verifique com `verificar_ferramenta_disponivel`):
-  - `central_maxima_planejamento`: orçamento/planejamento da fazenda (previsto do mês e acumulado, premissas).
-  - `erp_fazenda_financeiro_leitura`: ocorrido financeiro (receitas, custos por grupo e centro de custo, despesas).
-  - `maxsync_indicadores_fazenda`: ocorrido zootécnico (pesagens, rebanho, mortes, nascimentos, vendas, abates).
+- **Dados externos** (use a ferramenta da sua lista "Suas ferramentas agora" que traz cada dado):
+  - dados de planejamento: orçamento/planejamento da fazenda (previsto do mês e acumulado, premissas).
+  - dados de financeiro: ocorrido financeiro (receitas, custos por grupo e centro de custo, despesas).
+  - dados de indicadores fazenda: ocorrido zootécnico (pesagens, rebanho, mortes, nascimentos, vendas, abates).
 - **Ferramentas Determinísticas** (todo número calculado sai daqui):
   - `compararPrevistoOcorrido`: itens `{codigo, nome, previstoReais, ocorridoReais}` → desvio R$ e %, itens em alerta.
   - `calcularDreGerencial`: receita, impostos, CPV por grupo, despesas, D&A, financeiro, IR, área → ROL, lucro bruto, EBITDA, margens, lucro líquido, lucro/ha, EBITDA/ha, CPV/@.
@@ -71,7 +71,7 @@ Regra: se a pergunta tem uma interpretação óbvia (ex.: "como fechou outubro?"
 ## Procedimento (Metodologia Máxima)
 1. **Contexto**: `consultar_ficha_organizacao` → metas e tolerâncias do período, organograma (quem responde por cada área) e fontes de dados.
 2. **Plano anterior**: `consultar_planos_acao` (filtro `abertas`) → o que foi combinado no mês passado e o que está atrasado. O fechamento começa cobrando o que já estava combinado.
-3. **Previsto**: buscar no `central_maxima_planejamento` o orçado do mês e do acumulado (mesmo recorte de atividade e centro de custo).
+3. **Previsto**: buscar na ferramenta de planejamento o orçado do mês e do acumulado (mesmo recorte de atividade e centro de custo).
 4. **Ocorrido**: buscar no ERP o financeiro e no MaxSync o zootécnico do mesmo período. Fonte divergente ou mês sem fechamento → dizer qual dado está parcial.
 5. **Calcular**: DRE gerencial (`calcularDreGerencial`), custo da @ produzida (`calcularCustoArroba`), GMD/GDC por lote ou categoria quando houver pesagem (`calcularGMD`, `calcularGanhoCarcaca`).
 6. **Check**: `compararPrevistoOcorrido` nas linhas do orçamento e `avaliarDesvioMeta` nos indicadores sagrados que têm meta na Ficha. Indicador sem meta → não julgar; perguntar a meta.

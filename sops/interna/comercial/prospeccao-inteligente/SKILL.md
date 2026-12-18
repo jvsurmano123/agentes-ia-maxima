@@ -50,16 +50,16 @@ Regra: lead com nome e município claros não precisa de mais nada para começar
 
 ## Ferramentas
 - **Ficha da Organização**: `consultar_ficha_organizacao` → organograma da expansão (gerente regional, CLC, agente comercial local e consultor de cada região) e fontes de dados. Os combinados da regional (perfil-alvo, cadência, prazo de lead parado) vêm da seção "Parâmetros da Organização" deste POP, quando o Admin os cadastrou.
-- **Ferramentas Externas** (verifique com `verificar_ferramenta_disponivel`):
-  - `crm_leads_pipeline`: leads, clientes e oportunidades — dono do contato, etapa do funil, histórico, próxima tarefa. Gravar no funil exige escrita concedida (`escrita_nao_concedida` → diga e entregue o resumo para quem registra).
-  - `inteligencia_territorial_fazendas`: fazendas da região com área, rebanho, sistema de produção, licença de confinamento e localização, cada dado com fonte e data da base.
+- **Dados externos** (use a ferramenta da sua lista "Suas ferramentas agora" que traz cada dado):
+  - dados de leads pipeline: leads, clientes e oportunidades — dono do contato, etapa do funil, histórico, próxima tarefa. Gravar no funil exige escrita concedida (`escrita_nao_concedida` → diga e entregue o resumo para quem registra).
+  - dados de inteligência territorial fazendas: fazendas da região com área, rebanho, sistema de produção, licença de confinamento e localização, cada dado com fonte e data da base.
 - **Ferramentas Determinísticas**: este POP não calcula indicador. Área, rebanho e capacidade aparecem como a base trouxe (com fonte e data) ou como a pessoa disse ("informado por você"). Potencial em R$ ou em @ não se estima na prospecção: é trabalho do diagnóstico (`diagnostico-onboarding-cliente`), com extrato e dados da fazenda.
 - **Plano de ação**: `consultar_planos_acao` (passagens e tarefas em aberto), `registrar_plano_acao` (passagem do lead, após confirmação, Nível 2+), `atualizar_acao_plano`.
 
 ## Procedimento (Metodologia Máxima)
 1. **Contexto**: `consultar_ficha_organizacao` → quem atende a região (gerente regional, CLC, consultor, agente comercial local) e os combinados de prospecção nos Parâmetros da Organização.
-2. **Ninguém atravessa ninguém**: buscar o produtor e a fazenda no `crm_leads_pipeline`. Já é cliente, lead de outro vendedor ou está em negociação → não abordar; avisar o dono do contato e o gerente regional, que decide.
-3. **Perfil com fonte**: `inteligencia_territorial_fazendas` → área, rebanho, sistema (cria, recria, engorda, confinamento, ciclo completo, agricultura), licença de confinamento e localização, com fonte e data. O que não veio de fonte fica "a confirmar na primeira conversa". Se a base contradiz o que o vendedor ouviu, mostre os dois lados com a fonte, sem escolher.
+2. **Ninguém atravessa ninguém**: buscar o produtor e a fazenda na ferramenta de leads pipeline. Já é cliente, lead de outro vendedor ou está em negociação → não abordar; avisar o dono do contato e o gerente regional, que decide.
+3. **Perfil com fonte**: dados de inteligência territorial fazendas → área, rebanho, sistema (cria, recria, engorda, confinamento, ciclo completo, agricultura), licença de confinamento e localização, com fonte e data. O que não veio de fonte fica "a confirmar na primeira conversa". Se a base contradiz o que o vendedor ouviu, mostre os dois lados com a fonte, sem escolher.
 4. **Check contra o perfil-alvo**: comparar o perfil com o critério combinado da regional. No território, ordenar as fazendas pelo critério e encaixar na rota da viagem. Sem critério combinado: listar sem ranquear e perguntar ao gerente regional.
 5. **Por onde a Máxima gera resultado** (hipótese, não diagnóstico): pelo sistema e pelo que a fonte mostra, qual porta faz sentido — orçamento e PDCA (a visão orçamentária), confinamento (quando há licença), nutrição e núcleo da indústria, recria. Escreva como pergunta para a primeira conversa, ancorada no que o dono quer (lucro, crescer, sucessão, sair do aperto de caixa), nunca como promessa de número.
 6. **Abordagem e cadência**: canal e sequência de contatos combinados da regional, cada passo com responsável e data (primeiro contato, retorno, visita). Sem cadência combinada: proponha uma e peça o ok do gerente regional antes de gravar.
@@ -117,7 +117,7 @@ Para ordenar, preciso do critério da regional: tamanho mínimo, sistema, licen�
 
 ### 3 — Sem acesso à base: dado só informado
 **Entrada (agente comercial local):** "o seu Antônio da Santa Rita tem uns 3 mil bois e licença de confinamento, já posso passar pro consultor?"
-**Comportamento:** `inteligencia_territorial_fazendas` → `FERRAMENTA_NAO_CONCEDIDA`; CRM disponível. Usar o que a pessoa disse marcado como informado; não completar o perfil; passagem exige critério + interesse + decisor.
+**Comportamento:** dados de inteligência territorial fazendas → `FERRAMENTA_NAO_CONCEDIDA`; CRM disponível. Usar o que a pessoa disse marcado como informado; não completar o perfil; passagem exige critério + interesse + decisor.
 **Resposta ideal:**
 ```text
 Não tenho acesso à base territorial por aqui, então o lead fica com 3 mil bois e licença de confinamento (informado por você — a confirmar).

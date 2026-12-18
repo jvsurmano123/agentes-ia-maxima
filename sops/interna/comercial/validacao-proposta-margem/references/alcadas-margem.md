@@ -10,7 +10,7 @@ Referência do POP `validacao-proposta-margem`. **Nenhum número fixo aqui**: pi
 | Meta de margem (`margem_proposta`, %, `maior_melhor`, com tolerância) | Ficha da Organização (`consultar_ficha_organizacao`) | Diretoria ou gerente regional (fonte gestor) |
 | Faixas de alçada (limites de `deficitMargemPct` e quem assina cada faixa) | Parâmetros adicionais da Organização (chave combinada no Admin, ex.: `alcadasMargem`) | Diretoria |
 | Prazo de pagamento padrão e política de bonificação | Parâmetros adicionais ou tabela comercial | Diretoria comercial |
-| Custo de formulação, frete, impostos | `erp_custos_industria`, `tabela_fretes`, fiscal — sempre com data | Indústria, Logística, Fiscal |
+| Custo de formulação, frete, impostos | dados de custos indústria, dados de tabela fretes, fiscal — sempre com data | Indústria, Logística, Fiscal |
 
 Faltou alguma referência → pergunte a quem define e diga o que fica pendente. Nunca complete com número "de mercado" ou de outra empresa.
 

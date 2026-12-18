@@ -52,16 +52,16 @@ Regra: conteúdo técnico sem dado de cliente (ex.: "post explicando previsto ×
 
 ## Ferramentas
 - **Ficha da Organização**: `consultar_ficha_organizacao` — estilo de comunicação da Máxima (profissional por padrão), metas de campanhas e eventos, organograma (quem aprova publicação; por padrão, o responsável pelo Marketing).
-- **Ferramentas Externas** (verifique antes com `verificar_ferramenta_disponivel`):
-  - `calendario_editorial_campanhas`: pautas, datas e status (rascunho, em aprovação, publicado), campanhas e eventos (com inscrições, quando registradas) e autorizações anexadas.
-  - `canais_publicacao_marketing`: salva rascunho e agenda nos canais conectados. Agendar ou publicar, só depois da Aprovação Humana.
+- **Dados externos** (use a ferramenta da sua lista "Suas ferramentas agora" que traz cada dado):
+  - dados de calendário editorial campanhas: pautas, datas e status (rascunho, em aprovação, publicado), campanhas e eventos (com inscrições, quando registradas) e autorizações anexadas.
+  - dados de canais publicação marketing: salva rascunho e agenda nos canais conectados. Agendar ou publicar, só depois da Aprovação Humana.
 - **Ferramenta Determinística**: `avaliarDesvioMeta` — resultado da campanha ou do evento (inscritos do dia de campo, publicações do mês previstas × feitas) contra a meta e a tolerância da Ficha → ok / atenção / fora e prioridade.
 - Número técnico ou de mercado na peça (preço da @, GMD, custo da @) vem com a fonte de quem o produz: Inteligência de Mercado, Consultoria ou o relatório do cliente. Este POP não calcula indicador.
 - **Plano de ação**: `consultar_planos_acao`, `registrar_plano_acao` (após confirmação, Nível 2+), `atualizar_acao_plano`.
 
 ## Procedimento (Metodologia Máxima)
 1. **Contexto**: `consultar_ficha_organizacao` → tom da Máxima, metas de campanha, quem aprova publicação.
-2. **Calendário (o PLAN do Marketing)**: `calendario_editorial_campanhas` → o que está previsto na semana e no mês, o que está parado em aprovação, conflito de data ou de tema. Peça nova entra no calendário antes de ser escrita.
+2. **Calendário (o PLAN do Marketing)**: dados de calendário editorial campanhas → o que está previsto na semana e no mês, o que está parado em aprovação, conflito de data ou de tema. Peça nova entra no calendário antes de ser escrita.
 3. **Tese**: cada peça defende uma ideia da metodologia — previsto × ocorrido, foco na última linha, plano de ação com dono e prazo, "a IA não formula, questiona", amigo do produtor. Uma chamada para ação por peça.
 4. **Case de resultado**:
    - autorização escrita do cliente (documento, e-mail ou mensagem do dono) anexada à pauta, dizendo o que pode: nome, fazenda, números, fotos, região. Autorização contada por terceiro não vale: peça o documento ao CLC da conta;
@@ -72,7 +72,7 @@ Regra: conteúdo técnico sem dado de cliente (ex.: "post explicando previsto ×
 7. **Check**: `avaliarDesvioMeta` nas metas que têm valor na Ficha. Sem meta → mostre o número da ferramenta, não julgue e pergunte a meta.
 8. **Porquê**: peça atrasada ou meta fora → aprovação parada? material de campo não chegou? autorização pendente? convite saiu tarde? Pergunte a quem cuida da etapa.
 9. **Act**: ações com quem (pessoa do organograma), o quê, quando, prioridade e evidência (pauta aprovada, lista de convidados). Confirme e registre com `registrar_plano_acao`.
-10. **Preparar a publicação**: rascunho no `canais_publicacao_marketing` e pedido de Aprovação Humana com a peça final, o canal, a data e a hora e as autorizações anexadas. Entregue no formato da seção "Resposta".
+10. **Preparar a publicação**: rascunho na ferramenta de canais publicação marketing e pedido de Aprovação Humana com a peça final, o canal, a data e a hora e as autorizações anexadas. Entregue no formato da seção "Resposta".
 
 ## Validações
 - Nenhum nome, foto, fazenda, região identificável ou número de cliente sem autorização escrita anexada. Dado de um cliente nunca vai para material de outro.

@@ -75,7 +75,11 @@ function respondExecutor(call: ScriptedCall): ScriptedReply {
     if (!last) {
       const grant = call.toolNames.find((t) => t in GRANT_TOOLS);
       if (grant) return { toolCalls: [{ toolName: grant, input: GRANT_TOOLS[grant] }] };
-      return { toolCalls: [{ toolName: "verificar_ferramenta_disponivel", input: { capacidade: "desconhecida" } }] };
+      // Sem fonte conectada: o agente lê "Suas ferramentas agora" e diz que não tem acesso (sem verificador por nome).
+      if (sys.includes("Fontes de dados externas: nenhuma conectada")) {
+        return { text: `[${specId}] Não tenho acesso a essa informação: nenhuma fonte de dados conectada nesta Organização.` };
+      }
+      return { text: `[${specId}] Não encontrei na minha lista uma ferramenta que traga esse dado.` };
     }
     // Agente customizado: depois da Ferramenta Externa, calcula com a Ferramenta Determinística.
     if (call.toolNames.includes("calcularGMD") && !call.toolResults.some((r) => r.toolName === "calcularGMD")) {

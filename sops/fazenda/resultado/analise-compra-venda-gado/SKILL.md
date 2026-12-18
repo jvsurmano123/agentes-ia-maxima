@@ -55,9 +55,9 @@ Regra: o que já estiver na Ficha, no orçamento ou no MaxSync não se pergunta 
 
 ## Ferramentas
 - **Ficha da Organização**: `consultar_ficha_organizacao` → metas e tolerâncias de `agio`, `saldo_por_cabeca`, `custeio_cab_mes` (por fase/escopo), `tempo_permanencia`, `mortalidade`, `rendimento_carcaca`; organograma (quem compra, quem vende, quem decide).
-- **Ferramentas Externas** (verifique com `verificar_ferramenta_disponivel`):
-  - `mercado_arroba_insumos`: @ do boi gordo na praça, reposição (bezerro, garrote, boi magro), escala de abate quando a fonte trouxer — sempre com praça e data.
-  - `maxsync_indicadores_fazenda`: histórico da própria fazenda — GMD por fase, rendimento de carcaça dos últimos abates, mortalidade, custeio realizado, pesagens e romaneios.
+- **Dados externos** (use a ferramenta da sua lista "Suas ferramentas agora" que traz cada dado):
+  - dados de mercado arroba insumos: @ do boi gordo na praça, reposição (bezerro, garrote, boi magro), escala de abate quando a fonte trouxer — sempre com praça e data.
+  - dados de indicadores fazenda: histórico da própria fazenda — GMD por fase, rendimento de carcaça dos últimos abates, mortalidade, custeio realizado, pesagens e romaneios.
 - **Ferramentas Determinísticas**:
   - `calcularResultadoPorCabeca`: `precoCompraCab`, `arrobasCompraCab`, `fases[{nome, custoCabMes + meses | custoTotalCab}]`, `mortalidadePct`, `arrobasVendaCab`, `precoArrobaVenda`, `precoArrobaBoiGordoAtual` → `precoArrobaCompra`, `agioPct`, `custeioTotalCab`, `mesesPermanencia`, `custoFinalCab`, `receitaVendaCab`, `saldoCab`, `saldoPct`, `precoEquilibrioArroba`, `arrobasProduzidasCab`, `custoArrobaProduzida`, custo de cada fase.
   - `simularCenarioPecuario`: `cabecas`, `pesoInicialKg`, `diasConfinamento`, `gmdBaseKgDia`, `custoDiariaReais`, `precoArrobaVendaReais`, `rendimentoCarcacaPct`, `valorCompraBoiMagroReais`, `variacoesGmd`, `variacoesArroba` → `cenarioBase` (`pesoFinalKg`, `arrobasPorCabeca`, `custoConfinamentoPorCabecaReais`, `lucroPorCabecaReais`, `roiPct`, `pontoEquilibrioArrobaReais`) e `matrizSensibilidade`.
@@ -70,7 +70,7 @@ Fórmulas e convenções da planilha da Máxima: `references/formulas-compra-ven
 ## Procedimento (Metodologia Máxima)
 1. **Contexto**: `consultar_ficha_organizacao` → metas (ágio, saldo, custeio por fase, mortalidade, rendimento) e quem decide compra e venda no organograma.
 2. **Premissas da fazenda**: custeio por fase e mortalidade da Ficha/orçamento; GMD, rendimento e mortalidade reais no MaxSync. O que a pessoa disser entra como "informado por você"; premissa sem histórico que a sustente entra como "hipótese sua" e roda ao lado da base real.
-3. **Mercado**: @ do boi gordo e da reposição em `mercado_arroba_insumos`, com praça e data. Sem fonte de mercado → pergunte o preço e marque "informado por você".
+3. **Mercado**: @ do boi gordo e da reposição em dados de mercado arroba insumos, com praça e data. Sem fonte de mercado → pergunte o preço e marque "informado por você".
 4. **Compra — calcular**: `calcularResultadoPorCabeca` com o preço de compra (com frete e comissão), as @ de compra e de venda, as fases do plano (custeio R$/cab/mês × meses; fase de cocho com custo já calculado vai em `custoTotalCab`, com os `meses` para a permanência sair certa), a mortalidade do ciclo e o boi gordo de hoje para o ágio. Só há peso vivo? Use `calcularGanhoCarcaca` com os rendimentos da Ficha (ver referência).
 5. **Venda — simular**: para "embarcar na próxima escala × segurar N dias", rode `simularCenarioPecuario` para cada data de embarque, com o mesmo valor de entrada do lote, o GMD real recente da fazenda, o custo diário e o preço da @ de cada data (mercado ou termo, com fonte). Compare `lucroPorCabecaReais` e `pontoEquilibrioArrobaReais` dos dois; a `matrizSensibilidade` mostra o risco se o GMD ou a @ vierem diferentes.
 6. **Check**: `avaliarDesvioMeta` nos indicadores com meta. Compare `precoEquilibrioArroba` com o preço de venda usado: equilíbrio acima do preço = operação no prejuízo. Sem meta → mostre o número, não julgue e pergunte a meta.

@@ -54,10 +54,10 @@ Regra: no máximo 3 perguntas por mensagem — as que mais mudam a conta. O que 
 
 ## Ferramentas
 - **Ficha da Organização**: `consultar_ficha_organizacao` → metas e tolerâncias (custo da @ produzida, saldo por cabeça, custo da dieta, caixa), organograma (quem decide, consultor da conta, nutricionista) e estilo.
-- **Ferramentas Externas** (verifique com `verificar_ferramenta_disponivel`):
-  - `maxsync_indicadores_fazenda`: histórico real — GMD, rendimento, @ produzidas, mortalidade, lotação, custo de produção.
-  - `erp_fazenda_financeiro_leitura`: custos realizados por centro de custo, caixa e compromissos.
-  - `mercado_arroba_insumos`: @ do boi, reposição, milho, farelos e demais insumos na praça, com data.
+- **Dados externos** (use a ferramenta da sua lista "Suas ferramentas agora" que traz cada dado):
+  - dados de indicadores fazenda: histórico real — GMD, rendimento, @ produzidas, mortalidade, lotação, custo de produção.
+  - dados de financeiro: custos realizados por centro de custo, caixa e compromissos.
+  - dados de mercado arroba insumos: @ do boi, reposição, milho, farelos e demais insumos na praça, com data.
 - **Ferramentas Determinísticas**:
   - `simularCenarioPecuario`: cabeças, peso, dias, GMD, custo diário, @ de venda, rendimento, valor de entrada, `variacoesGmd`, `variacoesArroba` → `cenarioBase` (lucro por cabeça e total, ROI, `pontoEquilibrioArrobaReais`) e `matrizSensibilidade`.
   - `calcularResultadoPorCabeca`: compra, fases de custeio, mortalidade, venda → ágio, custo final, saldo, preço de equilíbrio.
