@@ -5,6 +5,7 @@
  * modelos roteirizados rodando o loop do Mastra). Nenhum teste reinicia o runtime: cada
  * escrita do Studio precisa refletir na requisição seguinte (ZERO restart).
  */
+import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { MastraModelConfig } from "@mastra/core/llm";
 import { InMemoryChannelDriver, InMemoryMessageQueue } from "@maxima/channel-whatsapp";
@@ -15,6 +16,7 @@ import {
   EffectiveAgentSchema,
   PlaygroundPersonaSchema,
   PlaygroundSimulateResponseSchema,
+  type PlaygroundConversaDetalhe,
   PlaygroundStreamEventSchema,
   SkillCatalogEntrySchema,
   SkillVersionRecordSchema,
@@ -965,6 +967,115 @@ describe("Máxima Agent Studio", () => {
       expect(rbac.map((e) => e.type)).not.toContain("tool-start");
       expect(finalOf(rbac).status).toBe("nao_autorizado");
       expect(h.executorCalls).toHaveLength(0);
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  describe("Conversas do Playground (histórico por operador)", () => {
+    const STREAM = "/api/chat/simulate/stream";
+    const OP = (id: string) => ({ ...AUTH, "x-operator-id": id });
+
+    async function streamComo(operador: string | null, payload: Record<string, unknown>): Promise<PlaygroundStreamEvent[]> {
+      const res = await h.app.request(STREAM, {
+        method: "POST",
+        headers: operador ? OP(operador) : AUTH,
+        body: JSON.stringify(payload),
+      });
+      expect(res.status).toBe(200);
+      return (await res.text())
+        .split("\n")
+        .filter((l) => l.trim())
+        .map((l) => PlaygroundStreamEventSchema.parse(JSON.parse(l)));
+    }
+
+    async function req<T = unknown>(operador: string | null, method: string, path: string, payload?: unknown) {
+      const res = await h.app.request(path, {
+        method,
+        headers: operador ? OP(operador) : AUTH,
+        ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
+      });
+      const texto = await res.text();
+      return { status: res.status, body: (texto ? JSON.parse(texto) : null) as T };
+    }
+
+    const conversaPayload = (conversaId: string, text: string) => ({
+      senderPhone: PHONES.vitor,
+      senderName: "Vitor (Produtor)",
+      text,
+      channel: "whatsapp_dm",
+      sessionThreadId: conversaId,
+      playgroundConversa: {
+        organizationId: h.fx.aguaChapada,
+        personaUserId: h.fx.users.vitor,
+        personaNome: "Vitor (Produtor)",
+        alvo: "orquestrador",
+      },
+    });
+
+    it("grava cada turno do stream (resposta + eventos) e a conversa reabre igual", async () => {
+      const id = randomUUID();
+      const ev1 = await streamComo("op-ana", conversaPayload(id, "Como está a sanidade do rebanho hoje?"));
+      const final1 = finalOf(ev1);
+      await streamComo("op-ana", conversaPayload(id, "E o confinamento?"));
+
+      const lista = await req<{ conversas: Array<Record<string, unknown>> }>(
+        "op-ana",
+        "GET",
+        `/api/chat/conversas?organizationId=${h.fx.aguaChapada}`,
+      );
+      expect(lista.status).toBe(200);
+      expect(lista.body.conversas).toHaveLength(1);
+      expect(lista.body.conversas[0]).toMatchObject({
+        id,
+        titulo: "Como está a sanidade do rebanho hoje?",
+        personaUserId: h.fx.users.vitor,
+        totalTurnos: 2,
+      });
+      expect(lista.body.conversas[0]).not.toHaveProperty("operadorId");
+
+      const det = await req<PlaygroundConversaDetalhe>("op-ana", "GET", `/api/chat/conversas/${id}?organizationId=${h.fx.aguaChapada}`);
+      expect(det.status).toBe(200);
+      expect(det.body.turnos.map((t) => [t.ordem, t.texto, t.estado])).toEqual([
+        [0, "Como está a sanidade do rebanho hoje?", "ok"],
+        [1, "E o confinamento?", "ok"],
+      ]);
+      expect(det.body.turnos[0]!.resposta).toEqual(final1);
+      const tipos = det.body.turnos[0]!.eventos.map((e) => e.evento.type);
+      expect(tipos[0]).toBe("start");
+      expect(tipos).not.toContain("text-delta");
+      expect(tipos).not.toContain("final");
+      expect(tipos).not.toContain("ping");
+      expect(det.body.turnos[0]!.eventos.every((e, i, arr) => i === 0 || e.t >= arr[i - 1]!.t)).toBe(true);
+      expect(det.body.sessoes[`${h.fx.users.vitor}:whatsapp_dm`]).toBe(final1.sessionId);
+    });
+
+    it("isola por operador; sem operador nada é gravado e as rotas exigem o cabeçalho", async () => {
+      const id = randomUUID();
+      await streamComo("op-ana", conversaPayload(id, "Oi"));
+      const base = `/api/chat/conversas/${id}?organizationId=${h.fx.aguaChapada}`;
+      expect((await req("op-bia", "GET", base)).status).toBe(404);
+      expect((await req("op-bia", "PATCH", base, { titulo: "x" })).status).toBe(404);
+      expect((await req("op-bia", "DELETE", base)).status).toBe(404);
+      expect((await req(null, "GET", `/api/chat/conversas?organizationId=${h.fx.aguaChapada}`)).status).toBe(400);
+      expect((await req("op-ana", "GET", "/api/chat/conversas?organizationId=nao-uuid")).status).toBe(400);
+      // Outro operador reaproveitando o mesmo id: a simulação roda, mas não grava na conversa alheia.
+      expect(finalOf(await streamComo("op-bia", conversaPayload(id, "Intruso"))).status).toBe("respondido");
+      expect((await req<PlaygroundConversaDetalhe>("op-ana", "GET", base)).body.totalTurnos).toBe(1);
+
+      const semOperador = randomUUID();
+      await streamComo(null, conversaPayload(semOperador, "Sem operador"));
+      expect(await h.store.getConversaPlayground(h.fx.aguaChapada, "op-ana", semOperador)).toBeNull();
+    });
+
+    it("renomeia e exclui", async () => {
+      const id = randomUUID();
+      await streamComo("op-ana", conversaPayload(id, "Oi"));
+      const base = `/api/chat/conversas/${id}?organizationId=${h.fx.aguaChapada}`;
+      const ren = await req<{ titulo: string }>("op-ana", "PATCH", base, { titulo: "Teste de sanidade" });
+      expect(ren).toMatchObject({ status: 200, body: { titulo: "Teste de sanidade" } });
+      expect((await req("op-ana", "PATCH", base, { titulo: "" })).status).toBe(400);
+      expect((await req("op-ana", "DELETE", base)).status).toBe(204);
+      expect((await req("op-ana", "GET", base)).status).toBe(404);
     });
   });
 });

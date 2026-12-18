@@ -1,7 +1,8 @@
 /**
  * Lógica pura do Playground Ao Vivo: Cenários Rápidos, escolha de persona, montagem da
- * requisição `POST /api/chat/simulate`, formatação do Raio-X da Execução e o reducer
- * da execução ao vivo (`POST /api/chat/simulate/stream`).
+ * requisição `POST /api/chat/simulate`, formatação do Raio-X da Execução, o reducer
+ * da execução ao vivo (`POST /api/chat/simulate/stream`) e a reconstrução das
+ * Conversas do Playground salvas.
  */
 import {
   CANONICAL_AGENT_IDS,
@@ -12,8 +13,10 @@ import {
   type PlaygroundPersona,
   type PlaygroundSimulateRequest,
   type PlaygroundSimulateResponse,
+  type PlaygroundConversaResumo,
   type PlaygroundStreamEvent,
   type PlaygroundStreamStage,
+  type PlaygroundTurnoSalvo,
 } from "@maxima/shared-types";
 import { isFerramentaDeterministica } from "./deterministic-tools";
 
@@ -786,4 +789,66 @@ export function raioXParcial(estado: ExecucaoAoVivo): RaioXParcial {
     etapas,
     fase: estado.fase,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Conversas do Playground salvas (`/api/chat/conversas`)
+// ---------------------------------------------------------------------------
+
+/** Id de conversa = `sessionThreadId`: sempre um UUID v4 (o servidor só grava UUID). */
+export function novoIdConversa(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  const bytes = new Uint8Array(16);
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") crypto.getRandomValues(bytes);
+  else for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+  bytes[6] = (bytes[6]! & 0x0f) | 0x40;
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
+  const hex = [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+/**
+ * Reconstrói a timeline de um turno salvo reaplicando os eventos gravados no mesmo
+ * reducer da execução ao vivo (os instantes relativos viram o `agora` de cada evento).
+ */
+export function reconstruirExecucao(turno: PlaygroundTurnoSalvo): ExecucaoAoVivo {
+  const inicio = Date.parse(turno.enviadoEm);
+  const base = Number.isNaN(inicio) ? 0 : inicio;
+  let estado = execucaoInicial(base, { targetAgentId: turno.alvo });
+  let ultimoT = 0;
+  for (const { t, evento } of turno.eventos) {
+    ultimoT = Math.max(ultimoT, t);
+    estado = aplicarEventoStream(estado, evento, base + t);
+  }
+  const fim = base + Math.max(turno.duracaoMs ?? 0, ultimoT);
+  if (turno.estado === "ok" && turno.resposta) {
+    return aplicarEventoStream(estado, { type: "final", response: turno.resposta }, fim);
+  }
+  return encerrarExecucao(
+    estado,
+    turno.estado === "interrompido" ? "interrompido" : "erro",
+    fim,
+    turno.erro ?? undefined,
+  );
+}
+
+/** "agora", "há 5 min", "há 3 h", "ontem", "12/12" — rótulo curto da lista de conversas. */
+export function rotuloQuando(iso: string, agora: number = Date.now()): string {
+  const quando = Date.parse(iso);
+  if (Number.isNaN(quando)) return "";
+  const minutos = Math.floor((agora - quando) / 60_000);
+  if (minutos < 1) return "agora";
+  if (minutos < 60) return `há ${minutos} min`;
+  const horas = Math.floor(minutos / 60);
+  if (horas < 24) return `há ${horas} h`;
+  if (horas < 48) return "ontem";
+  return new Intl.DateTimeFormat("pt-BR", { day: "2-digit", month: "2-digit", timeZone: "America/Sao_Paulo" }).format(quando);
+}
+
+/** Atualização otimista da lista após um turno: sobe a conversa e conta o turno. */
+export function tocarConversaNaLista(
+  lista: readonly PlaygroundConversaResumo[],
+  conversa: PlaygroundConversaResumo,
+): PlaygroundConversaResumo[] {
+  return [conversa, ...lista.filter((item) => item.id !== conversa.id)];
 }

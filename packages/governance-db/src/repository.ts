@@ -40,6 +40,7 @@ import {
   type CarteiraEntry,
   type NivelPermissao,
   type PapelAtribuicao,
+  type PlaygroundTurnoSalvo,
   type TelaVermelhaStatus,
 } from "@maxima/shared-types";
 import {
@@ -69,6 +70,8 @@ import {
   gruposWhatsapp,
   organizacoes,
   papeis,
+  playgroundConversas,
+  playgroundTurnos,
   provedoresLlm,
   sessoesWaha,
   skillsDinamicas,
@@ -84,6 +87,8 @@ import {
   type GrupoWhatsappRow,
   type OrganizacaoRow,
   type PapelRow,
+  type PlaygroundConversaRow,
+  type PlaygroundTurnoRow,
   type ProvedorLlmRow,
   type SessaoWahaRow,
   type SkillDinamicaRow,
@@ -136,7 +141,10 @@ import type {
   ListConcessoesFiltro,
   OrganizacaoRecord,
   PapelRecord,
+  PlaygroundConversaDetalheRecord,
+  PlaygroundConversaRecord,
   RegistrarGrupoWhatsappInput,
+  RegistrarTurnoPlaygroundInput,
   RegistrarSessaoWahaInput,
   ResolveRequestContextInput,
   ResolveRequestContextResult,
@@ -314,6 +322,31 @@ export interface GovernanceStore {
   updateSessaoWaha(organizationId: string, sessionName: string, patch: UpdateSessaoWahaPatch): Promise<SessaoWahaRecord>;
   /** Sessão ainda usada por grupos WhatsApp (`session_id`) => `CONFLITO`. */
   deleteSessaoWaha(organizationId: string, sessionName: string): Promise<void>;
+
+  // -------------------------------------------------------------------------
+  // Migration 0006 — Conversas do Playground (sempre filtradas pelo operador dono)
+  // -------------------------------------------------------------------------
+  /** Conversas do operador na Organização, mais recentes primeiro. */
+  listConversasPlayground(organizationId: string, operadorId: string, filtro?: { limit?: number }): Promise<PlaygroundConversaRecord[]>;
+  /** Conversa com todos os turnos em ordem; de outro operador (ou inexistente) => `null`. */
+  getConversaPlayground(organizationId: string, operadorId: string, conversaId: string): Promise<PlaygroundConversaDetalheRecord | null>;
+  /**
+   * Acrescenta um turno: cria a conversa no primeiro turno (título = primeira mensagem),
+   * atualiza a configuração (persona/canal/alvo/Organização alvo), mescla as sessões e
+   * toca `atualizadoEm`. Conversa existente de outro operador/Organização => `CONFLITO`.
+   */
+  registrarTurnoPlayground(
+    organizationId: string,
+    input: RegistrarTurnoPlaygroundInput,
+  ): Promise<{ conversa: PlaygroundConversaRecord; turno: PlaygroundTurnoSalvo }>;
+  renomearConversaPlayground(
+    organizationId: string,
+    operadorId: string,
+    conversaId: string,
+    titulo: string,
+  ): Promise<PlaygroundConversaRecord>;
+  /** Remove a conversa e os turnos (cascata). De outro operador => `NAO_ENCONTRADO`. */
+  deleteConversaPlayground(organizationId: string, operadorId: string, conversaId: string): Promise<void>;
 }
 
 // ===========================================================================
@@ -901,6 +934,66 @@ function assertStatusDinamico(status: unknown): asserts status is StatusDinamico
 
 const clone = <T>(v: T): T => structuredClone(v);
 
+// ---- Conversas do Playground (regras compartilhadas) -----------------------
+const LIMITE_EVENTOS_TURNO = 2_000;
+const LIMITE_TITULO_AUTOMATICO = 80;
+
+function assertOperador(operadorId: unknown): asserts operadorId is string {
+  if (typeof operadorId !== "string" || operadorId.length < 1 || operadorId.length > 128) {
+    throw new GovernanceError("ENTRADA_INVALIDA", "operadorId inválido.");
+  }
+}
+
+function validarTituloConversa(titulo: unknown): string {
+  if (typeof titulo !== "string" || titulo.trim().length < 1 || titulo.trim().length > 120) {
+    throw new GovernanceError("ENTRADA_INVALIDA", "titulo deve ter entre 1 e 120 caracteres.");
+  }
+  return titulo.trim();
+}
+
+/** Primeira linha da primeira mensagem, truncada — título automático da conversa. */
+export function tituloAutomaticoConversa(texto: string): string {
+  const linha = texto.replace(/\s+/g, " ").trim() || "Conversa sem título";
+  return linha.length > LIMITE_TITULO_AUTOMATICO ? `${linha.slice(0, LIMITE_TITULO_AUTOMATICO - 1).trimEnd()}…` : linha;
+}
+
+function validarTurnoPlayground(input: RegistrarTurnoPlaygroundInput): RegistrarTurnoPlaygroundInput {
+  assertUuid(input.conversaId, "conversaId");
+  assertOperador(input.operadorId);
+  if (input.personaUserId !== null) assertUuid(input.personaUserId, "personaUserId");
+  if (input.targetOrganizationId !== null) assertUuid(input.targetOrganizationId, "targetOrganizationId");
+  assertTexto(input.texto, "texto");
+  assertTexto(input.alvo, "alvo");
+  if (!["whatsapp_dm", "whatsapp_group"].includes(input.canal)) {
+    throw new GovernanceError("ENTRADA_INVALIDA", "canal inválido.");
+  }
+  if (!["ok", "erro", "interrompido"].includes(input.estado)) {
+    throw new GovernanceError("ENTRADA_INVALIDA", "estado do turno inválido.");
+  }
+  if (Number.isNaN(new Date(input.enviadoEm).getTime())) {
+    throw new GovernanceError("ENTRADA_INVALIDA", "enviadoEm inválido.");
+  }
+  const sessoes: Record<string, string> = {};
+  for (const [chave, valor] of Object.entries(input.sessoes ?? {})) {
+    if (typeof valor === "string" && valor.length > 0) sessoes[chave] = valor;
+  }
+  return {
+    ...input,
+    personaNome: input.personaNome.trim() || "Persona",
+    sessoes,
+    eventos: input.eventos.slice(0, LIMITE_EVENTOS_TURNO),
+    duracaoMs: input.duracaoMs === null ? null : Math.max(0, Math.round(input.duracaoMs)),
+  };
+}
+
+function erroConversaNaoEncontrada(): GovernanceError {
+  return new GovernanceError("NAO_ENCONTRADO", "Conversa do Playground não encontrada.");
+}
+
+function limiteConversas(limit: number | undefined): number {
+  return Math.min(Math.max(Math.trunc(limit ?? 100), 1), 500);
+}
+
 // ---- Migration 0003: validação compartilhada ---------------------------------
 type UsuarioPatchNormalizado = {
   nome?: string;
@@ -1349,6 +1442,8 @@ interface TenantBucket {
   skills: Map<string, SkillDinamicaRecord>;
   telas: Map<string, TelaVermelhaRecord>;
   agendamentos: Map<string, AgendamentoOrgRecord>;
+  /** Conversas do Playground (com os turnos em ordem). */
+  conversas: Map<string, { record: PlaygroundConversaRecord; turnos: PlaygroundTurnoSalvo[] }>;
   /** Provedores de IA: a chave fica SOMENTE cifrada (envelope do cofre), nunca em texto puro. */
   provedores: Map<LlmProviderId, ProvedorInterno>;
   /** Append-only: nenhuma API remove ou altera entradas. */
@@ -1369,6 +1464,7 @@ function novoBucket(): TenantBucket {
     skills: new Map(),
     telas: new Map(),
     agendamentos: new Map(),
+    conversas: new Map(),
     provedores: new Map(),
     audit: [],
   };
@@ -2310,6 +2406,123 @@ export class InMemoryGovernanceStore implements GovernanceStore {
       .map(clone);
   }
 
+  // ---- Conversas do Playground (0006) --------------------------------------
+  async listConversasPlayground(
+    organizationId: string,
+    operadorId: string,
+    filtro: { limit?: number } = {},
+  ): Promise<PlaygroundConversaRecord[]> {
+    assertOperador(operadorId);
+    return [...this.ler(organizationId).conversas.values()]
+      .map((c) => c.record)
+      .filter((c) => c.operadorId === operadorId)
+      .sort((a, b) => b.atualizadoEm.localeCompare(a.atualizadoEm))
+      .slice(0, limiteConversas(filtro.limit))
+      .map(clone);
+  }
+
+  async getConversaPlayground(
+    organizationId: string,
+    operadorId: string,
+    conversaId: string,
+  ): Promise<PlaygroundConversaDetalheRecord | null> {
+    assertOperador(operadorId);
+    assertUuid(conversaId, "conversaId");
+    const c = this.ler(organizationId).conversas.get(conversaId);
+    if (!c || c.record.operadorId !== operadorId) return null;
+    return clone({ ...c.record, turnos: c.turnos });
+  }
+
+  async registrarTurnoPlayground(
+    organizationId: string,
+    input: RegistrarTurnoPlaygroundInput,
+  ): Promise<{ conversa: PlaygroundConversaRecord; turno: PlaygroundTurnoSalvo }> {
+    const dados = validarTurnoPlayground(input);
+    const bucket = this.escrever(organizationId);
+    const agora = this.iso();
+    let entrada = bucket.conversas.get(dados.conversaId);
+    if (!entrada) {
+      // Espelha a PK global: o mesmo id em outra Organização é conflito.
+      for (const [orgId, outro] of this.buckets) {
+        if (orgId !== organizationId && outro.conversas.has(dados.conversaId)) {
+          throw new GovernanceError("CONFLITO", "Conversa pertence a outra Organização.");
+        }
+      }
+      entrada = {
+        record: {
+          id: dados.conversaId,
+          organizationId,
+          operadorId: dados.operadorId,
+          titulo: tituloAutomaticoConversa(dados.texto),
+          personaUserId: dados.personaUserId,
+          personaNome: dados.personaNome,
+          canal: dados.canal,
+          alvo: dados.alvo,
+          targetOrganizationId: dados.targetOrganizationId,
+          sessoes: {},
+          totalTurnos: 0,
+          criadoEm: agora,
+          atualizadoEm: agora,
+        },
+        turnos: [],
+      };
+      bucket.conversas.set(dados.conversaId, entrada);
+    } else if (entrada.record.operadorId !== dados.operadorId) {
+      throw new GovernanceError("CONFLITO", "Conversa pertence a outro operador.");
+    }
+    const turno: PlaygroundTurnoSalvo = {
+      id: randomUUID(),
+      ordem: entrada.record.totalTurnos,
+      personaNome: dados.personaNome,
+      canal: dados.canal,
+      alvo: dados.alvo,
+      texto: dados.texto,
+      enviadoEm: new Date(dados.enviadoEm).toISOString(),
+      estado: dados.estado,
+      resposta: dados.resposta,
+      erro: dados.erro,
+      eventos: dados.eventos,
+      duracaoMs: dados.duracaoMs,
+    };
+    entrada.turnos.push(clone(turno));
+    entrada.record = {
+      ...entrada.record,
+      personaUserId: dados.personaUserId,
+      personaNome: dados.personaNome,
+      canal: dados.canal,
+      alvo: dados.alvo,
+      targetOrganizationId: dados.targetOrganizationId,
+      sessoes: { ...entrada.record.sessoes, ...dados.sessoes },
+      totalTurnos: entrada.record.totalTurnos + 1,
+      atualizadoEm: agora,
+    };
+    return { conversa: clone(entrada.record), turno };
+  }
+
+  async renomearConversaPlayground(
+    organizationId: string,
+    operadorId: string,
+    conversaId: string,
+    titulo: string,
+  ): Promise<PlaygroundConversaRecord> {
+    assertOperador(operadorId);
+    assertUuid(conversaId, "conversaId");
+    const novo = validarTituloConversa(titulo);
+    const entrada = this.escrever(organizationId).conversas.get(conversaId);
+    if (!entrada || entrada.record.operadorId !== operadorId) throw erroConversaNaoEncontrada();
+    entrada.record = { ...entrada.record, titulo: novo, atualizadoEm: this.iso() };
+    return clone(entrada.record);
+  }
+
+  async deleteConversaPlayground(organizationId: string, operadorId: string, conversaId: string): Promise<void> {
+    assertOperador(operadorId);
+    assertUuid(conversaId, "conversaId");
+    const bucket = this.escrever(organizationId);
+    const entrada = bucket.conversas.get(conversaId);
+    if (!entrada || entrada.record.operadorId !== operadorId) throw erroConversaNaoEncontrada();
+    bucket.conversas.delete(conversaId);
+  }
+
   // ---- Migration 0003 — produto completo ------------------------------------
   async listAllOrganizacoes(): Promise<OrganizacaoRecord[]> {
     return [...this.orgs.values()].map(clone).sort(ordenarOrganizacoes);
@@ -2941,6 +3154,35 @@ const toAgendamento = (r: AgendamentoOrgRow): AgendamentoOrgRecord => ({
   ultimaExecucaoEm: isoOrNull(r.ultimaExecucaoEm),
 });
 const toAudit = (r: AuditLogRow): AuditLogRecord => ({ ...r, criadoEm: iso(r.criadoEm) });
+const toConversaPlayground = (r: PlaygroundConversaRow): PlaygroundConversaRecord => ({
+  id: r.id,
+  organizationId: r.organizationId,
+  operadorId: r.operadorId,
+  titulo: r.titulo,
+  personaUserId: r.personaUserId,
+  personaNome: r.personaNome,
+  canal: r.canal,
+  alvo: r.alvo,
+  targetOrganizationId: r.targetOrganizationId,
+  sessoes: r.sessoes,
+  totalTurnos: r.totalTurnos,
+  criadoEm: iso(r.criadoEm),
+  atualizadoEm: iso(r.atualizadoEm),
+});
+const toTurnoPlayground = (r: PlaygroundTurnoRow): PlaygroundTurnoSalvo => ({
+  id: r.id,
+  ordem: r.ordem,
+  personaNome: r.personaNome,
+  canal: r.canal,
+  alvo: r.alvo,
+  texto: r.texto,
+  enviadoEm: iso(r.enviadoEm),
+  estado: r.estado,
+  resposta: r.resposta ?? null,
+  erro: r.erro ?? null,
+  eventos: r.eventos,
+  duracaoMs: r.duracaoMs,
+});
 /** Nunca copia `encryptedApiKey`: a chave só sai decifrada por `getProvedorLlmSecret`. */
 const toProvedorLlm = (r: ProvedorLlmRow): ProvedorLlmRecord => ({
   id: r.id,
@@ -4114,6 +4356,166 @@ export class PostgresGovernanceStore implements GovernanceStore {
           .limit(limiteAudit(filtro.limit))
       ).map(toAudit),
     );
+  }
+
+  // ---- Conversas do Playground (0006) --------------------------------------
+  async listConversasPlayground(
+    organizationId: string,
+    operadorId: string,
+    filtro: { limit?: number } = {},
+  ): Promise<PlaygroundConversaRecord[]> {
+    assertOperador(operadorId);
+    return this.withTenant(organizationId, async (tx) =>
+      (
+        await tx
+          .select()
+          .from(playgroundConversas)
+          .where(and(eq(playgroundConversas.organizationId, organizationId), eq(playgroundConversas.operadorId, operadorId)))
+          .orderBy(desc(playgroundConversas.atualizadoEm))
+          .limit(limiteConversas(filtro.limit))
+      ).map(toConversaPlayground),
+    );
+  }
+
+  async getConversaPlayground(
+    organizationId: string,
+    operadorId: string,
+    conversaId: string,
+  ): Promise<PlaygroundConversaDetalheRecord | null> {
+    assertOperador(operadorId);
+    assertUuid(conversaId, "conversaId");
+    return this.withTenant(organizationId, async (tx) => {
+      const [row] = await tx
+        .select()
+        .from(playgroundConversas)
+        .where(
+          and(
+            eq(playgroundConversas.organizationId, organizationId),
+            eq(playgroundConversas.id, conversaId),
+            eq(playgroundConversas.operadorId, operadorId),
+          ),
+        );
+      if (!row) return null;
+      const turnos = await tx
+        .select()
+        .from(playgroundTurnos)
+        .where(and(eq(playgroundTurnos.organizationId, organizationId), eq(playgroundTurnos.conversaId, conversaId)))
+        .orderBy(playgroundTurnos.ordem);
+      return { ...toConversaPlayground(row), turnos: turnos.map(toTurnoPlayground) };
+    });
+  }
+
+  async registrarTurnoPlayground(
+    organizationId: string,
+    input: RegistrarTurnoPlaygroundInput,
+  ): Promise<{ conversa: PlaygroundConversaRecord; turno: PlaygroundTurnoSalvo }> {
+    const dados = validarTurnoPlayground(input);
+    return this.withTenant(organizationId, async (tx) => {
+      const agora = this.now();
+      await tx
+        .insert(playgroundConversas)
+        .values({
+          id: dados.conversaId,
+          organizationId,
+          operadorId: dados.operadorId,
+          titulo: tituloAutomaticoConversa(dados.texto),
+          personaUserId: dados.personaUserId,
+          personaNome: dados.personaNome,
+          canal: dados.canal,
+          alvo: dados.alvo,
+          targetOrganizationId: dados.targetOrganizationId,
+          criadoEm: agora,
+          atualizadoEm: agora,
+        })
+        .onConflictDoNothing({ target: playgroundConversas.id });
+      // Trava a linha para serializar a `ordem` entre turnos concorrentes da mesma conversa.
+      const [atual] = await tx
+        .select()
+        .from(playgroundConversas)
+        .where(and(eq(playgroundConversas.organizationId, organizationId), eq(playgroundConversas.id, dados.conversaId)))
+        .for("update");
+      // Invisível pelo RLS => o id existe em outra Organização.
+      if (!atual) throw new GovernanceError("CONFLITO", "Conversa pertence a outra Organização.");
+      if (atual.operadorId !== dados.operadorId) throw new GovernanceError("CONFLITO", "Conversa pertence a outro operador.");
+      const [turnoRow] = await tx
+        .insert(playgroundTurnos)
+        .values({
+          organizationId,
+          conversaId: dados.conversaId,
+          ordem: atual.totalTurnos,
+          personaNome: dados.personaNome,
+          canal: dados.canal,
+          alvo: dados.alvo,
+          texto: dados.texto,
+          enviadoEm: new Date(dados.enviadoEm),
+          estado: dados.estado,
+          resposta: dados.resposta,
+          erro: dados.erro,
+          eventos: dados.eventos,
+          duracaoMs: dados.duracaoMs,
+          criadoEm: agora,
+        })
+        .returning();
+      const [conversaRow] = await tx
+        .update(playgroundConversas)
+        .set({
+          personaUserId: dados.personaUserId,
+          personaNome: dados.personaNome,
+          canal: dados.canal,
+          alvo: dados.alvo,
+          targetOrganizationId: dados.targetOrganizationId,
+          sessoes: { ...atual.sessoes, ...dados.sessoes },
+          totalTurnos: atual.totalTurnos + 1,
+          atualizadoEm: agora,
+        })
+        .where(and(eq(playgroundConversas.organizationId, organizationId), eq(playgroundConversas.id, dados.conversaId)))
+        .returning();
+      return { conversa: toConversaPlayground(conversaRow!), turno: toTurnoPlayground(turnoRow!) };
+    });
+  }
+
+  async renomearConversaPlayground(
+    organizationId: string,
+    operadorId: string,
+    conversaId: string,
+    titulo: string,
+  ): Promise<PlaygroundConversaRecord> {
+    assertOperador(operadorId);
+    assertUuid(conversaId, "conversaId");
+    const novo = validarTituloConversa(titulo);
+    return this.withTenant(organizationId, async (tx) => {
+      const [row] = await tx
+        .update(playgroundConversas)
+        .set({ titulo: novo, atualizadoEm: this.now() })
+        .where(
+          and(
+            eq(playgroundConversas.organizationId, organizationId),
+            eq(playgroundConversas.id, conversaId),
+            eq(playgroundConversas.operadorId, operadorId),
+          ),
+        )
+        .returning();
+      if (!row) throw erroConversaNaoEncontrada();
+      return toConversaPlayground(row);
+    });
+  }
+
+  async deleteConversaPlayground(organizationId: string, operadorId: string, conversaId: string): Promise<void> {
+    assertOperador(operadorId);
+    assertUuid(conversaId, "conversaId");
+    await this.withTenant(organizationId, async (tx) => {
+      const apagadas = await tx
+        .delete(playgroundConversas)
+        .where(
+          and(
+            eq(playgroundConversas.organizationId, organizationId),
+            eq(playgroundConversas.id, conversaId),
+            eq(playgroundConversas.operadorId, operadorId),
+          ),
+        )
+        .returning({ id: playgroundConversas.id });
+      if (apagadas.length === 0) throw erroConversaNaoEncontrada();
+    });
   }
 
   // ---- Migration 0003 — produto completo ------------------------------------

@@ -45,7 +45,12 @@ describe("proxy /api/studio/[...path] (server-side)", () => {
     );
     const resposta = await GET(
       requisicao("http://127.0.0.1:3001/api/studio/api/admin/organizacoes/org-1/agentes?incluirInativos=1", {
-        headers: { authorization: "Bearer do-navegador", cookie: "sessao=1", "x-correlation-id": "corr-1" },
+        headers: {
+          authorization: "Bearer do-navegador",
+          cookie: "sessao=1",
+          "x-correlation-id": "corr-1",
+          "x-operator-id": "operador-forjado",
+        },
       }),
       ctx("api", "admin", "organizacoes", "org-1", "agentes"),
     );
@@ -57,6 +62,8 @@ describe("proxy /api/studio/[...path] (server-side)", () => {
     expect(headers.get("authorization")).toBe("Bearer token-secreto-servidor");
     expect(headers.get("cookie")).toBeNull();
     expect(headers.get("x-correlation-id")).toBe("corr-1");
+    // Auth desabilitada: operador fixo `local`, ignorando qualquer valor do navegador.
+    expect(headers.get("x-operator-id")).toBe("local");
     expect(resposta.headers.get("cache-control")).toBe("no-store");
   });
 

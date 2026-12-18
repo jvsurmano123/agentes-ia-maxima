@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { PlaygroundSimulateResponse, PlaygroundStreamEvent } from "@maxima/shared-types";
+import type { PlaygroundSimulateResponse, PlaygroundStreamEvent, PlaygroundTurnoSalvo } from "@maxima/shared-types";
 import {
   CODIGO_EXECUCAO_INTERROMPIDA,
   createApiClient,
@@ -12,7 +12,10 @@ import {
   etapaAtual,
   execucaoInicial,
   formatarDuracaoCurta,
+  novoIdConversa,
   raioXParcial,
+  reconstruirExecucao,
+  rotuloQuando,
   rotuloPassos,
   type ExecucaoAoVivo,
 } from "../lib/playground";
@@ -334,5 +337,105 @@ describe("simularChatStream", () => {
     });
     const resultado = await client.simularChatStream(REQUISICAO);
     expect(!resultado.ok && resultado.error.code).toBe("OFFLINE");
+  });
+});
+
+describe("Conversas do Playground salvas", () => {
+  const ENVIO = "2026-12-18T12:00:00.000Z";
+  const T0 = Date.parse(ENVIO);
+
+  /** Simula o que o servidor grava: sem ping/text-delta/final, com instante relativo. */
+  function gravar(eventos: PlaygroundStreamEvent[], passoMs = 100) {
+    return eventos
+      .map((evento, indice) => ({ t: indice * passoMs, evento }))
+      .filter(({ evento }) => evento.type !== "ping" && evento.type !== "text-delta" && evento.type !== "final");
+  }
+
+  function aoVivo(eventos: PlaygroundStreamEvent[], passoMs = 100): ExecucaoAoVivo {
+    let estado = execucaoInicial(T0, { targetAgentId: "orquestrador" });
+    eventos.forEach((evento, indice) => {
+      estado = aplicarEventoStream(estado, evento, T0 + indice * passoMs);
+    });
+    return estado;
+  }
+
+  function salvo(extra: Partial<PlaygroundTurnoSalvo>): PlaygroundTurnoSalvo {
+    return {
+      id: "t-1",
+      ordem: 0,
+      personaNome: "Ana",
+      canal: "whatsapp_dm",
+      alvo: "orquestrador",
+      texto: REQUISICAO.text,
+      enviadoEm: ENVIO,
+      estado: "ok",
+      resposta: null,
+      erro: null,
+      eventos: [],
+      duracaoMs: null,
+      ...extra,
+    };
+  }
+
+  it("reconstrói a mesma timeline e Raio-X da execução ao vivo concluída", () => {
+    const final = respostaFinal();
+    const eventos = eventosNormais(final);
+    const vivo = aoVivo(eventos);
+    const reconstruido = reconstruirExecucao(
+      salvo({ resposta: final, eventos: gravar(eventos), duracaoMs: (eventos.length - 1) * 100 }),
+    );
+    expect(reconstruido.fase).toBe("concluido");
+    expect(reconstruido.passos).toEqual(vivo.passos);
+    expect(reconstruido.texto).toBe(final.resposta);
+    expect(reconstruido.trilha).toEqual(vivo.trilha);
+    expect(reconstruido.fimMs).toBe(vivo.fimMs);
+    expect(raioXParcial(reconstruido)).toEqual(raioXParcial(vivo));
+  });
+
+  it("turno interrompido fecha os passos pendentes como cancelados", () => {
+    const eventos = eventosNormais(respostaFinal()).slice(0, 8); // para no tool-start
+    const reconstruido = reconstruirExecucao(
+      salvo({
+        estado: "interrompido",
+        erro: { code: CODIGO_EXECUCAO_INTERROMPIDA, message: "Execução interrompida pelo operador." },
+        eventos: gravar(eventos),
+        duracaoMs: 2_000,
+      }),
+    );
+    expect(reconstruido.fase).toBe("interrompido");
+    expect(reconstruido.fimMs).toBe(T0 + 2_000);
+    const ferramenta = reconstruido.passos.find((passo) => passo.tipo === "ferramenta");
+    expect(ferramenta).toMatchObject({ estado: "cancelado" });
+  });
+
+  it("turno com erro do servidor mantém o código do evento error", () => {
+    const eventos: PlaygroundStreamEvent[] = [
+      { type: "start", correlationId: "c", targetAgentId: "orquestrador", mode: "orquestrador", modelUsed: null },
+      { type: "error", code: "ERRO_INTERNO", message: "Erro interno." },
+    ];
+    const reconstruido = reconstruirExecucao(
+      salvo({ estado: "erro", erro: { code: "ERRO_INTERNO", message: "Erro interno." }, eventos: gravar(eventos) }),
+    );
+    expect(reconstruido.fase).toBe("erro");
+    expect(reconstruido.erro).toEqual({ code: "ERRO_INTERNO", message: "Erro interno." });
+  });
+
+  it("novoIdConversa sempre gera UUID v4 (mesmo sem crypto.randomUUID)", () => {
+    expect(novoIdConversa()).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    vi.stubGlobal("crypto", { getRandomValues: (b: Uint8Array) => b.fill(7) });
+    try {
+      expect(novoIdConversa()).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("rotuloQuando usa rótulos curtos em pt-BR", () => {
+    const agora = Date.parse("2026-12-18T15:00:00.000Z");
+    expect(rotuloQuando("2026-12-18T14:59:40.000Z", agora)).toBe("agora");
+    expect(rotuloQuando("2026-12-18T14:45:00.000Z", agora)).toBe("há 15 min");
+    expect(rotuloQuando("2026-12-18T12:00:00.000Z", agora)).toBe("há 3 h");
+    expect(rotuloQuando("2026-12-17T12:00:00.000Z", agora)).toBe("ontem");
+    expect(rotuloQuando("2026-12-01T12:00:00.000Z", agora)).toBe("01/12");
   });
 });

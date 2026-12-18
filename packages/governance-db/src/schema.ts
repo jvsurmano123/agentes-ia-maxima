@@ -12,6 +12,7 @@
  *   - Telas Vermelhas / Aprovações Humanas,
  *   - agendamentos por Organização (cron),
  *   - registro de sessões/grupos WAHA,
+ *   - Conversas do Playground (simulações salvas por operador do Admin Web),
  *   - audit log imutável (append-only).
  *
  * Toda tabela tenant-scoped possui `organization_id uuid NOT NULL`, índices com
@@ -35,7 +36,14 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
-import type { AgentDefinition, AgentOrigin, AgentTrainingConfig, SkillPopFrontmatter } from "@maxima/shared-types";
+import type {
+  AgentDefinition,
+  AgentOrigin,
+  AgentTrainingConfig,
+  PlaygroundEventoGravado,
+  PlaygroundSimulateResponse,
+  SkillPopFrontmatter,
+} from "@maxima/shared-types";
 
 const tstz = (name: string) => timestamp(name, { withTimezone: true, mode: "date" });
 
@@ -558,6 +566,74 @@ export const provedoresLlm = pgTable(
   ],
 );
 
+// ---------------------------------------------------------------------------
+// Conversas do Playground (migration 0006): histórico de simulações por operador.
+// `id` = `sessionThreadId` do Playground (o mesmo thread da memória do agente).
+// ---------------------------------------------------------------------------
+export const PLAYGROUND_CANAIS = ["whatsapp_dm", "whatsapp_group"] as const;
+export const PLAYGROUND_TURNO_ESTADOS = ["ok", "erro", "interrompido"] as const;
+
+export const playgroundConversas = pgTable(
+  "playground_conversas",
+  {
+    id: uuid("id").primaryKey(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizacoes.id, { onDelete: "cascade" }),
+    operadorId: text("operador_id").notNull(),
+    titulo: text("titulo").notNull(),
+    personaUserId: uuid("persona_user_id"),
+    personaNome: text("persona_nome"),
+    canal: text("canal", { enum: PLAYGROUND_CANAIS }).notNull(),
+    alvo: text("alvo").notNull(),
+    targetOrganizationId: uuid("target_organization_id"),
+    sessoes: jsonb("sessoes").$type<Record<string, string>>().notNull().default(sql`'{}'::jsonb`),
+    totalTurnos: integer("total_turnos").notNull().default(0),
+    criadoEm: tstz("criado_em").notNull().defaultNow(),
+    atualizadoEm: tstz("atualizado_em").notNull().defaultNow(),
+  },
+  (t) => [
+    unique("playground_conversas_org_id_key").on(t.organizationId, t.id),
+    index("playground_conversas_org_operador_atualizado_idx").on(t.organizationId, t.operadorId, t.atualizadoEm),
+    check("playground_conversas_canal_check", sql`${t.canal} in ('whatsapp_dm', 'whatsapp_group')`),
+    check("playground_conversas_titulo_check", sql`char_length(btrim(${t.titulo})) between 1 and 120`),
+    check("playground_conversas_operador_check", sql`char_length(${t.operadorId}) between 1 and 128`),
+    check("playground_conversas_sessoes_check", sql`jsonb_typeof(${t.sessoes}) = 'object'`),
+  ],
+);
+
+export const playgroundTurnos = pgTable(
+  "playground_turnos",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id").notNull(),
+    conversaId: uuid("conversa_id").notNull(),
+    ordem: integer("ordem").notNull(),
+    personaNome: text("persona_nome").notNull(),
+    canal: text("canal", { enum: PLAYGROUND_CANAIS }).notNull(),
+    alvo: text("alvo").notNull(),
+    texto: text("texto").notNull(),
+    enviadoEm: tstz("enviado_em").notNull(),
+    estado: text("estado", { enum: PLAYGROUND_TURNO_ESTADOS }).notNull(),
+    resposta: jsonb("resposta").$type<PlaygroundSimulateResponse | null>(),
+    erro: jsonb("erro").$type<{ code: string; message: string } | null>(),
+    eventos: jsonb("eventos").$type<PlaygroundEventoGravado[]>().notNull().default(sql`'[]'::jsonb`),
+    duracaoMs: integer("duracao_ms"),
+    criadoEm: tstz("criado_em").notNull().defaultNow(),
+  },
+  (t) => [
+    unique("playground_turnos_conversa_ordem_key").on(t.organizationId, t.conversaId, t.ordem),
+    foreignKey({
+      name: "playground_turnos_conversa_fk",
+      columns: [t.organizationId, t.conversaId],
+      foreignColumns: [playgroundConversas.organizationId, playgroundConversas.id],
+    }).onDelete("cascade"),
+    check("playground_turnos_canal_check", sql`${t.canal} in ('whatsapp_dm', 'whatsapp_group')`),
+    check("playground_turnos_estado_check", sql`${t.estado} in ('ok', 'erro', 'interrompido')`),
+    check("playground_turnos_eventos_check", sql`jsonb_typeof(${t.eventos}) = 'array'`),
+  ],
+);
+
 /** Tabelas tenant-scoped (todas exceto `organizacoes`, cuja PK é o próprio organization_id). */
 export const TENANT_TABLE_NAMES = [
   "unidades",
@@ -574,6 +650,8 @@ export const TENANT_TABLE_NAMES = [
   "agendamentos_org",
   "audit_logs",
   "provedores_llm",
+  "playground_conversas",
+  "playground_turnos",
 ] as const;
 
 export const GOVERNANCE_TABLE_NAMES = ["organizacoes", ...TENANT_TABLE_NAMES] as const;
@@ -595,6 +673,8 @@ export const governanceSchema = {
   agendamentosOrg,
   auditLogs,
   provedoresLlm,
+  playgroundConversas,
+  playgroundTurnos,
 };
 
 export type OrganizacaoRow = typeof organizacoes.$inferSelect;
@@ -612,3 +692,5 @@ export type TelaVermelhaRow = typeof telasVermelhas.$inferSelect;
 export type AgendamentoOrgRow = typeof agendamentosOrg.$inferSelect;
 export type AuditLogRow = typeof auditLogs.$inferSelect;
 export type ProvedorLlmRow = typeof provedoresLlm.$inferSelect;
+export type PlaygroundConversaRow = typeof playgroundConversas.$inferSelect;
+export type PlaygroundTurnoRow = typeof playgroundTurnos.$inferSelect;

@@ -19,6 +19,8 @@ import type {
   CreateAgentRequest,
   DeleteAgentResult,
   EffectiveAgent,
+  PlaygroundConversaDetalhe,
+  PlaygroundConversaResumo,
   PlaygroundPersona,
   PlaygroundSimulateRequest,
   PlaygroundSimulateResponse,
@@ -1176,6 +1178,16 @@ export function interpretarLinhaStream(linha: string): PlaygroundStreamEvent | n
   return parsed.success ? parsed.data : null;
 }
 
+function ehConversaResumo(valor: unknown): valor is PlaygroundConversaResumo {
+  if (!isRecord(valor)) return false;
+  return (
+    typeof valor.id === "string" &&
+    typeof valor.titulo === "string" &&
+    typeof valor.atualizadoEm === "string" &&
+    (valor.canal === "whatsapp_dm" || valor.canal === "whatsapp_group")
+  );
+}
+
 export class AdminApiClient {
   private readonly baseUrl: string;
   private readonly adminToken: string | null;
@@ -1686,6 +1698,40 @@ export class AdminApiClient {
       return previewResult(getPreviewPersonas(orgId), "Personas em formato inesperado");
     }
     return liveResult(personas);
+  }
+
+  // ---- Conversas do Playground (histórico do operador logado) -------------
+  // O dono (`x-operator-id`) é definido pelo proxy server-side; sem dados de preview.
+  private conversasPath(orgId: string, conversaId?: string): string {
+    const base = `/api/chat/conversas${conversaId ? `/${encodeURIComponent(conversaId)}` : ""}`;
+    return `${base}?organizationId=${encodeURIComponent(orgId)}`;
+  }
+
+  async listConversasPlayground(orgId: string): Promise<StudioResult<PlaygroundConversaResumo[]>> {
+    return this.leitura(this.conversasPath(orgId), (data) => {
+      const lista = extrairArray<unknown>(data, ["conversas"]);
+      return lista ? lista.filter(ehConversaResumo) : null;
+    });
+  }
+
+  async getConversaPlayground(orgId: string, conversaId: string): Promise<StudioResult<PlaygroundConversaDetalhe>> {
+    return this.leitura(this.conversasPath(orgId, conversaId), (data) =>
+      ehConversaResumo(data) && Array.isArray((data as { turnos?: unknown }).turnos) ? (data as PlaygroundConversaDetalhe) : null,
+    );
+  }
+
+  async renomearConversaPlayground(
+    orgId: string,
+    conversaId: string,
+    titulo: string,
+  ): Promise<StudioResult<PlaygroundConversaResumo>> {
+    return this.escrita(this.conversasPath(orgId, conversaId), "PATCH", { titulo }, (data) =>
+      ehConversaResumo(data) ? data : null,
+    );
+  }
+
+  async excluirConversaPlayground(orgId: string, conversaId: string): Promise<StudioResult<true>> {
+    return this.escrita(this.conversasPath(orgId, conversaId), "DELETE", undefined, () => true as const);
   }
 
   async simularChat(input: PlaygroundSimulateRequest): Promise<StudioResult<PlaygroundSimulateResponse>> {

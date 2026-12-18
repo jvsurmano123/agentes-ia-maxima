@@ -14,6 +14,10 @@
  *
  * Com o Supabase Auth habilitado, só encaminha quando há operador autenticado
  * (`supabase.auth.getUser()`); caso contrário devolve 401 `SESSAO_EXPIRADA` em JSON.
+ *
+ * Identidade do operador: `x-operator-id` (dono das Conversas do Playground) é definido
+ * SOMENTE aqui — o `id` do usuário do Supabase, ou `local` com a auth desabilitada. Um
+ * `x-operator-id` vindo do navegador nunca é repassado.
  */
 import type { NextRequest } from "next/server";
 import { authHabilitada, CODIGO_SESSAO_EXPIRADA, MENSAGEM_SESSAO_EXPIRADA } from "../../../../lib/auth/config";
@@ -50,11 +54,16 @@ function caminhoPermitido(caminho: string): boolean {
   return PREFIXOS_PERMITIDOS.some((prefixo) => caminho === prefixo || caminho.startsWith(prefixo));
 }
 
+/** Operador usado quando a autenticação do Admin Web está desabilitada (dev/local). */
+const OPERADOR_LOCAL = "local";
+
 async function encaminhar(request: NextRequest, ctx: { params: Promise<{ path: string[] }> }): Promise<Response> {
+  let operadorId = OPERADOR_LOCAL;
   if (authHabilitada()) {
     // Cookies renovados já foram gravados pelo proxy.ts; aqui basta validar a identidade.
     const usuario = await obterUsuario({ getAll: () => cookiesDoCabecalho(request.headers) });
     if (!usuario) return erroJson(401, CODIGO_SESSAO_EXPIRADA, MENSAGEM_SESSAO_EXPIRADA);
+    operadorId = usuario.id;
   }
 
   const { path } = await ctx.params;
@@ -70,8 +79,9 @@ async function encaminhar(request: NextRequest, ctx: { params: Promise<{ path: s
     if (valor) headers.set(nome, valor);
   }
   if (!headers.has("accept")) headers.set("accept", "application/json");
-  // Bearer anexado exclusivamente no servidor.
+  // Bearer e operador anexados exclusivamente no servidor.
   headers.set("authorization", `Bearer ${adminToken()}`);
+  headers.set("x-operator-id", operadorId);
 
   const metodo = request.method.toUpperCase();
   const temCorpo = metodo !== "GET" && metodo !== "HEAD";

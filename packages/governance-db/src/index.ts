@@ -18,6 +18,7 @@ export {
   mascararChaveApi,
   resolverNivelEfetivoCom,
   resolverRequestContext,
+  tituloAutomaticoConversa,
   type GovernanceStore,
   type InMemoryGovernanceStoreOptions,
   type PostgresGovernanceStoreOptions,

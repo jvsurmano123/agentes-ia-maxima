@@ -2,7 +2,8 @@
  * API HTTP (Hono) do `@maxima/mastra-server`.
  *
  * Públicas: `GET /health`, `POST /webhooks/waha` (HMAC do WAHA).
- * Protegidas por Bearer (`MASTRA_ADMIN_API_TOKEN`): `POST /api/chat/simulate` e `/api/admin/*`
+ * Protegidas por Bearer (`MASTRA_ADMIN_API_TOKEN`): `POST /api/chat/simulate`, `/api/chat/conversas`
+ * (Conversas do Playground do operador em `x-operator-id`) e `/api/admin/*`
  * (Painel Administrativo: Organizações, Unidades, Usuários, Papéis, Carteiras,
  * Concessões, sessões WAHA, Telas Vermelhas, agentes dinâmicos e arquiteto).
  */
@@ -10,7 +11,13 @@ import { timingSafeEqual } from "node:crypto";
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { cors } from "hono/cors";
 import { stream } from "hono/streaming";
-import { GovernanceError, type GovernanceErrorCode } from "@maxima/governance-db";
+import {
+  GovernanceError,
+  isUuid,
+  type GovernanceErrorCode,
+  type GovernanceStore,
+  type PlaygroundConversaRecord,
+} from "@maxima/governance-db";
 import {
   AtorRefSchema,
   CloneAgentRequestSchema,
@@ -19,7 +26,11 @@ import {
   CreateAgentRequestSchema,
   NivelPermissaoSchema,
   PLAYGROUND_STREAM_CONTENT_TYPE,
+  RenomearPlaygroundConversaSchema,
   UpdateAgentRequestSchema,
+  type PlaygroundConversaResumo,
+  type PlaygroundEventoGravado,
+  type PlaygroundSimulateResponse,
   type PlaygroundStreamEvent,
   UpsertSkillRequestSchema,
 } from "@maxima/shared-types";
@@ -28,7 +39,7 @@ import { registerProductAdminRoutes, type ProductAdminOptions } from "./admin/pr
 import { SkillValidationError } from "./agents/dynamic-manager.js";
 import { AGENT_CATALOG, buildHierarchyTree } from "./hierarchy/catalog.js";
 import type { MaximaRuntime } from "./runtime.js";
-import { SimulateChatSchema } from "./runtime.js";
+import { SimulateChatSchema, type SimulateChatInput } from "./runtime.js";
 import { ArchitectProposalSchema } from "./workflows/architect-sandbox.js";
 
 const ERROR_STATUS: Record<GovernanceErrorCode, number> = {
@@ -55,6 +66,89 @@ function streamErrorOf(error: unknown): { code: string; message: string } {
   if (error instanceof GovernanceError) return { code: error.code, message: error.message };
   if (error instanceof ZodError) return { code: "ENTRADA_INVALIDA", message: "Entrada inválida." };
   return { code: "ERRO_INTERNO", message: "Erro interno." };
+}
+
+/** Mesmo código que o Admin Web usa para "Parar" (`CODIGO_EXECUCAO_INTERROMPIDA`). */
+const CODIGO_INTERROMPIDO = "INTERROMPIDO";
+
+/**
+ * Operador do Admin Web dono das Conversas do Playground. Só o proxy server-side do
+ * Admin Web (que tem o Bearer) define `x-operator-id` (authUserId do Supabase ou `local`).
+ */
+export const OPERATOR_HEADER = "x-operator-id";
+const OPERADOR_RE = /^[A-Za-z0-9._:@-]{1,128}$/;
+
+function operadorDe(c: Context): string | null {
+  const valor = c.req.header(OPERATOR_HEADER)?.trim();
+  return valor && OPERADOR_RE.test(valor) ? valor : null;
+}
+
+function exigirOperador(c: Context): string {
+  const operador = operadorDe(c);
+  if (!operador) throw new GovernanceError("ENTRADA_INVALIDA", "Operador ausente (cabeçalho x-operator-id).");
+  return operador;
+}
+
+function exigirOrganizacao(c: Context): string {
+  const orgId = c.req.query("organizationId");
+  if (!orgId || !isUuid(orgId)) throw new GovernanceError("ENTRADA_INVALIDA", "organizationId inválido.");
+  return orgId;
+}
+
+function resumoConversa(record: PlaygroundConversaRecord): PlaygroundConversaResumo {
+  const { operadorId: _operador, ...resumo } = record;
+  return resumo;
+}
+
+/**
+ * Grava cada execução do Playground ao vivo como turno da Conversa do Playground.
+ * Só grava com operador + `playgroundConversa` + `sessionThreadId` UUID; falhas de
+ * gravação nunca derrubam a simulação (vão para o log).
+ */
+function gravadorDeTurno(store: GovernanceStore, input: SimulateChatInput, operador: string | null) {
+  const conversa = input.playgroundConversa;
+  const conversaId = input.sessionThreadId;
+  if (!operador || !conversa || !conversaId || !isUuid(conversaId)) return null;
+  const inicio = Date.now();
+  const enviadoEm = new Date(inicio).toISOString();
+  const canal = input.channel ?? (input.isGroup ? "whatsapp_group" : "whatsapp_dm");
+  const eventos: PlaygroundEventoGravado[] = [];
+  return {
+    registrar(evento: PlaygroundStreamEvent) {
+      // `text-delta` é substituído pela resposta final; `ping`/`final` são do transporte.
+      if (evento.type === "ping" || evento.type === "text-delta" || evento.type === "final") return;
+      eventos.push({ t: Math.max(0, Date.now() - inicio), evento });
+    },
+    async salvar(
+      estado: "ok" | "erro" | "interrompido",
+      resposta: PlaygroundSimulateResponse | null,
+      erro: { code: string; message: string } | null,
+    ) {
+      const sessoes =
+        resposta?.sessionId && conversa.personaUserId ? { [`${conversa.personaUserId}:${canal}`]: resposta.sessionId } : {};
+      try {
+        await store.registrarTurnoPlayground(conversa.organizationId, {
+          conversaId,
+          operadorId: operador,
+          personaUserId: conversa.personaUserId ?? null,
+          personaNome: conversa.personaNome ?? input.senderName ?? "",
+          canal,
+          alvo: conversa.alvo,
+          targetOrganizationId: conversa.targetOrganizationId ?? null,
+          sessoes,
+          texto: input.text,
+          enviadoEm,
+          estado,
+          resposta,
+          erro,
+          eventos,
+          duracaoMs: Date.now() - inicio,
+        });
+      } catch (error) {
+        console.error("[playground] falha ao salvar o turno da conversa", conversaId, error);
+      }
+    },
+  };
 }
 
 function safeEqual(a: string, b: string): boolean {
@@ -188,6 +282,7 @@ export function createApp(runtime: MaximaRuntime, options: CreateAppOptions = {}
   // Auth e validação do corpo acontecem ANTES do stream (erros 4xx continuam JSON).
   app.post("/api/chat/simulate/stream", async (c) => {
     const input = await body(c, SimulateChatSchema);
+    const gravador = gravadorDeTurno(store, input, operadorDe(c));
     c.header("content-type", `${PLAYGROUND_STREAM_CONTENT_TYPE}; charset=utf-8`);
     c.header("cache-control", "no-store");
     c.header("x-accel-buffering", "no");
@@ -201,22 +296,72 @@ export function createApp(runtime: MaximaRuntime, options: CreateAppOptions = {}
       // Escritas encadeadas: os eventos chegam síncronos do runtime e não podem esperar o cliente.
       let chain: Promise<unknown> = Promise.resolve();
       const send = (event: PlaygroundStreamEvent) => {
+        gravador?.registrar(event);
         if (out.aborted || out.closed) return;
         const line = `${JSON.stringify(event)}\n`;
         chain = chain.then(() => out.write(line)).catch(() => abort.abort());
       };
       const ping = setInterval(() => send({ type: "ping" }), STREAM_PING_MS);
       try {
-        const response = await runtime.simulateChatStream(input, send, abort.signal);
-        send({ type: "final", response: response as Extract<PlaygroundStreamEvent, { type: "final" }>["response"] });
+        const response = (await runtime.simulateChatStream(input, send, abort.signal)) as PlaygroundSimulateResponse;
+        // Grava ANTES do `final`: quando o Admin Web recarrega a lista, o turno já está salvo.
+        if (abort.signal.aborted) {
+          await gravador?.salvar("interrompido", null, { code: CODIGO_INTERROMPIDO, message: "Execução interrompida pelo operador." });
+        } else {
+          await gravador?.salvar("ok", response, null);
+        }
+        send({ type: "final", response });
       } catch (error) {
-        send({ type: "error", ...streamErrorOf(error) });
+        const erro = streamErrorOf(error);
+        if (abort.signal.aborted) {
+          await gravador?.salvar("interrompido", null, { code: CODIGO_INTERROMPIDO, message: "Execução interrompida pelo operador." });
+        } else {
+          await gravador?.salvar("erro", null, erro);
+        }
+        send({ type: "error", ...erro });
       } finally {
         clearInterval(ping);
         requestSignal.removeEventListener("abort", onRequestAbort);
         await chain;
       }
     });
+  });
+
+  // -------------------------------------------------------------------------
+  // Conversas do Playground (histórico por operador — migration 0006)
+  // -------------------------------------------------------------------------
+  app.get("/api/chat/conversas", async (c) => {
+    const operador = exigirOperador(c);
+    const orgId = exigirOrganizacao(c);
+    const limit = Number(c.req.query("limit") ?? "") || undefined;
+    const conversas = await store.listConversasPlayground(orgId, operador, limit ? { limit } : {});
+    return c.json({ conversas: conversas.map(resumoConversa) });
+  });
+  app.get("/api/chat/conversas/:id", async (c) => {
+    const operador = exigirOperador(c);
+    const orgId = exigirOrganizacao(c);
+    const id = c.req.param("id");
+    if (!isUuid(id)) throw new GovernanceError("NAO_ENCONTRADO", "Conversa do Playground não encontrada.");
+    const conversa = await store.getConversaPlayground(orgId, operador, id);
+    if (!conversa) throw new GovernanceError("NAO_ENCONTRADO", "Conversa do Playground não encontrada.");
+    const { operadorId: _operador, ...detalhe } = conversa;
+    return c.json(detalhe);
+  });
+  app.patch("/api/chat/conversas/:id", async (c) => {
+    const operador = exigirOperador(c);
+    const orgId = exigirOrganizacao(c);
+    const id = c.req.param("id");
+    if (!isUuid(id)) throw new GovernanceError("NAO_ENCONTRADO", "Conversa do Playground não encontrada.");
+    const { titulo } = await body(c, RenomearPlaygroundConversaSchema);
+    return c.json(resumoConversa(await store.renomearConversaPlayground(orgId, operador, id, titulo)));
+  });
+  app.delete("/api/chat/conversas/:id", async (c) => {
+    const operador = exigirOperador(c);
+    const orgId = exigirOrganizacao(c);
+    const id = c.req.param("id");
+    if (!isUuid(id)) throw new GovernanceError("NAO_ENCONTRADO", "Conversa do Playground não encontrada.");
+    await store.deleteConversaPlayground(orgId, operador, id);
+    return c.body(null, 204);
   });
 
   const admin = new Hono();

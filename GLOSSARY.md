@@ -64,6 +64,10 @@ _Avoid_: Acesso aberto, chave compartilhada
 O histórico persistido pelo agente contendo contexto conversacional, preferências da pessoa, decisões tomadas, pendências e aprendizados operacionais — nunca cópia de dados transacionais ou financeiros das **Ferramentas Externas**.
 _Avoid_: Banco de dados da fazenda, espelho de ERP
 
+**Conversa do Playground**:
+Uma simulação do Playground salva no histórico do operador do Admin Web que a criou, com as mensagens, o Raio-X de cada resposta e o mesmo thread de **Memória de Contexto e Decisões**, para ser retomada depois. Nunca é enviada ao WhatsApp e só o próprio operador a vê.
+_Avoid_: Chat salvo, sessão, histórico compartilhado
+
 **Ação Irreversível**:
 Qualquer operação com efeito financeiro, fiscal ou contratual definitivo (como pagamento bancário, emissão fiscal ou fechamento de compra) que nunca pode ser executada autonomamente por um agente.
 _Avoid_: Execução direta, ação crítica vaga

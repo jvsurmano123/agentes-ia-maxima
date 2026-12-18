@@ -227,8 +227,14 @@ describe("route handlers de auth", () => {
 
     comUsuario();
     fetchMock.mockResolvedValue(Response.json({ ok: true }));
-    const liberado = await studioGet(new NextRequest("http://127.0.0.1:3001/api/studio/health"), ctx("health"));
+    const liberado = await studioGet(
+      new NextRequest("http://127.0.0.1:3001/api/studio/health", { headers: { "x-operator-id": "operador-forjado" } }),
+      ctx("health"),
+    );
     expect(liberado.status).toBe(200);
+    // Dono das Conversas do Playground: sempre o usuário da sessão, nunca o cabeçalho do navegador.
+    const [, initLiberado] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect((initLiberado.headers as Headers).get("x-operator-id")).toBe("auth-123");
 
     const forjado = await studioGet(
       new NextRequest("http://127.0.0.1:3001/api/studio/api/admin/auth/me?authUserId=outro"),

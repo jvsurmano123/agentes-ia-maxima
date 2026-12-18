@@ -101,6 +101,34 @@ evento por linha (`PlaygroundStreamEventSchema` em `shared-types/src/studio.ts`)
 Se o cliente desconectar, a execução é cancelada. O Admin consome o stream pelo proxy
 same-origin `/api/studio/api/chat/simulate/stream`, que repassa NDJSON sem bufferizar.
 
+### Conversas do Playground (`/api/chat/conversas`)
+
+Cada execução do Playground ao vivo vira um turno de uma **Conversa do Playground** salva
+(migration `0006_playground_conversas.sql`). A conversa pertence ao **operador** do Admin Web,
+identificado pelo cabeçalho `x-operator-id`. Esse cabeçalho é definido **só** pelo proxy
+server-side do Admin Web: o `id` do usuário do Supabase, ou `local` com a auth desabilitada.
+Um valor enviado pelo navegador é descartado.
+
+O turno só é gravado quando o corpo do stream traz `sessionThreadId` (UUID, que vira o id da
+conversa) e `playgroundConversa` (`organizationId`, `personaUserId`, `personaNome`, `alvo`,
+`targetOrganizationId`). A gravação acontece antes do evento `final`/`error`, inclusive quando a
+execução é interrompida (`estado: interrompido`). Os eventos ficam guardados com o instante
+relativo (`t`, em ms), sem `ping`, `text-delta` e `final`. Se a gravação falhar, a simulação não
+é afetada (o erro só vai para o log).
+
+| Método | Rota | Corpo | Resposta |
+| --- | --- | --- | --- |
+| GET | `/api/chat/conversas?organizationId=` | — | `{ conversas: PlaygroundConversaResumo[] }` (mais recentes primeiro) |
+| GET | `/api/chat/conversas/:id?organizationId=` | — | `PlaygroundConversaDetalhe` (turnos com `resposta`, `erro` e `eventos`) |
+| PATCH | `/api/chat/conversas/:id?organizationId=` | `{ titulo }` | `PlaygroundConversaResumo` |
+| DELETE | `/api/chat/conversas/:id?organizationId=` | — | `204` |
+
+- Sem `x-operator-id` → `400 ENTRADA_INVALIDA`. Uma conversa de outro operador (ou de outra
+  Organização) → `404 NAO_ENCONTRADO`.
+- Ao reabrir, o Admin reaplica os eventos no mesmo reducer da execução ao vivo
+  (`reconstruirExecucao` em `admin-web/src/lib/playground.ts`) e reutiliza o mesmo
+  `sessionThreadId`. Assim o agente continua com a memória da conversa.
+
 ## Telas Vermelhas
 
 `POST /api/admin/organizacoes/:orgId/telas-vermelhas/:id/decidir` aceita

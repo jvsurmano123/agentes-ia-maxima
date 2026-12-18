@@ -11,7 +11,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
-import { useSearchParams } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
   AlertTriangle,
   ArrowRight,
@@ -19,6 +19,7 @@ import {
   Building2,
   Calculator,
   CircleStop,
+  History,
   Loader2,
   MessagesSquare,
   PanelRight,
@@ -27,7 +28,6 @@ import {
   ShieldBan,
   ShieldCheck,
   Square,
-  Trash2,
   UserRound,
   Users,
   Workflow,
@@ -35,8 +35,11 @@ import {
 import type {
   EffectiveAgent,
   PlaygroundChannel,
+  PlaygroundConversaDetalhe,
+  PlaygroundConversaResumo,
   PlaygroundPersona,
   PlaygroundSimulateResponse,
+  PlaygroundTurnoSalvo,
 } from "@maxima/shared-types";
 import { ErrorAlert, resumoErro } from "@/components/ErrorAlert";
 import { useOrg } from "@/components/OrgContext";
@@ -52,12 +55,16 @@ import {
   etapaAtual,
   execucaoInicial,
   montarRequisicaoSimulacao,
+  novoIdConversa,
   personaTemGrupo,
+  reconstruirExecucao,
   rotuloNivel,
+  tocarConversaNaLista,
   type CenarioRapidoId,
   type ExecucaoAoVivo,
 } from "@/lib/playground";
 import type { ApiErrorInfo, ApiSource } from "@/lib/types";
+import { ConversasPlayground } from "./ConversasPlayground";
 import { PassosExecucao } from "./PassosExecucao";
 import { ChipStatus, XRayPanel } from "./XRayPanel";
 
@@ -121,16 +128,41 @@ function latenciaMs(ms: number): string {
   return Number.isFinite(ms) ? `${Math.round(ms).toLocaleString("pt-BR")} ms` : "—";
 }
 
-function novoThreadId(): string {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-    return crypto.randomUUID();
-  }
-  return `pg-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** Preferência do painel de Conversas (aberto/fechado) entre visitas. */
+const CHAVE_HISTORICO_ABERTO = "maxima.playground.historicoAberto";
+
+/** Turno salvo → turno da tela, com a timeline reconstruída a partir dos eventos gravados. */
+function turnoDeSalvo(salvo: PlaygroundTurnoSalvo): Turno {
+  const ok = salvo.estado === "ok" && salvo.resposta !== null;
+  const erro: ApiErrorInfo | undefined = ok
+    ? undefined
+    : {
+        status: null,
+        code: salvo.estado === "interrompido" ? CODIGO_EXECUCAO_INTERROMPIDA : (salvo.erro?.code ?? "ERRO"),
+        mensagem: salvo.erro?.message ?? "A simulação falhou.",
+        offline: false,
+      };
+  return {
+    id: salvo.id,
+    personaNome: salvo.personaNome,
+    canal: salvo.canal,
+    alvo: salvo.alvo,
+    texto: salvo.texto,
+    enviadoEm: salvo.enviadoEm,
+    estado: ok ? "ok" : "erro",
+    ...(ok && salvo.resposta ? { resposta: salvo.resposta, fonte: "live" as const } : {}),
+    ...(erro ? { erro } : {}),
+    aoVivo: reconstruirExecucao(salvo),
+  };
 }
 
 export function PlaygroundView() {
   const searchParams = useSearchParams();
+  const router = useRouter();
+  const pathname = usePathname();
   const agentIdParam = searchParams.get("agentId") ?? searchParams.get("agente");
+  const conversaParam = searchParams.get("conversa");
   const { activeOrg, organizacoes } = useOrg();
   const toast = useToast();
 
@@ -149,8 +181,20 @@ export function PlaygroundView() {
   const [avisoCenario, setAvisoCenario] = useState<string | null>(null);
   const [erroForm, setErroForm] = useState<string | null>(null);
   const [sessoes, setSessoes] = useState<Record<string, string>>({});
-  const [threadId, setThreadId] = useState<string>(() => novoThreadId());
+  const [threadId, setThreadId] = useState<string>(() =>
+    conversaParam && UUID_RE.test(conversaParam) ? conversaParam : novoIdConversa(),
+  );
   const [anuncio, setAnuncio] = useState("");
+  const [conversas, setConversas] = useState<PlaygroundConversaResumo[]>([]);
+  const [carregandoConversas, setCarregandoConversas] = useState(true);
+  const [erroConversas, setErroConversas] = useState<ApiErrorInfo | null>(null);
+  const [abrindoId, setAbrindoId] = useState<string | null>(null);
+  const [historicoAberto, setHistoricoAberto] = useState(true);
+  /** Configuração da conversa reaberta, aplicada quando as personas terminam de carregar. */
+  const [configPendente, setConfigPendente] = useState<PlaygroundConversaDetalhe | null>(null);
+  const [avisoConversa, setAvisoConversa] = useState<string | null>(null);
+  /** Última conversa carregada pela URL (evita recarregar a que acabou de ser aberta pela lista). */
+  const conversaCarregadaRef = useRef<string | null>(null);
   const streamRef = useRef<HTMLDivElement | null>(null);
   const pertoDoFimRef = useRef(true);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
@@ -158,6 +202,139 @@ export function PlaygroundView() {
 
   // Sair da página cancela a execução em andamento.
   useEffect(() => () => execucaoRef.current?.abort(), []);
+
+  useEffect(() => {
+    try {
+      const salvo = window.localStorage.getItem(CHAVE_HISTORICO_ABERTO);
+      if (salvo !== null) setHistoricoAberto(salvo === "1");
+    } catch {
+      // localStorage indisponível (modo privado): mantém o padrão.
+    }
+  }, []);
+
+  function alternarHistorico() {
+    setHistoricoAberto((atual) => {
+      try {
+        window.localStorage.setItem(CHAVE_HISTORICO_ABERTO, atual ? "0" : "1");
+      } catch {
+        // ignora
+      }
+      return !atual;
+    });
+  }
+
+  /** Mantém `?conversa=<id>` na URL (recarregar a página reabre a mesma conversa). */
+  const sincronizarUrl = useCallback(
+    (conversaId: string | null) => {
+      const params = new URLSearchParams(searchParams.toString());
+      if (conversaId) params.set("conversa", conversaId);
+      else params.delete("conversa");
+      const query = params.toString();
+      router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false });
+    },
+    [pathname, router, searchParams],
+  );
+
+  // Conversas salvas do operador na Organização ativa.
+  const recarregarConversas = useCallback(async () => {
+    setCarregandoConversas(true);
+    const resultado = await api.listConversasPlayground(activeOrg.id);
+    setCarregandoConversas(false);
+    if (resultado.ok) {
+      setConversas(resultado.data);
+      setErroConversas(null);
+    } else {
+      setErroConversas(resultado.error);
+    }
+  }, [activeOrg.id]);
+
+  useEffect(() => {
+    void recarregarConversas();
+  }, [recarregarConversas]);
+
+  // Trocar de Organização encerra a conversa atual (ela pertence à Organização anterior).
+  const orgAnteriorRef = useRef(activeOrg.id);
+  useEffect(() => {
+    if (orgAnteriorRef.current === activeOrg.id) return;
+    orgAnteriorRef.current = activeOrg.id;
+    execucaoRef.current?.abort();
+    execucaoRef.current = null;
+    const novo = novoIdConversa();
+    conversaCarregadaRef.current = novo;
+    setTurnos([]);
+    setSelecionadoId(null);
+    setSessoes({});
+    setAvisoConversa(null);
+    setThreadId(novo);
+    sincronizarUrl(null);
+    // Só reage à troca de Organização.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeOrg.id]);
+
+  const abrirConversa = useCallback(
+    async (conversaId: string) => {
+      execucaoRef.current?.abort();
+      execucaoRef.current = null;
+      setAbrindoId(conversaId);
+      const resultado = await api.getConversaPlayground(activeOrg.id, conversaId);
+      setAbrindoId(null);
+      conversaCarregadaRef.current = conversaId;
+      if (!resultado.ok) {
+        toast.error("Não foi possível abrir a conversa", resumoErro(resultado.error));
+        if (resultado.error.status === 404) {
+          // Conversa de outra Organização/operador ou excluída: começa uma nova.
+          const novo = novoIdConversa();
+          conversaCarregadaRef.current = novo;
+          setThreadId(novo);
+          setTurnos([]);
+          setSessoes({});
+          sincronizarUrl(null);
+        }
+        return;
+      }
+      const detalhe = resultado.data;
+      setThreadId(detalhe.id);
+      setTurnos(detalhe.turnos.map(turnoDeSalvo));
+      setSelecionadoId(null);
+      setSessoes(detalhe.sessoes);
+      setErroForm(null);
+      setAvisoCenario(null);
+      setAvisoConversa(null);
+      setConfigPendente(detalhe);
+      pertoDoFimRef.current = true;
+      sincronizarUrl(detalhe.id);
+    },
+    [activeOrg.id, sincronizarUrl, toast],
+  );
+
+  // `?conversa=` na URL (link direto ou recarregar a página).
+  useEffect(() => {
+    if (!conversaParam || !UUID_RE.test(conversaParam)) return;
+    if (conversaCarregadaRef.current === conversaParam) return;
+    void abrirConversa(conversaParam);
+  }, [conversaParam, abrirConversa]);
+
+  // Aplica persona/canal/alvo/Organização alvo da conversa reaberta assim que as personas carregam.
+  useEffect(() => {
+    if (!configPendente || carregandoPersonas) return;
+    const config = configPendente;
+    setConfigPendente(null);
+    const personaSalva = config.personaUserId ? personas.find((item) => item.userId === config.personaUserId) : undefined;
+    if (personaSalva) {
+      setPersonaId(personaSalva.userId);
+      setCanal(config.canal === "whatsapp_group" && !personaTemGrupo(personaSalva) ? "whatsapp_dm" : config.canal);
+      const carteiraOk =
+        config.targetOrganizationId &&
+        personaSalva.carteira.some((entrada) => entrada.targetOrganizationId === config.targetOrganizationId);
+      setOrgAlvoCarteira(carteiraOk ? (config.targetOrganizationId ?? "") : "");
+    } else {
+      setAvisoConversa(
+        `A persona ${config.personaNome ?? "desta conversa"} não está mais disponível nesta Organização. ` +
+          "Escolha outra persona para continuar — o histórico continua visível.",
+      );
+    }
+    if (!agentIdParam) setAlvo(config.alvo);
+  }, [configPendente, carregandoPersonas, personas, agentIdParam]);
 
   useEffect(() => {
     if (agentIdParam) setAlvo(agentIdParam);
@@ -283,7 +460,7 @@ export function PlaygroundView() {
     if (enviando) return;
     const conteudo = textoForcado ?? texto;
     const chaveSessao = `${personaId}:${canal}`;
-    let requisicao;
+    let requisicao: ReturnType<typeof montarRequisicaoSimulacao>;
     try {
       requisicao = montarRequisicaoSimulacao({
         persona,
@@ -298,8 +475,19 @@ export function PlaygroundView() {
       setErroForm(erro instanceof Error ? erro.message : "Configuração inválida.");
       return;
     }
+    // Salva o turno na Conversa do Playground (o servidor só grava com ids UUID).
+    if (persona && UUID_RE.test(threadId) && UUID_RE.test(activeOrg.id)) {
+      requisicao.playgroundConversa = {
+        organizationId: activeOrg.id,
+        personaUserId: UUID_RE.test(persona.userId) ? persona.userId : null,
+        personaNome: persona.nome,
+        alvo: requisicao.targetAgentId ?? ALVO_ORQUESTRADOR,
+        targetOrganizationId: orgAlvoCarteira || null,
+      };
+    }
     setErroForm(null);
     setAvisoCenario(null);
+    setAvisoConversa(null);
     const id = `turno-${Date.now()}-${turnos.length}`;
     const controller = new AbortController();
     execucaoRef.current = controller;
@@ -358,6 +546,32 @@ export function PlaygroundView() {
         };
       }),
     );
+    if (requisicao.playgroundConversa) {
+      // Primeiro turno: a conversa passa a existir na URL e na lista.
+      if (conversaCarregadaRef.current !== threadId) {
+        conversaCarregadaRef.current = threadId;
+        sincronizarUrl(threadId);
+      }
+      const existente = conversas.find((item) => item.id === threadId);
+      setConversas((atual) =>
+        tocarConversaNaLista(atual, {
+          id: threadId,
+          organizationId: activeOrg.id,
+          titulo: existente?.titulo ?? (requisicao.text.replace(/\s+/g, " ").trim().slice(0, 80) || "Conversa"),
+          personaUserId: persona?.userId ?? null,
+          personaNome: persona?.nome ?? null,
+          canal,
+          alvo,
+          targetOrganizationId: orgAlvoCarteira || null,
+          sessoes: existente?.sessoes ?? {},
+          totalTurnos: (existente?.totalTurnos ?? 0) + 1,
+          criadoEm: existente?.criadoEm ?? new Date().toISOString(),
+          atualizadoEm: new Date().toISOString(),
+        }),
+      );
+      // Confirma com o servidor (título truncado, contagem real).
+      void recarregarConversas();
+    }
     if (resultado.ok) {
       if (resultado.data.sessionId) setSessoes((atual) => ({ ...atual, [chaveSessao]: resultado.data.sessionId }));
       const agenteFinal = resultado.data.trail[resultado.data.trail.length - 1] ?? resultado.data.targetAgentId;
@@ -389,13 +603,33 @@ export function PlaygroundView() {
     }
   }
 
-  function limpar() {
+  /** Nova conversa: a atual continua salva no histórico; abre um thread novo. */
+  function novaConversa() {
     execucaoRef.current?.abort();
     execucaoRef.current = null;
+    const novo = novoIdConversa();
+    conversaCarregadaRef.current = novo;
     setTurnos([]);
     setSelecionadoId(null);
     setSessoes({});
-    setThreadId(novoThreadId());
+    setAvisoConversa(null);
+    setThreadId(novo);
+    sincronizarUrl(null);
+    composerRef.current?.focus();
+  }
+
+  function onConversaExcluida(conversaId: string) {
+    setConversas((atual) => atual.filter((item) => item.id !== conversaId));
+    if (conversaId === threadId) novaConversa();
+    toast.success("Conversa excluída");
+  }
+
+  async function renomearConversa(conversaId: string, titulo: string) {
+    const resultado = await api.renomearConversaPlayground(activeOrg.id, conversaId, titulo);
+    if (resultado.ok) {
+      setConversas((atual) => atual.map((item) => (item.id === conversaId ? resultado.data : item)));
+    }
+    return resultado;
   }
 
   const podeEnviar = Boolean(persona) && texto.trim().length > 0 && !enviando;
@@ -412,16 +646,42 @@ export function PlaygroundView() {
                 {fontePersonas === "live" ? "Personas ao vivo" : "Personas de demonstração"}
               </span>
             ) : null}
+            <button
+              type="button"
+              className={`btn btn-ghost btn-sm${historicoAberto ? " is-active" : ""}`}
+              onClick={alternarHistorico}
+              aria-pressed={historicoAberto}
+              title={historicoAberto ? "Ocultar conversas salvas" : "Mostrar conversas salvas"}
+            >
+              <History size={12} /> Conversas
+            </button>
             {turnos.length > 0 ? (
-              <button type="button" className="btn btn-ghost btn-sm" onClick={limpar}>
-                <Trash2 size={12} /> Limpar conversa
+              <button type="button" className="btn btn-ghost btn-sm" onClick={novaConversa} disabled={enviando}>
+                <MessagesSquare size={12} /> Nova conversa
               </button>
             ) : null}
           </>
         }
       />
 
-      <div className="split is-wide-aside pg-split">
+      <div className={`split is-wide-aside pg-split${historicoAberto ? " has-history" : ""}`}>
+        {historicoAberto ? (
+          <ConversasPlayground
+            conversas={conversas}
+            carregando={carregandoConversas}
+            erro={erroConversas}
+            ativaId={threadId}
+            abrindoId={abrindoId}
+            bloqueado={enviando}
+            onAbrir={(conversaId) => {
+              if (conversaId !== threadId || turnos.length === 0) void abrirConversa(conversaId);
+            }}
+            onNova={novaConversa}
+            onRenomear={renomearConversa}
+            onExcluir={(conversaId) => api.excluirConversaPlayground(activeOrg.id, conversaId)}
+            onExcluida={onConversaExcluida}
+          />
+        ) : null}
         <div className="split-main pg-main">
           {/* Configuração da simulação */}
           <div className="view-bar pg-config" role="group" aria-label="Configuração da simulação">
@@ -590,6 +850,12 @@ export function PlaygroundView() {
 
           {/* Composer */}
           <div className="pg-composer-wrap">
+            {avisoConversa ? (
+              <div className="alert alert-warn pg-composer-error" style={{ marginBottom: 8, marginTop: 0 }}>
+                <AlertTriangle size={14} />
+                <div className="alert-body">{avisoConversa}</div>
+              </div>
+            ) : null}
             {avisoCenario ? (
               <div className="alert alert-warn pg-composer-error" style={{ marginBottom: 8, marginTop: 0 }}>
                 <AlertTriangle size={14} />
