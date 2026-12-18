@@ -6,7 +6,7 @@
  * - `parametrosMetodologia` substitui o objeto inteiro no `PUT`: o formulário estruturado
  *   cobre as chaves tipadas e um bloco JSON preserva as chaves extras existentes.
  */
-import type { Organizacao, UpdateOrganizacaoRequest } from "@maxima/shared-types";
+import { PARAMETROS_METODOLOGIA_MAX_BYTES, type Organizacao, type UpdateOrganizacaoRequest } from "@maxima/shared-types";
 import type { ContagemRemocaoOrganizacao } from "./types";
 
 export const MOTIVO_INTERNA_NAO_APAGA = "A Organização interna é protegida e não pode ser apagada.";
@@ -40,7 +40,9 @@ export const CHAVES_PARAMETROS_TIPADOS: readonly string[] = [
 ];
 
 export const REGEX_HORARIO_BRIEFING = /^([01]\d|2[0-3]):[0-5]\d$/;
-const LIMITE_PARAMETROS_BYTES = 16_384;
+/** Mesmo limite do `ParametrosMetodologiaSchema` (a Ficha da Organização vive aqui: metas, organograma, fontes). */
+const LIMITE_PARAMETROS_BYTES = PARAMETROS_METODOLOGIA_MAX_BYTES;
+const LIMITE_PARAMETROS_KB = Math.round(LIMITE_PARAMETROS_BYTES / 1024);
 
 /** Estado textual do editor (inputs controlados guardam strings). */
 export interface FormParametros {
@@ -94,7 +96,7 @@ export type ResultadoParametros =
 
 /**
  * Monta o objeto `parametrosMetodologia` completo a partir do formulário, validando com as
- * mesmas regras do `ParametrosMetodologiaSchema` (faixas, HH:MM, JSON de objeto, ≤ 16 KB).
+ * mesmas regras do `ParametrosMetodologiaSchema` (faixas, HH:MM, JSON de objeto, ≤ 64 KB).
  */
 export function montarParametrosMetodologia(form: FormParametros): ResultadoParametros {
   const erros: string[] = [];
@@ -145,7 +147,7 @@ export function montarParametrosMetodologia(form: FormParametros): ResultadoPara
   }
 
   if (erros.length === 0 && JSON.stringify(parametros).length > LIMITE_PARAMETROS_BYTES) {
-    erros.push("Os Parâmetros de Metodologia excedem 16 KB. Reduza os parâmetros adicionais.");
+    erros.push(`Os Parâmetros de Metodologia excedem ${LIMITE_PARAMETROS_KB} KB. Reduza os parâmetros adicionais.`);
   }
   return erros.length > 0 ? { ok: false, erros } : { ok: true, parametros };
 }

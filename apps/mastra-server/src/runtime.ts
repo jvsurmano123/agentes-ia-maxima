@@ -33,7 +33,9 @@ import {
   type TelaVermelhaRecord,
 } from "@maxima/governance-db";
 import {
+  ehRotinaCobranca,
   PlaygroundSimulateRequestSchema,
+  type PlaygroundRunEvent,
   type CarteiraEntry,
   type InboundChannelMessage,
   type SessionRiskProfile,
@@ -56,18 +58,23 @@ import {
 import { loadConfig, assertCrossModelIndependence, type MaximaServerConfig } from "./config.js";
 import { redactSecrets } from "./env.js";
 import {
+  attachRunEmitter,
   buildMastraRequestContext,
   createRunState,
   effectiveOrganizationId,
   MAXIMA_PLAYGROUND_KEY,
+  registerWorkflowEmitter,
+  safeEmit,
   type LoadedSkillRecord,
   type RoutingDecision,
+  type RunEventListener,
   type RunState,
   type ToolExecutionRecord,
 } from "./context.js";
 import { getAgentDefinition, requireAgentDefinition, type MaximaAgentDefinition } from "./hierarchy/catalog.js";
 import { detectIrreversibleAction, requiresCriticalWorkflow, routeDemand } from "./hierarchy/router.js";
 import { createMaximaMemory, hardenMastraStorageFunctions, type MaximaMemory } from "./memory/memory.js";
+import { executarCobrancaPlanos, resumoCobranca } from "./metodologia/index.js";
 import { createRouterModelResolver, type ModelResolver } from "./models/model-resolver.js";
 import { ProviderCredentialResolver, providerForModelId } from "./models/provider-credentials.js";
 import {
@@ -166,6 +173,13 @@ export interface HandleInboundOptions {
   targetOrganizationId?: string;
   /** Identificador de conversa do Playground (isola memória multi-turno por sessão). */
   sessionThreadId?: string;
+  /**
+   * Playground ao vivo: recebe cada etapa da execução (delegações, POPs, ferramentas,
+   * guardrails, etapas do Workflow Crítico e deltas de texto do ramo normal).
+   */
+  onEvent?: RunEventListener;
+  /** Cancela a execução do LLM (ex.: cliente do Playground desconectou). */
+  abortSignal?: AbortSignal;
 }
 
 export interface CriticalRunResult {
@@ -241,6 +255,15 @@ export interface MaximaRuntime {
   handleInboundMessage(msg: InboundChannelMessage, options?: HandleInboundOptions): Promise<InboundHandlingResult>;
   processWebhook(rawBody: string, auth?: RawWebhookAuth): Promise<WebhookProcessResult>;
   simulateChat(input: z.input<typeof SimulateChatSchema>): Promise<InboundHandlingResult>;
+  /**
+   * Igual a `simulateChat`, mas emite os eventos ao vivo (`PlaygroundRunEvent`) em `onEvent`.
+   * O resultado final (fonte da verdade) só é devolvido após entrega/audit log.
+   */
+  simulateChatStream(
+    input: z.input<typeof SimulateChatSchema>,
+    onEvent: RunEventListener,
+    signal?: AbortSignal,
+  ): Promise<InboundHandlingResult>;
   runCriticalWorkflow(input: CriticalWorkflowInput): Promise<CriticalRunResult>;
   resumeCriticalWorkflow(input: ResumeCriticalInput): Promise<ResumeCriticalResult>;
   proposeAgent(proposal: ArchitectProposal): Promise<{ runId: string; status: string; result: ArchitectOutput | null; telaVermelhaId: string | null }>;
@@ -517,10 +540,19 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
   // -------------------------------------------------------------------------
   // Workflow crítico
   // -------------------------------------------------------------------------
-  async function runCriticalWorkflow(input: CriticalWorkflowInput): Promise<CriticalRunResult> {
+  async function runCriticalWorkflow(input: CriticalWorkflowInput, onEvent?: RunEventListener): Promise<CriticalRunResult> {
     const wf = mastra.getWorkflow(THREE_LAYER_AUDIT_WORKFLOW_ID);
     const run = await wf.createRun();
-    const r = (await run.start({ inputData: CriticalWorkflowInputSchema.parse(input) })) as unknown as {
+    const inputData = CriticalWorkflowInputSchema.parse(input);
+    // O ouvinte ao vivo não trafega no `inputData` (serializável): registro por correlationId.
+    const unregister = onEvent ? registerWorkflowEmitter(inputData.correlationId, onEvent) : null;
+    let started: unknown;
+    try {
+      started = await run.start({ inputData });
+    } finally {
+      unregister?.();
+    }
+    const r = started as {
       status: string;
       result?: CriticalWorkflowOutput;
       error?: unknown;
@@ -667,7 +699,23 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
       toolResolutions: [] as RunState["toolResolutions"],
       modelUsed: null as string | null,
     };
-    const guard = (g: string, agentId: string, motivo: string) => xr.guardrailEvents.push({ guard: g, agentId, motivo });
+    // Playground ao vivo: `start` é SEMPRE o primeiro evento (emitido no máximo uma vez).
+    const onEvent = opts.onEvent;
+    let started = false;
+    const ensureStart = (extra: { modelUsed: string | null; critico?: boolean }) => {
+      if (started || !onEvent) return;
+      started = true;
+      safeEmit(onEvent, { type: "start", correlationId, targetAgentId, mode, ...extra });
+    };
+    const emit = (event: PlaygroundRunEvent) => {
+      if (!onEvent) return;
+      ensureStart({ modelUsed: xr.modelUsed });
+      safeEmit(onEvent, event);
+    };
+    const guard = (g: string, agentId: string, motivo: string) => {
+      xr.guardrailEvents.push({ guard: g, agentId, motivo });
+      emit({ type: "guardrail", guard: g, agentId, motivo });
+    };
     const absorb = (src: {
       toolLog?: readonly ToolExecutionRecord[];
       loadedSkills?: readonly LoadedSkillRecord[];
@@ -927,6 +975,14 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     const effOrg = effectiveOrganizationId(ctx);
     const catalog = await getCatalogMemo(effOrg);
 
+    // Modelo efetivo e caminho (normal x Workflow Crítico) já são conhecidos aqui.
+    const modelDef = routedDef ?? catalog.byId.get("orquestrador") ?? requireAgentDefinition("orquestrador");
+    xr.modelUsed = agentManager.describeModel(modelDef).modelId;
+    const criticalSpecialist = mode === "direto" ? (routedDef?.tier === 2 ? routedDef : null) : routedDef;
+    const isCritical = !!criticalSpecialist && requiresCriticalWorkflow(criticalSpecialist.id, text, criticalSpecialist);
+    ensureStart({ modelUsed: xr.modelUsed, critico: isCritical });
+    emit({ type: "routing", routing });
+
     if (mode === "direto" && !routedDef) {
       guard("catalogo", targetAgentId, "AGENTE_INEXISTENTE");
       return finish({
@@ -971,12 +1027,10 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     }
 
     // 6. Execução no grafo EFETIVO da Organização.
-    const modelDef = routedDef ?? catalog.byId.get("orquestrador") ?? requireAgentDefinition("orquestrador");
-    xr.modelUsed = agentManager.describeModel(modelDef).modelId;
     const allowSandbox = mode === "direto";
     try {
-      const criticalSpecialist = mode === "direto" ? (routedDef?.tier === 2 ? routedDef : null) : routedDef;
-      if (criticalSpecialist && requiresCriticalWorkflow(criticalSpecialist.id, text, criticalSpecialist)) {
+      if (criticalSpecialist && isCritical) {
+        // Workflow Crítico: etapas e ferramentas ao vivo, mas NUNCA o texto antes da auditoria.
         const crit = await runCriticalWorkflow({
           correlationId,
           executorAgentId: mode === "direto" ? criticalSpecialist.id : "orquestrador",
@@ -988,7 +1042,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
           useMemory: memory !== null && targetAgentId !== "auditor-cross-model",
           ...(opts.sessionThreadId ? { sessionThreadId: opts.sessionThreadId } : {}),
           allowSandbox,
-        });
+        }, onEvent ? (event) => emit(event) : undefined);
         absorb({ toolLog: crit.toolLog, ...(crit.xray ?? {}) });
         if (crit.status === "suspended") {
           const tela = String(crit.suspendPayload?.telaVermelhaId ?? "");
@@ -1027,12 +1081,15 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
       if (!agent) throw new Error(`Agente '${targetAgentId}' não construído no grafo efetivo.`);
       const runState = createRunState(correlationId, routing);
       runState.routedSpecialist = routedDef ? { front: routedDef.front, parentDirectorId: routedDef.parentDirectorId } : null;
+      if (onEvent) attachRunEmitter(runState, emit);
       const out = await runAgent(agent, text, {
         ctx,
         runState,
         useMemory: memory !== null && targetAgentId !== "auditor-cross-model",
         ...(opts.sessionThreadId ? { sessionThreadId: opts.sessionThreadId } : {}),
         ...(allowSandbox ? { extra: { [MAXIMA_PLAYGROUND_KEY]: { allowSandbox: true } } } : {}),
+        ...(onEvent ? { onTextDelta: (delta: string) => emit({ type: "text-delta", delta }) } : {}),
+        ...(opts.abortSignal ? { abortSignal: opts.abortSignal } : {}),
       });
       absorb(runState);
       if (out.tripwire) {
@@ -1076,6 +1133,21 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
   }
 
   async function simulateChat(rawInput: SimulateChatInput | z.input<typeof SimulateChatSchema>): Promise<InboundHandlingResult> {
+    return runSimulation(rawInput, {});
+  }
+
+  async function simulateChatStream(
+    rawInput: SimulateChatInput | z.input<typeof SimulateChatSchema>,
+    onEvent: RunEventListener,
+    signal?: AbortSignal,
+  ): Promise<InboundHandlingResult> {
+    return runSimulation(rawInput, { onEvent, ...(signal ? { abortSignal: signal } : {}) });
+  }
+
+  async function runSimulation(
+    rawInput: SimulateChatInput | z.input<typeof SimulateChatSchema>,
+    live: Pick<HandleInboundOptions, "onEvent" | "abortSignal">,
+  ): Promise<InboundHandlingResult> {
     const input = SimulateChatSchema.parse(rawInput);
     const sessions = Object.keys(config.waha.sessions);
     const isGroup = input.channel ? input.channel === "whatsapp_group" : (input.isGroup ?? (input.chatId?.endsWith("@g.us") ?? false));
@@ -1112,12 +1184,30 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
       ...(input.targetAgentId ? { targetAgentId: input.targetAgentId } : {}),
       ...(input.targetOrganizationId ? { targetOrganizationId: input.targetOrganizationId } : {}),
       ...(input.sessionThreadId ? { sessionThreadId: input.sessionThreadId } : {}),
+      ...live,
     });
   }
 
   async function runScheduledJob(job: CronJobContext): Promise<{ text: string }> {
     const agentId = job.agendamento.agentId;
     const orgId = job.agendamento.organizationId;
+    // Cobrança ativa do Plano de Ação: rotina determinística (sem LLM) — a IA envia e cobra.
+    if (ehRotinaCobranca(job.agendamento.payload)) {
+      const sessao = job.agendamento.payload.sessionId;
+      const resultado = await executarCobrancaPlanos(
+        { store, send: (m) => channel.sendMessage(m) },
+        {
+          organizationId: orgId,
+          correlationId: job.requestContext.correlationId,
+          userId: job.requestContext.userId,
+          agentId,
+          agora: now(),
+          timezone: job.agendamento.timezone,
+          ...(typeof sessao === "string" ? { sessionId: sessao } : {}),
+        },
+      );
+      return { text: resumoCobranca(resultado) };
+    }
     const def = (await agentManager.getDefinition(orgId, agentId).catch(() => undefined)) ?? getAgentDefinition(agentId);
     const prompt =
       typeof job.agendamento.payload?.prompt === "string"
@@ -1214,6 +1304,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     handleInboundMessage,
     processWebhook: (rawBody, auth) => channel.processWebhookRaw(rawBody, auth),
     simulateChat,
+    simulateChatStream,
     runCriticalWorkflow,
     resumeCriticalWorkflow,
     proposeAgent,

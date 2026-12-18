@@ -1,6 +1,16 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
 import { useSearchParams } from "next/navigation";
 import {
   AlertTriangle,
@@ -8,11 +18,15 @@ import {
   Bot,
   Building2,
   Calculator,
+  CircleStop,
   Loader2,
   MessagesSquare,
+  PanelRight,
   RotateCcw,
   ShieldAlert,
   ShieldBan,
+  ShieldCheck,
+  Square,
   Trash2,
   UserRound,
   Users,
@@ -28,17 +42,23 @@ import { ErrorAlert, resumoErro } from "@/components/ErrorAlert";
 import { useOrg } from "@/components/OrgContext";
 import { useToast } from "@/components/Toast";
 import { Topbar } from "@/components/Topbar";
-import { api } from "@/lib/api";
+import { api, CODIGO_EXECUCAO_INTERROMPIDA } from "@/lib/api";
 import {
   ALVO_ORQUESTRADOR,
   CENARIOS_RAPIDOS,
   aplicarCenario,
+  aplicarEventoStream,
+  encerrarExecucao,
+  etapaAtual,
+  execucaoInicial,
   montarRequisicaoSimulacao,
   personaTemGrupo,
   rotuloNivel,
   type CenarioRapidoId,
+  type ExecucaoAoVivo,
 } from "@/lib/playground";
 import type { ApiErrorInfo, ApiSource } from "@/lib/types";
+import { PassosExecucao } from "./PassosExecucao";
 import { ChipStatus, XRayPanel } from "./XRayPanel";
 
 interface Turno {
@@ -48,10 +68,20 @@ interface Turno {
   alvo: string;
   texto: string;
   enviadoEm: string;
-  estado: "enviando" | "ok" | "erro";
+  /** `streaming`: execução ao vivo em andamento (timeline + texto parcial). */
+  estado: "streaming" | "ok" | "erro";
   resposta?: PlaygroundSimulateResponse;
   fonte?: ApiSource;
   erro?: ApiErrorInfo;
+  /** Timeline da execução — mantida após o `final` para revisão. */
+  aoVivo?: ExecucaoAoVivo;
+}
+
+/** Distância (px) do fim do chat abaixo da qual o auto-scroll acompanha o conteúdo. */
+const LIMIAR_AUTO_SCROLL = 96;
+
+function ehInterrompido(erro: ApiErrorInfo | undefined): boolean {
+  return erro?.code === CODIGO_EXECUCAO_INTERROMPIDA;
 }
 
 const ICONES_CENARIO: Record<CenarioRapidoId, typeof Calculator> = {
@@ -120,8 +150,14 @@ export function PlaygroundView() {
   const [erroForm, setErroForm] = useState<string | null>(null);
   const [sessoes, setSessoes] = useState<Record<string, string>>({});
   const [threadId, setThreadId] = useState<string>(() => novoThreadId());
-  const fimChatRef = useRef<HTMLDivElement | null>(null);
+  const [anuncio, setAnuncio] = useState("");
+  const streamRef = useRef<HTMLDivElement | null>(null);
+  const pertoDoFimRef = useRef(true);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  const execucaoRef = useRef<AbortController | null>(null);
+
+  // Sair da página cancela a execução em andamento.
+  useEffect(() => () => execucaoRef.current?.abort(), []);
 
   useEffect(() => {
     if (agentIdParam) setAlvo(agentIdParam);
@@ -178,9 +214,17 @@ export function PlaygroundView() {
     }
   }, [persona, orgAlvoCarteira]);
 
-  useEffect(() => {
-    fimChatRef.current?.scrollIntoView({ block: "end", behavior: "smooth" });
+  // Auto-scroll só quando o operador já está perto do fim (não "puxa" quem está lendo acima).
+  useLayoutEffect(() => {
+    const el = streamRef.current;
+    if (el && pertoDoFimRef.current) el.scrollTop = el.scrollHeight;
   }, [turnos]);
+
+  function onStreamScroll() {
+    const el = streamRef.current;
+    if (!el) return;
+    pertoDoFimRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < LIMIAR_AUTO_SCROLL;
+  }
 
   // Textarea que cresce com o conteúdo.
   useLayoutEffect(() => {
@@ -220,7 +264,7 @@ export function PlaygroundView() {
 
   const turnoSelecionado =
     turnos.find((turno) => turno.id === selecionadoId) ?? [...turnos].reverse().find((turno) => turno.resposta) ?? null;
-  const enviando = turnos.some((turno) => turno.estado === "enviando");
+  const enviando = turnos.some((turno) => turno.estado === "streaming");
 
   function aplicar(cenarioId: CenarioRapidoId) {
     const aplicacao = aplicarCenario(cenarioId, personas, organizacoes);
@@ -257,6 +301,8 @@ export function PlaygroundView() {
     setErroForm(null);
     setAvisoCenario(null);
     const id = `turno-${Date.now()}-${turnos.length}`;
+    const controller = new AbortController();
+    execucaoRef.current = controller;
     const novo: Turno = {
       id,
       personaNome: persona?.nome ?? "",
@@ -264,28 +310,70 @@ export function PlaygroundView() {
       alvo,
       texto: requisicao.text,
       enviadoEm: new Date().toISOString(),
-      estado: "enviando",
+      estado: "streaming",
+      aoVivo: execucaoInicial(Date.now(), { targetAgentId: requisicao.targetAgentId ?? null }),
     };
+    pertoDoFimRef.current = true;
     setTurnos((atual) => [...atual, novo]);
     setSelecionadoId(id);
     if (textoForcado === undefined) setTexto("");
-    const resultado = await api.simularChat(requisicao);
+
+    const atualizarAoVivo = (aplicar: (estado: ExecucaoAoVivo) => ExecucaoAoVivo) =>
+      setTurnos((atual) =>
+        atual.map((turno) => (turno.id === id && turno.aoVivo ? { ...turno, aoVivo: aplicar(turno.aoVivo) } : turno)),
+      );
+    const resultado = await api.simularChatStream(requisicao, {
+      signal: controller.signal,
+      onEvent: (evento) => atualizarAoVivo((estado) => aplicarEventoStream(estado, evento)),
+    });
+    if (execucaoRef.current === controller) execucaoRef.current = null;
+    const agora = Date.now();
     setTurnos((atual) =>
-      atual.map((turno) =>
-        turno.id !== id
-          ? turno
-          : resultado.ok
-            ? { ...turno, estado: "ok", resposta: resultado.data, fonte: resultado.source }
-            : { ...turno, estado: "erro", erro: resultado.error },
-      ),
+      atual.map((turno) => {
+        if (turno.id !== id) return turno;
+        if (resultado.ok) {
+          return {
+            ...turno,
+            estado: "ok",
+            resposta: resultado.data,
+            fonte: resultado.source,
+            ...(turno.aoVivo
+              ? { aoVivo: aplicarEventoStream(turno.aoVivo, { type: "final", response: resultado.data }, agora) }
+              : {}),
+          };
+        }
+        const fase = ehInterrompido(resultado.error) ? "interrompido" : "erro";
+        return {
+          ...turno,
+          estado: "erro",
+          erro: resultado.error,
+          ...(turno.aoVivo
+            ? {
+                aoVivo: encerrarExecucao(turno.aoVivo, fase, agora, {
+                  code: resultado.error.code,
+                  message: resultado.error.mensagem,
+                }),
+              }
+            : {}),
+        };
+      }),
     );
     if (resultado.ok) {
       if (resultado.data.sessionId) setSessoes((atual) => ({ ...atual, [chaveSessao]: resultado.data.sessionId }));
+      const agenteFinal = resultado.data.trail[resultado.data.trail.length - 1] ?? resultado.data.targetAgentId;
+      setAnuncio(`Resposta de ${nomeAgente(agenteFinal) ?? agenteFinal}: ${resultado.data.resposta || "sem texto"}`);
+    } else if (ehInterrompido(resultado.error)) {
+      setAnuncio("Execução interrompida.");
     } else {
+      setAnuncio(`A simulação falhou: ${resultado.error.mensagem}`);
       toast.error("A simulação falhou", resumoErro(resultado.error));
       // Devolve o texto ao composer para nova tentativa.
       setTexto((atual) => (atual.trim() ? atual : requisicao.text));
     }
+  }
+
+  function parar() {
+    execucaoRef.current?.abort();
   }
 
   function tentarNovamente(turno: Turno) {
@@ -302,6 +390,8 @@ export function PlaygroundView() {
   }
 
   function limpar() {
+    execucaoRef.current?.abort();
+    execucaoRef.current = null;
     setTurnos([]);
     setSelecionadoId(null);
     setSessoes({});
@@ -455,7 +545,11 @@ export function PlaygroundView() {
           </div>
 
           {/* Stream */}
-          <div className="pg-stream" aria-live="polite">
+          <div className="pg-stream" ref={streamRef} onScroll={onStreamScroll}>
+            {/* Leitores de tela: anuncia só a resposta final (nunca token a token). */}
+            <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+              {anuncio}
+            </div>
             <div className="pg-stream-inner">
               {fontePersonas === "preview" ? (
                 <div className="alert alert-warn">
@@ -491,7 +585,6 @@ export function PlaygroundView() {
                   />
                 ))
               )}
-              <div ref={fimChatRef} />
             </div>
           </div>
 
@@ -537,10 +630,20 @@ export function PlaygroundView() {
                   <span className="kbd">⇧</span>
                   <span className="kbd">↵</span> nova linha
                 </span>
-                <button type="submit" className="btn btn-primary pg-send" disabled={!podeEnviar}>
-                  {enviando ? <Loader2 size={13} className="spin" /> : null}
-                  Enviar <span className="kbd">↵</span>
-                </button>
+                {enviando ? (
+                  <button
+                    type="button"
+                    className="btn pg-stop"
+                    onClick={parar}
+                    title="Interromper a execução em andamento"
+                  >
+                    <Square size={11} fill="currentColor" aria-hidden="true" /> Parar
+                  </button>
+                ) : (
+                  <button type="submit" className="btn btn-primary pg-send" disabled={!podeEnviar}>
+                    Enviar <span className="kbd">↵</span>
+                  </button>
+                )}
               </div>
             </form>
             {erroForm ? <p className="field-error pg-composer-error">{erroForm}</p> : null}
@@ -552,6 +655,7 @@ export function PlaygroundView() {
             resposta={turnoSelecionado?.resposta ?? null}
             estado={turnoSelecionado ? turnoSelecionado.estado : "vazio"}
             erro={turnoSelecionado?.erro}
+            aoVivo={turnoSelecionado?.aoVivo ?? null}
             nomeAgente={nomeAgente}
             nomeOrganizacao={nomeOrganizacao}
           />
@@ -667,15 +771,160 @@ function MensagemTurno({
   bloqueado: boolean;
 }) {
   const resposta = turno.resposta;
-  const agenteFinal = resposta ? (resposta.trail[resposta.trail.length - 1] ?? resposta.targetAgentId) : turno.alvo;
-  const nomeFinal = nomeAgente(agenteFinal) ?? agenteFinal;
-  const viaOrquestrador = resposta ? resposta.mode === "orquestrador" && agenteFinal !== ALVO_ORQUESTRADOR : false;
+  const aoVivo = turno.aoVivo;
+  const trilhaViva = aoVivo?.trilha ?? [];
+  const agenteFinal = resposta
+    ? (resposta.trail[resposta.trail.length - 1] ?? resposta.targetAgentId)
+    : (trilhaViva[trilhaViva.length - 1] ?? turno.alvo);
+  const nomeFinal = agenteFinal === ALVO_ORQUESTRADOR && !nomeAgente(agenteFinal) ? "Orquestrador" : (nomeAgente(agenteFinal) ?? agenteFinal);
+  const modo = resposta?.mode ?? aoVivo?.modo ?? null;
+  const viaOrquestrador = modo === "orquestrador" && agenteFinal !== ALVO_ORQUESTRADOR;
 
-  function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-    if (event.key === "Enter" || event.key === " ") {
-      event.preventDefault();
-      onSelecionar();
-    }
+  const timeline = aoVivo ? (
+    <PassosExecucao execucao={aoVivo} nomeAgente={nomeAgente} onSelecionarFerramenta={onSelecionar} />
+  ) : null;
+
+  const botaoRaioX = (
+    <button
+      type="button"
+      className={`icon-btn is-sm pg-xray-btn${selecionado ? " is-active" : ""}`}
+      aria-pressed={selecionado}
+      aria-label={`Ver Raio-X da resposta de ${nomeFinal}`}
+      title="Ver no Raio-X"
+      onClick={(event) => {
+        event.stopPropagation();
+        onSelecionar();
+      }}
+    >
+      <PanelRight size={12} />
+    </button>
+  );
+
+  let corpo: ReactNode = null;
+  if (turno.estado === "streaming" && aoVivo) {
+    const etapa = etapaAtual(aoVivo);
+    corpo = (
+      <div className="pg-agent is-live" aria-busy="true" onClick={onSelecionar}>
+        <span className="agent-icon is-sm pg-agent-icon">
+          <Bot size={12} />
+        </span>
+        <div className="pg-agent-body">
+          <div className="pg-agent-head">
+            <span className="pg-agent-name">{nomeFinal}</span>
+            {viaOrquestrador ? <span>via Orquestrador</span> : null}
+            {aoVivo.critico ? (
+              <span className="chip">
+                <ShieldCheck size={11} /> Workflow Crítico
+              </span>
+            ) : null}
+            <span className="spacer" />
+            {aoVivo.modelo ? <span className="pg-agent-meta mono">{aoVivo.modelo}</span> : null}
+            {botaoRaioX}
+          </div>
+          {timeline}
+          {aoVivo.critico ? (
+            <p className="pg-auditing">
+              <span className="pp-shimmer">
+                {etapa === "aprovacao_humana" ? "Aguardando Aprovação Humana…" : "Auditando resposta…"}
+              </span>
+            </p>
+          ) : aoVivo.texto ? (
+            <p className="pg-agent-text">
+              {aoVivo.texto}
+              <span className="pg-caret" aria-hidden="true" />
+            </p>
+          ) : null}
+        </div>
+      </div>
+    );
+  } else if (turno.estado === "erro" && turno.erro) {
+    const interrompido = ehInterrompido(turno.erro);
+    const textoParcial = aoVivo && !aoVivo.critico ? aoVivo.texto : "";
+    corpo = (
+      <div className="pg-agent is-static" onClick={aoVivo && aoVivo.passos.length > 0 ? onSelecionar : undefined}>
+        <span className="agent-icon is-sm pg-agent-icon">
+          <Bot size={12} />
+        </span>
+        <div className="pg-agent-body">
+          {timeline}
+          {textoParcial ? <p className="pg-agent-text is-partial">{textoParcial}</p> : null}
+          {interrompido ? (
+            <div className="pg-interrupted">
+              <CircleStop size={13} aria-hidden="true" />
+              <span>Execução interrompida</span>
+              <span className="text-3">· nenhuma resposta foi entregue.</span>
+            </div>
+          ) : (
+            <ErrorAlert erro={turno.erro} titulo="A simulação falhou" />
+          )}
+          <div className="pg-retry">
+            <button type="button" className="btn btn-sm" onClick={onTentarNovamente} disabled={bloqueado}>
+              <RotateCcw size={12} /> Tentar novamente
+            </button>
+            {!interrompido ? (
+              <span className="text-sm text-3">O texto também voltou para o campo de mensagem.</span>
+            ) : null}
+          </div>
+        </div>
+      </div>
+    );
+  } else if (resposta) {
+    corpo = (
+      <div className="pg-agent" onClick={onSelecionar}>
+        <span className={`agent-icon is-sm pg-agent-icon${resposta.telaVermelhaId ? " is-alert" : ""}`}>
+          {resposta.telaVermelhaId ? <ShieldAlert size={12} /> : <Bot size={12} />}
+        </span>
+        <div className="pg-agent-body">
+          <div className="pg-agent-head">
+            <span className="pg-agent-name">{nomeFinal}</span>
+            {viaOrquestrador ? <span>via Orquestrador</span> : null}
+            <ChipStatus status={resposta.status} />
+            {resposta.telaVermelhaId ? (
+              <span className="chip is-red">
+                <ShieldAlert size={11} /> Tela Vermelha
+              </span>
+            ) : null}
+            <span className="spacer" />
+            <span className="pg-agent-meta">{latenciaMs(resposta.latencyMs)}</span>
+            {resposta.modelUsed ? (
+              <>
+                <span className="pg-agent-sep">·</span>
+                <span className="pg-agent-meta mono">{resposta.modelUsed}</span>
+              </>
+            ) : null}
+            {botaoRaioX}
+          </div>
+          {timeline}
+          <p className={`pg-agent-text${resposta.resposta ? "" : " is-empty"}`}>
+            {resposta.resposta || "Sem texto de resposta."}
+          </p>
+          {resposta.trail.length > 1 ? (
+            <div className="pg-agent-trail" aria-label="Trilha de delegação">
+              {resposta.trail.map((passo, indice) => (
+                <span key={`${passo}-${indice}`} className="row" style={{ gap: 4 }}>
+                  {indice > 0 ? <ArrowRight size={10} aria-hidden="true" /> : null}
+                  {passo}
+                </span>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      </div>
+    );
+  } else if (turno.estado === "streaming") {
+    corpo = (
+      <div className="pg-agent is-static" aria-busy="true">
+        <span className="agent-icon is-sm pg-agent-icon">
+          <Loader2 size={12} className="spin" />
+        </span>
+        <div className="pg-agent-body">
+          <div className="pg-agent-head">
+            <span className="pg-agent-name">{nomeFinal}</span>
+            <span>Processando no Ponto Único…</span>
+          </div>
+        </div>
+      </div>
+    );
   }
 
   return (
@@ -690,88 +939,7 @@ function MensagemTurno({
           {turno.texto}
         </div>
       </div>
-
-      {turno.estado === "enviando" ? (
-        <div className="pg-agent is-static" aria-busy="true">
-          <span className="agent-icon is-sm pg-agent-icon">
-            <Loader2 size={12} className="spin" />
-          </span>
-          <div className="pg-agent-body">
-            <div className="pg-agent-head">
-              <span className="pg-agent-name">
-                {turno.alvo === ALVO_ORQUESTRADOR ? "Orquestrador" : (nomeAgente(turno.alvo) ?? turno.alvo)}
-              </span>
-              <span>Processando no Ponto Único…</span>
-            </div>
-            <div className="pg-typing">
-              <span className="skeleton" style={{ width: "78%" }} />
-              <span className="skeleton" style={{ width: "52%" }} />
-            </div>
-          </div>
-        </div>
-      ) : turno.estado === "erro" && turno.erro ? (
-        <div className="pg-agent is-static">
-          <span className="agent-icon is-sm pg-agent-icon">
-            <Bot size={12} />
-          </span>
-          <div className="pg-agent-body">
-            <ErrorAlert erro={turno.erro} titulo="A simulação falhou" />
-            <div className="pg-retry">
-              <button type="button" className="btn btn-sm" onClick={onTentarNovamente} disabled={bloqueado}>
-                <RotateCcw size={12} /> Tentar novamente
-              </button>
-              <span className="text-sm text-3">O texto também voltou para o campo de mensagem.</span>
-            </div>
-          </div>
-        </div>
-      ) : resposta ? (
-        <div
-          className="pg-agent"
-          role="button"
-          tabIndex={0}
-          aria-pressed={selecionado}
-          aria-label={`Ver Raio-X da resposta de ${nomeFinal}`}
-          onClick={onSelecionar}
-          onKeyDown={onKeyDown}
-        >
-          <span className={`agent-icon is-sm pg-agent-icon${resposta.telaVermelhaId ? " is-alert" : ""}`}>
-            {resposta.telaVermelhaId ? <ShieldAlert size={12} /> : <Bot size={12} />}
-          </span>
-          <div className="pg-agent-body">
-            <div className="pg-agent-head">
-              <span className="pg-agent-name">{nomeFinal}</span>
-              {viaOrquestrador ? <span>via Orquestrador</span> : null}
-              <ChipStatus status={resposta.status} />
-              {resposta.telaVermelhaId ? (
-                <span className="chip is-red">
-                  <ShieldAlert size={11} /> Tela Vermelha
-                </span>
-              ) : null}
-              <span className="spacer" />
-              <span className="pg-agent-meta">{latenciaMs(resposta.latencyMs)}</span>
-              {resposta.modelUsed ? (
-                <>
-                  <span className="pg-agent-sep">·</span>
-                  <span className="pg-agent-meta mono">{resposta.modelUsed}</span>
-                </>
-              ) : null}
-            </div>
-            <p className={`pg-agent-text${resposta.resposta ? "" : " is-empty"}`}>
-              {resposta.resposta || "Sem texto de resposta."}
-            </p>
-            {resposta.trail.length > 1 ? (
-              <div className="pg-agent-trail" aria-label="Trilha de delegação">
-                {resposta.trail.map((passo, indice) => (
-                  <span key={`${passo}-${indice}`} className="row" style={{ gap: 4 }}>
-                    {indice > 0 ? <ArrowRight size={10} aria-hidden="true" /> : null}
-                    {passo}
-                  </span>
-                ))}
-              </div>
-            ) : null}
-          </div>
-        </div>
-      ) : null}
+      {corpo}
     </div>
   );
 }

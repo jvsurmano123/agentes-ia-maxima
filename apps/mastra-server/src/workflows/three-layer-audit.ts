@@ -20,6 +20,7 @@ import {
   AcaoIrreversivelTipoSchema,
   RequestContextDataSchema,
   type AcaoIrreversivelTipo,
+  type PlaygroundStreamStage,
   type RequestContextData,
   type SkillPopDocument,
 } from "@maxima/shared-types";
@@ -27,7 +28,16 @@ import type { HitlApproval } from "@maxima/tool-registry";
 import { z } from "zod";
 import { runAgent } from "../agents/execution.js";
 import { AUDITOR_OUTPUT_CONTRACT } from "../agents/factory.js";
-import { createRunState, effectiveOrganizationId, MAXIMA_PLAYGROUND_KEY, type RoutingDecision, type ToolExecutionRecord } from "../context.js";
+import {
+  attachRunEmitter,
+  createRunState,
+  effectiveOrganizationId,
+  getWorkflowEmitter,
+  MAXIMA_PLAYGROUND_KEY,
+  safeEmit,
+  type RoutingDecision,
+  type ToolExecutionRecord,
+} from "../context.js";
 import { getAgentDefinition, requireAgentDefinition, type MaximaAgentDefinition } from "../hierarchy/catalog.js";
 import type { MaximaMemory } from "../memory/memory.js";
 import type { ModelDescription, ModelResolver } from "../models/model-resolver.js";
@@ -269,6 +279,14 @@ function escolherMotivo(
   return { motivo: "violacao_regra_deterministica", acao: null, requiredApprovers: 1 };
 }
 
+/**
+ * Playground ao vivo: etapa do workflow para o ouvinte registrado pelo runtime
+ * (`registerWorkflowEmitter`). Sem ouvinte (WhatsApp, resume), é no-op.
+ */
+function emitStage(correlationId: string, stage: PlaygroundStreamStage, state: "running" | "done"): void {
+  safeEmit(getWorkflowEmitter(correlationId), { type: "stage", stage, state });
+}
+
 // ---------------------------------------------------------------------------
 // Workflow
 // ---------------------------------------------------------------------------
@@ -286,7 +304,11 @@ export function createThreeLayerAuditWorkflow(deps: ThreeLayerAuditDeps) {
         score: 0,
         motivo: "Workflow crítico de 3 camadas.",
       };
+      emitStage(inputData.correlationId, "executor", "running");
       const runState = createRunState(inputData.correlationId, routing);
+      // Delegações/POPs/ferramentas do executor ao vivo — o TEXTO nunca (só após auditoria).
+      const live = getWorkflowEmitter(inputData.correlationId);
+      if (live) attachRunEmitter(runState, live);
       const specialistDef = await resolveDef(deps, inputData.specialistId, inputData.contexto);
       runState.routedSpecialist = specialistDef ? { front: specialistDef.front, parentDirectorId: specialistDef.parentDirectorId } : null;
       const agent = await deps.getAgent(inputData.executorAgentId, inputData.contexto);
@@ -299,6 +321,15 @@ export function createThreeLayerAuditWorkflow(deps: ThreeLayerAuditDeps) {
         ...(inputData.allowSandbox ? { extra: { [MAXIMA_PLAYGROUND_KEY]: { allowSandbox: true } } } : {}),
       });
       const safe = enforceAntiHallucination(result.text, runState.toolLog);
+      if (live) {
+        if (result.tripwire) {
+          safeEmit(live, { type: "guardrail", guard: result.tripwire.processorId ?? "tripwire", agentId: inputData.executorAgentId, motivo: result.tripwire.reason });
+        }
+        if (safe.rewritten) {
+          safeEmit(live, { type: "guardrail", guard: "antiHallucinationOutputGuard", agentId: inputData.executorAgentId, motivo: safe.result.motivo ?? "reescrita" });
+        }
+      }
+      emitStage(inputData.correlationId, "executor", "done");
       return {
         ...inputData,
         executorText: result.tripwire ? result.tripwire.reason : safe.text,
@@ -344,106 +375,115 @@ export function createThreeLayerAuditWorkflow(deps: ThreeLayerAuditDeps) {
     inputSchema: ValidatorOutputSchema,
     outputSchema: AuditorOutputSchema,
     execute: async ({ inputData }) => {
-      const auditorModel = await describeModel(deps, "auditor-cross-model", inputData.contexto);
-      const familiasDistintas = auditorModel.family !== inputData.executorModel.family;
-      const specialist = await resolveDef(deps, inputData.specialistId, inputData.contexto);
-      if (inputData.bloqueio) {
+      emitStage(inputData.correlationId, "auditor", "running");
+      try {
+        return await auditar(inputData);
+      } finally {
+        emitStage(inputData.correlationId, "auditor", "done");
+      }
+    },
+  });
+
+  async function auditar(inputData: z.infer<typeof ValidatorOutputSchema>): Promise<z.infer<typeof AuditorOutputSchema>> {
+    const auditorModel = await describeModel(deps, "auditor-cross-model", inputData.contexto);
+    const familiasDistintas = auditorModel.family !== inputData.executorModel.family;
+    const specialist = await resolveDef(deps, inputData.specialistId, inputData.contexto);
+    if (inputData.bloqueio) {
+      return {
+        ...inputData,
+        auditoria: {
+          executada: false,
+          veredito: "NAO_APLICAVEL" as const,
+          divergencias: [],
+          parecer: "Execução bloqueada por guardrail antes de qualquer ferramenta.",
+          auditorModel,
+          familiasDistintas,
+          historicoExecutorCompartilhado: false as const,
+        },
+      };
+    }
+    const skills = deps.canonicalSkills.filter((s) => specialist?.skillIds.includes(s.frontmatter.name));
+    const prompt = buildAuditorPrompt({
+      skills,
+      toolLog: inputData.toolLog,
+      executorText: inputData.executorText,
+      specialistId: inputData.specialistId,
+    });
+    // Contexto novo e isolado: nenhum histórico, nenhuma memória, nenhuma trilha do executor.
+    const auditRun = createRunState(`${inputData.correlationId}:auditoria`);
+    const handleAuditorUnavailable = (semCredencial: boolean, msg: string) => {
+      const realToolCalls = inputData.toolLog.filter((t) => t.toolId !== "verificar_ferramenta_disponivel");
+      const conceitualSemDados =
+        semCredencial &&
+        realToolCalls.length === 0 &&
+        inputData.requestedAction === null &&
+        inputData.validacao.ok &&
+        inputData.validacao.irreversibleAction === null;
+      if (conceitualSemDados) {
         return {
           ...inputData,
           auditoria: {
             executada: false,
             veredito: "NAO_APLICAVEL" as const,
             divergencias: [],
-            parecer: "Execução bloqueada por guardrail antes de qualquer ferramenta.",
+            parecer:
+              "Auditoria Cross-Model pendente de chave do 2º provedor (Google Gemini ou OpenAI) em Ferramentas → Provedores de IA; resposta conceitual sem cálculos ou ações irreversíveis.",
             auditorModel,
             familiasDistintas,
             historicoExecutorCompartilhado: false as const,
           },
         };
       }
-      const skills = deps.canonicalSkills.filter((s) => specialist?.skillIds.includes(s.frontmatter.name));
-      const prompt = buildAuditorPrompt({
-        skills,
-        toolLog: inputData.toolLog,
-        executorText: inputData.executorText,
-        specialistId: inputData.specialistId,
-      });
-      // Contexto novo e isolado: nenhum histórico, nenhuma memória, nenhuma trilha do executor.
-      const auditRun = createRunState(`${inputData.correlationId}:auditoria`);
-      const handleAuditorUnavailable = (semCredencial: boolean, msg: string) => {
-        const realToolCalls = inputData.toolLog.filter((t) => t.toolId !== "verificar_ferramenta_disponivel");
-        const conceitualSemDados =
-          semCredencial &&
-          realToolCalls.length === 0 &&
-          inputData.requestedAction === null &&
-          inputData.validacao.ok &&
-          inputData.validacao.irreversibleAction === null;
-        if (conceitualSemDados) {
-          return {
-            ...inputData,
-            auditoria: {
-              executada: false,
-              veredito: "NAO_APLICAVEL" as const,
-              divergencias: [],
-              parecer:
-                "Auditoria Cross-Model pendente de chave do 2º provedor (Google Gemini ou OpenAI) em Ferramentas → Provedores de IA; resposta conceitual sem cálculos ou ações irreversíveis.",
-              auditorModel,
-              familiasDistintas,
-              historicoExecutorCompartilhado: false as const,
-            },
-          };
-        }
-        return {
-          ...inputData,
-          auditoria: {
-            executada: false,
-            veredito: "DIVERGENTE" as const,
-            divergencias: [
-              semCredencial
-                ? "Auditor Cross-Model indisponível: cadastre uma chave de API do 2º provedor (Google Gemini ou OpenAI) em Ferramentas → Provedores de IA."
-                : `Falha ao acionar o Auditor Cross-Model: ${msg.slice(0, 200)}`,
-            ],
-            parecer: "Falha segura (ADR-0007): demanda crítica retida para revisão humana porque o auditor independente não pôde validar a saída.",
-            auditorModel,
-            familiasDistintas,
-            historicoExecutorCompartilhado: false as const,
-          },
-        };
-      };
-      if (deps.hasAuditorCredentials && !(await deps.hasAuditorCredentials(inputData.contexto, auditorModel.modelId))) {
-        return handleAuditorUnavailable(true, "Chave de API do auditor não configurada.");
-      }
-      let resultText: string;
-      try {
-        const result = await runAgent(await deps.getAgent("auditor-cross-model", inputData.contexto), prompt, {
-          ctx: { ...inputData.contexto, activeAgentId: "auditor-cross-model" },
-          runState: auditRun,
-          useMemory: false,
-          maxSteps: 1,
-        });
-        resultText = result.text;
-      } catch (error) {
-        const msg = error instanceof Error ? error.message : String(error);
-        const semCredencial = /api.?key|missing.*key|credentials|unauthorized|401|not configured|GOOGLE_GENERATIVE_AI_API_KEY|OPENAI_API_KEY/i.test(msg);
-        return handleAuditorUnavailable(semCredencial, msg);
-      }
-      const parsed = parseAuditorVerdict(resultText);
-      const divergencias = [...parsed.divergencias];
-      if (!familiasDistintas) divergencias.push("Auditor e executor na MESMA família de modelo: independência violada.");
       return {
         ...inputData,
         auditoria: {
-          executada: true,
-          veredito: familiasDistintas ? parsed.veredito : ("DIVERGENTE" as const),
-          divergencias,
-          parecer: parsed.parecer,
+          executada: false,
+          veredito: "DIVERGENTE" as const,
+          divergencias: [
+            semCredencial
+              ? "Auditor Cross-Model indisponível: cadastre uma chave de API do 2º provedor (Google Gemini ou OpenAI) em Ferramentas → Provedores de IA."
+              : `Falha ao acionar o Auditor Cross-Model: ${msg.slice(0, 200)}`,
+          ],
+          parecer: "Falha segura (ADR-0007): demanda crítica retida para revisão humana porque o auditor independente não pôde validar a saída.",
           auditorModel,
           familiasDistintas,
           historicoExecutorCompartilhado: false as const,
         },
       };
-    },
-  });
+    };
+    if (deps.hasAuditorCredentials && !(await deps.hasAuditorCredentials(inputData.contexto, auditorModel.modelId))) {
+      return handleAuditorUnavailable(true, "Chave de API do auditor não configurada.");
+    }
+    let resultText: string;
+    try {
+      const result = await runAgent(await deps.getAgent("auditor-cross-model", inputData.contexto), prompt, {
+        ctx: { ...inputData.contexto, activeAgentId: "auditor-cross-model" },
+        runState: auditRun,
+        useMemory: false,
+        maxSteps: 1,
+      });
+      resultText = result.text;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      const semCredencial = /api.?key|missing.*key|credentials|unauthorized|401|not configured|GOOGLE_GENERATIVE_AI_API_KEY|OPENAI_API_KEY/i.test(msg);
+      return handleAuditorUnavailable(semCredencial, msg);
+    }
+    const parsed = parseAuditorVerdict(resultText);
+    const divergencias = [...parsed.divergencias];
+    if (!familiasDistintas) divergencias.push("Auditor e executor na MESMA família de modelo: independência violada.");
+    return {
+      ...inputData,
+      auditoria: {
+        executada: true,
+        veredito: familiasDistintas ? parsed.veredito : ("DIVERGENTE" as const),
+        divergencias,
+        parecer: parsed.parecer,
+        auditorModel,
+        familiasDistintas,
+        historicoExecutorCompartilhado: false as const,
+      },
+    };
+  }
 
   const step4 = createStep({
     id: HITL_GATE_STEP_ID,
@@ -456,6 +496,7 @@ export function createThreeLayerAuditWorkflow(deps: ThreeLayerAuditDeps) {
       if (inputData.bloqueio) {
         return { ...inputData, decisao: "bloqueado_guardrail" as const, telaVermelhaId: null, aprovadores: [] };
       }
+      emitStage(inputData.correlationId, "aprovacao_humana", "running");
       const divergente = inputData.auditoria.veredito === "DIVERGENTE";
       const precisaTela =
         divergente ||
@@ -463,6 +504,7 @@ export function createThreeLayerAuditWorkflow(deps: ThreeLayerAuditDeps) {
         inputData.validacao.irreversibleAction !== null ||
         inputData.validacao.hitlRequests.length > 0;
       if (!precisaTela) {
+        emitStage(inputData.correlationId, "aprovacao_humana", "done");
         return { ...inputData, decisao: "aprovado_automatico" as const, telaVermelhaId: null, aprovadores: [] };
       }
 
@@ -502,6 +544,7 @@ export function createThreeLayerAuditWorkflow(deps: ThreeLayerAuditDeps) {
           minNivelAprovador: 4,
           correlationId: inputData.correlationId,
         });
+        // Suspensa: a etapa fica `running` (aguardando a Tela Vermelha) — não há `done` aqui.
         return await suspend({
           telaVermelhaId: tela.id,
           organizationId: orgId,
@@ -524,6 +567,7 @@ export function createThreeLayerAuditWorkflow(deps: ThreeLayerAuditDeps) {
         throw new Error(`Resume recusado: Tela Vermelha está '${tela.status}', não '${resumeData.decisao}'.`);
       }
       const aprovadores = tela.aprovacoes.map((a) => ({ userId: a.userId, organizationId: a.organizationId }));
+      emitStage(inputData.correlationId, "aprovacao_humana", "done");
       return {
         ...inputData,
         decisao: tela.status === "aprovada" ? ("aprovado_humano" as const) : ("rejeitado_humano" as const),
@@ -539,6 +583,7 @@ export function createThreeLayerAuditWorkflow(deps: ThreeLayerAuditDeps) {
     inputSchema: GateOutputSchema,
     outputSchema: CriticalWorkflowOutputSchema,
     execute: async ({ inputData }) => {
+      emitStage(inputData.correlationId, "finalizacao", "running");
       const liberacoes: Array<{ toolId: string; executado: boolean; resultado: unknown }> = [];
       if (inputData.decisao === "aprovado_humano" && inputData.specialistId && deps.executeApprovedTool) {
         const approver = inputData.aprovadores[0];
@@ -575,6 +620,7 @@ export function createThreeLayerAuditWorkflow(deps: ThreeLayerAuditDeps) {
         default:
           resposta = inputData.executorText;
       }
+      emitStage(inputData.correlationId, "finalizacao", "done");
       return {
         status: inputData.decisao,
         resposta,

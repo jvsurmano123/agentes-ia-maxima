@@ -1,14 +1,19 @@
 /**
  * Lógica pura do Playground Ao Vivo: Cenários Rápidos, escolha de persona, montagem da
- * requisição `POST /api/chat/simulate` e formatação do Raio-X da Execução.
+ * requisição `POST /api/chat/simulate`, formatação do Raio-X da Execução e o reducer
+ * da execução ao vivo (`POST /api/chat/simulate/stream`).
  */
 import {
   CANONICAL_AGENT_IDS,
   type Organizacao,
   type PlaygroundChannel,
+  type PlaygroundGuardrailEvent,
+  type PlaygroundLoadedSkill,
   type PlaygroundPersona,
   type PlaygroundSimulateRequest,
   type PlaygroundSimulateResponse,
+  type PlaygroundStreamEvent,
+  type PlaygroundStreamStage,
 } from "@maxima/shared-types";
 import { isFerramentaDeterministica } from "./deterministic-tools";
 
@@ -284,6 +289,9 @@ export interface ChamadaFerramentaXRay {
   output: unknown;
   erro: string | null;
   at: string | null;
+  /** Somente na execução ao vivo. */
+  estado?: EstadoPasso;
+  durationMs?: number | null;
 }
 
 export interface CapacidadeFaltante {
@@ -385,4 +393,397 @@ export function linkTelaVermelha(telaVermelhaId: string): string {
 
 export function linkPlaygroundAgente(agentId: string): string {
   return `/playground?agentId=${encodeURIComponent(agentId)}`;
+}
+
+// ---------------------------------------------------------------------------
+// Execução ao vivo (NDJSON de `POST /api/chat/simulate/stream`)
+// ---------------------------------------------------------------------------
+
+export type EstadoPasso = "running" | "ok" | "erro" | "cancelado";
+export type FaseExecucao = "executando" | "concluido" | "erro" | "interrompido";
+
+export const ROTULOS_ETAPA: Record<PlaygroundStreamStage, string> = {
+  executor: "Executor",
+  auditor: "Auditor cross-model",
+  aprovacao_humana: "Aprovação Humana",
+  finalizacao: "Finalização",
+};
+
+export const ORDEM_ETAPAS: readonly PlaygroundStreamStage[] = ["executor", "auditor", "aprovacao_humana", "finalizacao"];
+
+type Roteamento = NonNullable<PlaygroundSimulateResponse["routing"]>;
+
+export type PassoExecucao =
+  | { tipo: "roteamento"; chave: string; routing: Roteamento }
+  | { tipo: "agente"; chave: string; agentId: string; delegacao: boolean }
+  | { tipo: "skill"; chave: string; agentId: string; skills: PlaygroundLoadedSkill[] }
+  | {
+      tipo: "ferramenta";
+      chave: string;
+      id: string;
+      toolId: string;
+      agentId: string;
+      tipoFerramenta: "deterministica" | "externa";
+      input: unknown;
+      output: unknown;
+      erro: string | null;
+      estado: EstadoPasso;
+      durationMs: number | null;
+      inicioMs: number;
+    }
+  | { tipo: "guardrail"; chave: string; guard: string; agentId: string; motivo: string }
+  | { tipo: "etapa"; chave: string; stage: PlaygroundStreamStage; estado: EstadoPasso; inicioMs: number; fimMs: number | null };
+
+export interface ResolucaoFerramentasAoVivo {
+  agentId: string;
+  toolIds: string[];
+  missing: string[];
+}
+
+export interface ExecucaoAoVivo {
+  inicioMs: number;
+  /** Momento em que a execução terminou (final, erro ou interrupção). */
+  fimMs: number | null;
+  fase: FaseExecucao;
+  correlationId: string | null;
+  targetAgentId: string | null;
+  modo: PlaygroundSimulateResponse["mode"] | null;
+  modelo: string | null;
+  critico: boolean;
+  routing: Roteamento | null;
+  trilha: string[];
+  skills: PlaygroundLoadedSkill[];
+  toolResolutions: ResolucaoFerramentasAoVivo[];
+  guardrails: PlaygroundGuardrailEvent[];
+  passos: PassoExecucao[];
+  /** Texto parcial (somente `text-delta`; substituído pela resposta oficial no `final`). */
+  texto: string;
+  erro: { code: string; message: string } | null;
+  /** Contador para chaves estáveis dos passos. */
+  seq: number;
+}
+
+export function execucaoInicial(inicioMs: number = Date.now(), dados: { targetAgentId?: string | null } = {}): ExecucaoAoVivo {
+  return {
+    inicioMs,
+    fimMs: null,
+    fase: "executando",
+    correlationId: null,
+    targetAgentId: dados.targetAgentId ?? null,
+    modo: null,
+    modelo: null,
+    critico: false,
+    routing: null,
+    trilha: [],
+    skills: [],
+    toolResolutions: [],
+    guardrails: [],
+    passos: [],
+    texto: "",
+    erro: null,
+    seq: 0,
+  };
+}
+
+function comPasso(estado: ExecucaoAoVivo, criar: (chave: string) => PassoExecucao): ExecucaoAoVivo {
+  const seq = estado.seq + 1;
+  return { ...estado, seq, passos: [...estado.passos, criar(`p${seq}`)] };
+}
+
+/** Fecha passos pendentes: `ok` quando a execução terminou bem, `cancelado` caso contrário. */
+function fecharPendentes(passos: PassoExecucao[], destino: EstadoPasso, agora: number): PassoExecucao[] {
+  return passos.map((passo) => {
+    if (passo.tipo === "ferramenta" && passo.estado === "running") {
+      return { ...passo, estado: destino, durationMs: passo.durationMs ?? Math.max(0, agora - passo.inicioMs) };
+    }
+    if (passo.tipo === "etapa" && passo.estado === "running") {
+      return { ...passo, estado: destino, fimMs: agora };
+    }
+    return passo;
+  });
+}
+
+/**
+ * Reducer puro da execução ao vivo: aplica um evento NDJSON e devolve o novo estado.
+ * Eventos chegando após o fim da execução são ignorados (exceto `final`, idempotente).
+ */
+export function aplicarEventoStream(
+  estado: ExecucaoAoVivo,
+  evento: PlaygroundStreamEvent,
+  agora: number = Date.now(),
+): ExecucaoAoVivo {
+  if (estado.fase !== "executando" && evento.type !== "final") return estado;
+  switch (evento.type) {
+    case "ping":
+      return estado;
+    case "start":
+      return {
+        ...estado,
+        correlationId: evento.correlationId,
+        targetAgentId: evento.targetAgentId,
+        modo: evento.mode,
+        modelo: evento.modelUsed ?? estado.modelo,
+        critico: evento.critico ?? estado.critico,
+      };
+    case "routing":
+      return comPasso({ ...estado, routing: evento.routing }, (chave) => ({
+        tipo: "roteamento",
+        chave,
+        routing: evento.routing,
+      }));
+    case "agent": {
+      if (estado.trilha[estado.trilha.length - 1] === evento.agentId) return estado;
+      const delegacao = estado.trilha.length > 0;
+      return comPasso({ ...estado, trilha: [...estado.trilha, evento.agentId] }, (chave) => ({
+        tipo: "agente",
+        chave,
+        agentId: evento.agentId,
+        delegacao,
+      }));
+    }
+    case "skills": {
+      if (evento.skills.length === 0) return estado;
+      const novas = evento.skills.filter(
+        (skill) =>
+          !estado.skills.some(
+            (atual) => atual.agentId === skill.agentId && atual.name === skill.name && atual.version === skill.version,
+          ),
+      );
+      if (novas.length === 0) return estado;
+      return comPasso({ ...estado, skills: [...estado.skills, ...novas] }, (chave) => ({
+        tipo: "skill",
+        chave,
+        agentId: evento.agentId,
+        skills: novas,
+      }));
+    }
+    case "tool-resolution":
+      return {
+        ...estado,
+        toolResolutions: [
+          ...estado.toolResolutions.filter((item) => item.agentId !== evento.agentId),
+          { agentId: evento.agentId, toolIds: [...evento.toolIds], missing: [...evento.missing] },
+        ],
+      };
+    case "tool-start":
+      if (estado.passos.some((passo) => passo.tipo === "ferramenta" && passo.id === evento.id)) return estado;
+      return comPasso(estado, (chave) => ({
+        tipo: "ferramenta",
+        chave,
+        id: evento.id,
+        toolId: evento.toolId,
+        agentId: evento.agentId,
+        tipoFerramenta: evento.kind,
+        input: evento.input,
+        output: undefined,
+        erro: null,
+        estado: "running",
+        durationMs: null,
+        inicioMs: agora,
+      }));
+    case "tool-end":
+      return {
+        ...estado,
+        passos: estado.passos.map((passo) =>
+          passo.tipo === "ferramenta" && passo.id === evento.id
+            ? {
+                ...passo,
+                output: evento.output,
+                erro: evento.error ?? null,
+                estado: evento.error ? "erro" : "ok",
+                durationMs: evento.durationMs,
+              }
+            : passo,
+        ),
+      };
+    case "guardrail":
+      return comPasso(
+        { ...estado, guardrails: [...estado.guardrails, { guard: evento.guard, agentId: evento.agentId, motivo: evento.motivo }] },
+        (chave) => ({ tipo: "guardrail", chave, guard: evento.guard, agentId: evento.agentId, motivo: evento.motivo }),
+      );
+    case "stage": {
+      const critico = true;
+      const existente = [...estado.passos]
+        .reverse()
+        .find((passo) => passo.tipo === "etapa" && passo.stage === evento.stage && passo.estado === "running");
+      if (evento.state === "done") {
+        if (!existente) {
+          return comPasso({ ...estado, critico }, (chave) => ({
+            tipo: "etapa",
+            chave,
+            stage: evento.stage,
+            estado: "ok",
+            inicioMs: agora,
+            fimMs: agora,
+          }));
+        }
+        return {
+          ...estado,
+          critico,
+          passos: estado.passos.map((passo) =>
+            passo === existente && passo.tipo === "etapa" ? { ...passo, estado: "ok", fimMs: agora } : passo,
+          ),
+        };
+      }
+      if (existente) return { ...estado, critico };
+      return comPasso({ ...estado, critico }, (chave) => ({
+        tipo: "etapa",
+        chave,
+        stage: evento.stage,
+        estado: "running",
+        inicioMs: agora,
+        fimMs: null,
+      }));
+    }
+    case "text-delta":
+      return { ...estado, texto: estado.texto + evento.delta };
+    case "final": {
+      const resposta = evento.response;
+      const fimMs = estado.fimMs ?? agora;
+      return {
+        ...estado,
+        fase: "concluido",
+        fimMs,
+        correlationId: resposta.correlationId,
+        targetAgentId: resposta.targetAgentId,
+        modo: resposta.mode,
+        modelo: resposta.modelUsed ?? estado.modelo,
+        routing: resposta.routing ?? estado.routing,
+        trilha: resposta.trail.length > 0 ? [...resposta.trail] : estado.trilha,
+        texto: resposta.resposta,
+        erro: null,
+        passos: fecharPendentes(estado.passos, "ok", fimMs),
+      };
+    }
+    case "error":
+      return {
+        ...estado,
+        fase: "erro",
+        fimMs: agora,
+        erro: { code: evento.code, message: evento.message },
+        passos: fecharPendentes(estado.passos, "cancelado", agora),
+      };
+    default:
+      return estado;
+  }
+}
+
+/** Encerra a execução do lado do cliente (falha de rede, stream incompleto ou "Parar"). */
+export function encerrarExecucao(
+  estado: ExecucaoAoVivo,
+  fase: Exclude<FaseExecucao, "executando" | "concluido">,
+  agora: number = Date.now(),
+  erro?: { code: string; message: string },
+): ExecucaoAoVivo {
+  if (estado.fase !== "executando") return estado;
+  return {
+    ...estado,
+    fase,
+    fimMs: agora,
+    erro: erro ?? estado.erro,
+    passos: fecharPendentes(estado.passos, "cancelado", agora),
+  };
+}
+
+export function duracaoExecucaoMs(estado: ExecucaoAoVivo, agora: number = Date.now()): number {
+  return Math.max(0, (estado.fimMs ?? agora) - estado.inicioMs);
+}
+
+/** "4,2 s" com uma casa (cronômetro do cabeçalho de passos). */
+export function formatarDuracaoCurta(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) return "—";
+  if (ms < 1000) return `${Math.round(ms)} ms`;
+  return `${(ms / 1000).toLocaleString("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} s`;
+}
+
+export function rotuloPassos(total: number): string {
+  return total === 1 ? "1 passo" : `${total} passos`;
+}
+
+/** Etapa do Workflow Crítico em andamento (para o texto "Auditando resposta…"). */
+export function etapaAtual(estado: ExecucaoAoVivo): PlaygroundStreamStage | null {
+  for (let indice = estado.passos.length - 1; indice >= 0; indice -= 1) {
+    const passo = estado.passos[indice];
+    if (passo?.tipo === "etapa" && passo.estado === "running") return passo.stage;
+  }
+  return null;
+}
+
+export interface EtapaRaioX {
+  stage: PlaygroundStreamStage;
+  rotulo: string;
+  estado: EstadoPasso | "pendente";
+}
+
+export interface RaioXParcial {
+  modo: PlaygroundSimulateResponse["mode"] | null;
+  targetAgentId: string | null;
+  trilha: string[];
+  roteamento: Roteamento | null;
+  skills: PlaygroundLoadedSkill[];
+  ferramentasDeterministicas: ChamadaFerramentaXRay[];
+  ferramentasExternas: ChamadaFerramentaXRay[];
+  capacidadesFaltantes: CapacidadeFaltante[];
+  guardrails: PlaygroundGuardrailEvent[];
+  modelo: string | null;
+  correlationId: string | null;
+  critico: boolean;
+  etapas: EtapaRaioX[];
+  fase: FaseExecucao;
+}
+
+/** O que o Raio-X consegue mostrar enquanto a execução ainda está em andamento. */
+export function raioXParcial(estado: ExecucaoAoVivo): RaioXParcial {
+  const chamadas: ChamadaFerramentaXRay[] = [];
+  for (const passo of estado.passos) {
+    if (passo.tipo !== "ferramenta") continue;
+    chamadas.push({
+      chave: passo.chave,
+      agentId: passo.agentId,
+      toolId: passo.toolId,
+      tipo: passo.tipoFerramenta,
+      input: passo.input,
+      output: passo.output,
+      erro: passo.erro,
+      at: null,
+      estado: passo.estado,
+      durationMs: passo.durationMs,
+    });
+  }
+  const capacidadesFaltantes: CapacidadeFaltante[] = [];
+  for (const resolucao of estado.toolResolutions) {
+    for (const capacidade of resolucao.missing) {
+      if (!capacidadesFaltantes.some((item) => item.agentId === resolucao.agentId && item.capacidade === capacidade)) {
+        capacidadesFaltantes.push({ agentId: resolucao.agentId, capacidade });
+      }
+    }
+  }
+  const etapas: EtapaRaioX[] = estado.critico
+    ? ORDEM_ETAPAS.map((stage) => {
+        const passo = [...estado.passos].reverse().find((item) => item.tipo === "etapa" && item.stage === stage);
+        return {
+          stage,
+          rotulo: ROTULOS_ETAPA[stage],
+          estado: passo && passo.tipo === "etapa" ? passo.estado : "pendente",
+        };
+      })
+    : [];
+  const trilha =
+    estado.trilha.length > 0 ? [...estado.trilha] : estado.targetAgentId ? [estado.targetAgentId] : [];
+  return {
+    modo: estado.modo,
+    targetAgentId: estado.targetAgentId,
+    trilha,
+    roteamento: estado.routing,
+    skills: estado.skills,
+    ferramentasDeterministicas: chamadas.filter((chamada) => chamada.tipo === "deterministica"),
+    ferramentasExternas: chamadas.filter((chamada) => chamada.tipo === "externa"),
+    capacidadesFaltantes,
+    guardrails: estado.guardrails,
+    modelo: estado.modelo,
+    correlationId: estado.correlationId,
+    critico: estado.critico,
+    etapas,
+    fase: estado.fase,
+  };
 }

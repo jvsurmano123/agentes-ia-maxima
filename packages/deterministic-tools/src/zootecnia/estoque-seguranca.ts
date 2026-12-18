@@ -9,7 +9,8 @@ export const CalcularEstoqueSegurancaInputSchema = z.object({
   estoqueAtualKg: FiniteNumberSchema.nonnegative(),
   consumoDiarioKg: FiniteNumberSchema.positive(),
   leadTimeFabricaDias: FiniteNumberSchema.nonnegative(),
-  margemSegurancaDias: FiniteNumberSchema.nonnegative().default(5),
+  /** Margem de segurança em dias, da Ficha da Organização. Obrigatória; 0 só para ler a cobertura. */
+  margemSegurancaDias: FiniteNumberSchema.nonnegative(),
 });
 export type CalcularEstoqueSegurancaInput = z.input<
   typeof CalcularEstoqueSegurancaInputSchema
@@ -64,7 +65,7 @@ export function calcularEstoqueSeguranca(
 export const calcularEstoqueSegurancaTool = createTool({
   id: "calcularEstoqueSeguranca",
   description:
-    "Calcula dias de cobertura, ponto de reposição, necessidade de reposição, quantidade sugerida e urgência de estoque a partir do consumo diário, lead time e margem de segurança. Função pura, agnóstica à origem dos dados.",
+    "Calcula dias de cobertura, ponto de reposição, necessidade de reposição, quantidade sugerida e urgência de estoque a partir do consumo diário, lead time e margem de segurança. A margem é da Ficha da Organização (não existe margem universal); sem margem combinada, passe 0 só para ler a cobertura e pergunte a margem antes de julgar a reposição. Função pura, agnóstica à origem dos dados.",
   inputSchema: CalcularEstoqueSegurancaInputSchema,
   outputSchema: CalcularEstoqueSegurancaOutputSchema,
   execute: async (inputData) => calcularEstoqueSeguranca(inputData),

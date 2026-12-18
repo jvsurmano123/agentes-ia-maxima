@@ -8,7 +8,7 @@ import {
   validarDesvioBalanca,
 } from "@maxima/deterministic-tools";
 import { GovernanceError } from "@maxima/governance-db";
-import { CANONICAL_AGENT_IDS } from "@maxima/shared-types";
+import { CANONICAL_AGENT_IDS, DIRECTOR_TO_SUBORDINATES } from "@maxima/shared-types";
 import {
   getSkillByName,
   loadCanonicalSkills,
@@ -46,11 +46,14 @@ async function execTool(tool: AnyTool | undefined, input: unknown): Promise<any>
   return tool!.execute!(input as any, {} as any);
 }
 
-describe("Contrato Cross-Package: 22 POPs Canônicos (sop-engine <-> deterministic-tools)", () => {
+/** Um POP por especialista do organograma (ADR-0011): 44 hoje, derivado da hierarquia. */
+const TOTAL_POPS_CANONICOS = Object.values(DIRECTOR_TO_SUBORDINATES).reduce((total, ids) => total + ids.length, 0);
+
+describe("Contrato Cross-Package: POPs Canônicos (sop-engine <-> deterministic-tools)", () => {
   const canonicalSkills = loadCanonicalSkills();
 
-  it("carrega exatamente os 22 SKILL.md canônicos e valida todos sem erros", () => {
-    expect(canonicalSkills).toHaveLength(22);
+  it("carrega exatamente um SKILL.md por especialista e valida todos sem erros", () => {
+    expect(canonicalSkills).toHaveLength(TOTAL_POPS_CANONICOS);
 
     const knownTools = Object.keys(ALL_DETERMINISTIC_TOOLS);
     for (const skill of canonicalSkills) {
@@ -65,7 +68,7 @@ describe("Contrato Cross-Package: 22 POPs Canônicos (sop-engine <-> determinist
     }
   });
 
-  it("resolve cada requiredDeterministicTools de todos os 22 SKILL.md em ALL_DETERMINISTIC_TOOLS", () => {
+  it("resolve cada requiredDeterministicTools de todos os SKILL.md em ALL_DETERMINISTIC_TOOLS", () => {
     const referencedTools = new Set<string>();
 
     for (const skill of canonicalSkills) {
@@ -83,11 +86,11 @@ describe("Contrato Cross-Package: 22 POPs Canônicos (sop-engine <-> determinist
       expect(Object.keys(resolved)).toHaveLength(required.length);
     }
 
-    // Sanity check: todas as 11 Ferramentas Determinísticas canônicas são efetivamente usadas nos POPs
+    // Sanity check: todas as Ferramentas Determinísticas canônicas são efetivamente usadas nos POPs
     expect(referencedTools.size).toBe(Object.keys(ALL_DETERMINISTIC_TOOLS).length);
   });
 
-  it("popAdherenceScorer valida aderência e detecta violações em todos os 22 POPs canônicos", () => {
+  it("popAdherenceScorer valida aderência e detecta violações em todos os POPs canônicos", () => {
     for (const skill of canonicalSkills) {
       const fm = skill.frontmatter;
       const orgId = "11111111-1111-4111-8111-111111111111";
@@ -141,6 +144,7 @@ describe("Contrato Cross-Package: 22 POPs Canônicos (sop-engine <-> determinist
       }
 
       // 3) Se exige Ferramenta Determinística, omitir todas deve falhar
+      //    (com meta na Ficha, o CHECK `avaliarDesvioMeta` também é obrigatório).
       if (fm.requiredDeterministicTools.length > 0) {
         const skippedTool = popAdherenceScorer({
           skill,
@@ -149,6 +153,7 @@ describe("Contrato Cross-Package: 22 POPs Canônicos (sop-engine <-> determinist
             userId,
             maxNivelPermissao: 4,
           },
+          metaNaFicha: true,
           calledToolIds: [],
           hitlSuspended: fm.requiresHitl,
           crossModelAuditExecuted: fm.requiresCrossModelAudit,

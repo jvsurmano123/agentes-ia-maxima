@@ -777,7 +777,7 @@ describe("InMemoryGovernanceStore — garantias específicas", () => {
     await expectGovErr(store.createAgendamento(a.id, { agentId: "orquestrador", cronExpr: "todo dia" }), "ENTRADA_INVALIDA");
     await expectGovErr(store.createPapel(a.id, { nome: "Super", nivelPermissao: 5 as 4 }), "ENTRADA_INVALIDA");
     await expectGovErr(store.createUnidade("6f1c1d3e-2b9a-4c1f-9d2e-0a1b2c3d4e5f", { nome: "Fantasma", tipo: "fazenda" }), "NAO_ENCONTRADO");
-    const ag = await store.createAgendamento(a.id, { agentId: "fazenda-sal-rotas", cronExpr: "0 6 * * 1-5" });
+    const ag = await store.createAgendamento(a.id, { agentId: "fazenda-recria-suplementacao", cronExpr: "0 6 * * 1-5" });
     expect(ag).toMatchObject({ timezone: "America/Sao_Paulo", ativo: true, ultimaExecucaoEm: null });
     await store.registrarExecucaoAgendamento(a.id, ag.id, new Date("2026-12-17T09:00:00Z"));
     expect((await store.listAgendamentos(a.id, { somenteAtivos: true }))[0]!.ultimaExecucaoEm).toBe(

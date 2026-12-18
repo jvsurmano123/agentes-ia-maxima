@@ -21,9 +21,19 @@ import { cookiesDoCabecalho, obterUsuario } from "../../../../lib/auth/server";
 import { adminToken, erroJson, internalBaseUrl } from "../../../../lib/server/mastra";
 
 export const dynamic = "force-dynamic";
+/** Mesmo teto do mastra-server (`vercel.json`): uma execução ao vivo nunca passa disso. */
+export const maxDuration = 60;
 
-/** Simulações reais com LLM podem levar dezenas de segundos. */
+/** Simulações reais com LLM podem levar dezenas de segundos (até chegarem os cabeçalhos). */
 const UPSTREAM_TIMEOUT_MS = 90_000;
+
+/** Respostas incrementais repassadas sem buffer (Playground ao vivo). */
+const TIPOS_STREAMING = ["application/x-ndjson", "text/event-stream"] as const;
+
+function ehStreaming(tipo: string | null): boolean {
+  const base = tipo?.split(";")[0]?.trim().toLowerCase() ?? "";
+  return TIPOS_STREAMING.some((item) => item === base);
+}
 
 /** Somente estes prefixos do mastra-server podem ser alcançados pelo proxy. */
 const PREFIXOS_PERMITIDOS = ["health", "api/admin/", "api/chat/"] as const;
@@ -69,6 +79,11 @@ async function encaminhar(request: NextRequest, ctx: { params: Promise<{ path: s
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS);
+  // Navegador desistiu (botão Parar, aba fechada): cancela o upstream também.
+  const sinalCliente = (request as { signal?: AbortSignal }).signal;
+  const abortarUpstream = () => controller.abort();
+  if (sinalCliente?.aborted) controller.abort();
+  else sinalCliente?.addEventListener("abort", abortarUpstream, { once: true });
   try {
     const upstream = await fetch(destino, {
       method: metodo,
@@ -78,15 +93,31 @@ async function encaminhar(request: NextRequest, ctx: { params: Promise<{ path: s
       redirect: "manual",
       signal: controller.signal,
     });
+    const tipo = upstream.headers.get("content-type");
+    if (ehStreaming(tipo) && upstream.body) {
+      // O timeout vale só até os cabeçalhos; daí em diante o corpo flui sem buffer
+      // e termina quando o upstream fecha ou o navegador aborta.
+      clearTimeout(timer);
+      return new Response(upstream.body, {
+        status: upstream.status,
+        headers: new Headers({
+          "content-type": tipo ?? "application/x-ndjson",
+          "cache-control": "no-store, no-transform",
+          "x-accel-buffering": "no",
+        }),
+      });
+    }
+    sinalCliente?.removeEventListener("abort", abortarUpstream);
     const texto = await upstream.text();
     const respostaHeaders = new Headers({ "cache-control": "no-store" });
-    const tipo = upstream.headers.get("content-type");
     if (tipo) respostaHeaders.set("content-type", tipo);
     return new Response(upstream.status === 204 ? null : texto, {
       status: upstream.status,
       headers: respostaHeaders,
     });
   } catch (erro) {
+    sinalCliente?.removeEventListener("abort", abortarUpstream);
+    if (sinalCliente?.aborted) return erroJson(499, "REQUISICAO_CANCELADA", "Requisição cancelada pelo navegador.");
     const abortado = erro instanceof Error && erro.name === "AbortError";
     const detalhe = erro instanceof Error ? (erro.cause instanceof Error ? erro.cause.message : erro.message) : String(erro);
     return abortado

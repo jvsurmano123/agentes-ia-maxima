@@ -24,6 +24,13 @@ export const CANONICAL_DETERMINISTIC_TOOLS = [
   "classificarFarolPasto",
   "simularCenarioPecuario",
   "calcularEstoqueSeguranca",
+  "calcularGanhoCarcaca",
+  "calcularIndicadoresRebanho",
+  "calcularDreGerencial",
+  "calcularResultadoPorCabeca",
+  "projetarCurvaPeso",
+  "calcularCustoDieta",
+  "avaliarDesvioMeta",
 ] as const;
 
 export type CanonicalDeterministicToolId = (typeof CANONICAL_DETERMINISTIC_TOOLS)[number];

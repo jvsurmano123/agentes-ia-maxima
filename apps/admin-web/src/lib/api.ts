@@ -2,8 +2,10 @@ import {
   AgentSourceSchema,
   AgentTrainingConfigSchema,
   EffectiveAgentSchema,
+  PLAYGROUND_STREAM_CONTENT_TYPE,
   PlaygroundPersonaSchema,
   PlaygroundSimulateResponseSchema,
+  PlaygroundStreamEventSchema,
   SkillCatalogEntrySchema,
   SkillVersionRecordSchema,
   emptyTrainingConfig,
@@ -20,6 +22,7 @@ import type {
   PlaygroundPersona,
   PlaygroundSimulateRequest,
   PlaygroundSimulateResponse,
+  PlaygroundStreamEvent,
   SkillCatalogEntry,
   SkillVersionRecord,
   UpdateAgentRequest,
@@ -1140,6 +1143,39 @@ function extrairDecisaoTela(
   };
 }
 
+// ---------------------------------------------------------------------------
+// Playground ao vivo — NDJSON
+// ---------------------------------------------------------------------------
+
+/** Código do resultado quando o operador clica em "Parar". */
+export const CODIGO_EXECUCAO_INTERROMPIDA = "INTERROMPIDO";
+
+/**
+ * Acrescenta `chunk` ao `resto` pendente e devolve as linhas completas (sem `\r`,
+ * sem vazias) e o novo resto — a última linha só sai quando chega o seu `\n`.
+ */
+export function separarLinhasNdjson(resto: string, chunk: string): { linhas: string[]; resto: string } {
+  const partes = (resto + chunk).split("\n");
+  const novoResto = partes.pop() ?? "";
+  const linhas = partes.map((linha) => linha.replace(/\r$/, "").trim()).filter((linha) => linha.length > 0);
+  return { linhas, resto: novoResto };
+}
+
+/** Interpreta uma linha NDJSON (ou `data:` de SSE); ignora JSON inválido e eventos desconhecidos. */
+export function interpretarLinhaStream(linha: string): PlaygroundStreamEvent | null {
+  let conteudo = linha.trim();
+  if (conteudo.startsWith("data:")) conteudo = conteudo.slice(5).trim();
+  if (!conteudo || conteudo.startsWith(":")) return null;
+  let json: unknown;
+  try {
+    json = JSON.parse(conteudo) as unknown;
+  } catch {
+    return null;
+  }
+  const parsed = PlaygroundStreamEventSchema.safeParse(json);
+  return parsed.success ? parsed.data : null;
+}
+
 export class AdminApiClient {
   private readonly baseUrl: string;
   private readonly adminToken: string | null;
@@ -1186,34 +1222,7 @@ export class AdminApiClient {
         cache: "no-store",
         signal: controller.signal,
       });
-      if (!response.ok) {
-        let detalhe = "";
-        let body: unknown = null;
-        try {
-          const texto = await response.text();
-          if (texto) {
-            detalhe = `: ${texto.slice(0, 140)}`;
-            try {
-              body = JSON.parse(texto) as unknown;
-            } catch {
-              body = texto;
-            }
-          }
-        } catch {
-          // corpo indisponível — mantém apenas o status HTTP
-        }
-        if (
-          response.status === 401 &&
-          noNavegador() &&
-          usaProxyStudio(this.baseUrl) &&
-          isRecord(body) &&
-          body.error === CODIGO_SESSAO_EXPIRADA
-        ) {
-          // Sessão do operador expirou: volta ao login preservando a tela atual.
-          window.location.assign(urlLogin(`${window.location.pathname}${window.location.search}`));
-        }
-        return { ok: false, reason: `HTTP ${response.status}${detalhe}`, status: response.status, body };
-      }
+      if (!response.ok) return await this.falhaHttp(response);
       if (response.status === 204) return { ok: true, data: null, status: 204 };
       try {
         const data = (await response.json()) as unknown;
@@ -1226,6 +1235,36 @@ export class AdminApiClient {
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  /** Lê o corpo de uma resposta não-2xx e trata a sessão expirada (redireciona ao login). */
+  private async falhaHttp(response: Response): Promise<Extract<RawResult, { ok: false }>> {
+    let detalhe = "";
+    let body: unknown = null;
+    try {
+      const texto = await response.text();
+      if (texto) {
+        detalhe = `: ${texto.slice(0, 140)}`;
+        try {
+          body = JSON.parse(texto) as unknown;
+        } catch {
+          body = texto;
+        }
+      }
+    } catch {
+      // corpo indisponível — mantém apenas o status HTTP
+    }
+    if (
+      response.status === 401 &&
+      noNavegador() &&
+      usaProxyStudio(this.baseUrl) &&
+      isRecord(body) &&
+      body.error === CODIGO_SESSAO_EXPIRADA
+    ) {
+      // Sessão do operador expirou: volta ao login preservando a tela atual.
+      window.location.assign(urlLogin(`${window.location.pathname}${window.location.search}`));
+    }
+    return { ok: false, reason: `HTTP ${response.status}${detalhe}`, status: response.status, body };
   }
 
   private orgPath(orgId: string): string {
@@ -1656,6 +1695,159 @@ export class AdminApiClient {
       input,
       (data) => normalizarSimulacao(data, input),
     );
+  }
+
+  /**
+   * `POST /api/chat/simulate/stream` — Playground ao vivo (NDJSON, um evento por linha).
+   *
+   * Cada evento válido vai para `onEvent` assim que chega; o resultado vem do evento
+   * `final` (fonte da verdade). `error` no stream, stream sem `final` ou falha de rede
+   * viram `{ ok: false }`; abortar via `signal` devolve o código {@link CODIGO_EXECUCAO_INTERROMPIDA}.
+   * Servidor antigo (404/405) ou resposta que não é NDJSON → cai para `simularChat`.
+   */
+  async simularChatStream(
+    input: PlaygroundSimulateRequest,
+    opcoes: { onEvent?: (evento: PlaygroundStreamEvent) => void; signal?: AbortSignal } = {},
+  ): Promise<StudioResult<PlaygroundSimulateResponse>> {
+    const { onEvent, signal } = opcoes;
+    const interrompido = (): StudioResult<PlaygroundSimulateResponse> => ({
+      ok: false,
+      error: {
+        status: null,
+        code: CODIGO_EXECUCAO_INTERROMPIDA,
+        offline: false,
+        mensagem: "Execução interrompida pelo operador.",
+      },
+    });
+    if (signal?.aborted) return interrompido();
+
+    const controller = new AbortController();
+    let motivoAbort: "usuario" | "tempo" | null = null;
+    const abortar = (motivo: "usuario" | "tempo") => {
+      if (motivoAbort) return;
+      motivoAbort = motivo;
+      controller.abort();
+    };
+    const onAbortExterno = () => abortar("usuario");
+    signal?.addEventListener("abort", onAbortExterno, { once: true });
+    // Até os cabeçalhos: mesmo teto das demais chamadas. Depois: inatividade (o servidor manda `ping`).
+    let timer: ReturnType<typeof setTimeout> = setTimeout(() => abortar("tempo"), this.timeoutMs);
+    const rearmar = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => abortar("tempo"), this.timeoutMs);
+    };
+    const falhaRede = (erro: unknown): StudioResult<PlaygroundSimulateResponse> => {
+      if (motivoAbort === "usuario") return interrompido();
+      const reason =
+        motivoAbort === "tempo" ? "Tempo esgotado aguardando o mastra-server" : formatarErro(erro);
+      return { ok: false, error: mapearErroApi({ reason, status: null, body: null }) };
+    };
+
+    try {
+      const headers: Record<string, string> = {
+        Accept: `${PLAYGROUND_STREAM_CONTENT_TYPE}, application/json`,
+        "Content-Type": "application/json",
+      };
+      if (this.adminToken) headers["Authorization"] = `Bearer ${this.adminToken}`;
+      let response: Response;
+      try {
+        response = await this.fetchImpl(`${this.baseUrl}/api/chat/simulate/stream`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify(input),
+          cache: "no-store",
+          signal: controller.signal,
+        });
+      } catch (erro) {
+        return falhaRede(erro);
+      }
+
+      if (!response.ok) {
+        // Servidor sem a rota de streaming (versão anterior): usa o endpoint clássico.
+        if (response.status === 404 || response.status === 405) {
+          await response.body?.cancel().catch(() => undefined);
+          return motivoAbort === "usuario" ? interrompido() : await this.simularChat(input);
+        }
+        return { ok: false, error: mapearErroApi(await this.falhaHttp(response)) };
+      }
+
+      const tipo = response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() ?? "";
+      const ehStream = tipo === PLAYGROUND_STREAM_CONTENT_TYPE || tipo === "text/event-stream";
+      if (!ehStream || !response.body) {
+        // Servidor respondeu o JSON completo (sem streaming): aproveita se for um Raio-X válido.
+        let data: unknown = null;
+        try {
+          data = (await response.json()) as unknown;
+        } catch {
+          data = null;
+        }
+        const normalizada = data === null ? null : normalizarSimulacao(data, input);
+        if (normalizada) return { ok: true, data: normalizada, source: "live" };
+        return motivoAbort === "usuario" ? interrompido() : await this.simularChat(input);
+      }
+
+      rearmar();
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let resto = "";
+      let final: PlaygroundSimulateResponse | null = null;
+      let erroStream: { code: string; message: string } | null = null;
+      const processar = (linhas: string[]) => {
+        for (const linha of linhas) {
+          const evento = interpretarLinhaStream(linha);
+          if (!evento) continue;
+          if (evento.type === "final") {
+            final = normalizarSimulacao(evento.response, input) ?? evento.response;
+          } else if (evento.type === "error") {
+            erroStream = { code: evento.code, message: evento.message };
+          }
+          try {
+            onEvent?.(evento);
+          } catch {
+            // erro no consumidor não derruba a leitura do stream
+          }
+        }
+      };
+      try {
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          rearmar();
+          const partes = separarLinhasNdjson(resto, decoder.decode(value, { stream: true }));
+          resto = partes.resto;
+          processar(partes.linhas);
+        }
+        const ultimas = separarLinhasNdjson(resto, `${decoder.decode()}\n`);
+        processar(ultimas.linhas);
+      } catch (erro) {
+        if (final) return { ok: true, data: final, source: "live" };
+        return falhaRede(erro);
+      } finally {
+        reader.releaseLock?.();
+      }
+
+      if (final) return { ok: true, data: final, source: "live" };
+      const erroFinal = erroStream as { code: string; message: string } | null;
+      if (erroFinal) {
+        return {
+          ok: false,
+          error: { status: response.status, code: erroFinal.code, offline: false, mensagem: erroFinal.message },
+        };
+      }
+      if (motivoAbort === "usuario") return interrompido();
+      return {
+        ok: false,
+        error: {
+          status: response.status,
+          code: "STREAM_INCOMPLETO",
+          offline: false,
+          mensagem: "A conexão com o mastra-server terminou antes da resposta final.",
+        },
+      };
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbortExterno);
+    }
   }
 
   /** `POST /telas-vermelhas/:id/decidir` com corpo simplificado (servidor resolve o Nível 4). */

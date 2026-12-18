@@ -8,8 +8,10 @@ export type StatusConsumoCurva = z.infer<typeof StatusConsumoCurvaSchema>;
 export const AvaliarCurvaConsumoInputSchema = z.object({
   pesoVivoMedioKg: FiniteNumberSchema.positive(),
   consumoRealizadoKgMs: FiniteNumberSchema.nonnegative(),
-  metaPctPesoVivo: FiniteNumberSchema.positive().default(2.4),
-  toleranciaPct: FiniteNumberSchema.nonnegative().default(5),
+  /** Meta de consumo de MS em % do peso vivo — da Ficha (definida pelo nutricionista). Obrigatória. */
+  metaPctPesoVivo: FiniteNumberSchema.positive(),
+  /** Tolerância combinada (% sobre a meta), da Ficha. Não informada = tolerância zero. */
+  toleranciaPct: FiniteNumberSchema.nonnegative().optional(),
 });
 export type AvaliarCurvaConsumoInput = z.input<typeof AvaliarCurvaConsumoInputSchema>;
 
@@ -23,7 +25,10 @@ export const AvaliarCurvaConsumoOutputSchema = z.object({
 });
 export type AvaliarCurvaConsumoOutput = z.infer<typeof AvaliarCurvaConsumoOutputSchema>;
 
-/** Função pura e agnóstica à origem dos dados. */
+/**
+ * Metodologia Máxima: a meta de consumo e a tolerância são da Organização (Ficha) — não
+ * existe curva universal. Função pura e agnóstica à origem dos dados.
+ */
 export function avaliarCurvaConsumo(
   input: AvaliarCurvaConsumoInput,
 ): AvaliarCurvaConsumoOutput {
@@ -33,12 +38,14 @@ export function avaliarCurvaConsumo(
   const metaKgMs =
     parsed.pesoVivoMedioKg * (parsed.metaPctPesoVivo / 100);
   const desvioKgMs = parsed.consumoRealizadoKgMs - metaKgMs;
-  const desvioPct = metaKgMs === 0 ? 0 : (desvioKgMs / metaKgMs) * 100;
+  // Classifica pelo desvio arredondado (o mesmo número mostrado): sem ruído de ponto flutuante.
+  const desvioPct = metaKgMs === 0 ? 0 : round((desvioKgMs / metaKgMs) * 100, 2);
 
+  const toleranciaPct = parsed.toleranciaPct ?? 0;
   let status: StatusConsumoCurva;
-  if (desvioPct < -parsed.toleranciaPct) {
+  if (desvioPct < -toleranciaPct) {
     status = "abaixo";
-  } else if (desvioPct > parsed.toleranciaPct) {
+  } else if (desvioPct > toleranciaPct) {
     status = "acima";
   } else {
     status = "na_meta";
@@ -48,7 +55,7 @@ export function avaliarCurvaConsumo(
     consumoPctPesoVivo: round(consumoPctPesoVivo, 2),
     metaKgMs: round(metaKgMs, 2),
     desvioKgMs: round(desvioKgMs, 2),
-    desvioPct: round(desvioPct, 2),
+    desvioPct,
     status,
     alertaTelaVermelha: status !== "na_meta",
   };
@@ -57,7 +64,7 @@ export function avaliarCurvaConsumo(
 export const avaliarCurvaConsumoTool = createTool({
   id: "avaliarCurvaConsumo",
   description:
-    "Compara o consumo realizado de matéria seca com a curva meta (% do peso vivo), retornando desvio e status (abaixo, na_meta, acima) e sinal de Tela Vermelha fora da tolerância. Função pura, agnóstica à origem dos dados.",
+    "Compara o consumo realizado de matéria seca com a meta de consumo (% do peso vivo) da Ficha da Organização, retornando desvio e status (abaixo, na_meta, acima) e sinal de Tela Vermelha fora da tolerância. Meta obrigatória (sem meta na Ficha, pergunte ao nutricionista/gestor); tolerância não informada = zero. Função pura, agnóstica à origem dos dados.",
   inputSchema: AvaliarCurvaConsumoInputSchema,
   outputSchema: AvaliarCurvaConsumoOutputSchema,
   execute: async (inputData) => avaliarCurvaConsumo(inputData),

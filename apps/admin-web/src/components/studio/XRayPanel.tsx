@@ -11,22 +11,33 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  CircleSlash,
   Copy,
   FileText,
+  Loader2,
   Plug,
   ShieldAlert,
   ShieldCheck,
   Sigma,
 } from "lucide-react";
-import type { PlaygroundLoadedSkill, PlaygroundSimulateResponse } from "@maxima/shared-types";
+import type {
+  PlaygroundGuardrailEvent,
+  PlaygroundLoadedSkill,
+  PlaygroundSimulateResponse,
+} from "@maxima/shared-types";
 import { ErrorAlert } from "@/components/ErrorAlert";
 import { rotuloFerramenta } from "@/lib/deterministic-tools";
 import {
+  formatarDuracaoCurta,
   formatarJson,
   linkTelaVermelha,
   montarRaioX,
+  raioXParcial,
   ROTULOS_STATUS_SIMULACAO,
+  type CapacidadeFaltante,
   type ChamadaFerramentaXRay,
+  type EtapaRaioX,
+  type ExecucaoAoVivo,
   type StatusSimulacao,
 } from "@/lib/playground";
 import { rotuloModelo } from "@/lib/studio";
@@ -81,7 +92,7 @@ const CLASSE_ORIGEM_POP: Record<PlaygroundLoadedSkill["source"], string> = {
 // Seção colapsável "Título ▾"
 // ---------------------------------------------------------------------------
 
-type SecaoId = "resumo" | "trilha" | "pops" | "ferramentas" | "capacidades" | "guardrails";
+type SecaoId = "resumo" | "workflow" | "trilha" | "pops" | "ferramentas" | "capacidades" | "guardrails";
 
 function Secao({
   id,
@@ -161,13 +172,25 @@ function ChamadaFerramenta({ chamada }: { chamada: ChamadaFerramentaXRay }) {
         <span className="xr-mono">{chamada.toolId}</span>
         {chamada.erro ? <span className="badge is-red">Erro</span> : null}
         <span className="xr-tool-agent">{chamada.agentId}</span>
+        {chamada.durationMs !== undefined && chamada.durationMs !== null ? (
+          <span className="xr-tool-time">{formatarDuracaoCurta(chamada.durationMs)}</span>
+        ) : null}
+        {chamada.estado === "running" ? (
+          <Loader2 size={12} className="spin xr-tool-state" aria-label="Em execução" />
+        ) : chamada.estado === "ok" ? (
+          <Check size={12} className="xr-tool-state is-ok" aria-label="Concluída" />
+        ) : null}
       </summary>
       <div className="xr-tool-body">
         {deterministica ? <span className="text-sm text-2">{rotuloFerramenta(chamada.toolId)}</span> : null}
         <span className="xr-io-label">Input</span>
         <pre className="code-block">{formatarJson(chamada.input)}</pre>
         <span className="xr-io-label">Output</span>
-        <pre className="code-block">{formatarJson(chamada.output)}</pre>
+        {chamada.estado === "running" ? (
+          <p className="xr-muted">Aguardando retorno…</p>
+        ) : (
+          <pre className="code-block">{formatarJson(chamada.output)}</pre>
+        )}
         {chamada.erro ? (
           <div className="xr-tool-error" role="alert">
             <AlertCircle size={13} />
@@ -185,11 +208,83 @@ function ChamadaFerramenta({ chamada }: { chamada: ChamadaFerramentaXRay }) {
 
 export interface XRayPanelProps {
   resposta: PlaygroundSimulateResponse | null;
-  /** Estado do turno selecionado (para skeleton e erro). */
-  estado?: "vazio" | "enviando" | "ok" | "erro";
+  /** Estado do turno selecionado (para execução ao vivo, skeleton e erro). */
+  estado?: "vazio" | "enviando" | "streaming" | "ok" | "erro";
   erro?: ApiErrorInfo;
+  /** Execução ao vivo (NDJSON): renderiza o Raio-X progressivamente enquanto roda. */
+  aoVivo?: ExecucaoAoVivo | null;
   nomeAgente?: (agentId: string) => string | null;
   nomeOrganizacao?: (orgId: string) => string | null;
+}
+
+/** Modelo único que o painel renderiza — vindo da resposta final ou da execução em andamento. */
+interface VisaoRaioX {
+  emExecucao: boolean;
+  status: StatusSimulacao | null;
+  modo: PlaygroundSimulateResponse["mode"] | null;
+  targetAgentId: string | null;
+  effectiveOrganizationId: string | null;
+  modelo: string | null;
+  latenciaMs: number | null;
+  correlationId: string | null;
+  workflowRunId: string | null;
+  telaVermelhaId: string | null;
+  trilha: string[];
+  roteamento: PlaygroundSimulateResponse["routing"];
+  skills: PlaygroundLoadedSkill[];
+  ferramentasDeterministicas: ChamadaFerramentaXRay[];
+  ferramentasExternas: ChamadaFerramentaXRay[];
+  capacidadesFaltantes: CapacidadeFaltante[];
+  guardrails: PlaygroundGuardrailEvent[];
+  etapas: EtapaRaioX[];
+}
+
+function visaoDaResposta(resposta: PlaygroundSimulateResponse, aoVivo: ExecucaoAoVivo | null | undefined): VisaoRaioX {
+  const raioX = montarRaioX(resposta);
+  return {
+    emExecucao: false,
+    status: raioX.status,
+    modo: raioX.modo,
+    targetAgentId: resposta.targetAgentId,
+    effectiveOrganizationId: resposta.effectiveOrganizationId,
+    modelo: resposta.modelUsed,
+    latenciaMs: Number.isFinite(resposta.latencyMs) ? Math.round(resposta.latencyMs) : null,
+    correlationId: raioX.correlationId,
+    workflowRunId: raioX.workflowRunId,
+    telaVermelhaId: raioX.telaVermelhaId,
+    trilha: raioX.trilha,
+    roteamento: raioX.roteamento,
+    skills: raioX.skills,
+    ferramentasDeterministicas: raioX.ferramentasDeterministicas,
+    ferramentasExternas: raioX.ferramentasExternas,
+    capacidadesFaltantes: raioX.capacidadesFaltantes,
+    guardrails: raioX.guardrails,
+    etapas: aoVivo ? raioXParcial(aoVivo).etapas : [],
+  };
+}
+
+function visaoAoVivo(aoVivo: ExecucaoAoVivo): VisaoRaioX {
+  const parcial = raioXParcial(aoVivo);
+  return {
+    emExecucao: parcial.fase === "executando",
+    status: null,
+    modo: parcial.modo,
+    targetAgentId: parcial.targetAgentId,
+    effectiveOrganizationId: null,
+    modelo: parcial.modelo,
+    latenciaMs: null,
+    correlationId: parcial.correlationId,
+    workflowRunId: null,
+    telaVermelhaId: null,
+    trilha: parcial.trilha,
+    roteamento: parcial.roteamento,
+    skills: parcial.skills,
+    ferramentasDeterministicas: parcial.ferramentasDeterministicas,
+    ferramentasExternas: parcial.ferramentasExternas,
+    capacidadesFaltantes: parcial.capacidadesFaltantes,
+    guardrails: parcial.guardrails,
+    etapas: parcial.etapas,
+  };
 }
 
 function Cabecalho({ children }: { children?: ReactNode }) {
@@ -204,18 +299,31 @@ function Cabecalho({ children }: { children?: ReactNode }) {
   );
 }
 
-export function XRayPanel({ resposta, estado = "vazio", erro, nomeAgente, nomeOrganizacao }: XRayPanelProps) {
+function ChipEmExecucao() {
+  return (
+    <span className="chip">
+      <span className="dot is-green is-pulse" aria-hidden="true" /> Em execução
+    </span>
+  );
+}
+
+function IconeEtapa({ estado }: { estado: EtapaRaioX["estado"] }) {
+  if (estado === "running") return <Loader2 size={12} className="spin" aria-label="Em andamento" />;
+  if (estado === "ok") return <Check size={12} className="xr-etapa-ok" aria-label="Concluída" />;
+  if (estado === "pendente") return <span className="xr-etapa-pendente" aria-label="Pendente" />;
+  return <CircleSlash size={12} className="text-3" aria-label="Não concluída" />;
+}
+
+export function XRayPanel({ resposta, estado = "vazio", erro, aoVivo, nomeAgente, nomeOrganizacao }: XRayPanelProps) {
   const [fechadas, setFechadas] = useState<Partial<Record<SecaoId, boolean>>>({});
   const alternar = (id: SecaoId) => setFechadas((atual) => ({ ...atual, [id]: !atual[id] }));
   const aberta = (id: SecaoId) => !fechadas[id];
 
-  if (estado === "enviando") {
+  if (estado === "enviando" || (estado === "streaming" && !aoVivo)) {
     return (
       <>
         <Cabecalho>
-          <span className="chip">
-            <span className="dot is-gray is-pulse" aria-hidden="true" /> Executando
-          </span>
+          <ChipEmExecucao />
         </Cabecalho>
         <div className="xr-loading" aria-busy="true" aria-label="Carregando Raio-X">
           <div className="skeleton" style={{ width: "62%" }} />
@@ -227,22 +335,41 @@ export function XRayPanel({ resposta, estado = "vazio", erro, nomeAgente, nomeOr
     );
   }
 
+  const parcialComPassos = aoVivo && aoVivo.passos.length > 0 ? aoVivo : null;
+
   if (estado === "erro" && erro) {
+    const interrompido = erro.code === "INTERROMPIDO";
     return (
       <>
         <Cabecalho>
           <span className="chip">
-            <span className="dot is-red" aria-hidden="true" /> Falhou
+            <span className={`dot ${interrompido ? "is-gray" : "is-red"}`} aria-hidden="true" />
+            {interrompido ? "Interrompida" : "Falhou"}
           </span>
         </Cabecalho>
         <div style={{ padding: "4px" }}>
-          <ErrorAlert erro={erro} titulo="A simulação não retornou Raio-X" />
+          {interrompido ? (
+            <p className="xr-muted">Execução interrompida pelo operador — o Raio-X abaixo mostra o que chegou a rodar.</p>
+          ) : (
+            <ErrorAlert erro={erro} titulo="A simulação não retornou Raio-X" />
+          )}
         </div>
+        {parcialComPassos ? (
+          <CorpoRaioX
+            visao={visaoAoVivo(parcialComPassos)}
+            aberta={aberta}
+            alternar={alternar}
+            nomeAgente={nomeAgente}
+            nomeOrganizacao={nomeOrganizacao}
+          />
+        ) : null}
       </>
     );
   }
 
-  if (!resposta) {
+  const visao = resposta ? visaoDaResposta(resposta, aoVivo) : estado === "streaming" && aoVivo ? visaoAoVivo(aoVivo) : null;
+
+  if (!visao) {
     return (
       <>
         <Cabecalho />
@@ -258,35 +385,58 @@ export function XRayPanel({ resposta, estado = "vazio", erro, nomeAgente, nomeOr
     );
   }
 
-  const raioX = montarRaioX(resposta);
-  const nomeOrgEfetiva = resposta.effectiveOrganizationId
-    ? (nomeOrganizacao?.(resposta.effectiveOrganizationId) ?? null)
+  return (
+    <>
+      <Cabecalho>{visao.status ? <ChipStatus status={visao.status} /> : <ChipEmExecucao />}</Cabecalho>
+      <CorpoRaioX
+        visao={visao}
+        aberta={aberta}
+        alternar={alternar}
+        nomeAgente={nomeAgente}
+        nomeOrganizacao={nomeOrganizacao}
+      />
+    </>
+  );
+}
+
+function CorpoRaioX({
+  visao,
+  aberta,
+  alternar,
+  nomeAgente,
+  nomeOrganizacao,
+}: {
+  visao: VisaoRaioX;
+  aberta: (id: SecaoId) => boolean;
+  alternar: (id: SecaoId) => void;
+  nomeAgente?: (agentId: string) => string | null;
+  nomeOrganizacao?: (orgId: string) => string | null;
+}) {
+  const nomeOrgEfetiva = visao.effectiveOrganizationId
+    ? (nomeOrganizacao?.(visao.effectiveOrganizationId) ?? null)
     : null;
-  const nomeAlvo = nomeAgente?.(resposta.targetAgentId) ?? null;
-  const totalFerramentas = raioX.ferramentasDeterministicas.length + raioX.ferramentasExternas.length;
-  const ms = Number.isFinite(resposta.latencyMs) ? Math.round(resposta.latencyMs) : null;
+  const nomeAlvo = visao.targetAgentId ? (nomeAgente?.(visao.targetAgentId) ?? null) : null;
+  const totalFerramentas = visao.ferramentasDeterministicas.length + visao.ferramentasExternas.length;
+  const ms = visao.latenciaMs;
+  const pendente = <span className="text-3">{visao.emExecucao ? "Aguardando…" : "—"}</span>;
 
   return (
     <>
-      <Cabecalho>
-        <ChipStatus status={raioX.status} />
-      </Cabecalho>
-
-      {raioX.telaVermelhaId ? (
+      {visao.telaVermelhaId ? (
         <div className="alert alert-error xr-tela" role="alert">
           <ShieldAlert size={15} />
           <div className="alert-body">
             <div className="alert-title">Tela Vermelha aberta</div>
             <div>
               Execução pausada para Aprovação Humana — nenhuma Ação Irreversível foi executada.
-              {raioX.workflowRunId ? (
+              {visao.workflowRunId ? (
                 <>
                   {" "}
-                  Workflow <code>{raioX.workflowRunId}</code>.
+                  Workflow <code>{visao.workflowRunId}</code>.
                 </>
               ) : null}
             </div>
-            <Link href={linkTelaVermelha(raioX.telaVermelhaId)}>
+            <Link href={linkTelaVermelha(visao.telaVermelhaId)}>
               Abrir Tela Vermelha <ArrowRight size={12} />
             </Link>
           </div>
@@ -294,97 +444,128 @@ export function XRayPanel({ resposta, estado = "vazio", erro, nomeAgente, nomeOr
       ) : null}
 
       <Secao id="resumo" titulo="Resumo" aberta={aberta("resumo")} onToggle={alternar}>
-        <Propriedade rotulo="Status">
-          <ChipStatus status={raioX.status} />
+        <Propriedade rotulo="Status">{visao.status ? <ChipStatus status={visao.status} /> : <ChipEmExecucao />}</Propriedade>
+        <Propriedade rotulo="Modo">
+          {visao.modo === null ? pendente : visao.modo === "direto" ? "Teste direto" : "Orquestrador · Ponto Único"}
         </Propriedade>
-        <Propriedade rotulo="Modo">{raioX.modo === "direto" ? "Teste direto" : "Orquestrador · Ponto Único"}</Propriedade>
         <Propriedade rotulo="Alvo">
-          {nomeAlvo ? (
-            <span className="truncate" title={resposta.targetAgentId}>
+          {!visao.targetAgentId ? (
+            pendente
+          ) : nomeAlvo ? (
+            <span className="truncate" title={visao.targetAgentId}>
               {nomeAlvo}
             </span>
           ) : (
-            <span className="xr-mono">{resposta.targetAgentId}</span>
+            <span className="xr-mono">{visao.targetAgentId}</span>
           )}
         </Propriedade>
-        <Propriedade rotulo="Organização efetiva">
-          {resposta.effectiveOrganizationId ? (
-            nomeOrgEfetiva ? (
-              <span className="truncate" title={resposta.effectiveOrganizationId}>
-                {nomeOrgEfetiva}
-              </span>
+        {!visao.emExecucao ? (
+          <Propriedade rotulo="Organização efetiva">
+            {visao.effectiveOrganizationId ? (
+              nomeOrgEfetiva ? (
+                <span className="truncate" title={visao.effectiveOrganizationId}>
+                  {nomeOrgEfetiva}
+                </span>
+              ) : (
+                <span className="xr-mono" title={visao.effectiveOrganizationId}>
+                  {visao.effectiveOrganizationId}
+                </span>
+              )
             ) : (
-              <span className="xr-mono" title={resposta.effectiveOrganizationId}>
-                {resposta.effectiveOrganizationId}
-              </span>
-            )
-          ) : (
-            <span className="text-3">Não resolvida</span>
-          )}
-        </Propriedade>
+              <span className="text-3">Não resolvida</span>
+            )}
+          </Propriedade>
+        ) : null}
         <Propriedade rotulo="Modelo usado">
-          {resposta.modelUsed ? (
-            <span className="xr-mono" title={rotuloModelo(resposta.modelUsed)}>
-              {resposta.modelUsed}
+          {visao.modelo ? (
+            <span className="xr-mono" title={rotuloModelo(visao.modelo)}>
+              {visao.modelo}
             </span>
+          ) : visao.emExecucao ? (
+            pendente
           ) : (
             <span className="text-3">Sem chamada de modelo</span>
           )}
         </Propriedade>
-        <Propriedade rotulo="Latência">
-          <span className="xr-num">{ms === null ? "—" : `${ms.toLocaleString("pt-BR")} ms`}</span>
-        </Propriedade>
+        {!visao.emExecucao ? (
+          <Propriedade rotulo="Latência">
+            <span className="xr-num">{ms === null ? "—" : `${ms.toLocaleString("pt-BR")} ms`}</span>
+          </Propriedade>
+        ) : null}
         <Propriedade rotulo="Correlation id">
-          <span className="xr-mono" title={raioX.correlationId}>
-            {raioX.correlationId}
-          </span>
-          <BotaoCopiar valor={raioX.correlationId} rotulo="correlation id" />
+          {visao.correlationId ? (
+            <>
+              <span className="xr-mono" title={visao.correlationId}>
+                {visao.correlationId}
+              </span>
+              <BotaoCopiar valor={visao.correlationId} rotulo="correlation id" />
+            </>
+          ) : (
+            pendente
+          )}
         </Propriedade>
-        {raioX.workflowRunId ? (
+        {visao.workflowRunId ? (
           <Propriedade rotulo="Workflow">
-            <span className="xr-mono" title={raioX.workflowRunId}>
-              {raioX.workflowRunId}
+            <span className="xr-mono" title={visao.workflowRunId}>
+              {visao.workflowRunId}
             </span>
           </Propriedade>
         ) : null}
       </Secao>
 
+      {visao.etapas.length > 0 ? (
+        <Secao id="workflow" titulo="Workflow Crítico" aberta={aberta("workflow")} onToggle={alternar}>
+          <ol className="xr-etapas" aria-label="Etapas do Workflow Crítico">
+            {visao.etapas.map((etapa) => (
+              <li key={etapa.stage} className={`xr-etapa is-${etapa.estado}`}>
+                <IconeEtapa estado={etapa.estado} />
+                <span>{etapa.rotulo}</span>
+              </li>
+            ))}
+          </ol>
+        </Secao>
+      ) : null}
+
       <Secao
         id="trilha"
         titulo="Trilha de delegação"
-        contagem={raioX.trilha.length}
+        contagem={visao.trilha.length}
         aberta={aberta("trilha")}
         onToggle={alternar}
       >
-        <nav className="xr-trail" aria-label="Trilha de delegação">
-          {raioX.trilha.map((passo, indice) => {
-            const nome = nomeAgente?.(passo) ?? null;
-            const ultimo = indice === raioX.trilha.length - 1;
-            return (
-              <Link
-                key={`${passo}-${indice}`}
-                href={`/agentes/${encodeURIComponent(passo)}`}
-                className={`xr-step${ultimo ? " is-last" : ""}`}
-                title={`Abrir ${nome ?? passo}`}
-              >
-                <span className="xr-step-dot">{indice + 1}</span>
-                <span className="xr-step-main">
-                  <span className="xr-step-name truncate">{nome ?? passo}</span>
-                  {nome ? <span className="xr-step-id truncate">{passo}</span> : null}
-                </span>
-                <ArrowUpRight size={13} className="xr-step-go" aria-hidden="true" />
-              </Link>
-            );
-          })}
-        </nav>
-        {raioX.roteamento ? (
+        {visao.trilha.length === 0 ? (
+          <p className="xr-muted">Aguardando o primeiro agente…</p>
+        ) : (
+          <nav className="xr-trail" aria-label="Trilha de delegação">
+            {visao.trilha.map((passo, indice) => {
+              const nome = nomeAgente?.(passo) ?? null;
+              const ultimo = indice === visao.trilha.length - 1;
+              return (
+                <Link
+                  key={`${passo}-${indice}`}
+                  href={`/agentes/${encodeURIComponent(passo)}`}
+                  className={`xr-step${ultimo ? " is-last" : ""}`}
+                  title={`Abrir ${nome ?? passo}`}
+                >
+                  <span className="xr-step-dot">{indice + 1}</span>
+                  <span className="xr-step-main">
+                    <span className="xr-step-name truncate">{nome ?? passo}</span>
+                    {nome ? <span className="xr-step-id truncate">{passo}</span> : null}
+                  </span>
+                  <ArrowUpRight size={13} className="xr-step-go" aria-hidden="true" />
+                </Link>
+              );
+            })}
+          </nav>
+        )}
+        {visao.roteamento ? (
           <p className="xr-routing">
             <strong>Roteamento</strong> · score{" "}
             <span className="xr-num">
-              {raioX.roteamento.score.toLocaleString("pt-BR", { maximumFractionDigits: 2 })}
+              {visao.roteamento.score.toLocaleString("pt-BR", { maximumFractionDigits: 2 })}
             </span>
-            {raioX.roteamento.architect ? " · via Arquiteto" : ""}
-            {raioX.roteamento.motivo ? <> — {raioX.roteamento.motivo}</> : null}
+            {visao.roteamento.architect ? " · via Arquiteto" : ""}
+            {visao.roteamento.motivo ? <> — {visao.roteamento.motivo}</> : null}
           </p>
         ) : null}
       </Secao>
@@ -392,15 +573,17 @@ export function XRayPanel({ resposta, estado = "vazio", erro, nomeAgente, nomeOr
       <Secao
         id="pops"
         titulo="POPs / Skills carregadas"
-        contagem={raioX.skills.length}
+        contagem={visao.skills.length}
         aberta={aberta("pops")}
         onToggle={alternar}
       >
-        {raioX.skills.length === 0 ? (
-          <p className="xr-muted">Nenhum SKILL.md carregado nesta execução.</p>
+        {visao.skills.length === 0 ? (
+          <p className="xr-muted">
+            {visao.emExecucao ? "Nenhum SKILL.md carregado até agora." : "Nenhum SKILL.md carregado nesta execução."}
+          </p>
         ) : (
           <div className="xr-list">
-            {raioX.skills.map((skill) => (
+            {visao.skills.map((skill) => (
               <div className="xr-item" key={`${skill.agentId}:${skill.name}:${skill.version}`}>
                 <FileText size={13} aria-hidden="true" />
                 <span className="xr-item-main">
@@ -426,25 +609,27 @@ export function XRayPanel({ resposta, estado = "vazio", erro, nomeAgente, nomeOr
         onToggle={alternar}
       >
         {totalFerramentas === 0 ? (
-          <p className="xr-muted">Nenhuma ferramenta executada.</p>
+          <p className="xr-muted">
+            {visao.emExecucao ? "Nenhuma ferramenta executada até agora." : "Nenhuma ferramenta executada."}
+          </p>
         ) : (
           <>
-            {raioX.ferramentasDeterministicas.length > 0 ? (
+            {visao.ferramentasDeterministicas.length > 0 ? (
               <>
                 <div className="xr-group-label">
-                  Determinísticas <span className="xr-count">{raioX.ferramentasDeterministicas.length}</span>
+                  Determinísticas <span className="xr-count">{visao.ferramentasDeterministicas.length}</span>
                 </div>
-                {raioX.ferramentasDeterministicas.map((chamada) => (
+                {visao.ferramentasDeterministicas.map((chamada) => (
                   <ChamadaFerramenta key={chamada.chave} chamada={chamada} />
                 ))}
               </>
             ) : null}
-            {raioX.ferramentasExternas.length > 0 ? (
+            {visao.ferramentasExternas.length > 0 ? (
               <>
                 <div className="xr-group-label">
-                  Externas <span className="xr-count">{raioX.ferramentasExternas.length}</span>
+                  Externas <span className="xr-count">{visao.ferramentasExternas.length}</span>
                 </div>
-                {raioX.ferramentasExternas.map((chamada) => (
+                {visao.ferramentasExternas.map((chamada) => (
                   <ChamadaFerramenta key={chamada.chave} chamada={chamada} />
                 ))}
               </>
@@ -453,11 +638,11 @@ export function XRayPanel({ resposta, estado = "vazio", erro, nomeAgente, nomeOr
         )}
       </Secao>
 
-      {raioX.capacidadesFaltantes.length > 0 ? (
+      {visao.capacidadesFaltantes.length > 0 ? (
         <Secao
           id="capacidades"
           titulo="Capacidades faltantes"
-          contagem={raioX.capacidadesFaltantes.length}
+          contagem={visao.capacidadesFaltantes.length}
           aberta={aberta("capacidades")}
           onToggle={alternar}
         >
@@ -465,7 +650,7 @@ export function XRayPanel({ resposta, estado = "vazio", erro, nomeAgente, nomeOr
             <AlertTriangle size={14} />
             <div className="alert-body">
               <div className="text-2">Sem Concessão de Ferramenta na Organização:</div>
-              {raioX.capacidadesFaltantes.map((item) => (
+              {visao.capacidadesFaltantes.map((item) => (
                 <div key={`${item.agentId}:${item.capacidade}`}>
                   <code>{item.capacidade}</code> <span className="text-3">· {item.agentId}</span>
                 </div>
@@ -481,15 +666,17 @@ export function XRayPanel({ resposta, estado = "vazio", erro, nomeAgente, nomeOr
       <Secao
         id="guardrails"
         titulo="Guardrails"
-        contagem={raioX.guardrails.length}
+        contagem={visao.guardrails.length}
         aberta={aberta("guardrails")}
         onToggle={alternar}
       >
-        {raioX.guardrails.length === 0 ? (
-          <p className="xr-muted">Nenhum guardrail acionado.</p>
+        {visao.guardrails.length === 0 ? (
+          <p className="xr-muted">
+            {visao.emExecucao ? "Nenhum guardrail acionado até agora." : "Nenhum guardrail acionado."}
+          </p>
         ) : (
           <div className="xr-list">
-            {raioX.guardrails.map((evento, indice) => (
+            {visao.guardrails.map((evento, indice) => (
               <div className="xr-item is-top" key={`${evento.guard}-${indice}`}>
                 <ShieldCheck size={13} aria-hidden="true" />
                 <span className="xr-item-main">

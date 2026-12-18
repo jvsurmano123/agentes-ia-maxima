@@ -55,10 +55,10 @@ describe("@maxima/sop-engine", () => {
   });
 
   describe("Canonical POPs catalog under sops/", () => {
-    it("loads and validates ALL 22 canonical SKILL.md files with zero errors and zero warnings", () => {
+    it("loads and validates ALL canonical SKILL.md files (one per specialist) with zero errors and zero warnings", () => {
       const skills = loadCanonicalSkills({ sopsDir: DEFAULT_SOPS_DIR });
 
-      expect(skills).toHaveLength(22);
+      expect(skills).toHaveLength(EXPECTED_LEVEL_2_AGENTS.length);
 
       const loadedAgentIds = new Set(skills.map((s) => s.frontmatter.agentId));
       for (const expectedAgentId of EXPECTED_LEVEL_2_AGENTS) {
@@ -89,18 +89,16 @@ describe("@maxima/sop-engine", () => {
     it("loads sibling references/*.md files for POPs that bundle references", () => {
       const confinamento = getSkillByName("auditoria-diaria-confinamento");
       expect(confinamento).toBeDefined();
-      expect(confinamento?.references["escore-cocho-fezes.md"]).toContain("Escore de Cocho");
-
-      const pastagem = getSkillByName("farol-pastagem-uso-solo");
-      expect(pastagem?.references["tabela-farol-pasto.md"]).toContain("Farol de Pastagem");
-
-      const matricial = getSkillByName("maxscan-plano-matricial-open-finance");
-      expect(matricial?.references["estrutura-plano-matricial.md"]).toContain(
-        "Plano de Contas Matricial",
-      );
+      expect(confinamento?.references["escore-cocho-fezes.md"]).toMatch(/escore de cocho/i);
 
       const proposta = getSkillByName("validacao-proposta-margem");
-      expect(proposta?.references["alcadas-margem.md"]).toContain("Tela Vermelha");
+      expect(proposta?.references["alcadas-margem.md"]).toMatch(/Aprovação Humana|Tela Vermelha/);
+
+      const orcamento = getSkillByName("orcamento-planejamento-fazenda");
+      expect(orcamento?.references["estrutura-orcamento.md"]).toMatch(/premissa/i);
+
+      const compraVenda = getSkillByName("analise-compra-venda-gado");
+      expect(compraVenda?.references["formulas-compra-venda.md"]).toMatch(/ágio/i);
     });
 
     it("supports cached lookup helpers by name, agentId, and directorId", () => {
@@ -108,14 +106,10 @@ describe("@maxima/sop-engine", () => {
       const second = listAllSkills();
       expect(second).toBe(first); // mesma referência cacheada
 
-      const finSkills = getSkillsForDirector(CANONICAL_AGENT_IDS.DIR_FINANCEIRO_CONTROLADORIA);
-      expect(finSkills).toHaveLength(3);
-
-      const pecSkills = getSkillsForDirector(CANONICAL_AGENT_IDS.DIR_NEGOCIOS_PECUARIA);
-      expect(pecSkills).toHaveLength(5);
-
-      const ponteSkills = getSkillsForDirector(CANONICAL_AGENT_IDS.DIR_PONTE_COMERCIAL);
-      expect(ponteSkills).toHaveLength(2);
+      // Um POP por especialista de cada área do organograma.
+      for (const [directorId, subordinados] of Object.entries(DIRECTOR_TO_SUBORDINATES)) {
+        expect(getSkillsForDirector(directorId), directorId).toHaveLength(subordinados.length);
+      }
 
       const confSkills = getSkillsForAgent(CANONICAL_AGENT_IDS.FAZENDA_CONFINAMENTO);
       expect(confSkills).toHaveLength(1);
@@ -126,7 +120,7 @@ describe("@maxima/sop-engine", () => {
       const workspace = createCanonicalSopsWorkspace(DEFAULT_SOPS_DIR);
       const discovered = await workspace.skills?.list();
       expect(discovered).toBeDefined();
-      expect(discovered?.length).toBe(22);
+      expect(discovered?.length).toBe(EXPECTED_LEVEL_2_AGENTS.length);
     });
   });
 
@@ -146,9 +140,7 @@ describe("@maxima/sop-engine", () => {
       expect(denied.skills).toHaveLength(0);
       expect(denied.documents).toHaveLength(0);
       expect(denied.blockedByPermission).toHaveLength(1);
-      expect(denied.blockedByPermission[0]?.frontmatter.name).toBe(
-        "regua-pos-carregamento-boletos",
-      );
+      expect(denied.blockedByPermission[0]?.frontmatter.name).toBe("regua-boletos-cobranca");
 
       const level3Ctx = makeRequestContext({
         organizationTipo: "interna",
@@ -245,14 +237,14 @@ describe("@maxima/sop-engine", () => {
 
       // Documento canônico original permanece intacto
       expect(canonicalDoc.instructions).toBe(originalInstructionsSnapshot);
-      expect(canonicalDoc.instructions).not.toContain("toleranciaBalancaKg");
+      expect(canonicalDoc.instructions).not.toContain("## Parâmetros da Organização");
 
       // Referência embutida funciona via WorkspaceSkills nativo do Mastra
       const refContent = await resolved.workspaceSkills.getReference(
         "auditoria-diaria-confinamento",
         "references/escore-cocho-fezes.md",
       );
-      expect(refContent).toContain("Escore de Cocho");
+      expect(refContent).toMatch(/escore de cocho/i);
 
       // Conversão direta via toMastraSkill também produz InlineSkill válido
       const directSkill = toMastraSkill(canonicalDoc);

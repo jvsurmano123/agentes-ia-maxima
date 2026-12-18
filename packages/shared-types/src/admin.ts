@@ -152,9 +152,14 @@ export type SessaoWahaResponse = z.infer<typeof SessaoWahaResponseSchema>;
 // ---------------------------------------------------------------------------
 const AoMenosUmCampo = { message: "Informe ao menos um campo para atualizar." };
 
+/** Limite do JSON de `parametrosMetodologia` (inclui a Ficha: metas, organograma, estilo, fontes). */
+export const PARAMETROS_METODOLOGIA_MAX_BYTES = 65_536;
+
 /**
  * Parâmetros da Metodologia Máxima por Organização (JSON livre, chaves conhecidas tipadas).
  * Ex.: `margemMinimaPct`, `toleranciaBalancaKg`, `metaConsumoPctPv`, `horarioBriefing` (HH:MM).
+ * As chaves `metas`, `organograma`, `estiloComunicacao` e `fontesDados` formam a Ficha da
+ * Organização (`FichaOrganizacaoSchema`, em `metodologia.ts`).
  */
 export const ParametrosMetodologiaSchema = z
   .object({
@@ -167,7 +172,9 @@ export const ParametrosMetodologiaSchema = z
       .optional(),
   })
   .catchall(z.unknown())
-  .refine((v) => JSON.stringify(v).length <= 16_384, { message: "parametrosMetodologia excede 16 KB." });
+  .refine((v) => JSON.stringify(v).length <= PARAMETROS_METODOLOGIA_MAX_BYTES, {
+    message: "parametrosMetodologia excede 64 KB.",
+  });
 export type ParametrosMetodologia = z.infer<typeof ParametrosMetodologiaSchema>;
 
 /** `PUT /organizacoes/:orgId` — `slug` e `tipo` são imutáveis. `parametrosMetodologia` substitui o objeto inteiro. */

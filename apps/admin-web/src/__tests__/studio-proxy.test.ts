@@ -6,7 +6,7 @@ import { diffLinhas } from "../lib/studio";
 
 function requisicao(
   url: string,
-  init: { method?: string; headers?: Record<string, string>; body?: string } = {},
+  init: { method?: string; headers?: Record<string, string>; body?: string; signal?: AbortSignal } = {},
 ): NextRequest {
   const headers = new Headers(init.headers ?? {});
   return {
@@ -14,6 +14,7 @@ function requisicao(
     headers,
     nextUrl: new URL(url),
     text: async () => init.body ?? "",
+    ...(init.signal ? { signal: init.signal } : {}),
   } as unknown as NextRequest;
 }
 
@@ -92,6 +93,56 @@ describe("proxy /api/studio/[...path] (server-side)", () => {
     );
     expect(traversal.status).toBe(404);
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("repassa NDJSON sem buffer: o primeiro chunk é legível antes do segundo ser produzido", async () => {
+    const encoder = new TextEncoder();
+    let liberarSegundo: () => void = () => undefined;
+    const segundoLiberado = new Promise<void>((resolve) => {
+      liberarSegundo = resolve;
+    });
+    let segundoProduzido = false;
+    let upstreamSignal: AbortSignal | undefined;
+    fetchMock.mockImplementation(async (_url: string, init: RequestInit) => {
+      upstreamSignal = init.signal ?? undefined;
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          async start(controller) {
+            controller.enqueue(encoder.encode('{"type":"agent","agentId":"orquestrador"}\n'));
+            await segundoLiberado;
+            segundoProduzido = true;
+            controller.enqueue(encoder.encode('{"type":"ping"}\n'));
+            controller.close();
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/x-ndjson; charset=utf-8" } },
+      );
+    });
+    const navegador = new AbortController();
+    const resposta = await POST(
+      requisicao("http://127.0.0.1:3001/api/studio/api/chat/simulate/stream", {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/x-ndjson" },
+        body: JSON.stringify({ senderPhone: "5565999220001", text: "oi" }),
+        signal: navegador.signal,
+      }),
+      ctx("api", "chat", "simulate", "stream"),
+    );
+    expect(resposta.status).toBe(200);
+    expect(resposta.headers.get("content-type")).toContain("application/x-ndjson");
+    expect(resposta.headers.get("cache-control")).toContain("no-store");
+    expect(resposta.headers.get("x-accel-buffering")).toBe("no");
+    const reader = resposta.body!.getReader();
+    const primeiro = await reader.read();
+    expect(new TextDecoder().decode(primeiro.value)).toContain('"agentId":"orquestrador"');
+    expect(segundoProduzido).toBe(false);
+    liberarSegundo();
+    const segundo = await reader.read();
+    expect(new TextDecoder().decode(segundo.value)).toContain('"ping"');
+    expect((await reader.read()).done).toBe(true);
+    // Botão "Parar" no navegador cancela o upstream.
+    navegador.abort();
+    expect(upstreamSignal?.aborted).toBe(true);
   });
 
   it("devolve 502 MASTRA_INACESSIVEL quando o upstream está fora do ar", async () => {

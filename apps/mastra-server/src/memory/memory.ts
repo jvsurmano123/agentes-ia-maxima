@@ -7,8 +7,9 @@
  *    visitas/grupos, planos de ação e aprendizados operacionais.
  *
  * Regra anti-cristalização: a memória NUNCA guarda saldos, custos, estoques ou
- * qualquer número transacional como verdade permanente — números atuais exigem nova
- * consulta à Ferramenta Externa. Com `DATABASE_URL`, usa `@mastra/pg`; sem ela, cai
+ * qualquer número REALIZADO como verdade permanente — números atuais exigem nova
+ * consulta à Ferramenta Externa. Metas, tolerâncias e organograma (configuração da
+ * metodologia) vivem na Ficha da Organização (ADR-0011), não na memória. Com `DATABASE_URL`, usa `@mastra/pg`; sem ela, cai
  * de forma limpa para armazenamento em memória (testes/local).
  */
 import type { MastraCompositeStore } from "@mastra/core/storage";
@@ -19,11 +20,11 @@ import type { RequestContextData } from "@maxima/shared-types";
 import { effectiveOrganizationId } from "../context.js";
 
 export const ANTI_CRYSTALLIZATION_INSTRUCTIONS = [
-  "REGRA ANTI-CRISTALIZAÇÃO (Zero banco de dados de negócio):",
-  "- Registre apenas decisões, preferências, combinados, pendências, donos e prazos.",
-  "- NUNCA registre saldos, custos, preços, estoques, pesos, consumos, lotes, extratos ou qualquer número transacional como fato permanente.",
-  "- Se um número aparecer na conversa, anote apenas QUE ele foi consultado (fonte e data), nunca o valor como verdade atual.",
-  "- Números atuais SEMPRE exigem nova consulta à Ferramenta Externa concedida.",
+  "# Memória — o que guardar e onde (anti-cristalização)",
+  "- Memória de conversa: preferências da pessoa, decisões, combinados, pendências, donos e prazos.",
+  "- Meta, tolerância, organograma, estilo de comunicação e fontes de dados vão para a Ficha da Organização (registrar_na_ficha, após confirmação) — não para a memória.",
+  "- Plano de ação vai para registrar_plano_acao (quem, o quê, quando, prioridade) — é dali que a IA cobra.",
+  "- NUNCA guarde saldos, custos, preços, estoques, pesos, consumos ou qualquer número REALIZADO como fato permanente: anote só QUE foi consultado (fonte e data). O realizado atual exige nova consulta à ferramenta.",
 ].join("\n");
 
 const PESSOA_TEMPLATE = `# Pessoa
@@ -39,7 +40,7 @@ const PESSOA_TEMPLATE = `# Pessoa
 const CONTEXTO_TEMPLATE = `# Contexto e Decisões
 - Decisões tomadas (data + quem decidiu):
 - Combinados de visita/grupo:
-- Planos de ação abertos (dono + prazo):
+- Planos de ação citados (id do plano — o plano em si vive em registrar_plano_acao):
 - Aprendizados operacionais:
 
 > ${ANTI_CRYSTALLIZATION_INSTRUCTIONS.replace(/\n/g, "\n> ")}

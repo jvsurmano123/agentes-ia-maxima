@@ -9,7 +9,7 @@
  * de forma rasa para subagentes, então o pai enxerga o que o filho registrou.
  */
 import { RequestContext } from "@mastra/core/request-context";
-import type { AgentFront, OrganizacaoTipo, RequestContextData } from "@maxima/shared-types";
+import type { AgentFront, OrganizacaoTipo, PlaygroundRunEvent, RequestContextData } from "@maxima/shared-types";
 
 export const MAXIMA_CTX_KEY = "maxima";
 export const MAXIMA_RUN_STATE_KEY = "maxima__run";
@@ -59,6 +59,48 @@ export interface RunState {
   loadedSkills: LoadedSkillRecord[];
   /** Definição efetiva (front/Diretor) do especialista roteado — usada pelos guards de Carteira. */
   routedSpecialist?: { front: AgentFront; parentDirectorId: string | null } | null;
+  /**
+   * Ouvinte ao vivo (Playground em streaming). Definido via `attachRunEmitter` como
+   * propriedade NÃO enumerável: não entra em snapshots/serializações do RequestContext.
+   */
+  readonly emit?: RunEventListener;
+}
+
+export type RunEventListener = (event: PlaygroundRunEvent) => void;
+
+/** Anexa o ouvinte ao vivo ao `RunState` (não enumerável; compartilhado com subagentes). */
+export function attachRunEmitter(run: RunState, listener: RunEventListener | undefined): RunState {
+  Object.defineProperty(run, "emit", { value: listener, enumerable: false, configurable: true, writable: false });
+  return run;
+}
+
+/** Emite um evento ao vivo, se houver ouvinte. Um ouvinte com falha NUNCA quebra a execução. */
+export function emitRun(run: Pick<RunState, "emit"> | undefined | null, event: PlaygroundRunEvent): void {
+  safeEmit(run?.emit, event);
+}
+
+export function safeEmit(listener: RunEventListener | undefined | null, event: PlaygroundRunEvent): void {
+  if (!listener) return;
+  try {
+    listener(event);
+  } catch {
+    // ouvinte do transporte falhou (ex.: cliente desconectou) — a execução segue.
+  }
+}
+
+/**
+ * Registro por requisição (`correlationId`) de ouvintes ao vivo para o Workflow Crítico:
+ * o `inputData` do workflow é validado/serializado, então a função não pode trafegar nele.
+ */
+const workflowEmitters = new Map<string, RunEventListener>();
+export function registerWorkflowEmitter(correlationId: string, listener: RunEventListener): () => void {
+  workflowEmitters.set(correlationId, listener);
+  return () => {
+    if (workflowEmitters.get(correlationId) === listener) workflowEmitters.delete(correlationId);
+  };
+}
+export function getWorkflowEmitter(correlationId: string): RunEventListener | undefined {
+  return workflowEmitters.get(correlationId);
 }
 
 export interface LoadedSkillRecord {

@@ -157,11 +157,18 @@ describe("Bootstrap das Organizações", () => {
     expect(orgs1.map((o) => o.slug).sort()).toEqual(["fazenda-agua-chapada", "fazenda-santa-luzia", "maxima-agronegocios"]);
     const usuarios1 = (await Promise.all(orgs1.map((o) => store.listUsuarios(o.id)))).flat().length;
     const agend1 = (await Promise.all(orgs1.map((o) => store.listAgendamentos(o.id)))).flat();
-    expect(agend1).toHaveLength(2);
+    // Rotinas da metodologia: compilado 7h, contas 10h, rotina de campo, trato 10h, PDCA mensal e cobrança dos planos.
+    expect(agend1).toHaveLength(7);
     expect(agend1.map((a) => [a.agentId, a.cronExpr, a.timezone]).sort()).toEqual([
       ["fazenda-campo-rotina", "0 7 * * *", "America/Sao_Paulo"],
-      ["max-caixa-orcamento", "0 8 * * 1-5", "America/Sao_Paulo"],
+      ["fazenda-confinamento", "0 10 * * *", "America/Sao_Paulo"],
+      ["fazenda-pdca-resultado", "0 8 * * *", "America/Sao_Paulo"],
+      ["fazenda-pdca-resultado", "0 9 5 * *", "America/Sao_Paulo"],
+      ["max-caixa-orcamento", "0 7 * * 1-5", "America/Sao_Paulo"],
+      ["max-contas-conciliacao", "0 10 * * 1-5", "America/Sao_Paulo"],
+      ["max-pdca-carteira", "0 8 * * 1-5", "America/Sao_Paulo"],
     ]);
+    expect(agend1.filter((a) => a.payload.rotina === "cobranca_plano_acao")).toHaveLength(2);
     const niveis = new Set((await Promise.all(orgs1.map((o) => store.listPapeis(o.id)))).flat().map((p) => p.nivelPermissao));
     expect([...niveis].sort()).toEqual([0, 1, 2, 3, 4]);
     // Sessões WAHA usam os NOMES configurados (WAHA_SESSIONS é indexado por nome, não por perfil).

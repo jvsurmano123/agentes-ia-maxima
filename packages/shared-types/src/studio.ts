@@ -351,6 +351,64 @@ export const PlaygroundSimulateResponseSchema = z.object({
 });
 export type PlaygroundSimulateResponse = z.infer<typeof PlaygroundSimulateResponseSchema>;
 
+// ---------------------------------------------------------------------------
+// Playground ao vivo (`POST /api/chat/simulate/stream`) — NDJSON, um evento por linha
+// ---------------------------------------------------------------------------
+export const PLAYGROUND_STREAM_CONTENT_TYPE = "application/x-ndjson";
+
+/** Etapas do Workflow Crítico (auditoria de 3 camadas) exibidas ao vivo. */
+export const PlaygroundStreamStageSchema = z.enum(["executor", "auditor", "aprovacao_humana", "finalizacao"]);
+export type PlaygroundStreamStage = z.infer<typeof PlaygroundStreamStageSchema>;
+
+const ToolKindSchema = z.enum(["deterministica", "externa"]);
+
+export const PlaygroundStreamEventSchema = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("start"),
+    correlationId: z.string(),
+    targetAgentId: z.string(),
+    mode: z.enum(["orquestrador", "direto"]),
+    modelUsed: z.string().nullable(),
+    critico: z.boolean().optional(),
+  }),
+  z.object({ type: z.literal("routing"), routing: PlaygroundRoutingSchema }),
+  /** Um agente começou a trabalhar (hop de delegação). */
+  z.object({ type: z.literal("agent"), agentId: z.string() }),
+  z.object({ type: z.literal("skills"), agentId: z.string(), skills: z.array(PlaygroundLoadedSkillSchema) }),
+  z.object({
+    type: z.literal("tool-resolution"),
+    agentId: z.string(),
+    toolIds: z.array(z.string()),
+    missing: z.array(z.string()),
+  }),
+  z.object({
+    type: z.literal("tool-start"),
+    id: z.string(),
+    agentId: z.string(),
+    toolId: z.string(),
+    input: z.unknown(),
+    kind: ToolKindSchema,
+  }),
+  z.object({
+    type: z.literal("tool-end"),
+    id: z.string(),
+    output: z.unknown().optional(),
+    error: z.string().optional(),
+    durationMs: z.number().nonnegative(),
+  }),
+  z.object({ type: z.literal("guardrail"), guard: z.string(), agentId: z.string(), motivo: z.string() }),
+  z.object({ type: z.literal("stage"), stage: PlaygroundStreamStageSchema, state: z.enum(["running", "done"]) }),
+  /** Delta do texto final (somente agente de topo; nunca no Workflow Crítico). */
+  z.object({ type: z.literal("text-delta"), delta: z.string() }),
+  /** Fonte da verdade: substitui todo texto parcial acumulado. */
+  z.object({ type: z.literal("final"), response: PlaygroundSimulateResponseSchema }),
+  z.object({ type: z.literal("error"), code: z.string(), message: z.string() }),
+  z.object({ type: z.literal("ping") }),
+]);
+export type PlaygroundStreamEvent = z.infer<typeof PlaygroundStreamEventSchema>;
+/** Eventos emitidos pelo runtime (sem `final`/`ping`, que são do transporte). */
+export type PlaygroundRunEvent = Exclude<PlaygroundStreamEvent, { type: "final" | "ping" | "error" }>;
+
 /** Persona selecionável no Playground (`GET /api/admin/organizacoes/:orgId/personas`). */
 export const PlaygroundPersonaSchema = z.object({
   userId: z.string(),

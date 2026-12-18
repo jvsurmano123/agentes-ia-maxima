@@ -13,7 +13,8 @@ export const SimularCenarioPecuarioInputSchema = z.object({
   gmdBaseKgDia: FiniteNumberSchema.positive(),
   custoDiariaReais: FiniteNumberSchema.nonnegative(),
   precoArrobaVendaReais: FiniteNumberSchema.positive(),
-  rendimentoCarcacaPct: FiniteNumberSchema.gt(0).lte(100).default(53),
+  /** Rendimento de carcaça esperado do lote (histórico de romaneio ou Ficha). Obrigatório: não há padrão universal. */
+  rendimentoCarcacaPct: FiniteNumberSchema.gt(0).lte(100),
   valorCompraBoiMagroReais: FiniteNumberSchema.nonnegative(),
   /** Variações absolutas em kg/dia sobre o GMD base. */
   variacoesGmd: z
@@ -188,7 +189,7 @@ export function simularCenarioPecuario(
 export const simularCenarioPecuarioTool = createTool({
   id: "simularCenarioPecuario",
   description:
-    "Simula o cenário econômico base de um confinamento (lucro por cabeça, lucro total, ROI e ponto de equilíbrio da arroba) e uma matriz de sensibilidade para variações de GMD e preço da arroba. Função pura, agnóstica à origem dos dados.",
+    "Simula o cenário econômico base de um confinamento (lucro por cabeça, lucro total, ROI e ponto de equilíbrio da arroba) e uma matriz de sensibilidade para variações de GMD e preço da arroba. Rendimento de carcaça obrigatório (histórico do lote ou Ficha — não há rendimento universal). Função pura, agnóstica à origem dos dados.",
   inputSchema: SimularCenarioPecuarioInputSchema,
   outputSchema: SimularCenarioPecuarioOutputSchema,
   execute: async (inputData) => simularCenarioPecuario(inputData),

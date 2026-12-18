@@ -11,6 +11,7 @@ import type { InputProcessor, OutputProcessor, Processor } from "@mastra/core/pr
 import type { CarteiraEntry, NivelPermissao, RequestContextData, SkillPopFrontmatter } from "@maxima/shared-types";
 import { NIVEL_PERMISSAO_LABELS } from "@maxima/shared-types";
 import {
+  emitRun,
   getMaximaContext,
   getPlaygroundFlags,
   getRunState,
@@ -383,7 +384,9 @@ function lastUserText(messages: readonly MastraDBMessage[]): string {
 }
 
 function recordEvent(rc: Parameters<NonNullable<Processor["processInput"]>>[0]["requestContext"], guard: string, agentId: string, motivo: string) {
-  getRunState(rc)?.guardrailEvents.push({ guard, agentId, motivo });
+  const run = getRunState(rc);
+  run?.guardrailEvents.push({ guard, agentId, motivo });
+  emitRun(run, { type: "guardrail", guard, agentId, motivo });
 }
 
 /** `rbacGuard`: Nível de Permissão + escopo de Unidade/Centro de Custo + autor da pergunta em grupos. */

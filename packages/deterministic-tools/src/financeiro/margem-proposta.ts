@@ -22,6 +22,11 @@ export const CalcularMargemPropostaOutputSchema = z.object({
   aprovadaAutomaticamente: z.boolean(),
   dispararTelaVermelha: z.boolean(),
   deficitMargemPct: z.number(),
+  /**
+   * Menor preço de venda por tonelada que atinge a margem mínima (e não dá prejuízo), com os
+   * mesmos custos e encargos. `null` quando impossível (encargos + margem mínima ≥ 100%).
+   */
+  precoMinimoTonelada: z.number().nullable(),
 });
 export type CalcularMargemPropostaOutput = z.infer<
   typeof CalcularMargemPropostaOutputSchema
@@ -33,7 +38,9 @@ export type CalcularMargemPropostaOutput = z.infer<
  * - custoTotalTonelada = formulação + frete;
  * - margemPct = margem em reais / preço de venda bruto;
  * - deficitMargemPct = pontos percentuais abaixo da margem mínima (0 se aprovada);
- * - dispararTelaVermelha = margem abaixo da mínima ou margem negativa.
+ * - dispararTelaVermelha = margem abaixo da mínima ou margem negativa;
+ * - precoMinimoTonelada = custo / (1 − encargos − max(margem mínima, 0)), arredondado PARA CIMA
+ *   no centavo (nunca fica abaixo da margem por arredondamento); `null` se o denominador ≤ 0.
  *
  * Função pura e agnóstica à origem dos dados.
  */
@@ -53,6 +60,9 @@ export function calcularMargemProposta(
   const deficitMargemPct = aprovadaAutomaticamente
     ? 0
     : Math.max(0, parsed.margemMinimaPct - margemPct);
+  const denominador = 1 - encargosPct / 100 - Math.max(parsed.margemMinimaPct, 0) / 100;
+  const precoMinimoTonelada =
+    denominador > 0 ? Math.ceil(round((custoTotalTonelada / denominador) * 100, 6)) / 100 : null;
 
   return {
     receitaLiquidaTonelada: round(receitaLiquidaTonelada, 2),
@@ -62,13 +72,14 @@ export function calcularMargemProposta(
     aprovadaAutomaticamente,
     dispararTelaVermelha: !aprovadaAutomaticamente,
     deficitMargemPct: round(deficitMargemPct, 2),
+    precoMinimoTonelada,
   };
 }
 
 export const calcularMargemPropostaTool = createTool({
   id: "calcularMargemProposta",
   description:
-    "Calcula margem líquida por tonelada de uma proposta comercial (impostos, comissão, formulação e frete), aprova automaticamente acima da margem mínima e dispara Tela Vermelha caso contrário. Função pura, agnóstica à origem dos dados.",
+    "Calcula margem líquida por tonelada de uma proposta comercial (impostos, comissão, formulação e frete), aprova automaticamente acima da margem mínima e dispara Tela Vermelha caso contrário. Devolve também o preço mínimo por tonelada que atinge a margem mínima. Função pura, agnóstica à origem dos dados.",
   inputSchema: CalcularMargemPropostaInputSchema,
   outputSchema: CalcularMargemPropostaOutputSchema,
   execute: async (inputData) => calcularMargemProposta(inputData),

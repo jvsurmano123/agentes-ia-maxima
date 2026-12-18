@@ -1,5 +1,7 @@
 # Hierarquia de Agentes em 3 Níveis, POPs como Mastra Agent Skills e Meta-Agente Arquiteto
 
+> **Atualizado pelo [ADR-0011](0011-metodologia-maxima-organograma-ficha-plano-de-acao.md):** a estrutura em 3 níveis continua, mas a hierarquia passou a espelhar o organograma real — 12 Diretores de área e 44 especialistas (59 agentes canônicos), um POP por especialista.
+
 Organizamos os agentes da plataforma em uma **hierarquia explícita de 3 níveis** — **Nível 0** (Ponto Único `orquestrador`, `auditor-cross-model` e `arquiteto-agentes`), **Nível 1** (7 Diretores de Domínio que comandam, delegam e consolidam resultados) e **Nível 2** (22 Subagentes Especialistas sob a asa de cada Diretor, totalizando 32 agentes canônicos) — e adotamos **Mastra Agent Skills (`SKILL.md` + `references/` + `createSkill()`)** como formato nativo dos **POPs** com carregamento sob demanda (*progressive disclosure*) e mesclagem dinâmica por `RequestContext`. Complementarmente, incluímos o agente estrutural **`arquiteto-agentes`**, especialista em entrevistar demandas de negócio e gerar novos agentes e **POPs/Skills** em modo *sandbox* com **Aprovação Humana** obrigatória antes da ativação.
 
 ## Considered Options

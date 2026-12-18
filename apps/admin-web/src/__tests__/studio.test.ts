@@ -89,7 +89,7 @@ const agentePorId = (id: string) => agentesMaxima.find((agente) => agente.id ===
 
 describe("preview-data — Máxima Agent Studio", () => {
   it("gera agentes efetivos válidos (canônicos + override + customizado) com Nível 0 protegido", () => {
-    expect(agentesMaxima.length).toBe(33);
+    expect(agentesMaxima.length).toBe(60); // 59 canônicos + 1 customizado
     for (const agente of agentesMaxima) {
       expect(EffectiveAgentSchema.safeParse(agente).success, agente.id).toBe(true);
     }
@@ -457,7 +457,7 @@ describe("studio — organograma, filtros e diff", () => {
   it("constrói o organograma em 3 níveis a partir de parentDirectorId", () => {
     const organograma = construirOrganograma(agentesMaxima);
     expect(organograma.estruturais).toHaveLength(3);
-    expect(organograma.diretores).toHaveLength(7);
+    expect(organograma.diretores).toHaveLength(12);
     const consultoria = organograma.diretores.find((ramo) => ramo.diretor.id === CANONICAL_AGENT_IDS.DIR_CONSULTORIA);
     expect(consultoria?.subordinados.map((agente) => agente.id)).toContain("max-renovacao-contratos");
     expect(organograma.orfaos).toEqual([]);

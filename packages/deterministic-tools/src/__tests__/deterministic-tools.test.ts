@@ -29,33 +29,42 @@ import {
 } from "../index.js";
 
 describe("calcularGMD", () => {
-  it("calcula ganho total e GMD classificado como alto", () => {
+  it("calcula ganho total e GMD; sem meta não julga o número", () => {
     expect(
       calcularGMD({ pesoInicialKg: 300, pesoFinalKg: 510, dias: 90 }),
     ).toEqual({
       ganhoTotalKg: 210,
       gmdKgDia: 2.333,
-      classificacao: "alto",
+      classificacao: "sem_meta",
+      metaGmdKgDia: null,
+      desvioMetaPct: null,
     });
   });
 
-  it("classifica GMD moderado e baixo", () => {
+  it("classifica contra a meta da fazenda; folga só se a tolerância for combinada", () => {
+    // Recria a pasto na seca: 0,62 kg/dia contra meta de 0,75 => abaixo da meta.
+    const abaixo = calcularGMD({ pesoInicialKg: 300, pesoFinalKg: 355.8, dias: 90, metaGmdKgDia: 0.75 });
+    expect(abaixo.classificacao).toBe("abaixo_da_meta");
+    expect(abaixo.desvioMetaPct).toBeCloseTo(-17.33, 1);
+    // Confinamento: 1,55 contra meta 1,55 => na meta.
     expect(
-      calcularGMD({ pesoInicialKg: 300, pesoFinalKg: 390, dias: 90 })
-        .classificacao,
-    ).toBe("moderado");
+      calcularGMD({ pesoInicialKg: 360, pesoFinalKg: 519.65, dias: 103, metaGmdKgDia: 1.55 }).classificacao,
+    ).toBe("na_meta");
+    // 1,0 kg/dia é ótimo a pasto (meta 0,7) e péssimo no confinamento (meta 1,5): depende da meta.
+    expect(calcularGMD({ pesoInicialKg: 300, pesoFinalKg: 400, dias: 100, metaGmdKgDia: 0.7 }).classificacao).toBe(
+      "acima_da_meta",
+    );
+    expect(calcularGMD({ pesoInicialKg: 300, pesoFinalKg: 400, dias: 100, metaGmdKgDia: 1.5 }).classificacao).toBe(
+      "abaixo_da_meta",
+    );
+    // Tolerância combinada caso a caso; sem tolerância na Ficha, desvio é desvio (não há folga universal).
     expect(
-      calcularGMD({ pesoInicialKg: 300, pesoFinalKg: 360, dias: 100 })
-        .classificacao,
-    ).toBe("baixo");
-    expect(
-      calcularGMD({ pesoInicialKg: 300, pesoFinalKg: 405, dias: 90 })
-        .classificacao,
-    ).toBe("moderado");
-    expect(
-      calcularGMD({ pesoInicialKg: 300, pesoFinalKg: 408, dias: 90 })
-        .classificacao,
-    ).toBe("alto");
+      calcularGMD({ pesoInicialKg: 300, pesoFinalKg: 390, dias: 100, metaGmdKgDia: 1, toleranciaPct: 10 }).classificacao,
+    ).toBe("na_meta");
+    expect(calcularGMD({ pesoInicialKg: 300, pesoFinalKg: 390, dias: 100, metaGmdKgDia: 1 }).classificacao).toBe(
+      "abaixo_da_meta",
+    );
+    expect(calcularGMD({ pesoInicialKg: 300, pesoFinalKg: 399, dias: 100, metaGmdKgDia: 1 }).desvioMetaPct).toBe(-1);
   });
 
   it("rejeita dias <= 0 e pesos inválidos", () => {
@@ -105,23 +114,19 @@ describe("calcularCustoArroba", () => {
     });
   });
 
-  it("usa rendimento de carcaça padrão de 52%", () => {
-    const semRendimento = calcularCustoArroba({
-      custoTotalPeriodoReais: 15000,
-      ganhoPesoVivoTotalKg: 1000,
-      cabecas: 5,
-      dias: 50,
-    });
-    const comRendimento = calcularCustoArroba({
+  it("exige o rendimento de carcaça do lote (não há rendimento universal)", () => {
+    expect(() =>
+      calcularCustoArroba({ custoTotalPeriodoReais: 15000, ganhoPesoVivoTotalKg: 1000, cabecas: 5, dias: 50 } as never),
+    ).toThrow();
+    const resultado = calcularCustoArroba({
       custoTotalPeriodoReais: 15000,
       ganhoPesoVivoTotalKg: 1000,
       rendimentoCarcacaPct: 52,
       cabecas: 5,
       dias: 50,
     });
-    expect(semRendimento).toEqual(comRendimento);
-    expect(semRendimento.arrobasProduzidas).toBe(34.6667);
-    expect(semRendimento.custoPorCabecaDiaReais).toBe(60);
+    expect(resultado.arrobasProduzidas).toBe(34.6667);
+    expect(resultado.custoPorCabecaDiaReais).toBe(60);
   });
 
   it("valida ganho, cabeças, dias e rendimento", () => {
@@ -129,6 +134,7 @@ describe("calcularCustoArroba", () => {
       calcularCustoArroba({
         custoTotalPeriodoReais: 1000,
         ganhoPesoVivoTotalKg: 0,
+        rendimentoCarcacaPct: 52,
         cabecas: 10,
         dias: 10,
       }),
@@ -137,6 +143,7 @@ describe("calcularCustoArroba", () => {
       calcularCustoArroba({
         custoTotalPeriodoReais: 1000,
         ganhoPesoVivoTotalKg: 100,
+        rendimentoCarcacaPct: 52,
         cabecas: 0,
         dias: 10,
       }),
@@ -154,6 +161,7 @@ describe("calcularCustoArroba", () => {
       calcularCustoArroba({
         custoTotalPeriodoReais: -1,
         ganhoPesoVivoTotalKg: 100,
+        rendimentoCarcacaPct: 52,
         cabecas: 10,
         dias: 10,
       }),
@@ -170,6 +178,8 @@ describe("avaliarCurvaConsumo", () => {
     const resultado = avaliarCurvaConsumo({
       pesoVivoMedioKg: 450,
       consumoRealizadoKgMs: 10.8,
+      metaPctPesoVivo: 2.4,
+      toleranciaPct: 5,
     });
     expect(resultado).toEqual({
       consumoPctPesoVivo: 2.4,
@@ -185,6 +195,8 @@ describe("avaliarCurvaConsumo", () => {
     const resultado = avaliarCurvaConsumo({
       pesoVivoMedioKg: 450,
       consumoRealizadoKgMs: 8.1,
+      metaPctPesoVivo: 2.4,
+      toleranciaPct: 5,
     });
     expect(resultado.status).toBe("abaixo");
     expect(resultado.desvioPct).toBe(-25);
@@ -195,6 +207,8 @@ describe("avaliarCurvaConsumo", () => {
     const resultado = avaliarCurvaConsumo({
       pesoVivoMedioKg: 450,
       consumoRealizadoKgMs: 12.15,
+      metaPctPesoVivo: 2.4,
+      toleranciaPct: 5,
     });
     expect(resultado.status).toBe("acima");
     expect(resultado.desvioPct).toBe(12.5);
@@ -222,12 +236,21 @@ describe("avaliarCurvaConsumo", () => {
     expect(resultado.status).toBe("na_meta");
   });
 
+  it("exige a meta da Ficha; sem tolerância combinada, qualquer desvio sai da meta", () => {
+    expect(() => avaliarCurvaConsumo({ pesoVivoMedioKg: 450, consumoRealizadoKgMs: 10.8 } as never)).toThrow();
+    // 450 kg × 2,4% = 10,8 kg MS: exatamente na meta mesmo com ruído de ponto flutuante.
+    expect(avaliarCurvaConsumo({ pesoVivoMedioKg: 450, consumoRealizadoKgMs: 10.8, metaPctPesoVivo: 2.4 }).status).toBe("na_meta");
+    const acima = avaliarCurvaConsumo({ pesoVivoMedioKg: 450, consumoRealizadoKgMs: 10.9, metaPctPesoVivo: 2.4 });
+    expect(acima.status).toBe("acima");
+    expect(acima.alertaTelaVermelha).toBe(true);
+  });
+
   it("rejeita peso não positivo e consumo negativo", () => {
     expect(() =>
-      avaliarCurvaConsumo({ pesoVivoMedioKg: 0, consumoRealizadoKgMs: 5 }),
+      avaliarCurvaConsumo({ pesoVivoMedioKg: 0, consumoRealizadoKgMs: 5, metaPctPesoVivo: 2.4 }),
     ).toThrow();
     expect(() =>
-      avaliarCurvaConsumo({ pesoVivoMedioKg: 450, consumoRealizadoKgMs: -1 }),
+      avaliarCurvaConsumo({ pesoVivoMedioKg: 450, consumoRealizadoKgMs: -1, metaPctPesoVivo: 2.4 }),
     ).toThrow();
   });
 
@@ -237,10 +260,12 @@ describe("avaliarCurvaConsumo", () => {
 });
 
 describe("validarDesvioBalanca", () => {
-  it("aprova desvio dentro das tolerâncias padrão", () => {
+  it("aprova desvio dentro das tolerâncias combinadas na Ficha", () => {
     const resultado = validarDesvioBalanca({
       pesoPrevistoKg: 1000,
       pesoCarregadoKg: 1010,
+      toleranciaKg: 15,
+      toleranciaPct: 2,
     });
     expect(resultado.desvioKg).toBe(10);
     expect(resultado.desvioPct).toBe(1);
@@ -253,6 +278,8 @@ describe("validarDesvioBalanca", () => {
     const resultado = validarDesvioBalanca({
       pesoPrevistoKg: 1000,
       pesoCarregadoKg: 1030,
+      toleranciaKg: 15,
+      toleranciaPct: 2,
     });
     expect(resultado.desvioKg).toBe(30);
     expect(resultado.desvioPct).toBe(3);
@@ -265,6 +292,8 @@ describe("validarDesvioBalanca", () => {
     const resultado = validarDesvioBalanca({
       pesoPrevistoKg: 1000,
       pesoCarregadoKg: 1018,
+      toleranciaKg: 15,
+      toleranciaPct: 2,
     });
     expect(resultado.dentroTolerancia).toBe(false);
     expect(resultado.requerTelaVermelha).toBe(true);
@@ -275,6 +304,8 @@ describe("validarDesvioBalanca", () => {
     const dentro = validarDesvioBalanca({
       pesoPrevistoKg: 1000,
       pesoCarregadoKg: 990,
+      toleranciaKg: 15,
+      toleranciaPct: 2,
     });
     expect(dentro.desvioKg).toBe(-10);
     expect(dentro.desvioPct).toBe(-1);
@@ -288,6 +319,23 @@ describe("validarDesvioBalanca", () => {
     });
     expect(fora.dentroTolerancia).toBe(false);
     expect(fora.requerTelaVermelha).toBe(true);
+  });
+
+  it("aplica só a tolerância informada (ex.: Ficha com tolerância só em kg)", () => {
+    const soKg = validarDesvioBalanca({ pesoPrevistoKg: 1000, pesoCarregadoKg: 1012, toleranciaKg: 15 });
+    expect(soKg.desvioPct).toBe(1.2);
+    expect(soKg.dentroTolerancia).toBe(true);
+    const soPct = validarDesvioBalanca({ pesoPrevistoKg: 1000, pesoCarregadoKg: 1012, toleranciaPct: 1 });
+    expect(soPct.dentroTolerancia).toBe(false);
+    expect(soPct.motivo).toMatch(/1\.2% > 1%/);
+  });
+
+  it("sem tolerância combinada, qualquer diferença vai para a Tela Vermelha; peso igual passa", () => {
+    const fora = validarDesvioBalanca({ pesoPrevistoKg: 1000, pesoCarregadoKg: 1000.5 });
+    expect(fora.requerTelaVermelha).toBe(true);
+    expect(fora.motivo).toMatch(/sem tolerância combinada/);
+    const igual = validarDesvioBalanca({ pesoPrevistoKg: 1000, pesoCarregadoKg: 1000 });
+    expect(igual.dentroTolerancia).toBe(true);
   });
 
   it("rejeita peso previsto não positivo", () => {
@@ -431,11 +479,15 @@ describe("calcularEstoqueSeguranca", () => {
     expect(resultado.urgencia).toBe("critica");
   });
 
-  it("usa margem de segurança padrão de 5 dias e trata estoque zero", () => {
+  it("exige a margem da Ficha e trata estoque zero", () => {
+    expect(() =>
+      calcularEstoqueSeguranca({ estoqueAtualKg: 0, consumoDiarioKg: 20, leadTimeFabricaDias: 2 } as never),
+    ).toThrow();
     const resultado = calcularEstoqueSeguranca({
       estoqueAtualKg: 0,
       consumoDiarioKg: 20,
       leadTimeFabricaDias: 2,
+      margemSegurancaDias: 5,
     });
     expect(resultado.pontoReposicaoKg).toBe(140);
     expect(resultado.diasCobertura).toBe(0);
@@ -449,6 +501,7 @@ describe("calcularEstoqueSeguranca", () => {
         estoqueAtualKg: 100,
         consumoDiarioKg: 0,
         leadTimeFabricaDias: 3,
+        margemSegurancaDias: 5,
       }),
     ).toThrow();
     expect(() =>
@@ -456,6 +509,7 @@ describe("calcularEstoqueSeguranca", () => {
         estoqueAtualKg: 100,
         consumoDiarioKg: 10,
         leadTimeFabricaDias: -1,
+        margemSegurancaDias: 5,
       }),
     ).toThrow();
   });
@@ -603,7 +657,7 @@ describe("compararPrevistoOcorrido", () => {
   ];
 
   it("calcula desvios por item e consolidados", () => {
-    const resultado = compararPrevistoOcorrido({ itens: itemBase });
+    const resultado = compararPrevistoOcorrido({ itens: itemBase, limiarAlertaPct: 10 });
     expect(resultado.itens[0]).toMatchObject({
       codigo: "A",
       desvioReais: 150,
@@ -622,6 +676,11 @@ describe("compararPrevistoOcorrido", () => {
     expect(resultado.desvioPct).toBe(-1.43);
     expect(resultado.quantidadeItensEmAlerta).toBe(2);
     expect(resultado.itensEmAlerta.map((i) => i.codigo)).toEqual(["A", "C"]);
+  });
+
+  it("sem tolerância combinada, toda diferença entra em alerta", () => {
+    const resultado = compararPrevistoOcorrido({ itens: itemBase });
+    expect(resultado.itens.map((i) => i.emAlerta)).toEqual([true, true, true]);
   });
 
   it("respeita limiar de alerta customizado", () => {
@@ -677,7 +736,34 @@ describe("calcularMargemProposta", () => {
       aprovadaAutomaticamente: true,
       dispararTelaVermelha: false,
       deficitMargemPct: 0,
+      precoMinimoTonelada: 923.08,
     });
+    // O preço mínimo devolvido atinge a margem mínima com os mesmos custos.
+    const noMinimo = calcularMargemProposta({
+      precoVendaTonelada: 923.08,
+      custoFormulacaoTonelada: 500,
+      freteTonelada: 100,
+      impostosPct: 10,
+      comissaoPct: 5,
+      margemMinimaPct: 20,
+    });
+    expect(noMinimo.aprovadaAutomaticamente).toBe(true);
+    const umCentavoAbaixo = calcularMargemProposta({
+      precoVendaTonelada: 923.07,
+      custoFormulacaoTonelada: 500,
+      freteTonelada: 100,
+      impostosPct: 10,
+      comissaoPct: 5,
+      margemMinimaPct: 20,
+    });
+    expect(umCentavoAbaixo.aprovadaAutomaticamente).toBe(false);
+  });
+
+  it("preço mínimo: sem margem mínima é o ponto de equilíbrio; impossível quando encargos + margem ≥ 100%", () => {
+    const base = { precoVendaTonelada: 1000, custoFormulacaoTonelada: 680, freteTonelada: 0, impostosPct: 10, comissaoPct: 5 };
+    expect(calcularMargemProposta({ ...base, margemMinimaPct: 0 }).precoMinimoTonelada).toBe(800);
+    expect(calcularMargemProposta({ ...base, margemMinimaPct: -5 }).precoMinimoTonelada).toBe(800);
+    expect(calcularMargemProposta({ ...base, margemMinimaPct: 85 }).precoMinimoTonelada).toBeNull();
   });
 
   it("dispara Tela Vermelha quando margem fica abaixo da mínima", () => {
@@ -910,8 +996,8 @@ describe("simularCenarioPecuario", () => {
     );
   });
 
-  it("usa rendimento padrão de 53% e matrizes padrão quando omitidos", () => {
-    const resultado = simularCenarioPecuario({
+  it("exige o rendimento de carcaça e usa as matrizes padrão quando omitidas", () => {
+    const base = {
       cabecas: 10,
       pesoInicialKg: 300,
       diasConfinamento: 100,
@@ -919,7 +1005,9 @@ describe("simularCenarioPecuario", () => {
       custoDiariaReais: 12,
       precoArrobaVendaReais: 320,
       valorCompraBoiMagroReais: 2100,
-    });
+    };
+    expect(() => simularCenarioPecuario(base as never)).toThrow();
+    const resultado = simularCenarioPecuario({ ...base, rendimentoCarcacaPct: 53 });
     expect(resultado.cenarioBase.pesoFinalKg).toBe(420);
     expect(resultado.cenarioBase.arrobasPorCabeca).toBe(14.84);
     expect(resultado.matrizSensibilidade).toHaveLength(9);
@@ -946,9 +1034,9 @@ describe("simularCenarioPecuario", () => {
 });
 
 describe("registro de ferramentas determinísticas", () => {
-  it("exporta exatamente as 11 ferramentas", () => {
-    expect(DETERMINISTIC_TOOL_IDS).toHaveLength(11);
-    expect(Object.keys(ALL_DETERMINISTIC_TOOLS)).toHaveLength(11);
+  it("exporta exatamente as 18 ferramentas", () => {
+    expect(DETERMINISTIC_TOOL_IDS).toHaveLength(18);
+    expect(Object.keys(ALL_DETERMINISTIC_TOOLS)).toHaveLength(18);
     for (const [key, tool] of Object.entries(ALL_DETERMINISTIC_TOOLS)) {
       expect(tool.id).toBe(key);
       expect(tool.description.length).toBeGreaterThan(10);

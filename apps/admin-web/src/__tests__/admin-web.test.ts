@@ -86,16 +86,15 @@ function clientOnline(
 describe("preview-data — hierarquia canônica em 3 níveis", () => {
   it("mapeia todos os IDs canônicos de CANONICAL_AGENT_IDS, sem agente faltante ou extra", () => {
     const canonicalIds = Object.values(CANONICAL_AGENT_IDS);
-    // O mapa canônico atual tem 32 IDs (3 estruturais + 7 diretores + 22 subagentes),
-    // embora comentários antigos em shared-types/docs falem em 30/20.
-    expect(canonicalIds).toHaveLength(32);
+    // Hierarquia espelhando o organograma (ADR-0011): 3 estruturais + 12 Diretores de área + 44 especialistas.
+    expect(canonicalIds).toHaveLength(59);
     const previewIds = preview.PREVIEW_AGENTS.map((agent) => agent.id);
     expect(new Set(previewIds).size).toBe(canonicalIds.length);
     expect([...previewIds].sort()).toEqual([...canonicalIds].sort());
     expect(Object.keys(preview.PREVIEW_AGENT_BY_ID)).toHaveLength(canonicalIds.length);
   });
 
-  it("deriva 3 agentes de Nível 0, 7 Diretores e todos os subagentes de DIRECTOR_TO_SUBORDINATES", () => {
+  it("deriva 3 agentes de Nível 0, 12 Diretores e todos os subagentes de DIRECTOR_TO_SUBORDINATES", () => {
     const tier0 = preview.PREVIEW_AGENTS.filter((agent) => agent.tier === 0);
     const directors = preview.PREVIEW_AGENTS.filter((agent) => agent.tier === 1);
     const specialists = preview.PREVIEW_AGENTS.filter((agent) => agent.tier === 2);
@@ -108,7 +107,7 @@ describe("preview-data — hierarquia canônica em 3 níveis", () => {
       ].sort(),
     );
     expect(directors).toHaveLength(Object.keys(DIRECTOR_TO_SUBORDINATES).length);
-    expect(directors).toHaveLength(7);
+    expect(directors).toHaveLength(12);
     expect(specialists).toHaveLength(
       Object.values(DIRECTOR_TO_SUBORDINATES).reduce((total, ids) => total + ids.length, 0),
     );
@@ -391,7 +390,7 @@ describe("api client — URL e fallback de preview", () => {
     for (const resultado of resultados) {
       expect(resultado.source).toBe("preview");
     }
-    expect(resultados[0]?.data).toHaveLength(32);
+    expect(resultados[0]?.data).toHaveLength(59);
     const urls = mock.mock.calls.map(([url]) => url as string);
     expect(urls).toEqual(
       expect.arrayContaining([
@@ -430,7 +429,7 @@ describe("api client — modo live e normalização", () => {
 
     const hierarquia = await client.getHierarchy();
     expect(hierarquia.source).toBe("live");
-    expect(hierarquia.data).toHaveLength(32);
+    expect(hierarquia.data).toHaveLength(59);
     expect(hierarquia.data.map((agente) => agente.id).sort()).toEqual(
       Object.values(CANONICAL_AGENT_IDS).sort(),
     );

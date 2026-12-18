@@ -396,10 +396,12 @@ describe("helpers de Organizações (lib/organizacoes)", () => {
     expect(!chaveRepetida.ok && chaveRepetida.erros[0]).toContain("margemMinimaPct");
   });
 
-  it("recusa parâmetros acima de 16 KB", () => {
-    const grande = JSON.stringify({ texto: "x".repeat(17_000) });
+  it("recusa parâmetros acima de 64 KB (mesmo limite do ParametrosMetodologiaSchema)", () => {
+    const cabe = JSON.stringify({ texto: "x".repeat(17_000) });
+    expect(montarParametrosMetodologia({ ...formParametrosDe({}), extrasJson: cabe }).ok).toBe(true);
+    const grande = JSON.stringify({ texto: "x".repeat(66_000) });
     const resultado = montarParametrosMetodologia({ ...formParametrosDe({}), extrasJson: grande });
-    expect(!resultado.ok && resultado.erros[0]).toContain("16 KB");
+    expect(!resultado.ok && resultado.erros[0]).toContain("64 KB");
   });
 
   it("o patch só leva o que mudou e preserva as chaves extras", () => {

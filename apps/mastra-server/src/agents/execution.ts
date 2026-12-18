@@ -28,7 +28,17 @@ export interface RunAgentOptions {
   hitlApprovals?: HitlApproval[];
   /** Chaves extras do RequestContext fornecidas pelo servidor (ex.: flags do Playground). */
   extra?: Record<string, unknown>;
+  /**
+   * Playground ao vivo: quando presente, executa com `agent.stream()` e repassa SOMENTE os
+   * deltas de texto do agente de topo (saídas de subagentes chegam como `tool-output` e
+   * são ignoradas). O texto final continua sendo o de `getFullOutput()`.
+   */
+  onTextDelta?: (delta: string) => void;
+  /** Cancela a execução (ex.: cliente do Playground desconectou). */
+  abortSignal?: AbortSignal;
 }
+
+type TripwireLike = { reason?: string; processorId?: string; metadata?: unknown } | undefined;
 
 export async function runAgent(agent: Agent, prompt: string, options: RunAgentOptions): Promise<AgentRunResult> {
   const requestContext = buildMastraRequestContext(options.ctx, {
@@ -39,14 +49,47 @@ export async function runAgent(agent: Agent, prompt: string, options: RunAgentOp
     },
   });
   const scope = resolveMemoryScope(options.ctx, options.sessionThreadId);
-  const result = await agent.generate(prompt, {
+  const execOptions = {
     requestContext,
     maxSteps: options.maxSteps ?? 8,
     ...(options.useMemory ? { memory: { thread: scope.thread, resource: scope.resource } } : {}),
-  });
-  const tripwire = (result as { tripwire?: { reason?: string; processorId?: string; metadata?: unknown } }).tripwire;
+    ...(options.abortSignal ? { abortSignal: options.abortSignal } : {}),
+  };
+  let text: string;
+  let tripwire: TripwireLike;
+  if (options.onTextDelta) {
+    const onTextDelta = options.onTextDelta;
+    const stream = await agent.stream(prompt, execOptions);
+    const reader = stream.fullStream.getReader();
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        // Somente o texto do agente de topo; chunks de subagentes vêm embrulhados em `tool-output`.
+        if (value.type === "text-delta") {
+          const delta = (value.payload as { text?: unknown }).text;
+          if (typeof delta === "string" && delta.length > 0) {
+            try {
+              onTextDelta(delta);
+            } catch {
+              // ouvinte do transporte falhou — a execução segue.
+            }
+          }
+        }
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    const full = await stream.getFullOutput();
+    text = full.text ?? "";
+    tripwire = (full as { tripwire?: TripwireLike }).tripwire ?? (stream as { tripwire?: TripwireLike }).tripwire;
+  } else {
+    const result = await agent.generate(prompt, execOptions);
+    text = result.text ?? "";
+    tripwire = (result as { tripwire?: TripwireLike }).tripwire;
+  }
   return {
-    text: result.text ?? "",
+    text,
     tripwire: tripwire
       ? {
           reason: tripwire.reason ?? "Execução bloqueada por guardrail.",

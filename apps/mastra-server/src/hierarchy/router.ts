@@ -145,10 +145,15 @@ export function requiresClientOrganization(
 const IRREVERSIBLE_PATTERNS: Array<[AcaoIrreversivelTipo, RegExp]> = [
   ["prorrogacao_boleto", /\bprorrog(ar|a|ue|acao)\b/],
   ["emissao_boleto", /\b(emit(ir|a|e)|ger(ar|e|a))\b.{0,30}\bboletos?\b/],
-  ["emissao_fiscal", /\bemit(ir|a|e)\b.{0,30}\b(nota fiscal|nf|nfe|nf-e)\b/],
+  // "emite a nota" é ordem de emissão tanto quanto "emite a NF" (só vale para agentes com `emissao_fiscal`).
+  ["emissao_fiscal", /\bemit(ir|a|e)\b.{0,30}\b(nota fiscal|notas?|nfs?|nfe|nf-e)\b/],
   ["pagamento_bancario", /\b(pag(ar|ue|a)|pagamento|transferir|transfira|pix)\b/],
   ["confirmacao_pedido_b2b", /\b(confirm(ar|e|a)|fech(ar|e|a)|aprov(ar|e|a))\b.{0,30}\b(pre-pedido|pre pedido|pedido)\b/],
-  ["fechamento_compra", /\b(fech(ar|e|a)|aprov(ar|e|a)|confirm(ar|e|a))\b.{0,30}\b(compra|cotacao|pedido de compra|pedido-mae|pedido mae)\b/],
+  // "fecha com o fornecedor" também é fechar a compra; "confirma com o fornecedor (o prazo)" não.
+  [
+    "fechamento_compra",
+    /\b(fech(ar|e|a)|aprov(ar|e|a)|confirm(ar|e|a))\b.{0,30}\b(compra|cotacao|pedido de compra|pedido-mae|pedido mae)\b|\bfech(ar|e|a)\b.{0,20}\bcom (o|os) fornecedor(es)?\b/,
+  ],
   ["envio_proposta_abaixo_margem", /\b(envi(ar|e|a)|mand(ar|e|a))\b.{0,30}\bproposta\b/],
   ["publicacao_marketing", /\b(public(ar|ue|a)|postar|poste)\b/],
 ];

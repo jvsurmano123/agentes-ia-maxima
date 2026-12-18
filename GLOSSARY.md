@@ -16,6 +16,10 @@ _Avoid_: Fazenda solta, filial, site
 O conjunto explícito de **Organizações** clientes que um usuário da **Organização** interna da Máxima tem autorização para atender e consultar.
 _Avoid_: Lista de clientes solta, acesso global
 
+**CLC (Consultor Líder de Contas)**:
+O consultor da Máxima que lidera a conta das **Organizações** clientes da sua **Carteira**.
+_Avoid_: Gerente de contas, account manager
+
 **Papel**:
 Um conjunto nomeado de responsabilidades operacionais (como Gestor de Estoque, Supervisor de Confinamento ou Diretor Financeiro) que uma pessoa pode acumular dentro de uma **Organização**.
 _Avoid_: Cargo fixo, usuário
@@ -71,3 +75,44 @@ _Avoid_: OK informal, confirmação implícita
 **Tela Vermelha**:
 O estado de bloqueio automático acionado quando uma **Ferramenta Determinística** ou auditoria independente detecta divergência, risco ou violação de **POP**, exigindo revisão e **Aprovação Humana**.
 _Avoid_: Erro genérico, alerta comum
+
+## Metodologia Máxima
+
+**PDCA**:
+O ciclo mensal Planejar → Executar → Checar → Agir com que a Máxima compara o **Previsto × Ocorrido** de cada **Organização**, entende o porquê de cada desvio e fecha com **Plano de Ação**.
+_Avoid_: Reunião de resultado, fechamento solto
+
+**Previsto × Ocorrido**:
+O confronto entre o que o orçamento e o planejamento previam e o que de fato aconteceu num período (no financeiro, "orçado × realizado"), sempre julgado contra a **Meta** da própria **Organização**.
+
+**Meta**:
+O valor-alvo de um indicador combinado com a própria **Organização** (por escopo e período), com a tolerância de desvio aceita; não existe meta universal.
+_Avoid_: Benchmark, padrão de mercado, faixa ideal
+
+**Indicador Sagrado**:
+Um dos indicadores que a metodologia Máxima sempre acompanha contra a **Meta** (como GMD, GDC, custo da @ produzida, EBITDA e CPV), obtido só por **Ferramenta Determinística**.
+_Avoid_: KPI genérico, métrica solta
+
+**GMD (Ganho Médio Diário)**:
+O ganho de peso vivo por cabeça por dia num período.
+_Avoid_: Ganho de carcaça
+
+**GDC (Ganho de Carcaça)**:
+O ganho de carcaça por cabeça por dia num período, também expresso em @ produzidas.
+_Avoid_: GMD, ganho de peso
+
+**Organograma**:
+A estrutura de cargos de uma **Organização**: quem é responsável por quê e a quem responde; é por ele que as ações são direcionadas e escaladas.
+_Avoid_: Lista de contatos, hierarquia de agentes
+
+**Ficha da Organização**:
+O registro, por **Organização**, das suas **Metas** e tolerâncias, do seu **Organograma**, do estilo de comunicação combinado e das fontes de onde vem o ocorrido.
+_Avoid_: Cadastro da fazenda, memória do agente
+
+**Plano de Ação**:
+O conjunto de ações que fecha um desvio do **PDCA**, cada uma com quem (pessoa real do **Organograma**), o quê, quando, prioridade e a evidência que comprova a execução.
+_Avoid_: Tarefa solta, to-do, combinado verbal
+
+**Cobrança Ativa**:
+O acompanhamento em que a IA envia cada ação do **Plano de Ação** ao responsável e cobra no prazo e nos atrasos, escalando a quem está acima no **Organograma** quando a ação não anda.
+_Avoid_: Lembrete passivo, follow-up manual

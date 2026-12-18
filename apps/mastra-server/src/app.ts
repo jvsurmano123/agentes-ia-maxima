@@ -9,6 +9,7 @@
 import { timingSafeEqual } from "node:crypto";
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { cors } from "hono/cors";
+import { stream } from "hono/streaming";
 import { GovernanceError, type GovernanceErrorCode } from "@maxima/governance-db";
 import {
   AtorRefSchema,
@@ -17,7 +18,9 @@ import {
   ConcessaoTipoSchema,
   CreateAgentRequestSchema,
   NivelPermissaoSchema,
+  PLAYGROUND_STREAM_CONTENT_TYPE,
   UpdateAgentRequestSchema,
+  type PlaygroundStreamEvent,
   UpsertSkillRequestSchema,
 } from "@maxima/shared-types";
 import { z, ZodError } from "zod";
@@ -43,6 +46,16 @@ const ERROR_STATUS: Record<GovernanceErrorCode, number> = {
   INDEPENDENCIA_CROSS_MODEL: 422,
   ORGANIZACAO_INTERNA_PROTEGIDA: 422,
 };
+
+/** Intervalo do keep-alive (`ping`) do Playground ao vivo. */
+const STREAM_PING_MS = 10_000;
+
+/** Código/mensagem de erro no stream NDJSON (mesmo vocabulário das respostas JSON). */
+function streamErrorOf(error: unknown): { code: string; message: string } {
+  if (error instanceof GovernanceError) return { code: error.code, message: error.message };
+  if (error instanceof ZodError) return { code: "ENTRADA_INVALIDA", message: "Entrada inválida." };
+  return { code: "ERRO_INTERNO", message: "Erro interno." };
+}
 
 function safeEqual(a: string, b: string): boolean {
   const ba = Buffer.from(a);
@@ -169,6 +182,41 @@ export function createApp(runtime: MaximaRuntime, options: CreateAppOptions = {}
   app.post("/api/chat/simulate", async (c) => {
     const input = await body(c, SimulateChatSchema);
     return c.json(await runtime.simulateChat(input));
+  });
+
+  // Playground ao vivo: NDJSON (um `PlaygroundStreamEvent` por linha) terminando em `final`.
+  // Auth e validação do corpo acontecem ANTES do stream (erros 4xx continuam JSON).
+  app.post("/api/chat/simulate/stream", async (c) => {
+    const input = await body(c, SimulateChatSchema);
+    c.header("content-type", `${PLAYGROUND_STREAM_CONTENT_TYPE}; charset=utf-8`);
+    c.header("cache-control", "no-store");
+    c.header("x-accel-buffering", "no");
+    const abort = new AbortController();
+    const requestSignal = c.req.raw.signal;
+    const onRequestAbort = () => abort.abort();
+    if (requestSignal.aborted) abort.abort();
+    else requestSignal.addEventListener("abort", onRequestAbort, { once: true });
+    return stream(c, async (out) => {
+      out.onAbort(() => abort.abort());
+      // Escritas encadeadas: os eventos chegam síncronos do runtime e não podem esperar o cliente.
+      let chain: Promise<unknown> = Promise.resolve();
+      const send = (event: PlaygroundStreamEvent) => {
+        if (out.aborted || out.closed) return;
+        const line = `${JSON.stringify(event)}\n`;
+        chain = chain.then(() => out.write(line)).catch(() => abort.abort());
+      };
+      const ping = setInterval(() => send({ type: "ping" }), STREAM_PING_MS);
+      try {
+        const response = await runtime.simulateChatStream(input, send, abort.signal);
+        send({ type: "final", response: response as Extract<PlaygroundStreamEvent, { type: "final" }>["response"] });
+      } catch (error) {
+        send({ type: "error", ...streamErrorOf(error) });
+      } finally {
+        clearInterval(ping);
+        requestSignal.removeEventListener("abort", onRequestAbort);
+        await chain;
+      }
+    });
   });
 
   const admin = new Hono();

@@ -265,23 +265,71 @@ export async function seedInitialEnvironment(runtime: MaximaRuntime): Promise<vo
     unidadeId: confAgua.id,
   });
 
-  // 8. Rotinas (agendamentos cron, fuso America/Sao_Paulo) — nascem pausadas
-  await store.createAgendamento(aguaChapada.id, {
-    agentId: "fazenda-campo-rotina",
-    cronExpr: "0 7 * * *",
-    timezone: "America/Sao_Paulo",
-    payload: { prompt: "Prepare a rotina de campo do dia: tratos, leitura de cocho e pendências da equipe." },
-    ativo: ROTINAS_EXEMPLO_ATIVAS,
-  });
-  await store.createAgendamento(maxima.id, {
-    agentId: "max-caixa-orcamento",
-    cronExpr: "0 8 * * 1-5",
-    timezone: "America/Sao_Paulo",
-    payload: { prompt: "Envie a posição de caixa consolidada do dia (saldo, entradas e saídas previstas)." },
-    ativo: ROTINAS_EXEMPLO_ATIVAS,
+  // 8. Ficha da Organização (exemplo): organograma real da fazenda e fontes do ocorrido.
+  //    Metas NÃO são semeadas: o agente pergunta ao gestor e grava na Ficha (são de cada fazenda).
+  await store.updateOrganizacao(aguaChapada.id, {
+    parametrosMetodologia: {
+      ...aguaChapada.parametrosMetodologia,
+      organograma: [
+        {
+          cargo: "Proprietário",
+          nome: "Vitor",
+          usuarioId: vitor.id,
+          telefone: "5527999990010",
+          responsabilidades: ["Decisões de compra e venda de gado", "Aprovação de pagamentos"],
+          falaComIa: true,
+          perfilComportamental: "dominante",
+          formatoPreferido: "texto",
+        },
+        {
+          cargo: "Vaqueiro",
+          nome: "João",
+          usuarioId: peao.id,
+          telefone: "5527999990011",
+          reportaA: "Proprietário",
+          responsabilidades: ["Trato e leitura de cocho", "Lançamentos de campo"],
+          falaComIa: true,
+          formatoPreferido: "audio",
+        },
+      ],
+      fontesDados: [
+        { area: "confinamento", fonte: "MaxSync (tratos, leitura de cocho e pesagens)" },
+        { area: "financeiro", fonte: "ERP da fazenda" },
+      ],
+      estiloComunicacao: { tom: "proximo" },
+    },
   });
 
-  // 9. Telas Vermelhas abertas de exemplo (para demonstração live no Console)
+  // 9. Rotinas da metodologia (cron, fuso America/Sao_Paulo) — nascem pausadas
+  const rotina = (orgId: string, agentId: string, sopId: string | null, cronExpr: string, payload: Record<string, unknown>) =>
+    store.createAgendamento(orgId, {
+      agentId,
+      ...(sopId ? { sopId } : {}),
+      cronExpr,
+      timezone: "America/Sao_Paulo",
+      payload,
+      ativo: ROTINAS_EXEMPLO_ATIVAS,
+    });
+  await rotina(maxima.id, "max-caixa-orcamento", "posicao-caixa-meta", "0 7 * * 1-5", {
+    prompt: "Compilado das 7h: posição de caixa do dia contra o orçamento e o caixa mínimo combinado; destaque só o que exige decisão hoje.",
+  });
+  await rotina(maxima.id, "max-contas-conciliacao", "contas-pagar-conciliacao", "0 10 * * 1-5", {
+    prompt: "Contas a pagar de hoje: confira a conciliação e prepare o lote para Aprovação Humana (nunca execute pagamentos).",
+  });
+  await rotina(aguaChapada.id, "fazenda-campo-rotina", "lancamentos-rotina-campo", "0 7 * * *", {
+    prompt: "Rotina de campo do dia: tratos, leitura de cocho e pendências da equipe, cada uma com responsável.",
+  });
+  await rotina(aguaChapada.id, "fazenda-confinamento", "auditoria-diaria-confinamento", "0 10 * * *", {
+    prompt: "Auditoria do trato das 10h: consumo, balança e evidências de cocho e bebedouro contra a meta da Ficha.",
+  });
+  await rotina(aguaChapada.id, "fazenda-pdca-resultado", "fechamento-mensal-pdca", "0 9 5 * *", {
+    prompt: "Fechamento PDCA do mês anterior: previsto × ocorrido, desvios fora da tolerância, porquês e plano de ação proposto.",
+  });
+  // Cobrança ativa dos planos de ação (determinística): envia a ação ao responsável e escala ao superior.
+  await rotina(aguaChapada.id, "fazenda-pdca-resultado", null, "0 8 * * *", { rotina: "cobranca_plano_acao" });
+  await rotina(maxima.id, "max-pdca-carteira", null, "0 8 * * 1-5", { rotina: "cobranca_plano_acao" });
+
+  // 10. Telas Vermelhas abertas de exemplo (para demonstração live no Console)
   await store.abrirTelaVermelha(maxima.id, {
     workflowRunId: "wf-demo-margem-001",
     agentId: "max-proposta-margem",
@@ -324,6 +372,6 @@ export async function seedInitialEnvironment(runtime: MaximaRuntime): Promise<vo
   });
 
   console.log(
-    `[maxima] seed inicial pronto: 3 Organizações (${maxima.slug}, ${aguaChapada.slug}, ${santaLuzia.slug}), 5 Concessões, 3 Sessões WAHA, 2 Rotinas e 2 Telas Vermelhas abertas.`,
+    `[maxima] seed inicial pronto: 3 Organizações (${maxima.slug}, ${aguaChapada.slug}, ${santaLuzia.slug}), 5 Concessões, 3 Sessões WAHA, 7 Rotinas da metodologia, Ficha de exemplo e 2 Telas Vermelhas abertas.`,
   );
 }

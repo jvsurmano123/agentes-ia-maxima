@@ -14,7 +14,8 @@ export type ItemPrevistoOcorridoInput = z.infer<
 
 export const CompararPrevistoOcorridoInputSchema = z.object({
   itens: z.array(ItemPrevistoOcorridoInputSchema).min(1),
-  limiarAlertaPct: FiniteNumberSchema.nonnegative().default(10),
+  /** Tolerância combinada (%), da Ficha da Organização. Não informada = zero (toda diferença em alerta). */
+  limiarAlertaPct: FiniteNumberSchema.nonnegative().optional(),
 });
 export type CompararPrevistoOcorridoInput = z.input<
   typeof CompararPrevistoOcorridoInputSchema
@@ -67,8 +68,9 @@ export function compararPrevistoOcorrido(
 
   const itens: ItemComparacaoPrevistoOcorrido[] = parsed.itens.map((item) => {
     const desvioReais = item.ocorridoReais - item.previstoReais;
-    const desvioPct = calcularDesvioPct(item.previstoReais, item.ocorridoReais);
-    const emAlerta = Math.abs(desvioPct) > parsed.limiarAlertaPct;
+    // Alerta pelo desvio arredondado (o mesmo número mostrado): sem ruído de ponto flutuante.
+    const desvioPct = round(calcularDesvioPct(item.previstoReais, item.ocorridoReais), 2);
+    const emAlerta = Math.abs(desvioPct) > (parsed.limiarAlertaPct ?? 0);
     return {
       codigo: item.codigo,
       nome: item.nome,
@@ -106,7 +108,7 @@ export function compararPrevistoOcorrido(
 export const compararPrevistoOcorridoTool = createTool({
   id: "compararPrevistoOcorrido",
   description:
-    "Compara previsto versus ocorrido por item e consolidado, calculando desvios em reais e percentual e listando itens acima do limiar de alerta. Função pura, agnóstica à origem dos dados.",
+    "Compara previsto versus ocorrido por item e consolidado, calculando desvios em reais e percentual e listando itens acima do limiar de alerta. O limiar é a tolerância da Ficha da Organização (não existe tolerância universal); não informado = zero, toda diferença entra em alerta. Função pura, agnóstica à origem dos dados.",
   inputSchema: CompararPrevistoOcorridoInputSchema,
   outputSchema: CompararPrevistoOcorridoOutputSchema,
   execute: async (inputData) => compararPrevistoOcorrido(inputData),

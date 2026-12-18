@@ -6,6 +6,7 @@ import {
   ChevronDown,
   Clock,
   FileText,
+  Info,
   Loader2,
   Pencil,
   Play,
@@ -13,7 +14,13 @@ import {
   RefreshCw,
   Trash2,
 } from "lucide-react";
-import type { AgendamentoResponse, EffectiveAgent, ExecutarAgendamentoResponse, SkillCatalogEntry } from "@maxima/shared-types";
+import {
+  ehRotinaCobranca,
+  type AgendamentoResponse,
+  type EffectiveAgent,
+  type ExecutarAgendamentoResponse,
+  type SkillCatalogEntry,
+} from "@maxima/shared-types";
 import { PageFrame } from "@/components/Topbar";
 import { Modal } from "@/components/Modal";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
@@ -29,10 +36,17 @@ import {
   descreverCron,
   fusoValido,
   normalizarCron,
-  presetDaExpressao,
   validarCron,
 } from "@/lib/cron";
 import { ROTULOS_TIER, formatarDataHora, formatarIntervaloMs } from "@/lib/labels";
+import {
+  FORM_INICIAL,
+  aplicarTipoRotina,
+  formDeAgendamento,
+  montarCorpoRotina,
+  type FormRotina,
+  type TipoRotina,
+} from "@/lib/rotinas";
 import type { ApiErrorInfo } from "@/lib/types";
 
 const CRUMBS = [{ label: "Rotinas" }] as const;
@@ -40,53 +54,6 @@ const TIERS = [0, 1, 2] as const;
 const MOTIVO_OFFLINE = "mastra-server indisponível — criar, editar e executar Rotinas fica bloqueado.";
 
 type Agrupamento = "agente" | "status";
-
-interface FormRotina {
-  agentId: string;
-  sopId: string;
-  preset: string;
-  cronExpr: string;
-  timezone: string;
-  payload: string;
-  ativo: boolean;
-}
-
-const FORM_INICIAL: FormRotina = {
-  agentId: "",
-  sopId: "",
-  preset: PRESETS_ROTINA[0]!.id,
-  cronExpr: PRESETS_ROTINA[0]!.cron,
-  timezone: FUSO_PADRAO,
-  payload: "",
-  ativo: true,
-};
-
-function formDeAgendamento(agendamento: AgendamentoResponse): FormRotina {
-  const preset = presetDaExpressao(agendamento.cronExpr);
-  return {
-    agentId: agendamento.agentId,
-    sopId: agendamento.sopId ?? "",
-    preset: preset?.id ?? PRESET_PERSONALIZADO,
-    cronExpr: normalizarCron(agendamento.cronExpr),
-    timezone: agendamento.timezone,
-    payload: Object.keys(agendamento.payload).length > 0 ? JSON.stringify(agendamento.payload, null, 2) : "",
-    ativo: agendamento.ativo,
-  };
-}
-
-function lerPayload(texto: string): { ok: true; valor?: Record<string, unknown> } | { ok: false; erro: string } {
-  const limpo = texto.trim();
-  if (!limpo) return { ok: true };
-  try {
-    const valor: unknown = JSON.parse(limpo);
-    if (typeof valor !== "object" || valor === null || Array.isArray(valor)) {
-      return { ok: false, erro: "O payload deve ser um objeto JSON, ex.: { \"foco\": \"estoque\" }." };
-    }
-    return { ok: true, valor: valor as Record<string, unknown> };
-  } catch {
-    return { ok: false, erro: "JSON inválido no payload." };
-  }
-}
 
 function trecho(texto: string, limite = 4000): string {
   return texto.length > limite ? `${texto.slice(0, limite)}…` : texto;
@@ -231,6 +198,7 @@ export default function RotinasPage() {
       agendamento.cronExpr,
       agendamento.timezone,
       agendamento.sopId ? `POP ${agendamento.sopId}` : null,
+      ehRotinaCobranca(agendamento.payload) ? "Cobrança de Planos de Ação" : null,
       agrupamento === "status" ? (nomeAgente.get(agendamento.agentId) ?? agendamento.agentId) : null,
     ].filter(Boolean);
     return (
@@ -528,6 +496,7 @@ function RotinaModal({
   onClose: () => void;
   onSalvo: (mensagem: { titulo: string; descricao?: string }) => void;
 }) {
+  const { activeOrg } = useOrg();
   const [form, setForm] = useState<FormRotina>(FORM_INICIAL);
   const [erroCampo, setErroCampo] = useState<string | null>(null);
   const [erroApi, setErroApi] = useState<ApiErrorInfo | null>(null);
@@ -552,6 +521,13 @@ function RotinaModal({
     setErroCampo(null);
   }
 
+  function escolherTipo(tipo: TipoRotina) {
+    setErroCampo(null);
+    setForm((atual) =>
+      aplicarTipoRotina(atual, tipo, { orgTipo: activeOrg.tipo, agentesDisponiveis: agentes.map((agente) => agente.id) }),
+    );
+  }
+
   function escolherPreset(id: string) {
     const preset = PRESETS_ROTINA.find((item) => item.id === id);
     setForm((atual) => ({ ...atual, preset: id, cronExpr: preset ? preset.cron : atual.cronExpr }));
@@ -572,21 +548,14 @@ function RotinaModal({
       setErroCampo("Fuso horário inválido. Use um identificador IANA, ex.: America/Sao_Paulo.");
       return;
     }
-    const payload = lerPayload(form.payload);
-    if (!payload.ok) {
-      setErroCampo(payload.erro);
+    const montado = montarCorpoRotina(form, estado.modo === "editar" ? estado.agendamento : null);
+    if (!montado.ok) {
+      setErroCampo(montado.erro);
       return;
     }
+    const { corpo } = montado;
     setErroApi(null);
     setEnviando(true);
-    const corpo = {
-      agentId: form.agentId,
-      sopId: form.sopId || null,
-      cronExpr: normalizarCron(form.cronExpr),
-      timezone: form.timezone.trim(),
-      ativo: form.ativo,
-      ...(payload.valor ? { payload: payload.valor } : estado.modo === "editar" ? { payload: {} } : {}),
-    };
     const resposta =
       estado.modo === "editar"
         ? await api.atualizarAgendamento(orgId, estado.agendamento.id, corpo)
@@ -632,6 +601,30 @@ function RotinaModal({
       <form id="form-rotina" className="form-stack" onSubmit={salvar} noValidate>
         {erroApi ? <ErrorAlert erro={erroApi} /> : null}
         <div className="form-grid">
+          <div className="field span-2">
+            <span className="field-label">Tipo de rotina</span>
+            <div className="preset-grid" role="radiogroup" aria-label="Tipo de rotina">
+              {(
+                [
+                  { id: "agente", rotulo: "Agente executa (POP opcional)" },
+                  { id: "cobranca", rotulo: "Cobrança de Planos de Ação" },
+                ] as const
+              ).map((opcao) => (
+                <button
+                  key={opcao.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={form.tipo === opcao.id}
+                  className={`pill-tab${form.tipo === opcao.id ? " is-active" : ""}`}
+                  onClick={() => escolherTipo(opcao.id)}
+                  disabled={enviando}
+                >
+                  {opcao.rotulo}
+                </button>
+              ))}
+            </div>
+          </div>
+
           <div className="field">
             <label htmlFor="rotina-agente" className="field-label">
               Agente <span className="req">*</span>
@@ -660,25 +653,32 @@ function RotinaModal({
               })}
             </select>
           </div>
-          <div className="field">
-            <label htmlFor="rotina-pop" className="field-label">
-              POP
-            </label>
-            <select
-              id="rotina-pop"
-              className="select"
-              value={form.sopId}
-              onChange={(event) => atualizar("sopId", event.target.value)}
-              disabled={enviando || !form.agentId}
-            >
-              <option value="">{form.agentId ? "Nenhum — instruções gerais do agente" : "Escolha o agente primeiro"}</option>
-              {popsDoAgente.map((skill) => (
-                <option key={skill.name} value={skill.name}>
-                  {skill.name}
-                </option>
-              ))}
-            </select>
-          </div>
+          {form.tipo === "agente" ? (
+            <div className="field">
+              <label htmlFor="rotina-pop" className="field-label">
+                POP
+              </label>
+              <select
+                id="rotina-pop"
+                className="select"
+                value={form.sopId}
+                onChange={(event) => atualizar("sopId", event.target.value)}
+                disabled={enviando || !form.agentId}
+              >
+                <option value="">{form.agentId ? "Nenhum — instruções gerais do agente" : "Escolha o agente primeiro"}</option>
+                {popsDoAgente.map((skill) => (
+                  <option key={skill.name} value={skill.name}>
+                    {skill.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : (
+            <div className="field">
+              <span className="field-label">POP</span>
+              <p className="field-hint">Não se aplica: a cobrança é uma regra fixa, sem LLM. O agente escolhido assina os envios no audit log.</p>
+            </div>
+          )}
 
           <div className="field span-2">
             <span className="field-label">Quando</span>
@@ -769,22 +769,38 @@ function RotinaModal({
             </div>
           </div>
 
-          <div className="field span-2">
-            <label htmlFor="rotina-payload" className="field-label">
-              Payload (JSON, opcional)
-            </label>
-            <textarea
-              id="rotina-payload"
-              className="textarea input-mono"
-              rows={3}
-              value={form.payload}
-              onChange={(event) => atualizar("payload", event.target.value)}
-              placeholder={'{ "foco": "estoque de núcleo" }'}
-              spellCheck={false}
-              disabled={enviando}
-            />
-            <p className="field-hint">Contexto extra entregue ao agente a cada execução.</p>
-          </div>
+          {form.tipo === "cobranca" ? (
+            <div className="field span-2">
+              <div className="alert alert-info">
+                <Info size={15} />
+                <div className="alert-body">
+                  <div className="alert-title">Cobrança Ativa dos Planos de Ação</div>
+                  <div>
+                    A cada execução, cada ação que vence hoje ou está atrasada é enviada pelo WhatsApp ao responsável (no máximo
+                    uma vez por dia). A partir da 3ª cobrança sem conclusão, o superior no organograma da Ficha também recebe;
+                    quem não conversa com a IA é cobrado pelo superior. Requer sessão de WhatsApp ativa e telefone do responsável.
+                  </div>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="field span-2">
+              <label htmlFor="rotina-payload" className="field-label">
+                Payload (JSON, opcional)
+              </label>
+              <textarea
+                id="rotina-payload"
+                className="textarea input-mono"
+                rows={3}
+                value={form.payload}
+                onChange={(event) => atualizar("payload", event.target.value)}
+                placeholder={'{ "foco": "estoque de núcleo" }'}
+                spellCheck={false}
+                disabled={enviando}
+              />
+              <p className="field-hint">Contexto extra entregue ao agente a cada execução.</p>
+            </div>
+          )}
         </div>
         {erroCampo ? <p className="field-error">{erroCampo}</p> : null}
       </form>

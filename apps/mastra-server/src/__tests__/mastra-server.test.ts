@@ -309,15 +309,15 @@ describe("@maxima/mastra-server", () => {
 
   // -------------------------------------------------------------------------
   describe("registro da hierarquia", () => {
-    it("registra todos os agentes canônicos (3 Nível 0 + 7 Diretores + especialistas) e carrega as 22 skills", () => {
+    it("registra todos os agentes canônicos (3 Nível 0 + 12 áreas + 44 especialistas) e carrega um POP por especialista", () => {
       const canonical = Object.values(CANONICAL_AGENT_IDS);
       const especialistas = Object.values(DIRECTOR_TO_SUBORDINATES).flat();
       expect(listAgentsByTier(0)).toHaveLength(3);
-      expect(listAgentsByTier(1)).toHaveLength(7);
+      expect(listAgentsByTier(1)).toHaveLength(12);
       expect(listAgentsByTier(2)).toHaveLength(especialistas.length);
       expect(Object.keys(h.runtime.agents.all).sort()).toEqual([...canonical].sort());
       for (const id of canonical) expect(h.runtime.mastra.getAgentById(id)).toBeDefined();
-      expect(h.runtime.canonicalSkills).toHaveLength(22);
+      expect(h.runtime.canonicalSkills).toHaveLength(especialistas.length);
       const skillAgents = new Set(h.runtime.canonicalSkills.map((s) => s.frontmatter.agentId));
       for (const id of especialistas) expect(skillAgents.has(id)).toBe(true);
     });
@@ -667,7 +667,7 @@ describe("@maxima/mastra-server", () => {
   // -------------------------------------------------------------------------
   describe("agendador multi-Organização", () => {
     it("dispara cada agendamento no contexto `cron` da própria Organização, sem Carteira", async () => {
-      await h.store.createAgendamento(h.fx.boaVista, { agentId: "fazenda-sal-rotas", cronExpr: "0 6 * * *", timezone: "America/Sao_Paulo" });
+      await h.store.createAgendamento(h.fx.boaVista, { agentId: "fazenda-recria-suplementacao", cronExpr: "0 6 * * *", timezone: "America/Sao_Paulo" });
       await h.store.createAgendamento(h.fx.maxima, { agentId: "max-caixa-orcamento", cronExpr: "0 6 * * 1-5", timezone: "America/Sao_Paulo" });
       const seen: Array<{ org: string; ctxOrg: string; target: string | null; carteira: number; user: string }> = [];
       const dispatcher = new CronDispatcher({
@@ -727,7 +727,11 @@ describe("@maxima/mastra-server", () => {
       const res = await app.request("/health");
       expect(res.status).toBe(200);
       const body = (await res.json()) as { status: string; agentes: number; skills: number };
-      expect(body).toMatchObject({ status: "ok", agentes: Object.values(CANONICAL_AGENT_IDS).length, skills: 22 });
+      expect(body).toMatchObject({
+        status: "ok",
+        agentes: Object.values(CANONICAL_AGENT_IDS).length,
+        skills: Object.values(DIRECTOR_TO_SUBORDINATES).flat().length,
+      });
     });
 
     it("/api/admin/hierarchy exige Bearer e devolve a árvore", async () => {
@@ -738,7 +742,7 @@ describe("@maxima/mastra-server", () => {
       expect(res.status).toBe(200);
       const body = (await res.json()) as { total: number; skills: string[]; arvore: unknown };
       expect(body.total).toBe(Object.values(CANONICAL_AGENT_IDS).length);
-      expect(body.skills).toHaveLength(22);
+      expect(body.skills).toHaveLength(Object.values(DIRECTOR_TO_SUBORDINATES).flat().length);
       expect(JSON.stringify(body.arvore)).toContain("fazenda-confinamento");
     });
 

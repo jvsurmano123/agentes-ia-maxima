@@ -819,6 +819,319 @@ button.pg-hint:hover:not(:disabled) {
 }
 
 /* --------------------------------------------------------------------------
+   Execução ao vivo: timeline de passos, texto em streaming, Parar
+   -------------------------------------------------------------------------- */
+.pg-agent.is-live {
+  cursor: default;
+}
+.pg-agent.is-live:hover {
+  background: transparent;
+}
+.pg-turn.is-selected .pg-agent.is-live {
+  background: var(--bg-subtle);
+}
+.pg-xray-btn {
+  color: var(--text-3);
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+.pg-agent:hover .pg-xray-btn,
+.pg-xray-btn:focus-visible,
+.pg-xray-btn.is-active {
+  opacity: 1;
+}
+.pg-xray-btn.is-active {
+  color: var(--text-1);
+}
+
+/* Cursor piscante no fim do texto parcial */
+.pg-caret {
+  display: inline-block;
+  width: 7px;
+  height: 1.05em;
+  margin-left: 2px;
+  vertical-align: -0.15em;
+  border-radius: 1px;
+  background: var(--text-2);
+  animation: pg-caret-blink 1s steps(1, end) infinite;
+}
+@keyframes pg-caret-blink {
+  50% { opacity: 0; }
+}
+.pg-agent-text.is-partial {
+  color: var(--text-2);
+}
+
+/* Texto com brilho deslizante ("Trabalhando…", "Auditando resposta…") */
+.pp-shimmer {
+  background: linear-gradient(90deg, var(--text-3) 0%, var(--text-1) 45%, var(--text-3) 90%);
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: pp-shimmer 1.8s linear infinite;
+}
+@keyframes pp-shimmer {
+  from { background-position: 100% 0; }
+  to { background-position: -100% 0; }
+}
+.pg-auditing {
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.pg-interrupted {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+.pg-interrupted svg {
+  color: var(--text-3);
+}
+
+.btn.pg-stop {
+  gap: 6px;
+  font-weight: 500;
+}
+
+/* Timeline recolhível */
+.pp {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.pp-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  max-width: 100%;
+  height: 24px;
+  padding: 0 6px;
+  margin-left: -6px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-3);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.pp-head:hover {
+  background: var(--bg-muted);
+  color: var(--text-2);
+}
+.pp-head:focus-visible {
+  outline: 2px solid var(--accent-ring);
+  outline-offset: 0;
+}
+.pp-head-label {
+  font-weight: 500;
+}
+.pp-head-sep {
+  color: var(--border-strong);
+}
+.pp-head-spin {
+  color: var(--text-3);
+}
+.pp-head-caret {
+  color: var(--text-3);
+  transition: transform 0.12s ease;
+}
+.pp-head[aria-expanded="false"] .pp-head-caret {
+  transform: rotate(-90deg);
+}
+.pp-list {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  margin: 2px 0 2px;
+  padding: 0;
+  list-style: none;
+}
+/* Linha vertical discreta ligando os ícones */
+.pp-list::before {
+  content: "";
+  position: absolute;
+  left: 9px;
+  top: 12px;
+  bottom: 12px;
+  width: 1px;
+  background: var(--hairline);
+}
+.pp-row {
+  position: relative;
+  min-width: 0;
+}
+.pp-row-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 26px;
+  padding: 3px 6px 3px 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+  animation: pp-in 0.16s ease-out;
+}
+.pp-row-btn.is-static {
+  cursor: default;
+}
+button.pp-row-btn:hover {
+  background: var(--bg-subtle);
+}
+button.pp-row-btn:focus-visible {
+  outline: 2px solid var(--accent-ring);
+  outline-offset: 0;
+}
+@keyframes pp-in {
+  from { opacity: 0; transform: translateY(-2px); }
+  to { opacity: 1; transform: none; }
+}
+.pp-icon {
+  position: relative;
+  z-index: 1;
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 19px;
+  height: 19px;
+  border: 1px solid var(--border-card);
+  border-radius: 5px;
+  background: var(--bg-canvas);
+  color: var(--text-3);
+}
+.pp-icon.is-alert {
+  color: var(--amber-text);
+}
+.pp-icon.is-error {
+  color: var(--red-text);
+  border-color: var(--red-border);
+}
+.pp-main {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+.pp-title {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pp-title strong {
+  color: var(--text-1);
+  font-weight: 500;
+}
+.pp-detail {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+.pp-mono {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text-1);
+}
+.pp-duration {
+  flex: 0 0 auto;
+  font-size: 11.5px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.pp-status {
+  flex: 0 0 auto;
+  color: var(--text-3);
+}
+.pp-status.is-ok {
+  color: var(--green-text);
+}
+.pp-status.is-error {
+  color: var(--red-text);
+}
+
+/* Raio-X ao vivo */
+.xr-tool-time {
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+.xr-tool-state {
+  flex: 0 0 auto;
+  color: var(--text-3);
+}
+.xr-tool-state.is-ok {
+  color: var(--green-text);
+}
+.xr-etapas {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.xr-etapa {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  padding: 2px 6px;
+  font-size: 12.5px;
+  color: var(--text-1);
+}
+.xr-etapa svg {
+  flex: 0 0 auto;
+  color: var(--text-3);
+}
+.xr-etapa.is-pendente {
+  color: var(--text-3);
+}
+.xr-etapa .xr-etapa-ok {
+  color: var(--green-text);
+}
+.xr-etapa-pendente {
+  display: inline-block;
+  flex: 0 0 auto;
+  width: 10px;
+  height: 10px;
+  margin: 0 1px;
+  border: 1.5px dashed var(--border-strong);
+  border-radius: 50%;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pg-caret,
+  .pp-shimmer,
+  .pp-row-btn,
+  .xr-loading .skeleton {
+    animation: none;
+  }
+  .pp-shimmer {
+    color: var(--text-2);
+    background: none;
+  }
+}
+
+/* --------------------------------------------------------------------------
    Responsivo
    -------------------------------------------------------------------------- */
 @media (max-width: 1100px) {

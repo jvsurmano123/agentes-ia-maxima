@@ -632,7 +632,7 @@ function contratoAgentStudio(nome: string, obterStore: () => GovernanceStore) {
     it("exclusão é soft-delete de todas as versões; recriar continua a numeração", async () => {
       await store.createSkillDinamica(m.fazA.id, { frontmatter: frontmatter("leitura-cocho"), instructions: INSTR });
       await store.updateSkillDinamica(m.fazA.id, "leitura-cocho", { status: "ativo", aprovador: m.n4A });
-      await store.createSkillDinamica(m.fazA.id, { frontmatter: frontmatter("outro-pop", "fazenda-sal-rotas"), instructions: INSTR });
+      await store.createSkillDinamica(m.fazA.id, { frontmatter: frontmatter("outro-pop", "fazenda-recria-suplementacao"), instructions: INSTR });
 
       expect(await store.deleteSkillDinamica(m.fazA.id, "leitura-cocho", { atorUserId: m.diretorA.id })).toEqual({
         skillName: "leitura-cocho",

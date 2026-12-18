@@ -112,31 +112,24 @@ Configurada via `@mastra/memory` + `@mastra/pg` (**Observational Memory** + **Wo
 
 ---
 
-## 5. Catálogo de Agentes (10 Especialistas + Orquestrador)
+## 5. Catálogo de Agentes (59 agentes espelhando o organograma)
 
-Todos acessíveis pelo **Ponto Único de Contato** (Orquestrador/Roteador), construídos sobre o mesmo Harness:
+Todos acessíveis pelo **Ponto Único de Contato** (o Max). A hierarquia espelha o organograma real da Máxima e de cada fazenda (ADR-0011): 3 estruturais, 12 Diretores de área e 44 especialistas, cada especialista com um POP. Lista completa, com POPs, ferramentas e travas: [03-catalogo-agentes-e-pops.md](03-catalogo-agentes-e-pops.md).
 
-### Frente Interna — Organização Máxima
-| # | Agente | Escopo Principal | Trava / Auditoria |
-|---|---|---|---|
-| 1 | `max-financeiro` | Posição de caixa, previsto vs. ocorrido, contas a pagar/receber, régua pós-carregamento (NF → boleto → envio/prorrogação). | HITL obrigatório em pagamentos/boletos/prorrogações; Auditor Cross-Model. |
-| 2 | `max-compras` | Estoque de matéria-prima, última compra vs. médio, impacto de dólar, cotação ativa + cobrança de fornecedor, pedido-mãe/entregas parciais. | Pode cotar e cobrar resposta; HITL obrigatório no fechamento de compra. |
-| 3 | `max-industria` | Carteira de pedidos e toneladas em aberto, status de produção/separação/carregamento/expedição. | Validação determinística de estoque/carga via tool do ERP. |
-| 4 | `max-comercial` | SDR/prospecção, inteligência de fazendas, trava determinística de margem em propostas, orquestração de marketing. | **Tela Vermelha** automática se proposta violar margem mínima. |
-| 5 | `max-consultoria` | Relatório de visita por áudio no 1:1 (via Carteira), preparação de visita, planos de ação com dono e prazo. | Desambiguação obrigatória de Organização; validação do consultor antes de envio. |
-
-### Frente Externa — Organizações Clientes (Fazendas)
-| # | Agente | Escopo Principal | Trava / Auditoria |
-|---|---|---|---|
-| 6 | `fazenda-confinamento` | Curva de consumo vs. metodologia Máxima, desvios de trato/balança, cobrança ativa de confirmação + foto de fezes/bebedouro. | Ferramentas determinísticas de consumo/balança; nunca altera dieta sozinho. |
-| 7 | `fazenda-campo` | Registro de medicação/manejo por áudio, farol de pastagem, rotas/estoque de sal, diesel/cerca/manutenção. | Pergunta campos faltantes (pasto, prazo, evidência); grava na tool conectada. |
-| 8 | `fazenda-financeiro` | *MaxScan* acelerado (12m extratos), plano matricial, NF por foto, fluxo de compra com aprovações + Open Finance (Pluggy). | HITL obrigatório (múltiplas aprovações + pré-lançamento bancário); Auditor Cross-Model. |
-| 9 | `fazenda-questionador` | Auditor preditivo da metodologia Máxima: questiona dietas frente à logística local, simula cenários e cobra planos de ação. | Anti-bajulação; ancorado exclusivamente nos dados das tools e POPs Máxima. |
-
-### Verticalização B2B (Fazenda ↔ Indústria Máxima)
-| # | Agente | Escopo Principal | Trava / Auditoria |
-|---|---|---|---|
-| 10 | `ponte-comercial` | Recompra/cotação de núcleos por estoque de segurança, rastreio de carga da fábrica Máxima e entrega de NF para provisão na fazenda. | Exige OK do produtor + OK do técnico/comercial Máxima para confirmar pedido. |
+| Frente | Diretor de área | Especialistas |
+|---|---|---|
+| Máxima — Diretoria de Operações | `dir-financeiro-controladoria` — Financeiro & Administrativo (Máxima) | `max-caixa-orcamento`, `max-contas-conciliacao`, `max-faturamento-boletos`, `max-fiscal-tributario`, `max-controladoria-gerencial`, `max-administrativo-contratos` |
+| Máxima — Diretoria de Operações | `dir-operacoes-industria` — Indústria (Máxima) | `max-industria-pcp`, `max-compras-materia-prima`, `max-custos-estoque-fabrica`, `max-expedicao-logistica` |
+| Máxima — Diretoria de Operações | `dir-pessoas-rh` — RH — Pessoas (Máxima) | `max-rh-departamento-pessoal`, `max-rh-desenvolvimento` |
+| Máxima — Diretoria de Operações | `dir-produto-nutricao` — Produto & Nutrição (Máxima) | `max-nutricao-formulacao`, `max-suporte-tecnico-produto` |
+| Máxima — Diretoria de Expansão | `dir-comercial-crescimento` — Comercial (Máxima) | `max-sdr-expansao`, `max-proposta-margem`, `max-carteira-recompra` |
+| Máxima — Diretoria de Expansão | `dir-consultoria` — Consultoria & CLC (Máxima) | `max-pdca-carteira`, `max-orcamento-fazenda`, `max-diagnostico-onboarding`, `max-pre-visita-rota`, `max-relatorio-visita`, `max-comunicacao-resultado` |
+| Máxima — Diretoria de Expansão | `dir-marketing` — Marketing (Máxima) | `max-marketing-conteudo`, `max-inteligencia-mercado` |
+| Máxima — Diretoria de Expansão | `dir-experiencia-cliente` — Inovação & Experiência do Cliente (Máxima) | `max-sucesso-cliente`, `max-integracoes-dados` |
+| Fazenda | `dir-resultado-fazenda` — Gestão & Resultado da Fazenda | `fazenda-pdca-resultado`, `fazenda-compra-venda-gado`, `fazenda-questionador`, `fazenda-comunicacao-equipe`, `fazenda-pessoas-organograma` |
+| Fazenda | `dir-negocios-pecuaria` — Pecuária da Fazenda | `fazenda-recria-suplementacao`, `fazenda-confinamento`, `fazenda-pastagem-solo`, `fazenda-sanidade-rebanho`, `fazenda-rebanho-evolucao`, `fazenda-campo-rotina` |
+| Fazenda | `dir-adm-financeiro-fazenda` — Administrativo & Financeiro da Fazenda | `fazenda-controladoria-matricial`, `fazenda-compras-cotacoes`, `fazenda-estoque-recebimento`, `fazenda-maquinas-benfeitorias` |
+| Ponte B2B | `dir-ponte-comercial` — Ponte Comercial B2B (Fazenda ↔ Máxima) | `ponte-reposicao-pedido`, `ponte-rastreio-nf` |
 
 ---
 

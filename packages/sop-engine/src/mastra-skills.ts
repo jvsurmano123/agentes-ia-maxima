@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import {
   createSkill,
@@ -7,7 +8,7 @@ import {
   type WorkspaceSkills,
 } from "@mastra/core/skills";
 import { LocalFilesystem, Workspace } from "@mastra/core/workspace";
-import type { RequestContextData, SkillPopDocument } from "@maxima/shared-types";
+import { FICHA_ORGANIZACAO_KEYS, type RequestContextData, type SkillPopDocument } from "@maxima/shared-types";
 import { DEFAULT_SOPS_DIR, loadCanonicalSkills } from "./loader.js";
 
 export type MethodologyParams = Record<string, unknown>;
@@ -62,7 +63,11 @@ export function renderOrgMethodologyParamsSection(
   orgMethodologyParams: MethodologyParams,
   organizationSlug?: string,
 ): string {
-  const entries = Object.entries(orgMethodologyParams).filter(([, v]) => v !== undefined);
+  // A Ficha da Organização (metas, organograma, estilo, fontes) entra nas instruções do
+  // agente; aqui ficam só os parâmetros escalares que personalizam o POP.
+  const entries = Object.entries(orgMethodologyParams).filter(
+    ([k, v]) => v !== undefined && !(FICHA_ORGANIZACAO_KEYS as readonly string[]).includes(k),
+  );
   if (entries.length === 0) {
     return "";
   }
@@ -275,14 +280,22 @@ export function createCanonicalSopsWorkspace(sopsDir: string = DEFAULT_SOPS_DIR)
       basePath: resolvedRoot,
       readOnly: true,
     }),
-    skills: [
-      "internal/financeiro",
-      "internal/operacoes",
-      "internal/comercial",
-      "internal/consultoria",
-      "farm/pecuaria",
-      "farm/adm-financeiro",
-      "bridge/ponte-comercial",
-    ],
+    skills: listCanonicalSkillRoots(resolvedRoot),
   });
+}
+
+/**
+ * Diretórios-raiz de POPs (`<frente>/<area>`) descobertos em `sops/`. Cada um contém
+ * subpastas `<pop>/SKILL.md`. A estrutura espelha o organograma (ADR-0011).
+ */
+export function listCanonicalSkillRoots(sopsDir: string = DEFAULT_SOPS_DIR): string[] {
+  const root = path.resolve(sopsDir);
+  const roots: string[] = [];
+  for (const frente of fs.readdirSync(root, { withFileTypes: true })) {
+    if (!frente.isDirectory()) continue;
+    for (const area of fs.readdirSync(path.join(root, frente.name), { withFileTypes: true })) {
+      if (area.isDirectory()) roots.push(`${frente.name}/${area.name}`);
+    }
+  }
+  return roots.sort();
 }

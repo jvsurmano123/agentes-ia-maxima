@@ -8,8 +8,11 @@ export {
   extractAllNumericClaims,
   extractModelFamily,
   extractQuantitativeClaims,
+  metaDaOrganizacaoScorer,
   parseLocaleNumber,
+  planoDeAcaoScorer,
   popAdherenceScorer,
+  type AcaoPlanoAvaliada,
   type AntiHallucinationNoToolInput,
   type AntiSycophancyInput,
   type CrossModelAuditDivergenceInput,
@@ -18,6 +21,8 @@ export {
   type EvalScoreResult,
   type EvalToolTrace,
   type ExtractedNumericClaim,
+  type MetaDaOrganizacaoInput,
+  type PlanoDeAcaoInput,
   type PopAdherenceInput,
 } from "./scorers/index.js";
 

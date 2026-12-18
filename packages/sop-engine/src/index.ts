@@ -28,6 +28,7 @@ export {
   resolveSkillsForContext,
   createDynamicSkillsResolver,
   createCanonicalSopsWorkspace,
+  listCanonicalSkillRoots,
   type MethodologyParams,
   type ResolveSkillsForContextInput,
   type ResolvedSkillsResult,

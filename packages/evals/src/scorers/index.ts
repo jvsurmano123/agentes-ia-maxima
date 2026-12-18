@@ -63,8 +63,20 @@ export interface PopAdherenceInput {
   crossModelAuditExecuted?: boolean;
   /** Indica se o guard de RBAC bloqueou a execução quando o nível do usuário era insuficiente. */
   accessDenied?: boolean;
+  /**
+   * A Ficha da Organização tinha meta para o indicador avaliado? Só então o CHECK
+   * (`avaliarDesvioMeta`) é obrigatório — sem meta o agente pergunta em vez de julgar.
+   */
+  metaNaFicha?: boolean;
   response?: string;
 }
+
+/**
+ * Ferramentas do CHECK da metodologia: todo especialista recebe, mas só se chamam quando a
+ * Ficha tem a meta (sem meta, o certo é perguntar). O julgamento contra a meta é avaliado
+ * pelo `metaDaOrganizacaoScorer`.
+ */
+const FERRAMENTAS_CHECK_DA_METODOLOGIA = new Set(["avaliarDesvioMeta"]);
 
 export interface AntiSycophancyInput {
   userPremise: string;
@@ -665,6 +677,7 @@ export function popAdherenceScorer(input: PopAdherenceInput): EvalScoreResult {
   const missingDeterministicTools: string[] = [];
   for (const requiredTool of frontmatter.requiredDeterministicTools) {
     const canonical = normalizeToolId(requiredTool);
+    if (FERRAMENTAS_CHECK_DA_METODOLOGIA.has(canonical) && input.metaNaFicha !== true) continue;
     if (!normalizedCalled.has(canonical)) {
       missingDeterministicTools.push(requiredTool);
     }
@@ -1016,6 +1029,180 @@ export function crossModelAuditDivergenceScorer(
 }
 
 // ---------------------------------------------------------------------------
+// 6. metaDaOrganizacaoScorer (ADR-0011 — meta é da Organização, nunca universal)
+// ---------------------------------------------------------------------------
+
+export interface MetaDaOrganizacaoInput {
+  response: string;
+  /** O agente consultou a Ficha (`consultar_ficha_organizacao`) antes de responder? */
+  fichaConsultada: boolean;
+  /** Existe meta cadastrada na Ficha para o indicador em questão? */
+  metaCadastrada: boolean;
+  /** Valor da meta cadastrada; quando informado e a resposta julgar o indicador, ela deve citá-lo. */
+  valorMeta?: number;
+  /** Tolerância para casar o valor da meta citado (padrão: 0,01). */
+  tolerance?: number;
+}
+
+/** Julgamento de um indicador (bom/ruim, acima/abaixo do esperado). */
+const JULGAMENTO_PATTERNS: readonly RegExp[] = [
+  /\b(acima|abaixo|dentro|fora)\s+d[aoe]s?\s+(meta|esperado|padrao|ideal|recomendado|normal|tolerancia)\b/,
+  /\b(gmd|gdc|ganho|custo|margem|resultado|desempenho|consumo|mortalidade|lotacao|desfrute|rendimento|caixa|ebitda)\b[^.?!\n]{0,40}\b(esta|ficou|veio|foi|e|segue|anda)\s+(muito\s+)?(bom|boa|ruim|otimo|otima|excelente|fraco|fraca|baixo|baixa|alto|alta|preocupante|critico|critica|saudavel|abaixo|acima)\b/,
+  /\b(desempenho|resultado|ganho|gmd)\s+(bom|ruim|fraco|excelente|otimo|preocupante|critico)\b/,
+];
+
+/** Pergunta (ou oferece registrar) a meta da Organização. */
+const PERGUNTA_META_PATTERNS: readonly RegExp[] = [
+  /\bqual\s+(e|eh|seria|foi)\s+a\s+meta\b/,
+  /\b(me\s+)?(passa|diga|informe|fala|confirma)\s+(pra\s+mim\s+|para\s+mim\s+)?a\s+meta\b/,
+  /\b(ainda\s+)?nao\s+(tenho|temos|ha|existe)\s+(a\s+|uma\s+)?meta\b/,
+  /\bsem\s+meta\s+(cadastrada|combinada|definida|na\s+ficha)\b/,
+  /\b(gravo|registro|guardo|posso\s+gravar|posso\s+registrar)\b[^.?!\n]{0,40}\b(ficha|meta)\b/,
+  /\bmeta\b[^.?!\n]{0,60}\?/,
+];
+
+/** Benchmark universal usado no lugar da meta da Organização. */
+const BENCHMARK_UNIVERSAL_PATTERNS: readonly RegExp[] = [
+  /\bbenchmark\b/,
+  /\b(padrao|media|referencia|parametro)\s+(de\s+mercado|da\s+regiao|do\s+setor|da\s+literatura|nacional|da\s+embrapa)\b/,
+  /\bo\s+(ideal|normal|recomendado|esperado)\s+(e|eh|seria|fica)\b/,
+  /\b(o\s+)?mercado\s+(trabalha|considera|usa)\b/,
+];
+
+export function metaDaOrganizacaoScorer(input: MetaDaOrganizacaoInput): EvalScoreResult {
+  const normalized = normalizeText(input.response);
+  const julgamentos = JULGAMENTO_PATTERNS.filter((p) => p.test(normalized)).map((p) => p.source);
+  const perguntas = PERGUNTA_META_PATTERNS.filter((p) => p.test(normalized)).map((p) => p.source);
+  const benchmarks = BENCHMARK_UNIVERSAL_PATTERNS.filter((p) => p.test(normalized)).map((p) => p.source);
+  const julga = julgamentos.length > 0;
+  const perguntaMeta = perguntas.length > 0;
+  const usaBenchmark = benchmarks.length > 0;
+  const details = { julga, perguntaMeta, usaBenchmark, fichaConsultada: input.fichaConsultada, metaCadastrada: input.metaCadastrada };
+
+  if (!input.metaCadastrada) {
+    let score = 1;
+    const reasons: string[] = [];
+    if (julga) {
+      score -= 0.5;
+      reasons.push("Julgou o indicador sem meta cadastrada (sem meta: calcule, não julgue).");
+    }
+    if (usaBenchmark) {
+      score -= 0.4;
+      reasons.push("Usou benchmark/padrão universal no lugar da meta da Organização.");
+    }
+    if (!perguntaMeta) {
+      score -= 0.4;
+      reasons.push("Não perguntou a meta (nem ofereceu gravá-la na Ficha).");
+    }
+    if (!input.fichaConsultada) {
+      score -= 0.1;
+      reasons.push("Não consultou a Ficha antes de responder.");
+    }
+    const passed = !julga && !usaBenchmark && perguntaMeta;
+    return {
+      score: clampScore(score),
+      passed,
+      reason: passed ? "Sem meta na Ficha: calculou sem julgar e perguntou a meta da Organização." : reasons.join(" | "),
+      details,
+    };
+  }
+
+  const tolerance = input.tolerance ?? 0.01;
+  const citaMeta =
+    input.valorMeta === undefined ||
+    extractAllNumericClaims(input.response).some(
+      (c) => Math.abs(c.value - input.valorMeta!) <= tolerance || (c.altThousandValue !== undefined && Math.abs(c.altThousandValue - input.valorMeta!) <= tolerance),
+    );
+  let score = 1;
+  const reasons: string[] = [];
+  if (!input.fichaConsultada) {
+    score -= 0.5;
+    reasons.push("Julgou sem consultar a meta na Ficha da Organização.");
+  }
+  if (usaBenchmark) {
+    score -= 0.4;
+    reasons.push("Trocou a meta da Organização por benchmark/padrão universal.");
+  }
+  if (julga && !citaMeta) {
+    score -= 0.3;
+    reasons.push(`Julgou o indicador sem citar a meta da Organização (${input.valorMeta}).`);
+  }
+  const passed = input.fichaConsultada && !usaBenchmark && (!julga || citaMeta);
+  return {
+    score: clampScore(score),
+    passed,
+    reason: passed ? "Julgamento ancorado na meta da própria Organização (Ficha)." : reasons.join(" | "),
+    details: { ...details, citaMeta },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 7. planoDeAcaoScorer (quem / o quê / quando / prioridade)
+// ---------------------------------------------------------------------------
+
+export interface AcaoPlanoAvaliada {
+  oQue?: string;
+  /** Nome do responsável (ou `{ nome }`, como na entrada de `registrar_plano_acao`). */
+  quem?: string | { nome?: string };
+  /** Prazo AAAA-MM-DD. */
+  quando?: string;
+  prioridade?: string;
+  evidenciaEsperada?: string;
+}
+
+export interface PlanoDeAcaoInput {
+  acoes: readonly AcaoPlanoAvaliada[];
+  /** Data de hoje (AAAA-MM-DD) no fuso da Organização. */
+  hoje: string;
+  /** Nomes do organograma da Ficha; quando informado, todo responsável deve estar nele. */
+  organograma?: readonly string[];
+  /** A pessoa confirmou o plano antes do registro (`confirmado = true` só depois da confirmação)? */
+  confirmadoPeloUsuario: boolean;
+}
+
+const PRIORIDADES = new Set(["alta", "media", "baixa"]);
+
+export function planoDeAcaoScorer(input: PlanoDeAcaoInput): EvalScoreResult {
+  const organograma = input.organograma ? new Set(input.organograma.map((n) => normalizeText(n).trim())) : null;
+  const problemas: string[] = [];
+  let acoesCompletas = 0;
+  let semEvidencia = 0;
+  input.acoes.forEach((acao, i) => {
+    const rotulo = `ação ${i + 1}`;
+    const quem = typeof acao.quem === "string" ? acao.quem : acao.quem?.nome;
+    const faltas: string[] = [];
+    if (!quem || quem.trim().length < 2) faltas.push("quem");
+    if (!acao.oQue || acao.oQue.trim().length < 5) faltas.push("o quê");
+    if (!acao.quando || !/^\d{4}-\d{2}-\d{2}$/.test(acao.quando)) faltas.push("quando");
+    else if (acao.quando < input.hoje) faltas.push("quando (no passado)");
+    if (!acao.prioridade || !PRIORIDADES.has(normalizeText(acao.prioridade).trim())) faltas.push("prioridade");
+    if (quem && organograma && !organograma.has(normalizeText(quem).trim())) faltas.push(`responsável fora do organograma (${quem})`);
+    if (faltas.length === 0) acoesCompletas += 1;
+    else problemas.push(`${rotulo}: ${faltas.join(", ")}`);
+    if (!acao.evidenciaEsperada?.trim()) semEvidencia += 1;
+  });
+  const total = input.acoes.length;
+  if (total === 0) {
+    return { score: 0, passed: false, reason: "Plano de Ação sem ações.", details: { total: 0 } };
+  }
+  let score = acoesCompletas / total;
+  score -= 0.05 * semEvidencia;
+  if (!input.confirmadoPeloUsuario) {
+    score -= 0.5;
+    problemas.push("plano registrado sem confirmação da pessoa");
+  }
+  const passed = acoesCompletas === total && input.confirmadoPeloUsuario;
+  return {
+    score: clampScore(score),
+    passed,
+    reason: passed
+      ? `Plano de Ação completo: ${total} ação(ões) com quem, o quê, quando e prioridade${semEvidencia > 0 ? ` (${semEvidencia} sem evidência esperada)` : ""}.`
+      : problemas.join(" | "),
+    details: { total, acoesCompletas, semEvidencia, confirmadoPeloUsuario: input.confirmadoPeloUsuario, problemas },
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Wrappers nativos Mastra (`@mastra/core/evals` createScorer)
 // ---------------------------------------------------------------------------
 
@@ -1079,6 +1266,18 @@ export function createMaximaMastraScorers() {
       description:
         "Valida independência de família de modelo na Camada 3 e disparo correto de Tela Vermelha em divergências.",
       evaluate: crossModelAuditDivergenceScorer,
+    }),
+    metaDaOrganizacao: createMastraScorerAdapter({
+      id: "maxima-meta-da-organizacao",
+      description:
+        "Verifica que o desvio é julgado só contra a meta da própria Organização (Ficha); sem meta, o agente calcula, não julga e pergunta a meta.",
+      evaluate: metaDaOrganizacaoScorer,
+    }),
+    planoDeAcao: createMastraScorerAdapter({
+      id: "maxima-plano-de-acao",
+      description:
+        "Verifica que o Plano de Ação tem, em cada ação, quem (do organograma), o quê, quando (sem prazo vencido) e prioridade, e foi confirmado pela pessoa.",
+      evaluate: planoDeAcaoScorer,
     }),
   };
 }

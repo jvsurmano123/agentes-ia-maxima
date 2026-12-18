@@ -7,7 +7,8 @@ const KILOGRAMAS_POR_ARROBA = 15;
 export const CalcularCustoArrobaInputSchema = z.object({
   custoTotalPeriodoReais: FiniteNumberSchema.nonnegative(),
   ganhoPesoVivoTotalKg: FiniteNumberSchema.positive(),
-  rendimentoCarcacaPct: FiniteNumberSchema.gt(0).lte(100).default(52),
+  /** Rendimento de carcaça do lote (romaneio do frigorífico, pesagem ou Ficha). Obrigatório: não há padrão universal. */
+  rendimentoCarcacaPct: FiniteNumberSchema.gt(0).lte(100),
   cabecas: FiniteNumberSchema.int().positive(),
   dias: FiniteNumberSchema.int().positive(),
 });
@@ -42,7 +43,7 @@ export function calcularCustoArroba(
 export const calcularCustoArrobaTool = createTool({
   id: "calcularCustoArroba",
   description:
-    "Calcula arrobas produzidas, custo por arroba e custo por cabeça-dia a partir do custo total do período, ganho de peso vivo e rendimento de carcaça. Função pura, agnóstica à origem dos dados.",
+    "Calcula arrobas produzidas, custo por arroba e custo por cabeça-dia a partir do custo total do período, ganho de peso vivo e rendimento de carcaça do lote (romaneio, pesagem ou Ficha — não há rendimento universal; sem o dado, pergunte). Função pura, agnóstica à origem dos dados.",
   inputSchema: CalcularCustoArrobaInputSchema,
   outputSchema: CalcularCustoArrobaOutputSchema,
   execute: async (inputData) => calcularCustoArroba(inputData),
