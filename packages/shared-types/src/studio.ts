@@ -274,19 +274,6 @@ export const PlaygroundSimulateRequestSchema = z.object({
   targetOrganizationId: z.string().uuid().optional(),
   /** Identificador da conversa no Playground (isola a memória por sessão e rotaciona em "Limpar conversa"). */
   sessionThreadId: z.string().min(1).max(160).optional(),
-  /**
-   * Quando presente (junto com `sessionThreadId` UUID), o turno é salvo como Conversa do
-   * Playground do operador (`x-operator-id`, injetado pelo proxy do Admin Web).
-   */
-  playgroundConversa: z
-    .object({
-      organizationId: z.string().uuid(),
-      personaUserId: z.string().uuid().nullable().optional(),
-      personaNome: z.string().max(200).optional(),
-      alvo: z.string().min(1).max(120),
-      targetOrganizationId: z.string().uuid().nullable().optional(),
-    })
-    .optional(),
 });
 export type PlaygroundSimulateRequest = z.input<typeof PlaygroundSimulateRequestSchema>;
 
@@ -434,53 +421,3 @@ export const PlaygroundPersonaSchema = z.object({
   grupos: z.array(z.object({ wahaGroupId: z.string(), nome: z.string() })),
 });
 export type PlaygroundPersona = z.infer<typeof PlaygroundPersonaSchema>;
-
-// ---------------------------------------------------------------------------
-// Conversas do Playground (histórico salvo por operador — `/api/chat/conversas`)
-// ---------------------------------------------------------------------------
-export const PlaygroundTurnoEstadoSchema = z.enum(["ok", "erro", "interrompido"]);
-export type PlaygroundTurnoEstado = z.infer<typeof PlaygroundTurnoEstadoSchema>;
-
-/** Evento do stream gravado com o instante relativo (ms desde o envio) — reconstrói a timeline. */
-export const PlaygroundEventoGravadoSchema = z.object({
-  t: z.number().int().nonnegative(),
-  evento: PlaygroundStreamEventSchema,
-});
-export type PlaygroundEventoGravado = z.infer<typeof PlaygroundEventoGravadoSchema>;
-
-export interface PlaygroundTurnoSalvo {
-  id: string;
-  ordem: number;
-  personaNome: string;
-  canal: PlaygroundChannel;
-  alvo: string;
-  texto: string;
-  enviadoEm: string;
-  estado: PlaygroundTurnoEstado;
-  resposta: PlaygroundSimulateResponse | null;
-  erro: { code: string; message: string } | null;
-  eventos: PlaygroundEventoGravado[];
-  duracaoMs: number | null;
-}
-
-export interface PlaygroundConversaResumo {
-  id: string;
-  organizationId: string;
-  titulo: string;
-  personaUserId: string | null;
-  personaNome: string | null;
-  canal: PlaygroundChannel;
-  alvo: string;
-  targetOrganizationId: string | null;
-  /** `persona:canal` → sessão WAHA usada na conversa. */
-  sessoes: Record<string, string>;
-  totalTurnos: number;
-  criadoEm: string;
-  atualizadoEm: string;
-}
-
-export interface PlaygroundConversaDetalhe extends PlaygroundConversaResumo {
-  turnos: PlaygroundTurnoSalvo[];
-}
-
-export const RenomearPlaygroundConversaSchema = z.object({ titulo: z.string().trim().min(1).max(120) });
