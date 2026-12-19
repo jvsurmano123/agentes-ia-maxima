@@ -15,10 +15,12 @@ import {
   Trash2,
 } from "lucide-react";
 import {
+  DESTINO_ROTINA_LABELS,
   ehRotinaCobranca,
   type AgendamentoResponse,
   type EffectiveAgent,
   type ExecutarAgendamentoResponse,
+  type GrupoAreaResumo,
   type SkillCatalogEntry,
 } from "@maxima/shared-types";
 import { PageFrame } from "@/components/Topbar";
@@ -44,6 +46,8 @@ import {
   aplicarTipoRotina,
   formDeAgendamento,
   montarCorpoRotina,
+  resumoDestino,
+  type DestinoForm,
   type FormRotina,
   type TipoRotina,
 } from "@/lib/rotinas";
@@ -54,6 +58,15 @@ const TIERS = [0, 1, 2] as const;
 const MOTIVO_OFFLINE = "mastra-server indisponível — criar, editar e executar Rotinas fica bloqueado.";
 
 type Agrupamento = "agente" | "status";
+
+/** Pessoa que pode receber a Rotina no privado (cadastro ativo com WhatsApp). */
+interface PessoaDestino {
+  id: string;
+  nome: string;
+  telefone: string;
+}
+
+const TIPOS_DESTINO = ["grupo_da_area", "grupo", "privado"] as const;
 
 function trecho(texto: string, limite = 4000): string {
   return texto.length > limite ? `${texto.slice(0, limite)}…` : texto;
@@ -70,6 +83,8 @@ export default function RotinasPage() {
   const [carregando, setCarregando] = useState(true);
   const [agentes, setAgentes] = useState<EffectiveAgent[]>([]);
   const [skills, setSkills] = useState<SkillCatalogEntry[]>([]);
+  const [gruposArea, setGruposArea] = useState<GrupoAreaResumo[]>([]);
+  const [pessoas, setPessoas] = useState<PessoaDestino[]>([]);
   const [agrupamento, setAgrupamento] = useState<Agrupamento>("agente");
   const [recolhidos, setRecolhidos] = useState<Set<string>>(() => new Set());
 
@@ -105,6 +120,26 @@ export default function RotinasPage() {
       if (!ativo) return;
       setAgentes(lista.data.agentes);
       setSkills(catalogo.data);
+    });
+    return () => {
+      ativo = false;
+    };
+  }, [orgId]);
+
+  // Destinos possíveis das Rotinas (ADR-0015): Grupos de Área configurados e pessoas com WhatsApp.
+  useEffect(() => {
+    let ativo = true;
+    void Promise.all([api.listGruposArea(orgId), api.listUsuarios(orgId)]).then(([gruposRes, usuariosRes]) => {
+      if (!ativo) return;
+      setGruposArea(gruposRes.ok ? gruposRes.data.filter((grupo) => grupo.configurado) : []);
+      setPessoas(
+        usuariosRes.ok
+          ? usuariosRes.data
+              .filter((usuario) => usuario.ativo && usuario.telefoneWhatsapp.trim().length > 0)
+              .map((usuario) => ({ id: usuario.id, nome: usuario.nome, telefone: usuario.telefoneWhatsapp }))
+              .sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR"))
+          : [],
+      );
     });
     return () => {
       ativo = false;
@@ -199,6 +234,7 @@ export default function RotinasPage() {
       agendamento.timezone,
       agendamento.sopId ? `POP ${agendamento.sopId}` : null,
       ehRotinaCobranca(agendamento.payload) ? "Cobrança de Planos de Ação" : null,
+      resumoDestino(agendamento.payload, { grupos: gruposArea, pessoas }),
       agrupamento === "status" ? (nomeAgente.get(agendamento.agentId) ?? agendamento.agentId) : null,
     ].filter(Boolean);
     return (
@@ -388,6 +424,8 @@ export default function RotinasPage() {
         orgId={orgId}
         agentes={agentes}
         skills={skills}
+        gruposArea={gruposArea}
+        pessoas={pessoas}
         offline={offline}
         onClose={() => setModal(null)}
         onSalvo={(mensagem) => {
@@ -484,6 +522,8 @@ function RotinaModal({
   orgId,
   agentes,
   skills,
+  gruposArea,
+  pessoas,
   offline,
   onClose,
   onSalvo,
@@ -492,12 +532,16 @@ function RotinaModal({
   orgId: string;
   agentes: EffectiveAgent[];
   skills: SkillCatalogEntry[];
+  gruposArea: GrupoAreaResumo[];
+  pessoas: PessoaDestino[];
   offline: boolean;
   onClose: () => void;
   onSalvo: (mensagem: { titulo: string; descricao?: string }) => void;
 }) {
   const { activeOrg } = useOrg();
   const [form, setForm] = useState<FormRotina>(FORM_INICIAL);
+  /** Destino antigo `{ sessionId, chatId }` da Rotina em edição (para desfazer a troca). */
+  const [destinoAntigo, setDestinoAntigo] = useState<Extract<DestinoForm, { tipo: "legado" }> | null>(null);
   const [erroCampo, setErroCampo] = useState<string | null>(null);
   const [erroApi, setErroApi] = useState<ApiErrorInfo | null>(null);
   const [enviando, setEnviando] = useState(false);
@@ -506,8 +550,24 @@ function RotinaModal({
     if (!estado) return;
     setErroCampo(null);
     setErroApi(null);
-    setForm(estado.modo === "editar" ? formDeAgendamento(estado.agendamento) : FORM_INICIAL);
+    const inicial = estado.modo === "editar" ? formDeAgendamento(estado.agendamento) : FORM_INICIAL;
+    setForm(inicial);
+    setDestinoAntigo(inicial.destino.tipo === "legado" ? inicial.destino : null);
   }, [estado]);
+
+  function escolherDestino(tipo: (typeof TIPOS_DESTINO)[number]) {
+    setErroCampo(null);
+    setForm((atual) => {
+      if (atual.destino.tipo === tipo) return atual;
+      const destino: DestinoForm =
+        tipo === "grupo"
+          ? { tipo, grupoId: gruposArea.find((grupo) => grupo.ativo)?.id ?? "" }
+          : tipo === "privado"
+            ? { tipo, usuarioId: "" }
+            : { tipo };
+      return { ...atual, destino };
+    });
+  }
 
   const popsDoAgente = useMemo(
     () => skills.filter((skill) => skill.agentId === form.agentId && skill.status !== "inativo"),
@@ -785,6 +845,95 @@ function RotinaModal({
             </div>
           ) : (
             <div className="field span-2">
+              <span className="field-label">Destino da mensagem</span>
+              <div className="preset-grid" role="radiogroup" aria-label="Destino da mensagem">
+                {TIPOS_DESTINO.map((tipo) => (
+                  <button
+                    key={tipo}
+                    type="button"
+                    role="radio"
+                    aria-checked={form.destino.tipo === tipo}
+                    className={`pill-tab${form.destino.tipo === tipo ? " is-active" : ""}`}
+                    onClick={() => escolherDestino(tipo)}
+                    disabled={enviando}
+                  >
+                    {DESTINO_ROTINA_LABELS[tipo]}
+                  </button>
+                ))}
+              </div>
+              {form.destino.tipo === "legado" ? (
+                <div className="alert alert-warn" style={{ marginTop: 8 }}>
+                  <Info size={15} />
+                  <div className="alert-body">
+                    <div className="alert-title">
+                      Destino antigo: sessão <span className="mono">{form.destino.sessionId}</span>, conversa{" "}
+                      <span className="mono">{form.destino.chatId}</span>
+                    </div>
+                    <div>Continua valendo até você escolher um dos destinos acima (o padrão agora é o Número da Máxima).</div>
+                  </div>
+                </div>
+              ) : null}
+              {form.destino.tipo === "grupo_da_area" ? (
+                <p className="field-hint">
+                  Vai para o Grupo de Área que atende a área do agente. Sem grupo para a área, a execução falha e diz o motivo.
+                  {destinoAntigo ? <BotaoDestinoAntigo onClick={() => atualizar("destino", destinoAntigo)} /> : null}
+                </p>
+              ) : null}
+              {form.destino.tipo === "grupo" ? (
+                <>
+                  <select
+                    id="rotina-destino-grupo"
+                    className="select"
+                    aria-label="Grupo que recebe a mensagem"
+                    value={form.destino.grupoId}
+                    onChange={(event) => atualizar("destino", { tipo: "grupo", grupoId: event.target.value })}
+                    disabled={enviando}
+                    style={{ marginTop: 8 }}
+                  >
+                    <option value="">{gruposArea.length === 0 ? "Nenhum Grupo de Área configurado" : "Escolha o grupo…"}</option>
+                    {gruposArea.map((grupo) => (
+                      <option key={grupo.id} value={grupo.id} disabled={!grupo.ativo}>
+                        {grupo.nome}
+                        {grupo.unidadeNome ? ` · ${grupo.unidadeNome}` : ""}
+                        {grupo.ativo ? "" : " · Max pausado"}
+                      </option>
+                    ))}
+                  </select>
+                  <p className="field-hint">
+                    Só Grupos de Área configurados e com o Max ativo recebem a mensagem.
+                    {destinoAntigo ? <BotaoDestinoAntigo onClick={() => atualizar("destino", destinoAntigo)} /> : null}
+                  </p>
+                </>
+              ) : null}
+              {form.destino.tipo === "privado" ? (
+                <>
+                  <select
+                    id="rotina-destino-pessoa"
+                    className="select"
+                    aria-label="Pessoa que recebe a mensagem"
+                    value={form.destino.usuarioId}
+                    onChange={(event) => atualizar("destino", { tipo: "privado", usuarioId: event.target.value })}
+                    disabled={enviando}
+                    style={{ marginTop: 8 }}
+                  >
+                    <option value="">{pessoas.length === 0 ? "Ninguém com WhatsApp cadastrado" : "Escolha a pessoa…"}</option>
+                    {pessoas.map((pessoa) => (
+                      <option key={pessoa.id} value={pessoa.id}>
+                        {pessoa.nome} · {pessoa.telefone}
+                      </option>
+                    ))}
+                  </select>
+                  <p className="field-hint">
+                    O Número da Máxima manda a mensagem no privado da pessoa (cadastro ativo com WhatsApp).
+                    {destinoAntigo ? <BotaoDestinoAntigo onClick={() => atualizar("destino", destinoAntigo)} /> : null}
+                  </p>
+                </>
+              ) : null}
+            </div>
+          )}
+
+          {form.tipo === "agente" ? (
+            <div className="field span-2">
               <label htmlFor="rotina-payload" className="field-label">
                 Payload (JSON, opcional)
               </label>
@@ -798,12 +947,23 @@ function RotinaModal({
                 spellCheck={false}
                 disabled={enviando}
               />
-              <p className="field-hint">Contexto extra entregue ao agente a cada execução.</p>
+              <p className="field-hint">Contexto extra entregue ao agente a cada execução. O destino fica no campo acima.</p>
             </div>
-          )}
+          ) : null}
         </div>
         {erroCampo ? <p className="field-error">{erroCampo}</p> : null}
       </form>
     </Modal>
+  );
+}
+
+function BotaoDestinoAntigo({ onClick }: { onClick: () => void }) {
+  return (
+    <>
+      {" "}
+      <button type="button" className="link-btn" onClick={onClick}>
+        Voltar ao destino antigo
+      </button>
+    </>
   );
 }

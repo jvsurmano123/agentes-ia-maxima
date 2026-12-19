@@ -201,6 +201,13 @@ export interface ConfiguracaoPlayground {
   targetOrganizationId?: string | null;
   sessionId?: string;
   sessionThreadId?: string;
+  /** "Simular no grupo": `wahaGroupId` do Grupo de Área escolhido (vira o `chatId`). */
+  grupoChatId?: string | null;
+  /**
+   * A Organização tem Grupo de Área configurado: sem grupo escolhido nem grupo da persona, o
+   * servidor simula no primeiro grupo configurado.
+   */
+  orgTemGrupoConfigurado?: boolean;
 }
 
 export interface AplicacaoCenario {
@@ -243,8 +250,11 @@ export function montarRequisicaoSimulacao(config: ConfiguracaoPlayground): Playg
   const texto = config.texto.trim();
   if (!texto) throw new Error("Digite a mensagem a ser simulada.");
   const emGrupo = config.canal === "whatsapp_group";
-  const grupo = emGrupo ? config.persona.grupos[0] : undefined;
-  if (emGrupo && !grupo) throw new Error("A persona selecionada não participa de nenhum grupo WhatsApp.");
+  // Grupo escolhido > grupo da persona > (sem chatId) primeiro grupo configurado da Organização.
+  const chatIdGrupo = emGrupo ? config.grupoChatId?.trim() || config.persona.grupos[0]?.wahaGroupId : undefined;
+  if (emGrupo && !chatIdGrupo && !config.orgTemGrupoConfigurado) {
+    throw new Error("A persona selecionada não participa de nenhum grupo WhatsApp e a Organização não tem Grupo de Área configurado.");
+  }
   const requisicao: PlaygroundSimulateRequest = {
     senderPhone: config.persona.telefoneWhatsapp,
     senderName: config.persona.nome,
@@ -254,8 +264,8 @@ export function montarRequisicaoSimulacao(config: ConfiguracaoPlayground): Playg
     targetAgentId: config.alvo || ALVO_ORQUESTRADOR,
     deliver: false,
   };
-  if (grupo) {
-    requisicao.chatId = grupo.wahaGroupId;
+  if (emGrupo) {
+    if (chatIdGrupo) requisicao.chatId = chatIdGrupo;
     requisicao.mentionsBot = true;
   }
   if (config.sessionId) requisicao.sessionId = config.sessionId;

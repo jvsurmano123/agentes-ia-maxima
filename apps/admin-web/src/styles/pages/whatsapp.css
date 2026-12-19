@@ -1,0 +1,616 @@
+/* ==========================================================================
+   WhatsApp · Número da Máxima e Grupos de Área (ADR-0015)
+   Mesmos tokens do design system: hairlines, chips e indigo como cor de ação.
+   ========================================================================== */
+
+/* Botão com cara de link (ações secundárias no meio do texto) */
+.link-btn {
+  display: inline;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent-text);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+}
+.link-btn:hover:not(:disabled) {
+  text-decoration: underline;
+}
+.link-btn:disabled {
+  color: var(--text-3);
+  cursor: not-allowed;
+}
+
+/* Página mais larga: a tabela de Grupos de Área tem oito colunas */
+.wa-page {
+  max-width: 1160px;
+  margin: 0 auto;
+  padding: 40px 32px 64px;
+}
+
+/* --------------------------------------------------------------------------
+   Banner global do Número da Máxima desconectado (shell)
+   -------------------------------------------------------------------------- */
+.wa-banner-numero {
+  flex: 0 0 auto;
+}
+.wa-banner-numero .btn {
+  margin-left: auto;
+}
+
+/* --------------------------------------------------------------------------
+   Cartão do Número da Máxima
+   -------------------------------------------------------------------------- */
+.wa-numero-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  padding: 16px 18px;
+}
+.wa-numero-icon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-lg);
+  background: var(--green-soft);
+  color: var(--green-text);
+}
+.wa-numero-icon.is-off {
+  background: var(--red-soft);
+  color: var(--red-text);
+}
+.wa-numero-icon.is-wait {
+  background: var(--amber-soft);
+  color: var(--amber-text);
+}
+.wa-numero-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.wa-numero-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-1);
+}
+.wa-numero-phone {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 500;
+}
+.wa-numero-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin-top: 5px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+.wa-numero-meta strong {
+  font-weight: 500;
+  color: var(--text-1);
+}
+.wa-numero-erro {
+  margin: 0 18px 12px;
+}
+.wa-numero-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 18px 12px;
+  border-top: 1px solid var(--hairline);
+}
+
+/* --------------------------------------------------------------------------
+   Avisos e acompanhamento de kits
+   -------------------------------------------------------------------------- */
+.wa-aviso-discreto {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0 2px 10px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--amber-text);
+}
+.wa-aviso-discreto svg {
+  flex: 0 0 auto;
+  margin-top: 2px;
+}
+
+.wa-kit-banner {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  padding: 10px 14px;
+  border: 1px solid var(--accent-ring);
+  border-radius: var(--radius-md);
+  background: var(--accent-soft);
+  font-size: 12.5px;
+}
+.wa-kit-banner + .wa-kit-banner {
+  margin-top: 8px;
+}
+.wa-kit-banner-main {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+.wa-kit-banner .wa-progress {
+  flex: 0 0 160px;
+  background: var(--bg-canvas);
+}
+
+.wa-progress {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--bg-muted);
+  overflow: hidden;
+}
+.wa-progress-bar {
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width 0.3s ease;
+}
+.wa-progress.is-falha .wa-progress-bar {
+  background: var(--amber);
+}
+
+/* --------------------------------------------------------------------------
+   Filtros e tabela de Grupos de Área (grid)
+   -------------------------------------------------------------------------- */
+.wa-filtros {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.wa-filtros .select {
+  width: auto;
+  min-width: 170px;
+  height: 28px;
+  font-size: 12.5px;
+}
+.wa-filtros .search-input {
+  flex: 1 1 200px;
+  max-width: 300px;
+}
+
+.wa-tabela {
+  border: 1px solid var(--border-card);
+  border-radius: var(--radius-md);
+  background: var(--bg-canvas);
+  overflow: hidden;
+}
+.wa-tabela-head,
+.wa-tabela-row {
+  display: grid;
+  grid-template-columns:
+    minmax(170px, 2.1fr) minmax(110px, 1.2fr) minmax(130px, 1.6fr) minmax(96px, 1fr)
+    minmax(118px, 1fr) minmax(92px, 0.9fr) 72px 104px;
+  align-items: center;
+  gap: 12px;
+  padding: 0 14px;
+}
+.wa-tabela-head {
+  min-height: 34px;
+  border-bottom: 1px solid var(--hairline);
+  background: var(--bg-subtle);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-3);
+}
+.wa-tabela-row {
+  min-height: 54px;
+  padding-top: 8px;
+  padding-bottom: 8px;
+  font-size: 12.5px;
+  color: var(--text-2);
+  cursor: pointer;
+}
+.wa-tabela-row + .wa-tabela-row {
+  border-top: 1px solid var(--hairline);
+}
+.wa-tabela-row:hover {
+  background: var(--bg-subtle);
+}
+.wa-tabela-row:focus-visible {
+  outline: 2px solid var(--accent-ring);
+  outline-offset: -2px;
+}
+.wa-tabela-row.is-aguardando {
+  background: var(--amber-soft);
+}
+.wa-tabela-row.is-aguardando:hover {
+  background: rgba(242, 153, 74, 0.18);
+}
+.wa-tabela-row.is-selecionada {
+  background: var(--accent-soft);
+}
+.wa-cell {
+  min-width: 0;
+}
+.wa-cell-grupo {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.wa-cell-grupo strong {
+  overflow: hidden;
+  font-weight: 500;
+  color: var(--text-1);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wa-cell-sub {
+  overflow: hidden;
+  font-size: 11.5px;
+  color: var(--text-3);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wa-cell-num {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.wa-cell-acoes {
+  display: flex;
+  justify-content: flex-end;
+}
+.wa-th-num {
+  text-align: right;
+}
+
+.wa-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+.wa-chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 170px;
+  height: 20px;
+  padding: 0 7px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--bg-muted);
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wa-chip.is-todas {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+@media (max-width: 1080px) {
+  .wa-tabela-head {
+    display: none;
+  }
+  .wa-tabela-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 6px 12px;
+  }
+  .wa-tabela-row .wa-col-opcional {
+    display: none;
+  }
+  .wa-tabela-row .wa-cell-acoes {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+  }
+}
+
+/* --------------------------------------------------------------------------
+   Painel lateral "Detalhe do grupo"
+   -------------------------------------------------------------------------- */
+.wa-drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  background: rgba(15, 16, 18, 0.16);
+  animation: fade-in 0.12s ease-out;
+}
+.wa-drawer {
+  position: fixed;
+  top: 8px;
+  right: 8px;
+  bottom: 8px;
+  z-index: 81;
+  display: flex;
+  flex-direction: column;
+  width: min(540px, calc(100vw - 16px));
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-canvas);
+  box-shadow: var(--shadow-modal);
+  animation: wa-drawer-in 0.18s ease-out;
+}
+@keyframes wa-drawer-in {
+  from {
+    opacity: 0;
+    transform: translateX(16px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.wa-drawer-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 16px 18px 12px;
+  border-bottom: 1px solid var(--hairline);
+}
+.wa-drawer-title {
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--text-1);
+}
+.wa-drawer-sub {
+  margin-top: 3px;
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+.wa-drawer-body {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 14px 18px 28px;
+  overflow-y: auto;
+}
+.wa-drawer-section-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.wa-drawer-section-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-1);
+}
+.wa-drawer-acoes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.wa-participantes {
+  border: 1px solid var(--border-card);
+  border-radius: var(--radius-md);
+}
+.wa-participante {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+}
+.wa-participante + .wa-participante {
+  border-top: 1px solid var(--hairline);
+}
+.wa-participante-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.wa-participante-nome {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-1);
+}
+.wa-participante-sub {
+  margin-top: 1px;
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+.wa-participante-obs {
+  margin-top: 2px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-3);
+}
+.wa-participante-acoes {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+
+.wa-zona-perigo {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--red-border);
+  border-radius: var(--radius-md);
+}
+
+/* --------------------------------------------------------------------------
+   Modal "Configurar grupo" e assistente "Criar grupos"
+   -------------------------------------------------------------------------- */
+.wa-opcoes {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 220px;
+  padding: 4px;
+  overflow-y: auto;
+  border: 1px solid var(--border-card);
+  border-radius: var(--radius-md);
+}
+.wa-opcoes .check {
+  font-size: 12.5px;
+}
+
+.wa-passos {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+  color: var(--text-3);
+}
+.wa-passo {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.wa-passo-num {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--bg-muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+.wa-passo.is-ativo {
+  font-weight: 500;
+  color: var(--text-1);
+}
+.wa-passo.is-ativo .wa-passo-num {
+  background: var(--accent);
+  color: #fff;
+}
+.wa-passo.is-feito .wa-passo-num {
+  background: var(--green-soft);
+  color: var(--green-text);
+}
+
+.wa-kit-lista {
+  max-height: 300px;
+  overflow-y: auto;
+  border: 1px solid var(--border-card);
+  border-radius: var(--radius-md);
+}
+.wa-kit-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 42px;
+  padding: 6px 12px;
+}
+.wa-kit-item + .wa-kit-item {
+  border-top: 1px solid var(--hairline);
+}
+.wa-kit-item input[type="checkbox"] {
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.wa-kit-item .input {
+  height: 28px;
+}
+.wa-kit-item-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.wa-kit-item-sub {
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+.wa-kit-item.is-desmarcado .wa-kit-item-main {
+  opacity: 0.6;
+}
+.wa-kit-admin {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+  font-size: 11.5px;
+  color: var(--text-2);
+  cursor: pointer;
+}
+.wa-kit-admin input {
+  width: 13px;
+  height: 13px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.wa-convite {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.wa-convite .input {
+  height: 28px;
+}
+
+/* --------------------------------------------------------------------------
+   Seção "Outros números (legado)"
+   -------------------------------------------------------------------------- */
+.wa-legado-toggle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 12px 14px;
+  border: 1px solid var(--border-card);
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+  color: var(--text-1);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.wa-legado-toggle:hover {
+  border-color: var(--border-strong);
+}
+.wa-legado-toggle .wa-legado-chev {
+  flex: 0 0 auto;
+  color: var(--text-3);
+  transition: transform 0.15s ease;
+}
+.wa-legado-toggle[aria-expanded="true"] .wa-legado-chev {
+  transform: rotate(180deg);
+}
+.wa-legado-corpo {
+  margin-top: 14px;
+}
+
+/* --------------------------------------------------------------------------
+   /conversas: grupo de área no cabeçalho e conversa guardada como contexto
+   -------------------------------------------------------------------------- */
+.wa-chat-areas {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 3px;
+}
+.wa-msg-row.is-contexto .wa-msg-bubble {
+  border-style: dashed;
+  background: transparent;
+}
+.wa-msg-row.is-contexto .wa-msg-text {
+  color: var(--text-2);
+}

@@ -23,6 +23,7 @@ import {
   type InboundChannelMessage,
   type WhatsappMidiaResumo,
 } from "@maxima/shared-types";
+import type { MaximaAgentDefinition } from "../hierarchy/catalog.js";
 import { detectPromptInjection } from "../processors/guardrails.js";
 
 // ---------------------------------------------------------------------------
@@ -61,6 +62,19 @@ export function respostaDadoPessoal(nome: string, cadastrado: boolean): string {
   return cadastrado
     ? `${quem}, esse assunto tem dado pessoal. Te respondo no privado.`
     : `${quem}, esse assunto tem dado pessoal e só posso tratar no privado, com quem tem cadastro na plataforma. Peça o seu ao administrador da sua Organização.`;
+}
+
+/**
+ * Rótulo curto da Área de um Diretor, para nomes de grupo e telas: "Pecuária (produção animal)"
+ * vira "Pecuária"; "Administrativo & Financeiro da Fazenda" vira "Administrativo & Financeiro".
+ */
+export function rotuloDaArea(def: Pick<MaximaAgentDefinition, "nome" | "metodologia">): string {
+  const base = (def.metodologia?.area ?? def.nome)
+    .replace(/\s*\([^)]*\)/g, "")
+    .replace(/\s+da Fazenda$/i, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return base || def.nome;
 }
 
 export function respostaForaDoTema(input: { areaNome: string; grupoCerto: string | null; podePrivado: boolean }): string {
@@ -312,8 +326,12 @@ export interface GruposDeps {
 }
 
 /**
- * Número da Máxima: a sessão `maxima` quando existe; senão a sessão da Organização interna
- * (conectada e de perfil interno primeiro). `null` se não houver nenhuma.
+ * Número da Máxima: a sessão `maxima` quando existe; senão uma sessão da Organização interna
+ * (perfil interno primeiro, depois pelo nome). `null` se não houver nenhuma.
+ *
+ * A escolha não olha a conexão: se o número cai, ele continua sendo o Número da Máxima e
+ * aparece desconectado (com o alerta no Admin), em vez de outra sessão, que não está nos
+ * grupos, tomar o lugar dele.
  */
 export async function numeroDaMaxima(store: GovernanceStore): Promise<SessaoWahaRecord | null> {
   const fixa = await store.findSessaoWahaByName(SESSAO_NUMERO_MAXIMA).catch(() => null);
@@ -322,8 +340,24 @@ export async function numeroDaMaxima(store: GovernanceStore): Promise<SessaoWaha
   const interna = orgs.find((o) => o.tipo === "interna");
   if (!interna) return null;
   const sessoes = await store.listSessoesWaha(interna.id).catch(() => []);
-  const peso = (s: SessaoWahaRecord) => (s.status === "WORKING" ? 0 : 2) + (s.riskProfile === "internal" ? 0 : 1);
-  return [...sessoes].sort((a, b) => peso(a) - peso(b))[0] ?? null;
+  const peso = (s: SessaoWahaRecord) => (s.riskProfile === "internal" ? 0 : 1);
+  return [...sessoes].sort((a, b) => peso(a) - peso(b) || a.sessionName.localeCompare(b.sessionName))[0] ?? null;
+}
+
+/**
+ * Telefone e nome do número informados pelo provedor: só substituem o que está gravado quando
+ * vêm preenchidos. A Evolution devolve `null` quando não informa o dono da instância (sessão
+ * fechada ou consulta que falhou); apagar o telefone faria o próprio número aparecer como
+ * "não cadastrado" nos grupos e esconderia qual número reconectar.
+ */
+export function dadosDoNumeroInformados(snap: {
+  phoneNumber?: string | null;
+  pushName?: string | null;
+}): { phoneNumber?: string; pushName?: string } {
+  return {
+    ...(snap.phoneNumber ? { phoneNumber: snap.phoneNumber } : {}),
+    ...(snap.pushName ? { pushName: snap.pushName } : {}),
+  };
 }
 
 /** Grupo configurado e ativo onde a mensagem chegou (para guardar contexto ou responder). */
@@ -481,6 +515,28 @@ export async function aplicarEventoGrupo(deps: Pick<GruposDeps, "store" | "drive
     }
     if (Object.keys(patch).length > 0) await deps.store.updateGrupoWhatsapp(grupo.organizationId, grupo.id, patch);
   }
+}
+
+/**
+ * Relê no WhatsApp os participantes do grupo: troca a lista guardada, aprende o LID do número e
+ * atualiza se o número é administrador. Devolve o grupo como ficou.
+ */
+export async function sincronizarParticipantesDoGrupo(
+  deps: Pick<GruposDeps, "store" | "driver">,
+  grupo: GrupoWhatsappRecord,
+): Promise<GrupoWhatsappRecord> {
+  if (!deps.driver.getGroupParticipants) {
+    throw new Error("O provedor de WhatsApp não lista os participantes dos grupos.");
+  }
+  const participantes = await deps.driver.getGroupParticipants(grupo.sessionId, grupo.wahaGroupId);
+  let sessao = await deps.store.findSessaoWahaByName(grupo.sessionId).catch(() => null);
+  sessao = await aprenderLid(deps, sessao, participantes);
+  await deps.store.substituirParticipantesGrupo(grupo.organizationId, grupo.id, participantes.map(paraEntrada));
+  const numero = participantes.find((p) => doNumero(p, sessao));
+  if (numero && (numero.admin !== null) !== grupo.numeroEAdmin) {
+    return deps.store.updateGrupoWhatsapp(grupo.organizationId, grupo.id, { numeroEAdmin: numero.admin !== null });
+  }
+  return (await deps.store.findGrupoByWahaGroupId(grupo.wahaGroupId).catch(() => null)) ?? grupo;
 }
 
 export interface AudioOuvido {

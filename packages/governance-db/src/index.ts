@@ -4,6 +4,7 @@ export * from "./vault.js";
 export {
   GovernanceError,
   aplicarDecisaoTelaVermelha,
+  gerarVariantesTelefoneBr,
   isUuid,
   maxNivelDosPapeis,
   normalizarTelefone,

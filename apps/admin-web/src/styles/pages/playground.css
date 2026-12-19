@@ -64,6 +64,7 @@
 .pg-control.is-persona .prop-select { max-width: 240px; }
 .pg-control.is-alvo .prop-select { max-width: 230px; }
 .pg-control.is-org .prop-select { max-width: 200px; }
+.pg-control.is-grupo .prop-select { max-width: 240px; }
 
 /* Segmentado (Canal) */
 .pg-seg {

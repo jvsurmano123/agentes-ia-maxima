@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ROTINA_COBRANCA_PLANO_ACAO, type AgendamentoResponse } from "@maxima/shared-types";
-import { FORM_INICIAL, aplicarTipoRotina, formDeAgendamento, lerPayload, montarCorpoRotina } from "../lib/rotinas";
+import { FORM_INICIAL, aplicarTipoRotina, formDeAgendamento, lerPayload, montarCorpoRotina, resumoDestino } from "../lib/rotinas";
 
 function agendamento(parcial: Partial<AgendamentoResponse> = {}): AgendamentoResponse {
   return {
@@ -94,13 +94,68 @@ describe("Rotinas — corpo enviado à API", () => {
     expect(r.ok && r.corpo).toMatchObject({ sopId: "fechamento-mensal-pdca", payload: {} });
   });
 
-  it("nova Rotina de agente sem payload não envia o campo", () => {
+  it("nova Rotina de agente grava o destino padrão (grupo da área) explícito", () => {
     const r = montarCorpoRotina({ ...FORM_INICIAL, agentId: "fazenda-confinamento" }, null);
-    expect(r.ok && "payload" in r.corpo).toBe(false);
+    expect(r.ok && r.corpo.payload).toEqual({ destino: { tipo: "grupo_da_area" } });
   });
 
   it("payload inválido volta como erro de campo", () => {
     expect(montarCorpoRotina({ ...FORM_INICIAL, agentId: "a1", payload: "{ foco: " }, null)).toEqual({ ok: false, erro: "JSON inválido no payload." });
     expect(lerPayload("[1, 2]")).toMatchObject({ ok: false, erro: expect.stringContaining("objeto JSON") });
+  });
+});
+
+describe("Rotinas — destino da mensagem (ADR-0015)", () => {
+  const GRUPO_ID = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
+  const USUARIO_ID = "1b2c3d4e-5f6a-4b7c-8d9e-0f1a2b3c4d5e";
+
+  it("formDeAgendamento lê o destino gravado e tira as chaves do destino do JSON livre", () => {
+    const form = formDeAgendamento(
+      agendamento({ payload: { foco: "estoque", destino: { tipo: "grupo", grupoId: GRUPO_ID } } }),
+    );
+    expect(form.destino).toEqual({ tipo: "grupo", grupoId: GRUPO_ID });
+    expect(JSON.parse(form.payload)).toEqual({ foco: "estoque" });
+    expect(formDeAgendamento(agendamento({ payload: { destino: { tipo: "outro" } } })).destino).toEqual({ tipo: "grupo_da_area" });
+  });
+
+  it("o formato antigo { sessionId, chatId } é preservado ao editar", () => {
+    const original = agendamento({ payload: { foco: "estoque", sessionId: "agua-chapada", chatId: "123@g.us" } });
+    const form = formDeAgendamento(original);
+    expect(form.destino).toEqual({ tipo: "legado", sessionId: "agua-chapada", chatId: "123@g.us" });
+    const r = montarCorpoRotina({ ...form, cronExpr: "0 9 * * *" }, original);
+    expect(r.ok && r.corpo.payload).toEqual({ foco: "estoque", sessionId: "agua-chapada", chatId: "123@g.us" });
+  });
+
+  it("grupo ou pessoa sem escolha dão erro; escolhidos vão no payload", () => {
+    const base = { ...FORM_INICIAL, agentId: "fazenda-confinamento" };
+    expect(montarCorpoRotina({ ...base, destino: { tipo: "grupo", grupoId: "" } }, null)).toEqual({
+      ok: false,
+      erro: "Escolha o grupo que recebe a mensagem.",
+    });
+    expect(montarCorpoRotina({ ...base, destino: { tipo: "privado", usuarioId: "" } }, null)).toEqual({
+      ok: false,
+      erro: "Escolha a pessoa que recebe a mensagem.",
+    });
+    const privado = montarCorpoRotina({ ...base, destino: { tipo: "privado", usuarioId: USUARIO_ID } }, null);
+    expect(privado.ok && privado.corpo.payload).toEqual({ destino: { tipo: "privado", usuarioId: USUARIO_ID } });
+  });
+
+  it("chave do destino no JSON livre dá erro", () => {
+    const base = { ...FORM_INICIAL, agentId: "fazenda-confinamento" };
+    for (const chave of ["destino", "sessionId", "chatId"]) {
+      const r = montarCorpoRotina({ ...base, payload: JSON.stringify({ [chave]: "x" }) }, null);
+      expect(r.ok).toBe(false);
+      expect(!r.ok && r.erro).toContain(`“${chave}”`);
+    }
+  });
+
+  it("resumo do destino na lista de Rotinas", () => {
+    expect(resumoDestino({ rotina: ROTINA_COBRANCA_PLANO_ACAO })).toBeNull();
+    expect(resumoDestino({})).toBe("Grupo da área");
+    expect(resumoDestino({ destino: { tipo: "grupo", grupoId: GRUPO_ID } }, { grupos: [{ id: GRUPO_ID, nome: "Pecuária" }] })).toBe(
+      "Grupo Pecuária",
+    );
+    expect(resumoDestino({ sessionId: "s1", chatId: "c1" })).toBe("Destino antigo: sessão s1, conversa c1");
+    expect(resumoDestino({ destino: { tipo: "grupo" } })).toBe("Destino inválido");
   });
 });

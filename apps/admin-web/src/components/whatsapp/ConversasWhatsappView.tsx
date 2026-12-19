@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import {
   Activity,
@@ -33,6 +34,7 @@ import {
 } from "lucide-react";
 import type {
   EffectiveAgent,
+  GrupoAreaResumo,
   PlaygroundChannel,
   PlaygroundTurnoSalvo,
   WhatsappConversaDetalhe,
@@ -59,6 +61,10 @@ import {
 import { rotuloModelo } from "@/lib/studio";
 import type { ApiErrorInfo, WahaSession } from "@/lib/types";
 import { useAtualizacaoPeriodica } from "@/lib/useAtualizacaoPeriodica";
+import { linkDetalheGrupo, rotulosAreas } from "@/lib/whatsapp-grupos";
+
+/** Mensagem do grupo que não chamou o Max: só fica guardada como contexto. */
+const STATUS_SEM_ACIONAMENTO = "sem_acionamento";
 
 const TZ = "America/Sao_Paulo";
 
@@ -192,8 +198,10 @@ function IconeMidia({ kind }: { kind: "audio" | "image" | "document" }) {
 }
 
 export function ConversasWhatsappView() {
-  const { activeOrg, organizacoes } = useOrg();
+  const { activeOrg, organizacoes, setActiveOrgId } = useOrg();
   const toast = useToast();
+  const router = useRouter();
+  const params = useSearchParams();
 
   // Filtros
   const [buscaInput, setBuscaInput] = useState("");
@@ -208,6 +216,8 @@ export function ConversasWhatsappView() {
   // Dados auxiliares (sessões + catálogo de agentes para nomes bonitos no Raio-X e filtros)
   const [sessoes, setSessoes] = useState<WahaSession[]>([]);
   const [agentes, setAgentes] = useState<EffectiveAgent[]>([]);
+  // Grupos de Área da Organização (Áreas e link do detalhe no cabeçalho de conversas de grupo)
+  const [gruposArea, setGruposArea] = useState<GrupoAreaResumo[] | null>(null);
 
   // Lista & KPIs
   const [conversas, setConversas] = useState<WhatsappConversaResumo[]>([]);
@@ -238,6 +248,8 @@ export function ConversasWhatsappView() {
 
   const streamRef = useRef<HTMLDivElement>(null);
   const ultimoTotalMensagensRef = useRef<number>(0);
+  // Conversa pedida pela URL (`?conversa=`): fica selecionada mesmo fora da página atual da lista.
+  const conversaPedidaRef = useRef<string | null>(null);
 
   // Debounce da busca textual
   useEffect(() => {
@@ -255,17 +267,36 @@ export function ConversasWhatsappView() {
     setAgenteFiltro("");
   }, [activeOrg.id]);
 
+  // `?org=&conversa=` (link "Abrir em Conversas" do detalhe do grupo): ativa a Organização e abre a conversa.
+  useEffect(() => {
+    const conversa = params.get("conversa");
+    const org = params.get("org");
+    if (!conversa && !org) return;
+    if (org && org !== activeOrg.id && organizacoes.some((item) => item.id === org)) {
+      // Trocar a Organização remonta a página com os mesmos parâmetros; a próxima montagem abre a conversa.
+      setActiveOrgId(org);
+      return;
+    }
+    if (conversa) {
+      conversaPedidaRef.current = conversa;
+      setSelectedId(conversa);
+    }
+    router.replace("/conversas", { scroll: false });
+  }, [params, activeOrg.id, organizacoes, setActiveOrgId, router]);
+
   // Carrega sessões + agentes para filtros e nomes legíveis
   useEffect(() => {
     let cancelado = false;
     void (async () => {
-      const [resSessoes, resAgentes] = await Promise.all([
+      const [resSessoes, resAgentes, resGrupos] = await Promise.all([
         api.listSessoesWaha(activeOrg.id),
         api.listAgentes(activeOrg.id),
+        api.listGruposArea(activeOrg.id),
       ]);
       if (cancelado) return;
       setSessoes(resSessoes.data);
       setAgentes(resAgentes.data.agentes);
+      setGruposArea(resGrupos.ok ? resGrupos.data : []);
     })();
     return () => {
       cancelado = true;
@@ -296,7 +327,7 @@ export function ConversasWhatsappView() {
         setMetricas(res.data.metricas);
         setErroLista(null);
         setSelectedId((atual) => {
-          if (atual && res.data.conversas.some((c) => c.id === atual)) return atual;
+          if (atual && (res.data.conversas.some((c) => c.id === atual) || atual === conversaPedidaRef.current)) return atual;
           return res.data.conversas[0]?.id ?? null;
         });
       } else if (!silencioso) {
@@ -374,6 +405,14 @@ export function ConversasWhatsappView() {
     if (!detalhe) return null;
     return [...detalhe.mensagens].reverse().find((m) => m.direcao === "inbound") ?? null;
   }, [detalhe]);
+
+  const grupoDaConversa = useMemo(() => {
+    if (!detalhe || detalhe.canal !== "whatsapp_group" || !gruposArea) return null;
+    return (
+      gruposArea.find((grupo) => (detalhe.grupoId && grupo.id === detalhe.grupoId) || grupo.wahaGroupId === detalhe.chatId) ??
+      null
+    );
+  }, [detalhe, gruposArea]);
 
   const playgroundHref = useMemo(() => {
     if (!detalhe) return "/playground";
@@ -667,7 +706,7 @@ export function ConversasWhatsappView() {
                   Assim que números ou grupos enviarem mensagens reais pelo WhatsApp, o histórico completo aparecerá aqui.
                 </span>
                 <Link href="/whatsapp" className="btn btn-sm" style={{ marginTop: 8 }}>
-                  <MessageCircle size={13} /> Configurar números WhatsApp
+                  <MessageCircle size={13} /> Configurar o WhatsApp
                 </Link>
               </div>
             ) : (
@@ -756,6 +795,34 @@ export function ConversasWhatsappView() {
                       {detalhe.totalMensagens} msg · {detalhe.totalTurnosAgente} turnos IA
                     </span>
                   </div>
+                  {detalhe.canal === "whatsapp_group" && gruposArea ? (
+                    <div className="wa-chat-areas">
+                      {grupoDaConversa ? (
+                        <>
+                          {grupoDaConversa.configurado ? (
+                            rotulosAreas(grupoDaConversa).map((area) => (
+                              <span key={area} className={`wa-chip${grupoDaConversa.todasAreas ? " is-todas" : ""}`}>
+                                {area}
+                              </span>
+                            ))
+                          ) : (
+                            <span className="wa-chip">Sem Áreas</span>
+                          )}
+                          {grupoDaConversa.configurado && !grupoDaConversa.ativo ? (
+                            <span className="wa-pill is-amber">Max pausado no grupo</span>
+                          ) : null}
+                          <Link
+                            className="link-btn text-sm"
+                            href={linkDetalheGrupo(grupoDaConversa.id, grupoDaConversa.organizationId)}
+                          >
+                            Ver grupo
+                          </Link>
+                        </>
+                      ) : (
+                        <span className="text-3 text-sm">Grupo sem configuração de Área</span>
+                      )}
+                    </div>
+                  ) : null}
                 </div>
 
                 <div className="wa-chat-actions">
@@ -881,6 +948,7 @@ export function ConversasWhatsappView() {
                   const isAgente = msg.direcao === "outbound_agente";
                   const isOperador = msg.direcao === "outbound_operador";
                   const isRotina = msg.direcao === "outbound_rotina";
+                  const isContexto = msg.statusExecucao === STATUS_SEM_ACIONAMENTO;
                   const selecionada = msg.id === selectedMsgId;
                   const exec = isAgente ? execucaoDaMensagem(msg, detalhe.canal) : null;
                   const autor = isInbound
@@ -896,7 +964,7 @@ export function ConversasWhatsappView() {
                       {mostrarDia ? <div className="wa-day-sep">{rotuloDia(msg.enviadoEm)}</div> : null}
 
                       <div
-                        className={`wa-msg-row ${isInbound ? "is-inbound" : "is-outbound"}${isOperador ? " is-operador" : ""}${isRotina ? " is-rotina" : ""}`}
+                        className={`wa-msg-row ${isInbound ? "is-inbound" : "is-outbound"}${isOperador ? " is-operador" : ""}${isRotina ? " is-rotina" : ""}${isContexto ? " is-contexto" : ""}`}
                       >
                         <div
                           className={`wa-msg-bubble is-clickable${selecionada ? " is-selected" : ""}`}
@@ -927,6 +995,11 @@ export function ConversasWhatsappView() {
                             ) : null}
                             {isOperador ? <span className="wa-pill is-accent">Manual</span> : null}
                             {isRotina ? <span className="wa-pill">Rotina</span> : null}
+                            {isContexto ? (
+                              <span className="wa-pill" title="Ninguém chamou o Max nesta mensagem: ela só alimenta o contexto do grupo.">
+                                Conversa do grupo · guardada como contexto
+                              </span>
+                            ) : null}
                             <span className="spacer" />
                             <span>#{msg.ordem}</span>
                             <span>{horaMensagem(msg.enviadoEm)}</span>

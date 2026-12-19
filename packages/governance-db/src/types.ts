@@ -210,12 +210,18 @@ export interface AtualizarKitWhatsappPatch {
   processandoAte?: string | null;
 }
 
+/**
+ * Prefixo do `correlationId` da apresentação do Max num grupo recém-configurado (ADR-0015).
+ * Ela é guardada como `outbound_agente` (responder a ela chama o Max), mas não é resposta a uma chamada.
+ */
+export const PREFIXO_CORRELACAO_APRESENTACAO = "whatsapp:apresentacao:";
+
 /** Atividade recente de uma conversa de grupo (lista de Grupos de Área no Admin). */
 export interface AtividadeGrupoWhatsapp {
   chatId: string;
   conversaId: string;
   ultimaMensagemEm: string | null;
-  /** Respostas do Max (`outbound_agente`) desde o instante pedido. */
+  /** Respostas do Max (`outbound_agente`) desde o instante pedido, sem contar a apresentação. */
   chamadas: number;
 }
 

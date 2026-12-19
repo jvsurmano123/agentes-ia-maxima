@@ -34,6 +34,7 @@ import {
 } from "lucide-react";
 import type {
   EffectiveAgent,
+  GrupoAreaResumo,
   PlaygroundChannel,
   PlaygroundConversaDetalhe,
   PlaygroundConversaResumo,
@@ -181,6 +182,10 @@ export function PlaygroundView() {
   );
   const [alvo, setAlvo] = useState<string>(agentIdParam || ALVO_ORQUESTRADOR);
   const [orgAlvoCarteira, setOrgAlvoCarteira] = useState<string>("");
+  /** Grupos de Área configurados e ativos da Organização (`null` = carregando). */
+  const [gruposOrg, setGruposOrg] = useState<GrupoAreaResumo[] | null>(null);
+  /** "Simular no grupo": `wahaGroupId` escolhido (vazio = grupo da persona ou o primeiro configurado). */
+  const [grupoChatId, setGrupoChatId] = useState("");
   const [texto, setTexto] = useState(textoParam ?? "");
   const [turnos, setTurnos] = useState<Turno[]>([]);
   const [selecionadoId, setSelecionadoId] = useState<string | null>(null);
@@ -328,7 +333,8 @@ export function PlaygroundView() {
     const personaSalva = config.personaUserId ? personas.find((item) => item.userId === config.personaUserId) : undefined;
     if (personaSalva) {
       setPersonaId(personaSalva.userId);
-      setCanal(config.canal === "whatsapp_group" && !personaTemGrupo(personaSalva) ? "whatsapp_dm" : config.canal);
+      // Grupo sem grupo disponível volta para 1:1 no efeito abaixo, depois que os Grupos de Área carregam.
+      setCanal(config.canal);
       const carteiraOk =
         config.targetOrganizationId &&
         personaSalva.carteira.some((entrada) => entrada.targetOrganizationId === config.targetOrganizationId);
@@ -394,8 +400,26 @@ export function PlaygroundView() {
     };
   }, [activeOrg.id]);
 
+  // Grupos de Área da Organização para "Simular no grupo" (ADR-0015).
+  useEffect(() => {
+    let ativo = true;
+    void (async () => {
+      const resposta = await api.listGruposArea(activeOrg.id);
+      if (!ativo) return;
+      setGruposOrg(resposta.ok ? resposta.data.filter((grupo) => grupo.configurado && grupo.ativo) : []);
+    })();
+    return () => {
+      ativo = false;
+    };
+  }, [activeOrg.id]);
+
   const persona = personas.find((item) => item.userId === personaId) ?? null;
-  const grupoDisponivel = personaTemGrupo(persona);
+  const orgTemGrupoConfigurado = (gruposOrg?.length ?? 0) > 0;
+  const grupoDisponivel = personaTemGrupo(persona) || orgTemGrupoConfigurado;
+
+  useEffect(() => {
+    if (grupoChatId && gruposOrg && !gruposOrg.some((grupo) => grupo.wahaGroupId === grupoChatId)) setGrupoChatId("");
+  }, [gruposOrg, grupoChatId]);
 
   // Mantém uma persona válida selecionada.
   useEffect(() => {
@@ -407,8 +431,8 @@ export function PlaygroundView() {
   }, [personas, personaId]);
 
   useEffect(() => {
-    if (canal === "whatsapp_group" && !grupoDisponivel) setCanal("whatsapp_dm");
-  }, [canal, grupoDisponivel]);
+    if (canal === "whatsapp_group" && !grupoDisponivel && gruposOrg !== null) setCanal("whatsapp_dm");
+  }, [canal, grupoDisponivel, gruposOrg]);
 
   useEffect(() => {
     if (orgAlvoCarteira && !persona?.carteira.some((entrada) => entrada.targetOrganizationId === orgAlvoCarteira)) {
@@ -484,7 +508,7 @@ export function PlaygroundView() {
     event?.preventDefault();
     if (enviando) return;
     const conteudo = textoForcado ?? texto;
-    const chaveSessao = `${personaId}:${canal}`;
+    const chaveSessao = canal === "whatsapp_group" ? `${personaId}:${canal}:${grupoChatId}` : `${personaId}:${canal}`;
     let requisicao: ReturnType<typeof montarRequisicaoSimulacao>;
     try {
       requisicao = montarRequisicaoSimulacao({
@@ -494,6 +518,8 @@ export function PlaygroundView() {
         texto: conteudo,
         targetOrganizationId: orgAlvoCarteira || null,
         sessionThreadId: threadId,
+        grupoChatId: grupoChatId || null,
+        orgTemGrupoConfigurado,
         ...(sessoes[chaveSessao] ? { sessionId: sessoes[chaveSessao] } : {}),
       });
     } catch (erro) {
@@ -748,9 +774,9 @@ export function PlaygroundView() {
                       disabled={bloqueado}
                       title={
                         bloqueado
-                          ? "A persona não participa de nenhum grupo WhatsApp registrado"
-                          : opcao === "whatsapp_group" && persona?.grupos[0]
-                            ? `Grupo ${persona.grupos[0].nome} · menção ao bot incluída`
+                          ? "A persona não participa de nenhum grupo WhatsApp e a Organização não tem Grupo de Área configurado"
+                          : opcao === "whatsapp_group"
+                            ? "Mensagem no grupo · menção ao Max incluída"
                             : undefined
                       }
                     >
@@ -761,6 +787,31 @@ export function PlaygroundView() {
                 })}
               </span>
             </div>
+
+            {canal === "whatsapp_group" ? (
+              <label className="pg-control is-grupo" title="O grupo em que a mensagem é simulada (o Max responde conforme as Áreas dele)">
+                <span className="pg-control-label">
+                  <Users size={12} /> Simular no grupo
+                </span>
+                <select
+                  className="prop-select"
+                  value={grupoChatId}
+                  onChange={(event) => setGrupoChatId(event.target.value)}
+                  disabled={!gruposOrg || gruposOrg.length === 0}
+                >
+                  <option value="">
+                    {persona?.grupos[0] ? `Grupo da persona · ${persona.grupos[0].nome}` : "Primeiro grupo configurado"}
+                  </option>
+                  {(gruposOrg ?? []).map((grupo) => (
+                    <option key={grupo.id} value={grupo.wahaGroupId}>
+                      {grupo.nome}
+                      {grupo.unidadeNome ? ` · ${grupo.unidadeNome}` : ""}
+                      {grupo.todasAreas ? " · Todas as áreas" : grupo.areasNomes.length > 0 ? ` · ${grupo.areasNomes.join(", ")}` : ""}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : null}
 
             <label className="pg-control is-alvo">
               <span className="pg-control-label">

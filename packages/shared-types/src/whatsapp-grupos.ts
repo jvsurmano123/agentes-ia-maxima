@@ -42,6 +42,8 @@ export const GrupoAreaConfigRequestSchema = z
     areas: z.array(z.string().trim().min(1).max(80)).max(50).default([]),
     todasAreas: z.boolean().default(false),
     nivelNaoCadastrado: z.number().int().min(0).max(NIVEL_NAO_CADASTRADO_MAXIMO).default(0),
+    /** Na primeira configuração, o Max se apresenta no grupo (como chamá-lo e o que atende). */
+    apresentar: z.boolean().default(true),
   })
   .strict()
   .refine((v) => v.todasAreas || v.areas.length > 0, {
@@ -82,6 +84,8 @@ export const ParticipanteGrupoSchema = z.object({
   usuarioNome: z.string().nullable(),
   /** Nome no Organograma quando a pessoa aparece lá sem cadastro. */
   organogramaNome: z.string().nullable(),
+  /** Aviso sobre como o Max atende a pessoa (ex.: Equipe Máxima sem esta Organização na Carteira). */
+  observacao: z.string().nullable(),
 });
 export type ParticipanteGrupo = z.infer<typeof ParticipanteGrupoSchema>;
 
@@ -139,14 +143,37 @@ export const NumeroMaximaSchema = z.object({
 });
 export type NumeroMaxima = z.infer<typeof NumeroMaximaSchema>;
 
-export const GruposWhatsappVisaoGeralSchema = z.object({
-  numero: NumeroMaximaSchema,
-  grupos: z.array(GrupoAreaResumoSchema),
-  aguardando: z.array(GrupoAguardandoSchema),
-  /** Erro ao listar os grupos ao vivo (o número pode estar desconectado). */
-  erroAoVivo: z.string().nullable(),
+/**
+ * O que o operador do Admin pode fazer no WhatsApp: o Nível 4 da Máxima faz tudo; o CLC cria e
+ * configura grupos, membros e cadastro das Organizações da Carteira dele.
+ */
+export const PermissoesWhatsappSchema = z.object({
+  /** Registrar, conectar, desconectar e editar o perfil do Número da Máxima. */
+  gerenciarNumero: z.boolean(),
+  /** Configura grupos de qualquer Organização. */
+  todasOrganizacoes: z.boolean(),
+  /** Organizações em que configura grupos (a Carteira do CLC); vazio com `todasOrganizacoes`. */
+  organizacoes: z.array(Uuid),
 });
-export type GruposWhatsappVisaoGeral = z.infer<typeof GruposWhatsappVisaoGeralSchema>;
+export type PermissoesWhatsapp = z.infer<typeof PermissoesWhatsappSchema>;
+
+/** Área que um grupo pode atender: um Diretor da Equipe de Agentes da Organização. */
+export const AreaGrupoSchema = z.object({
+  id: z.string(),
+  /** Rótulo curto da Área (ex.: "Pecuária", "Financeiro & Administrativo"). */
+  nome: z.string(),
+});
+export type AreaGrupo = z.infer<typeof AreaGrupoSchema>;
+
+/** Pausar ou retomar o Max no grupo, ou renomear o grupo na plataforma. */
+export const AtualizarGrupoAreaRequestSchema = z
+  .object({
+    ativo: z.boolean().optional(),
+    nome: z.string().trim().min(2).max(160).optional(),
+  })
+  .strict()
+  .refine((v) => v.ativo !== undefined || v.nome !== undefined, { message: "Informe o que mudar no grupo." });
+export type AtualizarGrupoAreaRequest = z.input<typeof AtualizarGrupoAreaRequestSchema>;
 
 export const GrupoAreaDetalheSchema = z.object({
   grupo: GrupoAreaResumoSchema,
@@ -313,6 +340,21 @@ export const KIT_STATUS_LABELS: Record<KitStatus, string> = {
   concluido_com_falhas: "Concluído com falhas",
   falhou: "Falhou",
 };
+
+// ---------------------------------------------------------------------------
+// Visão geral do WhatsApp no Admin
+// ---------------------------------------------------------------------------
+export const GruposWhatsappVisaoGeralSchema = z.object({
+  numero: NumeroMaximaSchema,
+  grupos: z.array(GrupoAreaResumoSchema),
+  aguardando: z.array(GrupoAguardandoSchema),
+  /** Erro ao listar os grupos ao vivo (o número pode estar desconectado). */
+  erroAoVivo: z.string().nullable(),
+  /** Kits ainda criando grupos: o Admin retoma o acompanhamento. */
+  kitsEmAndamento: z.array(KitWhatsappSchema),
+  permissoes: PermissoesWhatsappSchema,
+});
+export type GruposWhatsappVisaoGeral = z.infer<typeof GruposWhatsappVisaoGeralSchema>;
 
 // ---------------------------------------------------------------------------
 // Destino das rotinas agendadas

@@ -216,6 +216,7 @@ import type {
   ParticipanteWhatsappInput,
   ParticipanteWhatsappRecord,
 } from "./types.js";
+import { PREFIXO_CORRELACAO_APRESENTACAO } from "./types.js";
 import { decryptSecret, encryptSecret, parseVaultKey, type VaultKeyInput } from "./vault.js";
 
 // ===========================================================================
@@ -3171,7 +3172,12 @@ export class InMemoryGovernanceStore implements GovernanceStore {
         chatId: e.record.chatId,
         conversaId: e.record.id,
         ultimaMensagemEm: e.mensagens.at(-1)?.enviadoEm ?? null,
-        chamadas: e.mensagens.filter((m) => m.direcao === "outbound_agente" && Date.parse(m.enviadoEm) >= desdeMs).length,
+        chamadas: e.mensagens.filter(
+          (m) =>
+            m.direcao === "outbound_agente" &&
+            !m.correlationId?.startsWith(PREFIXO_CORRELACAO_APRESENTACAO) &&
+            Date.parse(m.enviadoEm) >= desdeMs,
+        ).length,
       }));
   }
 
@@ -5844,7 +5850,7 @@ export class PostgresGovernanceStore implements GovernanceStore {
           chatId: whatsappConversas.chatId,
           conversaId: whatsappConversas.id,
           ultima: sql<Date | string | null>`max(${whatsappMensagens.enviadoEm})`,
-          chamadas: sql<number>`count(${whatsappMensagens.id}) filter (where ${whatsappMensagens.direcao} = 'outbound_agente' and ${whatsappMensagens.enviadoEm} >= ${desdeData.toISOString()}::timestamptz)`.mapWith(Number),
+          chamadas: sql<number>`count(${whatsappMensagens.id}) filter (where ${whatsappMensagens.direcao} = 'outbound_agente' and (${whatsappMensagens.correlationId} is null or ${whatsappMensagens.correlationId} not like ${`${PREFIXO_CORRELACAO_APRESENTACAO}%`}) and ${whatsappMensagens.enviadoEm} >= ${desdeData.toISOString()}::timestamptz)`.mapWith(Number),
         })
         .from(whatsappConversas)
         .leftJoin(

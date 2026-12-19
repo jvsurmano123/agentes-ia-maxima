@@ -3,14 +3,14 @@
  * configuração do grupo, LID do número, participantes, mensagens recentes, atividade e kit.
  * Mesma suíte para InMemory e (opcionalmente) Postgres real via GOVERNANCE_DB_TEST_URL.
  */
-import { randomBytes, randomInt } from "node:crypto";
+import { randomBytes, randomInt, randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { KitItem } from "@maxima/shared-types";
 import { GovernanceError } from "../rules.js";
 import { InMemoryGovernanceStore, PostgresGovernanceStore, type GovernanceStore } from "../repository.js";
 import { runMigrations } from "../migrate.js";
-import type { OrganizacaoRecord } from "../types.js";
+import { PREFIXO_CORRELACAO_APRESENTACAO, type OrganizacaoRecord } from "../types.js";
 
 const KEY_HEX = "0f1e2d3c4b5a69788796a5b4c3d2e1f00112233445566778899aabbccddeeff0";
 
@@ -235,10 +235,21 @@ function contratoGruposArea(nome: string, obterStore: () => GovernanceStore) {
       expect(await store.listMensagensRecentesWhatsapp(m.fazB.id, m.sessao, chatId)).toEqual([]);
       await expectGovErr(store.listMensagensRecentesWhatsapp(m.fazA.id, m.sessao, chatId, { limit: 0 }), "ENTRADA_INVALIDA");
 
+      // A apresentação do Max é mensagem dele, mas não é resposta a uma chamada.
+      await store.registrarMensagemWhatsapp(m.fazA.id, {
+        sessionName: m.sessao,
+        chatId,
+        canal: "whatsapp_group",
+        titulo: "Fazenda A · Geral",
+        direcao: "outbound_agente",
+        correlationId: `${PREFIXO_CORRELACAO_APRESENTACAO}${randomUUID()}`,
+        texto: "Oi, eu sou o Max",
+        enviadoEm: new Date(base + 25 * 60_000).toISOString(),
+      });
       const atividade = await store.listAtividadeGruposWhatsapp(m.fazA.id, new Date(base + 10 * 60_000).toISOString());
       expect(atividade).toHaveLength(1);
       expect(atividade[0]).toMatchObject({ chatId, chamadas: 3 });
-      expect(atividade[0]!.ultimaMensagemEm).toBe(new Date(base + 24 * 60_000).toISOString());
+      expect(atividade[0]!.ultimaMensagemEm).toBe(new Date(base + 25 * 60_000).toISOString());
     });
 
     it("kit: cria, reserva com trava, atualiza o progresso e conclui", async () => {

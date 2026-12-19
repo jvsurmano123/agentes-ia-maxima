@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import { KeyRound, Loader2, Pencil, Plus, RefreshCw, ShieldCheck, Trash2, UserCog, Users } from "lucide-react";
 import type { PapelResponse, Unidade, UsuarioComPapeis } from "@maxima/shared-types";
 import { Modal } from "@/components/Modal";
@@ -11,6 +12,8 @@ import { useToast } from "@/components/Toast";
 import { api } from "@/lib/api";
 import { DESCRICOES_NIVEL, NIVEIS_PERMISSAO, ROTULOS_NIVEL_CURTO } from "@/lib/labels";
 import type { ApiErrorInfo, NivelPermissao } from "@/lib/types";
+import { lerPedidoCadastro } from "@/lib/whatsapp-grupos";
+import { RemoverDosGruposDialog, type PedidoRemocaoGrupos } from "@/components/whatsapp/RemoverDosGruposDialog";
 import { LinhasCarregando } from "./OrganizacoesTab";
 
 const MOTIVO_OFFLINE = "mastra-server indisponível — editar Usuários e Papéis fica bloqueado.";
@@ -25,9 +28,17 @@ function tomNivel(nivel: NivelPermissao | null): string {
   return "";
 }
 
+/** Modal de Usuário: criar (opcionalmente já preenchido pelo "Cadastrar" de um grupo) ou editar. */
+type EstadoUsuarioModal =
+  | { modo: "criar"; preenchido?: { nome: string; telefone: string } }
+  | { modo: "editar"; usuario: UsuarioComPapeis }
+  | null;
+
 export function UsuariosTab() {
-  const { activeOrg, source } = useOrg();
+  const { activeOrg, organizacoes, setActiveOrgId, source } = useOrg();
   const toast = useToast();
+  const router = useRouter();
+  const params = useSearchParams();
   const orgId = activeOrg.id;
   const offline = source !== "live";
 
@@ -37,9 +48,8 @@ export function UsuariosTab() {
   const [erro, setErro] = useState<ApiErrorInfo | null>(null);
   const [carregando, setCarregando] = useState(true);
 
-  const [usuarioModal, setUsuarioModal] = useState<{ modo: "criar" } | { modo: "editar"; usuario: UsuarioComPapeis } | null>(
-    null,
-  );
+  const [usuarioModal, setUsuarioModal] = useState<EstadoUsuarioModal>(null);
+  const [remocao, setRemocao] = useState<PedidoRemocaoGrupos | null>(null);
   const [papelModal, setPapelModal] = useState<EstadoPapelModal>(null);
   const [apagandoUsuario, setApagandoUsuario] = useState<UsuarioComPapeis | null>(null);
   const [apagandoPapel, setApagandoPapel] = useState<PapelResponse | null>(null);
@@ -68,6 +78,24 @@ export function UsuariosTab() {
       ativo = false;
     };
   }, [orgId]);
+
+  // "Cadastrar" de um participante de grupo: `?novo=1&org=&nome=&telefone=` abre o Novo Usuário preenchido.
+  useEffect(() => {
+    const pedido = lerPedidoCadastro(params);
+    if (!pedido) return;
+    if (pedido.organizationId && pedido.organizationId !== activeOrg.id) {
+      if (organizacoes.some((org) => org.id === pedido.organizationId)) {
+        // Trocar a Organização remonta a página com os mesmos parâmetros; a próxima montagem abre o formulário.
+        setActiveOrgId(pedido.organizationId);
+        return;
+      }
+      toast.error("Organização fora do seu acesso", "Escolha uma Organização da sua Carteira para cadastrar a pessoa.");
+      router.replace("/governanca?tab=usuarios", { scroll: false });
+      return;
+    }
+    setUsuarioModal({ modo: "criar", preenchido: { nome: pedido.nome, telefone: pedido.telefone } });
+    router.replace("/governanca?tab=usuarios", { scroll: false });
+  }, [params, activeOrg.id, organizacoes, setActiveOrgId, router, toast]);
 
   // Mantém o modal de Papéis sincronizado com a lista recarregada.
   useEffect(() => {
@@ -100,15 +128,40 @@ export function UsuariosTab() {
     [papeis],
   );
 
+  function liberarAlternancia(usuarioId: string) {
+    setAlternando((atual) => {
+      const proximo = new Set(atual);
+      proximo.delete(usuarioId);
+      return proximo;
+    });
+  }
+
+  /** Grupos de WhatsApp em que a pessoa está; `null` quando não deu para conferir. */
+  async function gruposDaPessoa(usuarioId: string) {
+    const resposta = await api.listGruposDaPessoa(orgId, usuarioId);
+    return resposta.ok ? resposta.data : null;
+  }
+
   async function alternarAtivo(usuario: UsuarioComPapeis) {
     if (offline || alternando.has(usuario.id)) return;
     setAlternando((atual) => new Set(atual).add(usuario.id));
+    if (usuario.ativo) {
+      // Desativar: se a pessoa está em Grupos de Área, pergunta se sai também dos grupos.
+      const grupos = await gruposDaPessoa(usuario.id);
+      if (grupos && grupos.length > 0) {
+        liberarAlternancia(usuario.id);
+        setRemocao({ orgId, usuario: { id: usuario.id, nome: usuario.nome }, grupos, desativar: true });
+        return;
+      }
+      if (grupos === null) {
+        toast.info(
+          "Não foi possível conferir os grupos de WhatsApp",
+          "O Usuário será desativado; se ele estiver em grupos, remova pelo detalhe do grupo.",
+        );
+      }
+    }
     const resposta = await api.atualizarUsuario(orgId, usuario.id, { ativo: !usuario.ativo });
-    setAlternando((atual) => {
-      const proximo = new Set(atual);
-      proximo.delete(usuario.id);
-      return proximo;
-    });
+    liberarAlternancia(usuario.id);
     if (!resposta.ok) {
       toast.error("Não foi possível alterar o Usuário", resumoErro(resposta.error));
       return;
@@ -336,9 +389,40 @@ export function UsuariosTab() {
         orgId={orgId}
         offline={offline}
         onClose={() => setUsuarioModal(null)}
-        onSalvo={(titulo, nome) => {
+        onSalvo={(titulo, nome, desativado) => {
           setUsuarioModal(null);
           toast.success(titulo, nome);
+          void carregar();
+          // Desativado pelo modal de edição: oferece tirar a pessoa dos grupos também.
+          if (desativado) {
+            void gruposDaPessoa(desativado.id).then((grupos) => {
+              if (grupos && grupos.length > 0) setRemocao({ orgId, usuario: desativado, grupos, desativar: false });
+            });
+          }
+        }}
+      />
+      <RemoverDosGruposDialog
+        pedido={remocao}
+        bloqueado={offline}
+        motivoBloqueio={MOTIVO_OFFLINE}
+        onClose={() => setRemocao(null)}
+        onConcluido={({ desativado, resultado }) => {
+          const alvo = remocao;
+          setRemocao(null);
+          if (alvo?.desativar && desativado) {
+            setUsuarios((atual) =>
+              atual ? atual.map((item) => (item.id === alvo.usuario.id ? { ...item, ativo: false } : item)) : atual,
+            );
+          }
+          if (resultado) {
+            const removidos = resultado.removidos.length;
+            const falhas = resultado.falhas.length;
+            const resumo = `${removidos} ${removidos === 1 ? "grupo" : "grupos"}${falhas > 0 ? ` · ${falhas} com falha` : ""}`;
+            if (alvo?.desativar) toast.success("Usuário desativado e removido dos grupos", `${alvo.usuario.nome} · ${resumo}`);
+            else toast.success("Removido dos grupos", `${alvo?.usuario.nome ?? ""} · ${resumo}`);
+          } else if (alvo?.desativar && desativado) {
+            toast.success("Usuário desativado", alvo.usuario.nome);
+          }
           void carregar();
         }}
       />
@@ -434,11 +518,12 @@ function UsuarioModal({
   onClose,
   onSalvo,
 }: {
-  estado: { modo: "criar" } | { modo: "editar"; usuario: UsuarioComPapeis } | null;
+  estado: EstadoUsuarioModal;
   orgId: string;
   offline: boolean;
   onClose: () => void;
-  onSalvo: (titulo: string, nome: string) => void;
+  /** `desativado`: o Usuário estava ativo e foi desativado nesta edição. */
+  onSalvo: (titulo: string, nome: string, desativado?: { id: string; nome: string }) => void;
 }) {
   const [nome, setNome] = useState("");
   const [telefone, setTelefone] = useState("");
@@ -452,8 +537,9 @@ function UsuarioModal({
   useEffect(() => {
     if (!estado) return;
     const usuario = estado.modo === "editar" ? estado.usuario : null;
-    setNome(usuario?.nome ?? "");
-    setTelefone(usuario?.telefoneWhatsapp ?? "");
+    const preenchido = estado.modo === "criar" ? estado.preenchido : undefined;
+    setNome(usuario?.nome ?? preenchido?.nome ?? "");
+    setTelefone(usuario?.telefoneWhatsapp ?? preenchido?.telefone ?? "");
     setEmail(usuario?.email ?? "");
     setAtivo(usuario?.ativo ?? true);
     setErroLocal(null);
@@ -488,7 +574,12 @@ function UsuarioModal({
       setErroApi(resposta.error);
       return;
     }
-    onSalvo(estado.modo === "editar" ? "Usuário atualizado" : "Usuário criado", nomeLimpo);
+    const desativou = estado.modo === "editar" && estado.usuario.ativo && !ativo;
+    onSalvo(
+      estado.modo === "editar" ? "Usuário atualizado" : "Usuário criado",
+      nomeLimpo,
+      desativou ? { id: estado.usuario.id, nome: nomeLimpo } : undefined,
+    );
   }
 
   return (

@@ -130,6 +130,7 @@ import {
   JANELA_CONTEXTO_GRUPO_MS,
   grupoDaArea,
   jaRespondeuDesconhecido,
+  dadosDoNumeroInformados,
   numeroDaMaxima,
   ouvirAudiosDoChamado,
   participanteDoRemetente,
@@ -144,6 +145,7 @@ import {
   RESPOSTA_SEM_CADASTRO_ACAO,
   respostaDadoPessoal,
   respostaForaDoTema,
+  rotuloDaArea,
   soChamouOMax,
   type GruposDeps,
 } from "./whatsapp/grupos.js";
@@ -604,8 +606,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
       if (snapshot.status === "UNKNOWN") return;
       const persisted = await store
         .atualizarStatusSessaoWaha(snapshot.sessionId, snapshot.status, new Date(snapshot.updatedAt), {
-          ...(snapshot.phoneNumber !== undefined ? { phoneNumber: snapshot.phoneNumber } : {}),
-          ...(snapshot.pushName !== undefined ? { pushName: snapshot.pushName } : {}),
+          ...dadosDoNumeroInformados(snapshot),
           ...(snapshot.status === "WORKING" ? { lastError: null } : {}),
           ...(snapshot.lastError !== undefined ? { lastError: snapshot.lastError } : {}),
         })
@@ -1680,7 +1681,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
         guard("areaDoGrupo", targetAgentId, `fora_do_tema:${foraDoTema.id}`);
         return finish({
           status: "respondido",
-          resposta: respostaForaDoTema({ areaNome: foraDoTema.nome, grupoCerto: certo?.nome ?? null, podePrivado: cadastrado }),
+          resposta: respostaForaDoTema({ areaNome: rotuloDaArea(foraDoTema), grupoCerto: certo?.nome ?? null, podePrivado: cadastrado }),
           organizationId: ctx.organizationId,
           effectiveOrganizationId: effOrg,
           routing,
@@ -1815,7 +1816,12 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
       sistemaGrupo = blocoEsteGrupo({
         grupoNome: grupoAtual.nome,
         organizacaoNome: orgGrupo?.nome ?? "do grupo",
-        areasNomes: ctx.areasDoGrupo ? ctx.areasDoGrupo.map((id) => catalog.byId.get(id)?.nome ?? id) : null,
+        areasNomes: ctx.areasDoGrupo
+          ? ctx.areasDoGrupo.map((id) => {
+              const area = catalog.byId.get(id);
+              return area ? rotuloDaArea(area) : id;
+            })
+          : null,
         naoCadastrado: ctx.naoCadastrado === true,
       });
       const agora = new Date();

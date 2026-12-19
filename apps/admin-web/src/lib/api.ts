@@ -70,6 +70,35 @@ import {
 import { CODIGO_SESSAO_EXPIRADA } from "./auth/config";
 import { urlLogin } from "./auth/redirect";
 import {
+  normalizarAreaGrupo,
+  normalizarDetalheGrupo,
+  normalizarGrupoArea,
+  normalizarGrupoDaPessoa,
+  normalizarKit,
+  normalizarNumeroMaxima,
+  normalizarResultadoMembros,
+  normalizarResultadoRemocao,
+  normalizarSugestaoKit,
+  normalizarVisaoGeral,
+} from "./whatsapp-grupos";
+import type {
+  AreaGrupo,
+  AtualizarGrupoAreaRequest,
+  AtualizarMembrosResultado,
+  CriarKitRequest,
+  GrupoAreaConfigRequest,
+  GrupoAreaDetalhe,
+  GrupoAreaResumo,
+  GrupoDaPessoa,
+  GruposWhatsappVisaoGeral,
+  KitWhatsapp,
+  NumeroMaxima,
+  PerfilNumeroRequest,
+  RemoverDosGruposRequest,
+  RemoverDosGruposResultado,
+  SugestaoKit,
+} from "@maxima/shared-types";
+import {
   listaDe,
   mapearLista,
   normalizarAgendamento,
@@ -2618,6 +2647,159 @@ export class AdminApiClient {
   /** 409 CONFLITO quando a sessão ainda atende grupos WhatsApp. */
   excluirSessaoWaha(orgId: string, sessionName: string): Promise<StudioResult<null>> {
     return this.mutacao(this.sessaoWahaPath(orgId, sessionName), "DELETE", undefined, () => null);
+  }
+
+  // -------------------------------------------------------------------------
+  // Número da Máxima e Grupos de Área (ADR-0015)
+  // Leituras e escritas devolvem `StudioResult`: sem dados de demonstração; 403
+  // (NIVEL_INSUFICIENTE / NAO_AUTORIZADO), 404, 409 e 422 chegam à UI com a mensagem do servidor.
+  // -------------------------------------------------------------------------
+  private gruposAreaPath(orgId: string, grupoId?: string): string {
+    return `${this.orgPath(orgId)}/whatsapp/grupos${grupoId ? `/${encodeURIComponent(grupoId)}` : ""}`;
+  }
+
+  /** `GET /whatsapp/visao-geral` — número, grupos visíveis ao operador, aguardando, kits e permissões. */
+  getWhatsappVisaoGeral(): Promise<StudioResult<GruposWhatsappVisaoGeral>> {
+    return this.leitura("/api/admin/whatsapp/visao-geral", (data) =>
+      normalizarVisaoGeral(registroDe(data, ["visaoGeral"])),
+    );
+  }
+
+  /** `GET /whatsapp/numero` — situação ao vivo do Número da Máxima (banner global). */
+  getNumeroMaxima(): Promise<StudioResult<NumeroMaxima>> {
+    return this.leitura("/api/admin/whatsapp/numero", (data) => normalizarNumeroMaxima(registroDe(data, ["numero"])));
+  }
+
+  /** `PUT /whatsapp/numero/perfil` — nome (2 a 25) e foto por URL do perfil do número (Nível 4). */
+  atualizarPerfilNumero(input: PerfilNumeroRequest): Promise<StudioResult<NumeroMaxima>> {
+    const fotoUrl = input.fotoUrl?.trim();
+    const body: PerfilNumeroRequest = { nome: input.nome.trim(), ...(fotoUrl ? { fotoUrl } : {}) };
+    return this.escrita("/api/admin/whatsapp/numero/perfil", "PUT", body, (data) =>
+      normalizarNumeroMaxima(registroDe(data, ["numero"])),
+    );
+  }
+
+  /** `POST /whatsapp/numero/registrar` — registra a sessão do número na Organização interna (Nível 4). */
+  registrarNumeroMaxima(): Promise<StudioResult<NumeroMaxima>> {
+    return this.escrita("/api/admin/whatsapp/numero/registrar", "POST", undefined, (data) =>
+      normalizarNumeroMaxima(registroDe(data, ["numero"])),
+    );
+  }
+
+  /** `PUT /whatsapp/grupos/:wahaGroupId` — configura (ou reconfigura) um Grupo de Área. */
+  configurarGrupoArea(wahaGroupId: string, input: GrupoAreaConfigRequest): Promise<StudioResult<GrupoAreaResumo>> {
+    return this.escrita(`/api/admin/whatsapp/grupos/${encodeURIComponent(wahaGroupId)}`, "PUT", input, (data) =>
+      normalizarGrupoArea(registroDe(data, ["grupo"])),
+    );
+  }
+
+  /** `GET /organizacoes/:orgId/whatsapp/grupos` → `{ grupos }`. */
+  listGruposArea(orgId: string): Promise<StudioResult<GrupoAreaResumo[]>> {
+    return this.leitura(this.gruposAreaPath(orgId), this.listaNormalizada(["grupos", "items"], normalizarGrupoArea));
+  }
+
+  /** `GET /organizacoes/:orgId/whatsapp/grupos/:grupoId` — grupo, participantes e conversa. */
+  getGrupoArea(orgId: string, grupoId: string): Promise<StudioResult<GrupoAreaDetalhe>> {
+    return this.leitura(this.gruposAreaPath(orgId, grupoId), (data) =>
+      normalizarDetalheGrupo(registroDe(data, ["detalhe"])),
+    );
+  }
+
+  /** `POST …/grupos/:grupoId/sincronizar` — relê os participantes no WhatsApp. */
+  sincronizarGrupoArea(orgId: string, grupoId: string): Promise<StudioResult<GrupoAreaDetalhe>> {
+    return this.escrita(`${this.gruposAreaPath(orgId, grupoId)}/sincronizar`, "POST", undefined, (data) =>
+      normalizarDetalheGrupo(registroDe(data, ["detalhe"])),
+    );
+  }
+
+  /** `PATCH …/grupos/:grupoId` — pausa/retoma o Max (`ativo`) ou renomeia na plataforma. */
+  atualizarGrupoArea(
+    orgId: string,
+    grupoId: string,
+    input: AtualizarGrupoAreaRequest,
+  ): Promise<StudioResult<GrupoAreaResumo>> {
+    return this.escrita(this.gruposAreaPath(orgId, grupoId), "PATCH", input, (data) =>
+      normalizarGrupoArea(registroDe(data, ["grupo"])),
+    );
+  }
+
+  /** `DELETE …/grupos/:grupoId` — tira a configuração: o Max se cala e o grupo continua no WhatsApp. */
+  removerConfiguracaoGrupo(orgId: string, grupoId: string): Promise<StudioResult<null>> {
+    return this.mutacao(this.gruposAreaPath(orgId, grupoId), "DELETE", undefined, () => null);
+  }
+
+  /** `POST …/grupos/:grupoId/membros` — 409 quando o Número da Máxima não é administrador. */
+  atualizarMembrosGrupo(
+    orgId: string,
+    grupoId: string,
+    input: { adicionar: string[]; remover: string[] },
+  ): Promise<StudioResult<AtualizarMembrosResultado>> {
+    return this.escrita(
+      `${this.gruposAreaPath(orgId, grupoId)}/membros`,
+      "POST",
+      { adicionar: input.adicionar, remover: input.remover },
+      (data) => normalizarResultadoMembros(registroDe(data, ["resultado"])),
+    );
+  }
+
+  /** `GET …/grupos/:grupoId/convite` → `{ conviteUrl }`. */
+  getConviteGrupo(orgId: string, grupoId: string): Promise<StudioResult<string>> {
+    return this.leitura(`${this.gruposAreaPath(orgId, grupoId)}/convite`, (data) => {
+      const registro = registroDe(data, ["convite"]);
+      return asString(registro?.conviteUrl) ?? null;
+    });
+  }
+
+  /** `GET /organizacoes/:orgId/whatsapp/areas` — Áreas (Diretores) que um grupo pode atender. */
+  listAreasGrupo(orgId: string): Promise<StudioResult<AreaGrupo[]>> {
+    return this.leitura(
+      `${this.orgPath(orgId)}/whatsapp/areas`,
+      this.listaNormalizada(["areas", "items"], normalizarAreaGrupo),
+    );
+  }
+
+  /** `GET /organizacoes/:orgId/whatsapp/kit/sugestao[?unidadeId=]` — kit sugerido de grupos. */
+  getSugestaoKit(orgId: string, unidadeId?: string | null): Promise<StudioResult<SugestaoKit>> {
+    const query = unidadeId ? `?unidadeId=${encodeURIComponent(unidadeId)}` : "";
+    return this.leitura(`${this.orgPath(orgId)}/whatsapp/kit/sugestao${query}`, (data) =>
+      normalizarSugestaoKit(registroDe(data, ["sugestao"])),
+    );
+  }
+
+  /** `POST /organizacoes/:orgId/whatsapp/kits` — começa a criar os grupos em segundo plano (201). */
+  criarKitWhatsapp(orgId: string, input: CriarKitRequest): Promise<StudioResult<KitWhatsapp>> {
+    return this.escrita(`${this.orgPath(orgId)}/whatsapp/kits`, "POST", input, (data) =>
+      normalizarKit(registroDe(data, ["kit"])),
+    );
+  }
+
+  /** `GET /organizacoes/:orgId/whatsapp/kits/:kitId` — cada consulta também avança o kit. */
+  getKitWhatsapp(orgId: string, kitId: string): Promise<StudioResult<KitWhatsapp>> {
+    return this.leitura(`${this.orgPath(orgId)}/whatsapp/kits/${encodeURIComponent(kitId)}`, (data) =>
+      normalizarKit(registroDe(data, ["kit"])),
+    );
+  }
+
+  /** `GET /organizacoes/:orgId/usuarios/:usuarioId/grupos-whatsapp` — grupos em que a pessoa está. */
+  listGruposDaPessoa(orgId: string, usuarioId: string): Promise<StudioResult<GrupoDaPessoa[]>> {
+    return this.leitura(
+      `${this.orgPath(orgId)}/usuarios/${encodeURIComponent(usuarioId)}/grupos-whatsapp`,
+      this.listaNormalizada(["grupos", "items"], normalizarGrupoDaPessoa),
+    );
+  }
+
+  /** `POST /organizacoes/:orgId/usuarios/:usuarioId/remover-dos-grupos`. */
+  removerDosGrupos(
+    orgId: string,
+    usuarioId: string,
+    input: RemoverDosGruposRequest,
+  ): Promise<StudioResult<RemoverDosGruposResultado>> {
+    return this.escrita(
+      `${this.orgPath(orgId)}/usuarios/${encodeURIComponent(usuarioId)}/remover-dos-grupos`,
+      "POST",
+      input,
+      (data) => normalizarResultadoRemocao(registroDe(data, ["resultado"])),
+    );
   }
 
   // -------------------------------------------------------------------------

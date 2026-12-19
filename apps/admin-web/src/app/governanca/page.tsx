@@ -27,7 +27,8 @@ const DESCRICOES: Record<Aba, string> = {
   usuarios:
     "Usuários conversam com os agentes pelo WhatsApp e operam o console. Papéis definem o Nível de Permissão (0–4) por Unidade.",
   carteiras: "Acesso cross-tenant dos consultores da Máxima às Organizações clientes, sempre com Nível de Permissão explícito.",
-  grupos: "Grupos de WhatsApp atendidos pelos agentes, ligados a uma Sessão WAHA e, opcionalmente, a uma Unidade.",
+  grupos:
+    "Grupos de Área do WhatsApp: o Número da Máxima atende cada grupo só nas Áreas escolhidas. Crie, configure e acompanhe os grupos na página WhatsApp.",
 };
 
 function abaDaUrl(valor: string | null): Aba {

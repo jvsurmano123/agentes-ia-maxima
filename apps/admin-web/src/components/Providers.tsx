@@ -12,6 +12,7 @@ import { AcessoRestrito } from "./AcessoRestrito";
 import { OrgContext, type OrgContextValue } from "./OrgContext";
 import { Sidebar } from "./Sidebar";
 import { ToastProvider } from "./Toast";
+import { NumeroDesconectadoBanner } from "./whatsapp/NumeroDesconectadoBanner";
 
 const STORAGE_KEY = "maxima.admin.orgId";
 
@@ -232,6 +233,7 @@ function AppProviders({ children }: { children: ReactNode }) {
         <div className="app-shell">
           <Sidebar />
           <main className="canvas" key={value.activeOrgId}>
+            <NumeroDesconectadoBanner />
             {children}
           </main>
         </div>

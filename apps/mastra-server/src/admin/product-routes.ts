@@ -69,6 +69,7 @@ import {
 import type { MaximaRuntime } from "../runtime.js";
 import { CronParseError, parseCron } from "../scheduler/cron-dispatcher.js";
 import { probeConcessao, type FetchLike, type LookupLike } from "./probes.js";
+import { dadosDoNumeroInformados } from "../whatsapp/grupos.js";
 
 export interface ProductAdminOptions {
   /** `fetch` usado pelos testes de conexão (injetável nos testes — sem rede). */
@@ -494,15 +495,15 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
         try {
           const snap = await runtime.driver.getSessionStatus(s.sessionName);
           if (snap.status === "UNKNOWN") return s;
+          const informados = dadosDoNumeroInformados(snap);
           const changed =
             snap.status !== s.status ||
-            (snap.phoneNumber !== undefined && snap.phoneNumber !== s.phoneNumber) ||
-            (snap.pushName !== undefined && snap.pushName !== s.pushName) ||
+            (informados.phoneNumber !== undefined && informados.phoneNumber !== s.phoneNumber) ||
+            (informados.pushName !== undefined && informados.pushName !== s.pushName) ||
             (snap.status === "WORKING" && s.lastError !== null);
           if (!changed) return s;
           const updated = await store.atualizarStatusSessaoWaha(s.sessionName, snap.status, new Date(snap.updatedAt), {
-            ...(snap.phoneNumber !== undefined ? { phoneNumber: snap.phoneNumber } : {}),
-            ...(snap.pushName !== undefined ? { pushName: snap.pushName } : {}),
+            ...informados,
             driver: activeDriverKind,
             ...(snap.status === "WORKING" ? { lastError: null } : {}),
           });
@@ -728,11 +729,8 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
     await requireOrgSessao(orgId, sessionName);
     try {
       await runtime.channel.logoutSession(sessionName);
-      const updated = await store.atualizarStatusSessaoWaha(sessionName, "STOPPED", now(), {
-        phoneNumber: null,
-        pushName: null,
-        lastError: null,
-      });
+      // Telefone e nome ficam: mostram qual número reconectar e mantêm o número reconhecido nos grupos.
+      const updated = await store.atualizarStatusSessaoWaha(sessionName, "STOPPED", now(), { lastError: null });
       await store.appendAuditLog(orgId, {
         correlationId: `admin:whatsapp-logout:${sessionName}:${Date.now()}`,
         eventType: "whatsapp.sessao_desconectada_manual",

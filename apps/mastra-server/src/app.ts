@@ -44,6 +44,7 @@ import {
 } from "@maxima/shared-types";
 import { z, ZodError } from "zod";
 import { registerCentralIaRoutes } from "./admin/central-ia-routes.js";
+import { registerWhatsappRoutes, type WhatsappRoutesOptions } from "./admin/whatsapp-routes.js";
 import { registerProductAdminRoutes, type ProductAdminOptions } from "./admin/product-routes.js";
 import { SkillValidationError } from "./agents/dynamic-manager.js";
 import { atualizarPedido, listarPedidosDaFazenda, listarPedidosDasFazendas, reenviarAviso } from "./agents/pedidos-agente.js";
@@ -240,7 +241,10 @@ async function optionalBody<T extends z.ZodType>(c: Context, schema: T): Promise
   return schema.parse(parsed);
 }
 
-export type CreateAppOptions = ProductAdminOptions;
+export type CreateAppOptions = ProductAdminOptions & {
+  /** Número da Máxima e Grupos de Área (ADR-0015): segundo plano do kit e intervalo entre grupos. */
+  whatsapp?: Pick<WhatsappRoutesOptions, "emSegundoPlano" | "intervaloKitMs">;
+};
 
 export function createApp(runtime: MaximaRuntime, options: CreateAppOptions = {}): Hono {
   const app = new Hono();
@@ -698,6 +702,12 @@ export function createApp(runtime: MaximaRuntime, options: CreateAppOptions = {}
   registerProductAdminRoutes(admin, runtime, body, options);
   // Central de IA: Conexões e Funções de IA da plataforma (ADR-0014), só para o Nível 4.
   registerCentralIaRoutes(admin, runtime, body, { ...options, operadorDe });
+  // Número da Máxima e Grupos de Área (ADR-0015): Nível 4 da Máxima, ou o CLC na Carteira dele.
+  registerWhatsappRoutes(admin, runtime, body, {
+    operadorDe,
+    ...(options.now ? { now: options.now } : {}),
+    ...(options.whatsapp ?? {}),
+  });
 
   app.route("/api/admin", admin);
   return app;

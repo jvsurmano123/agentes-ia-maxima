@@ -71,6 +71,8 @@ export const MaximaEnvSchema = z.object({
   EVOLUTION_API_KEY: OptionalString,
   WHATSAPP_WEBHOOK_SECRET: OptionalString,
   WHATSAPP_WEBHOOK_PUBLIC_URL: OptionalString,
+  /** Logo da Máxima (URL pública https, PNG ou JPG): foto dos grupos criados pelo kit (ADR-0015). */
+  WHATSAPP_LOGO_URL: OptionalString,
   WHATSAPP_QUEUE_MODE: z.enum(["auto", "direct", "pg-boss"]).default("auto"),
   WHISPER_BASE_URL: OptionalString,
   WHISPER_API_KEY: OptionalString,
@@ -126,6 +128,8 @@ export interface MaximaServerConfig {
     webhookPublicUrl: string | undefined;
     queueMode: "auto" | "direct" | "pg-boss";
     isVercel: boolean;
+    /** Foto dos grupos criados pelo kit (`WHATSAPP_LOGO_URL`); sem ela, os grupos ficam sem foto. */
+    logoUrl?: string;
   };
   whisper: {
     baseUrl: string | undefined;
@@ -233,6 +237,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       webhookPublicUrl: e.WHATSAPP_WEBHOOK_PUBLIC_URL,
       queueMode: e.WHATSAPP_QUEUE_MODE,
       isVercel: e.VERCEL === "1" || e.VERCEL === "true",
+      ...(e.WHATSAPP_LOGO_URL ? { logoUrl: e.WHATSAPP_LOGO_URL } : {}),
     },
     whisper: {
       baseUrl: whisperBaseUrl,

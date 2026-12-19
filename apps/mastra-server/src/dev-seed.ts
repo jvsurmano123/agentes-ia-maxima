@@ -10,9 +10,11 @@
  * Em reinícios, `bootstrapOrganizations` apenas registra as Organizações existentes no
  * runtime: o seed nunca duplica dados.
  */
+import { InMemoryChannelDriver } from "@maxima/channel-whatsapp";
 import type { OrganizacaoRecord } from "@maxima/governance-db";
-import type { SessionRiskProfile } from "@maxima/shared-types";
+import { PERFIL_NUMERO_MAXIMA, type SessionRiskProfile } from "@maxima/shared-types";
 import type { MaximaRuntime } from "./runtime.js";
+import { sincronizarParticipantesDoGrupo } from "./whatsapp/grupos.js";
 
 /** Rotinas de exemplo nascem PAUSADAS: ativá-las no Painel evita consumo de LLM inesperado. */
 const ROTINAS_EXEMPLO_ATIVAS = false;
@@ -266,6 +268,12 @@ export async function seedInitialEnvironment(runtime: MaximaRuntime): Promise<vo
     todasAreas: true,
   });
 
+  // 7b. Número da Máxima (ADR-0015) com o driver em memória (desenvolvimento): a sessão interna
+  //     faz o papel do número, com um Grupo de Área da Máxima e um grupo aguardando configuração.
+  if (runtime.driver instanceof InMemoryChannelDriver) {
+    await semearGruposEmMemoria(runtime, runtime.driver, { sessao: internalSession, maximaId: maxima.id });
+  }
+
   // 8. Ficha da Organização (exemplo): organograma real da fazenda e fontes do ocorrido.
   //    Metas NÃO são semeadas: o agente pergunta ao gestor e grava na Ficha (são de cada fazenda).
   await store.updateOrganizacao(aguaChapada.id, {
@@ -375,4 +383,43 @@ export async function seedInitialEnvironment(runtime: MaximaRuntime): Promise<vo
   console.log(
     `[maxima] seed inicial pronto: 3 Organizações (${maxima.slug}, ${aguaChapada.slug}, ${santaLuzia.slug}), 5 Concessões, 3 Sessões WAHA, 7 Rotinas da metodologia, Ficha de exemplo e 2 Telas Vermelhas abertas.`,
   );
+}
+
+/**
+ * Grupos de exemplo no driver em memória: "Máxima · Financeiro" (configurado, com participantes)
+ * e "Fazenda Santa Luzia · Pecuária" (o número está nele, mas ninguém configurou).
+ */
+async function semearGruposEmMemoria(
+  runtime: MaximaRuntime,
+  driver: InMemoryChannelDriver,
+  input: { sessao: string; maximaId: string },
+): Promise<void> {
+  const { store } = runtime;
+  const financeiro = await driver.createGroup(input.sessao, {
+    subject: "Máxima · Financeiro",
+    participants: ["5562999990001", "5562999990002", "5562999990077"],
+  });
+  const telefoneDoNumero = financeiro.participants?.find((p) => p.admin === "superadmin")?.phone ?? null;
+  await store.atualizarStatusSessaoWaha(input.sessao, "WORKING", undefined, {
+    ...(telefoneDoNumero ? { phoneNumber: telefoneDoNumero } : {}),
+    pushName: PERFIL_NUMERO_MAXIMA,
+  });
+  const diretores = await runtime.agentManager
+    .getCatalog(input.maximaId)
+    .then((c) => c.definitions.filter((d) => d.tier === 1))
+    .catch(() => []);
+  const area = diretores.find((d) => /financ/i.test(d.id)) ?? diretores[0];
+  const grupo = await store.registrarGrupoWhatsapp(input.maximaId, {
+    wahaGroupId: financeiro.id,
+    nome: financeiro.subject,
+    sessionId: input.sessao,
+    ...(area ? { areas: [area.id] } : { todasAreas: true }),
+    numeroEAdmin: true,
+    configuradoPor: "Ambiente de desenvolvimento",
+  });
+  await sincronizarParticipantesDoGrupo({ store, driver }, grupo).catch(() => grupo);
+  await driver.createGroup(input.sessao, {
+    subject: "Fazenda Santa Luzia · Pecuária",
+    participants: ["5564999990020", "5564999990021", "5564999990099"],
+  });
 }
