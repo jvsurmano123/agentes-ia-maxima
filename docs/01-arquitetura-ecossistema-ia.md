@@ -32,6 +32,7 @@ Este repositório constrói um **Sistema Operacional Agêntico puro, independent
 | [0008](./adr/0008-zero-banco-de-dados-de-negocio-tool-first.md) | **Zero banco de dados de negócio (Tool-First):** dados vêm sempre das Ferramentas Externas em tempo real; **Ferramentas Determinísticas** são funções puras agnósticas à origem; memória em 2 escopos (*Pessoa* e *Contexto/Decisões*). |
 | [0009](./adr/0009-mastra-nativo-model-router-observabilidade.md) | **Mastra Nativo** para **Model Router** (multi-provedor + fallback + cross-model) e **Observabilidade** (`PostgresStoreVNext` + Studio + Scorers), reduzindo a infra para **3 blocos**. |
 | [0014](./adr/0014-central-de-ia-conexoes-e-funcoes.md) | **Central de IA** no Admin: **Conexões de IA** (fornecedor, endpoint e chave cifrada, da Máxima para todas as Organizações) e um modelo **principal** e um **reserva** por **Função de IA** (Roteador, Executor, Auditor, Transcrição). As variáveis do servidor viram só reserva de emergência. |
+| [0015](./adr/0015-numero-da-maxima-e-grupos-de-area.md) | **Número da Máxima** (uma só sessão, da Organização interna) em todos os grupos, da Máxima e dos clientes, e **Grupos de Área**: cada grupo pertence a uma Organização (e, se quiser, a uma Unidade) e atende só as Áreas escolhidas. O grupo é resolvido antes da pessoa e o Max só responde quando chamado. Supera o isolamento por perfil de risco dos ADRs 0005 e 0013. |
 
 ---
 
@@ -39,8 +40,8 @@ Este repositório constrói um **Sistema Operacional Agêntico puro, independent
 
 ```
 ┌────────────────────────────────────────────────────────────────────────────┐
-│ BLOCO 1 · WHATSAPP GATEWAY — WAHA Plus (Engine GOWS / Go)                  │
-│ Sessões isoladas (Máxima Interna · Fazendas · Comercial) · Webhooks        │
+│ BLOCO 1 · WHATSAPP GATEWAY — Evolution API v2 (ADR-0013)                   │
+│ Número da Máxima (uma sessão) · Grupos de Área · Webhooks                  │
 └────────────────────────────────────┬───────────────────────────────────────┘
                                      │ ChannelAdapter + pg-boss (pacing)
 ┌────────────────────────────────────▼───────────────────────────────────────┐
@@ -72,11 +73,12 @@ Este repositório constrói um **Sistema Operacional Agêntico puro, independent
 ## 4. Anatomia do Harness no Mastra
 
 ### 4.1. Multi-Tenancy, Identidade & Roteamento Cross-Tenant
-- **Ponto Único de Contato:** cada Organização interage via um único contato no WhatsApp (1:1 privado + grupos operacionais), acessando os agentes especialistas da Equipe de Agentes daquela Organização (Máxima ou fazenda, ADR-0012) de forma invisível por trás do Orquestrador.
+- **Ponto Único de Contato:** um só contato no WhatsApp, o **Número da Máxima** ("Max · Máxima", ADR-0015), atende todas as Organizações, no privado e nos **Grupos de Área**. Por trás do Orquestrador ficam os especialistas da Equipe de Agentes da Organização de quem fala (Máxima ou fazenda, ADR-0012).
 - **Resolução de Identidade e `RequestContext`:**
   - Todo evento de WhatsApp resolve `organizationId`, `userId`, `roles`, `permissionLevel (0–4)`, `unitScopes`, `costCenterScopes` e, para usuários da Máxima, a **Carteira** de Organizações clientes autorizadas.
-  - **Em Grupos:** a Organização/Unidade é fixa pelo vínculo do grupo; a permissão é avaliada pelo **Nível de Permissão de quem perguntou** (se um usuário autorizado pergunta no grupo, recebe a resposta ali mesmo; usuários sem permissão são bloqueados).
+  - **Em Grupos:** o grupo é resolvido **antes da pessoa**. A Organização, a Unidade e as Áreas vêm da configuração do Grupo de Área; grupo não configurado ou pausado fica em silêncio. Quem é da Organização do grupo usa os próprios Papéis; a Equipe Máxima usa o Nível da Carteira (o Nível 4 interno vale 4); qualquer outra pessoa é **não cadastrada**: é atendida no Nível definido no grupo (0 a 2), sem Papéis, e nunca pede Ação Irreversível, Aprovação, Arquiteto ou Pedido de Agente.
   - **No 1:1 Privado (Consultor / Diretor Máxima):** o roteador identifica a Organização alvo pelo contexto do áudio/texto dentro da **Carteira**; se houver qualquer ambiguidade, **trava e pergunta antes de ler ou gravar qualquer dado**.
+  - **Privado só para cadastrados:** número desconhecido recebe uma resposta fixa ("este número atende pelos grupos"), sem IA e no máximo uma vez a cada 24 h.
 
 ### 4.2. Camada de Tools Agnósticas (Externas + Determinísticas Puras)
 1. **Ferramentas Externas (`Tool Registry` + Pool `MCPClient`):**
@@ -111,6 +113,30 @@ Configurada via `@mastra/memory` + `@mastra/pg` (**Observational Memory** + **Wo
 - **Rotinas com horários personalizados por Organização:** um **dispatcher cron único** no Mastra consulta agendamentos ativos no Supabase e dispara o workflow da Organização certa no horário configurado.
 - **Fila confiável de WhatsApp:** `pg-boss` (no mesmo Postgres) garante ingestão sem perda de webhooks do WAHA e *pacing* humanizado de saída anti-ban.
 
+### 4.6. WhatsApp: Número da Máxima e Grupos de Área (ADR-0015)
+- **Um só número:** a sessão `maxima` da Organização interna, com o perfil "Max · Máxima", está nos grupos da Máxima e dos clientes. Cobrança Ativa, Rotinas e avisos de Pedido de Agente saem por ele.
+- **Grupo de Área:** configurado no Admin com a Organização, a Unidade (opcional), as Áreas (os Diretores da Equipe da Organização) ou "Todas", e o Nível de quem não tem cadastro (0 a 2).
+- **Quando o Max fala:**
+  - gatilhos: menção, resposta a uma mensagem dele ou frase que começa com "Max" ("Máxima…" não chama);
+  - as outras mensagens viram contexto, sem IA, e o Max recebe as últimas 20 (de até 6 h) quando é chamado;
+  - chamadas seguidas da mesma pessoa recebem uma resposta só, citando a pergunta;
+  - agradecimento recebe só 👍.
+- **Áudio:** transcrito só quando o Max é chamado, pela função Transcrição da Central de IA. Vale o áudio citado ou, sem citação, os de quem chamou nos últimos 10 minutos.
+- **Tema:**
+  - o roteamento usa só os especialistas das Áreas do grupo; fora do tema, o Max indica o grupo certo;
+  - dado pessoal (salário, CPF, saúde, férias…) vai para o privado de quem tem cadastro e o Nível exigido;
+  - o Arquiteto só aparece no grupo da Máxima com "Todas".
+- **Avisos automáticos:** vão para o Grupo de Área do assunto, marcando o responsável. Sem grupo, ou com a pessoa fora dele, vão no privado. A escalada ao superior vai sempre no privado.
+- **Rotinas:** o destino fica em `payload.destino` (grupo da área, um grupo escolhido ou o privado de uma pessoa). Sem destino possível, a execução falha antes de rodar, com o motivo.
+- **Admin (`/whatsapp`):**
+  - card do número e alerta em todo o Admin quando ele cai;
+  - grupos de todas as Organizações, inclusive os que aguardam configuração;
+  - participantes com a situação de cada pessoa (cadastrado, Equipe Máxima, no Organograma sem cadastro, não cadastrado);
+  - membros e link de convite, nos grupos em que o número é administrador;
+  - **kit sugerido**: um grupo Geral e um por Área, criados pelo próprio número em segundo plano, com intervalo entre eles;
+  - ao desativar uma pessoa, o Admin oferece tirá-la dos grupos.
+- **Quem configura:** o Nível 4 da Máxima faz tudo; o CLC configura os grupos, os membros e o kit das Organizações da Carteira dele. Os grupos da própria Máxima ficam com o Nível 4.
+
 ---
 
 ## 5. Catálogo de Agentes (59 agentes espelhando o organograma)
@@ -142,12 +168,12 @@ Cada Organização recebe só a equipe do seu tipo (ADR-0012): a **Máxima** tem
 agentes-ia-maxima/
 ├── apps/
 │   ├── mastra-server/            # Servidor Hono + Mastra (Agentes, Workflows, MCP, Webhooks, Studio)
-│   └── admin-web/                # Admin Web enxuto (Next.js) — Orgs, RBAC, Carteiras, WAHA QR, Tool Grants, Telas Vermelhas
+│   └── admin-web/                # Admin Web enxuto (Next.js) — Orgs, RBAC, Carteiras, Número da Máxima e Grupos de Área, Central de IA, Tool Grants, Telas Vermelhas
 ├── packages/
 │   ├── governance-db/            # Drizzle ORM + Migrations SQL + RLS (Orgs, Unidades, RBAC, Grants, Audit Log)
 │   ├── deterministic-tools/      # Funções puras agnósticas à origem (calcularGMD, calcularMargem, balança, pasto, matricial)
 │   ├── tool-registry/            # Pool gerenciado de MCPClient + Adapters (Pluggy, REST, Ingestão Excel/PDF/OFX/XML)
-│   ├── channel-whatsapp/         # ChannelAdapter próprio + Driver WAHA Plus (GOWS) + Fila pg-boss anti-ban
+│   ├── channel-whatsapp/         # ChannelAdapter próprio + drivers Evolution API (padrão) e WAHA + grupos + pacing anti-ban
 │   ├── sop-engine/               # Loader/validador de POPs (YAML/MD) + mesclagem com parâmetros da Organização
 │   └── evals/                    # Vitest (tools/RLS) + Mastra Scorers + Promptfoo CI
 ├── sops/                         # Process-as-Code (POPs canônicos versionados)
@@ -165,4 +191,4 @@ agentes-ia-maxima/
 
 ## 7. Qualidade, Testes e Deploy
 - **CI Obrigatório (desenvolvimento 100% com IA):** `tsc --noEmit` + `vitest` (ferramentas determinísticas + isolamento RLS entre Organizações) + **Mastra Scorers / Promptfoo** (anti-alucinação e aderência a POPs).
-- **Deploy:** conteinerizado via **Docker** (pronto para Railway / Fly.io ou VPS com Coolify, portável para AWS/GCP), conectado ao **Supabase** e ao container **WAHA Plus (`GOWS`)**.
+- **Deploy:** conteinerizado via **Docker** (pronto para Railway / Fly.io ou VPS com Coolify, portável para AWS/GCP), conectado ao **Supabase** e ao gateway de WhatsApp (**Evolution API** na VPS, ADR-0013).

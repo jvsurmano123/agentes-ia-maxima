@@ -96,3 +96,40 @@ A Evolution API v2 roda isolada na VPS em `/opt/evolution-api` (Postgres 16 + Re
 - Saúde: `curl -s -H "apikey: $EVOLUTION_API_KEY" https://evolution.187-127-1-42.sslip.io/instance/fetchInstances`
 - Transcrição de áudio: pela função Transcrição da Central de IA (Groq, `whisper-large-v3-turbo`). O container Whisper/Speaches da VPS (`https://whisper.187-127-1-42.sslip.io/v1`, modelo `Systran/faster-whisper-small`, em `WHISPER_BASE_URL`) fica só como reserva de emergência.
 - Webhooks: cada instância criada pelo painel `/whatsapp` aponta automaticamente para `https://agentes-ia-maxima-api.vercel.app/webhooks/whatsapp` com header `x-webhook-secret`.
+
+## Número da Máxima e Grupos de Área (ADR-0015)
+
+Um só número, o da Máxima, atende os grupos de todas as Organizações. Para publicar:
+
+1. Rode `pnpm db:migrate` contra o banco de produção. A `0011_numero_maxima_grupos` cria a
+   configuração dos grupos, os participantes e os kits.
+2. No projeto da API, defina `WAHA_SESSIONS=maxima:internal`. Opcional: `WHATSAPP_LOGO_URL`
+   com a URL `https` da logo da Máxima, que vira a foto dos grupos criados pelo kit.
+3. Publique a API e depois o Admin, como em [Publicar](#publicar).
+
+Depois do deploy, no Admin, em **WhatsApp**:
+
+1. **Registrar o número** (Nível 4 da Máxima): cria a sessão `maxima` na Organização interna e a
+   instância na Evolution.
+2. **Conectar**: QR Code ou código de pareamento, no celular do número da Máxima.
+3. **Perfil**: nome "Max · Máxima" e a logo.
+4. **Grupos**:
+   - os grupos em que o número já está aparecem em "Aguardando configuração": escolha a
+     Organização, as Áreas e o Nível de quem não tem cadastro;
+   - para um cliente novo, use **Criar grupos** (kit): um grupo Geral e um por Área, criados
+     pelo próprio número, com 15 s entre um grupo e outro.
+5. **Pessoas**: no detalhe de cada grupo, cadastre quem aparece como "não cadastrado" ou "no
+   Organograma sem cadastro".
+
+Conferir:
+
+- `GET /api/admin/whatsapp/numero` mostra `conectado: true`. Com o número desconectado, o Admin
+  inteiro mostra um alerta vermelho, porque todos os grupos param.
+- Num grupo configurado, faça os testes:
+  - uma menção ao Max dentro do tema e outra fora do tema (ele indica o grupo certo);
+  - um áudio seguido de uma menção;
+  - uma pergunta de um número não cadastrado.
+- Confira os participantes no Admin.
+- Risco de banimento: o número envia no máximo 20 mensagens por minuto, com pelo menos 1,2 s
+  entre uma mensagem e outra. Evite criar muitos grupos de uma vez.
+

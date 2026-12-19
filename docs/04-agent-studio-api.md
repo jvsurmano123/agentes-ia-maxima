@@ -255,3 +255,74 @@ pertencem à Organização interna (a Máxima) e valem para todas as Organizaç�
   1 por função e tipo a cada 10 minutos.
 - O Raio-X do Playground mostra o modelo que de fato respondeu (`modelo (reserva)` quando foi o
   reserva).
+
+## Número da Máxima e Grupos de Área (ADR-0015)
+
+Um só número (a sessão `maxima` da Organização interna) atende os grupos de todas as
+Organizações. Cada Grupo de Área pertence a uma Organização (e, se quiser, a uma Unidade) e
+atende as Áreas escolhidas (os Diretores da Equipe da Organização) ou todas. Formatos em
+`packages/shared-types/src/whatsapp-grupos.ts`.
+
+| Método | Rota | Corpo | Resposta |
+| --- | --- | --- | --- |
+| GET | `/api/admin/whatsapp/visao-geral` | — | `GruposWhatsappVisaoGeral`: número, grupos de todas as Organizações, grupos que aguardam configuração (`aguardando`, ao vivo), `erroAoVivo`, kits em andamento e `permissoes` de quem pede |
+| GET | `/api/admin/whatsapp/numero` | — | `NumeroMaxima` (situação, telefone, perfil; o banner do Admin consulta esta rota) |
+| POST | `/api/admin/whatsapp/numero/registrar` | — | `201 NumeroMaxima` (cria a sessão `maxima` na Organização interna e prepara a instância no provedor); `200` se já existe |
+| PUT | `/api/admin/whatsapp/numero/perfil` | `PerfilNumeroRequest` | `NumeroMaxima` (nome e foto do perfil) |
+| PUT | `/api/admin/whatsapp/grupos/:wahaGroupId` | `GrupoAreaConfigRequest` | `GrupoAreaResumo` (configura um grupo em que o número está, ou muda a configuração) |
+| GET | `/api/admin/organizacoes/:orgId/whatsapp/grupos` | — | `{ grupos: GrupoAreaResumo[] }` |
+| GET | `/api/admin/organizacoes/:orgId/whatsapp/areas` | — | `{ areas: AreaGrupo[] }` (Diretores da equipe efetiva, com o rótulo curto) |
+| GET | `/api/admin/organizacoes/:orgId/whatsapp/grupos/:grupoId` | — | `GrupoAreaDetalhe` (participantes com a situação de cada um) |
+| POST | `/api/admin/organizacoes/:orgId/whatsapp/grupos/:grupoId/sincronizar` | — | `GrupoAreaDetalhe` (relê os participantes no WhatsApp) |
+| PATCH | `/api/admin/organizacoes/:orgId/whatsapp/grupos/:grupoId` | `AtualizarGrupoAreaRequest` | `GrupoAreaResumo` (pausar ou retomar o Max, renomear) |
+| DELETE | `/api/admin/organizacoes/:orgId/whatsapp/grupos/:grupoId` | — | `{ ok: true }` (tira a configuração; o grupo continua no WhatsApp e volta a aguardar) |
+| POST | `/api/admin/organizacoes/:orgId/whatsapp/grupos/:grupoId/membros` | `AtualizarMembrosRequest` | `AtualizarMembrosResultado` (`adicionados`, `removidos`, `naoAdicionados` e `conviteUrl`) |
+| GET | `/api/admin/organizacoes/:orgId/whatsapp/grupos/:grupoId/convite` | — | `{ conviteUrl }` |
+| GET | `/api/admin/organizacoes/:orgId/whatsapp/kit/sugestao?unidadeId=` | — | `SugestaoKit` (Geral + um grupo por Área, membros já marcados, `jaExiste` por grupo) |
+| POST | `/api/admin/organizacoes/:orgId/whatsapp/kits` | `CriarKitRequest` | `201 KitWhatsapp` (os grupos são criados em segundo plano) |
+| GET | `/api/admin/organizacoes/:orgId/whatsapp/kits/:kitId` | — | `KitWhatsapp` (progresso; cada consulta também faz o kit andar) |
+| GET | `/api/admin/organizacoes/:orgId/usuarios/:usuarioId/grupos-whatsapp` | — | `{ grupos: GrupoDaPessoa[] }` (grupos de todas as Organizações em que o telefone está; `podeRemover`) |
+| POST | `/api/admin/organizacoes/:orgId/usuarios/:usuarioId/remover-dos-grupos` | `RemoverDosGruposRequest` | `RemoverDosGruposResultado` (`removidos` e `falhas`) |
+
+Regras:
+
+- **Número.** É a sessão `maxima`; sem ela, uma sessão da Organização interna (perfil interno
+  primeiro, depois pelo nome). A escolha não olha a conexão: se o número cai, ele aparece
+  desconectado e o Admin mostra o alerta, em vez de outra sessão tomar o lugar. Desconectar
+  mantém o telefone gravado, para mostrar qual número reconectar e para o número continuar
+  reconhecido nos grupos; um valor vazio do provedor também não apaga o telefone.
+- **Lista de grupos.** `participantes` não conta o próprio número; `chamadas7d` conta as
+  respostas do Max nos últimos 7 dias, sem a apresentação.
+- **Permissões.** Leitura: qualquer operador do Admin. O número (registrar, perfil) é do Nível 4
+  da Máxima. Grupos, membros, kit e saída dos grupos: Nível 4 da Máxima, ou o CLC para as
+  Organizações da Carteira dele; os grupos da própria Máxima ficam com o Nível 4. Sem
+  permissão → `403 NIVEL_INSUFICIENTE`.
+- **Configurar.** O id precisa terminar em `@g.us` (`400`). As Áreas precisam ser Diretores da
+  equipe efetiva da Organização (`400`); sem Área, marque `todasAreas`. Grupo configurado em
+  outra Organização → `409` (tire a configuração lá antes). Grupo novo exige o número registrado
+  (`409`). Na primeira configuração, com `apresentar` (padrão `true`), o Max se apresenta no
+  grupo; a apresentação fica guardada como mensagem do Max, então responder a ela chama o Max.
+- **Participantes.** `situacao`: `numero_maxima`, `cadastrado` (usuário da Organização),
+  `equipe_maxima` (com `observacao` quando a Organização não está na Carteira da pessoa e ela não
+  é Nível 4: o Max a atende como quem não tem cadastro), `organograma_sem_cadastro` (telefone na
+  Ficha da Organização) e `nao_cadastrado`. O telefone é comparado com e sem o 9º dígito.
+- **Membros e convite** só nos grupos em que o número é administrador (`409` nos outros). Quem
+  a privacidade do WhatsApp impede de adicionar volta em `naoAdicionados`, com o link de convite.
+- **Kit.** Exige o número registrado e conectado (`409`). Nomes repetidos ou grupo sem pessoas
+  → `400`; um kit por vez em cada Organização (`409`). Cada grupo é criado pelo número com a
+  descrição padrão, "só administradores editam", a foto (`WHATSAPP_LOGO_URL`), os
+  administradores promovidos e a apresentação do Max. Entre um grupo e outro há um intervalo de
+  15 s. Na Vercel cada execução cria o que cabe em 40 s; a consulta do kit e a visão geral
+  retomam o resto. Um item interrompido depois de marcado `criando` vira `falhou` (não é criado
+  de novo). Status: `em_andamento`, `concluido`, `concluido_com_falhas` ou `falhou`.
+- **Falha do provedor** (Evolution/WAHA) → `502 GATEWAY_WHATSAPP_ERRO` com a mensagem, sem
+  segredos.
+- **Auditoria** (na Organização do grupo): `whatsapp.grupo_configurado`,
+  `whatsapp.grupo_pausado`, `whatsapp.grupo_retomado`, `whatsapp.grupo_configuracao_removida`,
+  `whatsapp.grupo_membros`, `whatsapp.pessoa_removida_do_grupo` e `whatsapp.kit_concluido`; na
+  Máxima, `whatsapp.numero_registrado`.
+- **Playground.** `POST /api/chat/simulate` com `channel: "whatsapp_group"` e o `chatId` de um
+  Grupo de Área simula a pergunta naquele grupo (regras, Áreas e Nível de quem não tem cadastro).
+- **Rotinas.** `payload.destino` (`DestinoRotina`): `grupo_da_area` (padrão), `grupo` com
+  `grupoId`, ou `privado` com `usuarioId`. Sem destino possível, a execução falha antes de rodar.
+
