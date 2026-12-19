@@ -102,6 +102,30 @@ _Avoid_: Agente custom, agente local
 A solicitação de um agente novo feita por uma fazenda ao Max e atendida ou recusada pela equipe da Máxima, com aviso a quem pediu.
 _Avoid_: Ticket, chamado, pedido de compra
 
+**Área**:
+Um tema de trabalho da **Equipe de Agentes** de uma **Organização**, conduzido por um agente Diretor, como Financeiro & Controladoria, Pessoas & RH ou Negócios da Pecuária.
+_Avoid_: Departamento, setor, tema solto
+
+## Inteligência Artificial da Plataforma
+
+**Conexão de IA**:
+O acesso da plataforma a um provedor de modelos de IA (endpoint e chave), mantido pela Máxima e usado por todas as **Organizações**.
+_Avoid_: Provedor, API key solta, credencial
+
+**Função de IA**:
+Um papel fixo que a IA cumpre na plataforma (roteador, executor, auditor, transcrição ou fala), com um modelo principal e um reserva de outro provedor.
+_Avoid_: Role, modelo padrão, Papel
+
+## Canal WhatsApp
+
+**Número da Máxima**:
+O único número de WhatsApp da plataforma, pelo qual o Max conversa nos grupos e no privado de todas as **Organizações**.
+_Avoid_: Número da fazenda, sessão por cliente, bot
+
+**Grupo de Área**:
+Um grupo de WhatsApp de uma **Organização** (e, se escolhida, de uma **Unidade**) em que o Max atende só as **Áreas** definidas para ele, ou todas.
+_Avoid_: Grupo da fazenda, grupo do bot
+
 ## Metodologia Máxima
 
 **PDCA**:
