@@ -574,18 +574,21 @@ export async function createCanonicalScenarioFixture(
 
   const gruposWhatsapp = {
     maximaDiretoria: await store.registrarGrupoWhatsapp(maxima.id, {
+      todasAreas: true,
       wahaGroupId: CANONICAL_WAHA_GROUP_IDS.MAXIMA_DIRETORIA,
       nome: "Diretoria & Comercial Máxima",
       sessionId: CANONICAL_SESSION_IDS.INTERNAL,
       unidadeId: maximaMatriz.id,
     }),
     aguaChapadaConfinamento: await store.registrarGrupoWhatsapp(aguaChapada.id, {
+      todasAreas: true,
       wahaGroupId: CANONICAL_WAHA_GROUP_IDS.AGUA_CHAPADA_CONFINAMENTO,
       nome: "Confinamento Água Chapada",
       sessionId: CANONICAL_SESSION_IDS.FARM,
       unidadeId: aguaChapadaSede.id,
     }),
     santaLuziaOperacao: await store.registrarGrupoWhatsapp(santaLuzia.id, {
+      todasAreas: true,
       wahaGroupId: CANONICAL_WAHA_GROUP_IDS.SANTA_LUZIA_OPERACAO,
       nome: "Operação Santa Luzia",
       sessionId: CANONICAL_SESSION_IDS.FARM,

@@ -77,6 +77,10 @@ export const CriticalWorkflowInputSchema = z.object({
   sessionThreadId: z.string().min(1).max(160).optional(),
   /** Playground (teste direto): permite executar um agente em `sandbox`. */
   allowSandbox: z.boolean().default(false),
+  /** Grupo de Área (ADR-0015): regras do grupo, como mensagem de sistema desta execução. */
+  sistemaGrupo: z.string().max(4_000).optional(),
+  /** Grupo de Área: conversa recente, só como contexto (fora da memória e do pedido). */
+  contextoGrupo: z.array(z.string().max(20_000)).max(2).optional(),
 });
 export type CriticalWorkflowInput = z.input<typeof CriticalWorkflowInputSchema>;
 
@@ -334,6 +338,8 @@ export function createThreeLayerAuditWorkflow(deps: ThreeLayerAuditDeps) {
         useMemory: inputData.useMemory && inputData.executorAgentId !== "auditor-cross-model",
         ...(inputData.sessionThreadId ? { sessionThreadId: inputData.sessionThreadId } : {}),
         ...(inputData.allowSandbox ? { extra: { [MAXIMA_PLAYGROUND_KEY]: { allowSandbox: true } } } : {}),
+        ...(inputData.sistemaGrupo ? { system: inputData.sistemaGrupo } : {}),
+        ...(inputData.contextoGrupo?.length ? { context: inputData.contextoGrupo } : {}),
       });
       const safe = enforceAntiHallucination(result.text, runState.toolLog);
       if (live) {

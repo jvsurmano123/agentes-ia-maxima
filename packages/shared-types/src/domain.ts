@@ -105,5 +105,10 @@ export const RequestContextDataSchema = z.object({
    * grupo, sem Papéis, e nunca executa Ação Irreversível nem aprovação. `userId` é sintético.
    */
   naoCadastrado: z.boolean().optional(),
+  /**
+   * Áreas (ids dos Diretores) que o Grupo de Área atende, quando não atende todas (ADR-0015):
+   * o Max só roteia e só enxerga essas áreas. Ausente = sem restrição.
+   */
+  areasDoGrupo: z.array(z.string().min(1)).optional(),
 });
 export type RequestContextData = z.infer<typeof RequestContextDataSchema>;

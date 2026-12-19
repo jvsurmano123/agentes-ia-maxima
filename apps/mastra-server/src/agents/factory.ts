@@ -722,14 +722,19 @@ export function buildOrquestrador(
     instructions: async ({ requestContext }) =>
       blocos(estavel, await camadasDinamicas(deps, requestContext, { ficha: false, rota: true, fontes: true })),
     model: modelFor(deps, spec),
-    // Apenas as áreas das frentes acessíveis à Organização efetiva ficam visíveis.
+    // Apenas as áreas das frentes acessíveis à Organização efetiva ficam visíveis. No Grupo de
+    // Área (ADR-0015), só os Diretores das áreas do grupo; o Arquiteto só no grupo que atende
+    // todas as áreas e para quem tem cadastro.
     agents: ({ requestContext }) => {
       const ctx = getMaximaContext(requestContext);
       if (!ctx) return {};
       const fronts = allowedFrontsFor(ctx.organizationTipo, ctx.targetOrganizationId !== null);
+      const areas = ctx.areasDoGrupo ? new Set(ctx.areasDoGrupo) : null;
       const visible: Record<string, Agent> = {};
-      for (const d of directors) if (fronts.includes(d.def.front)) visible[d.def.id] = d.agent;
-      if (arquiteto) visible["arquiteto-agentes"] = arquiteto;
+      for (const d of directors) {
+        if (fronts.includes(d.def.front) && (!areas || areas.has(d.def.id))) visible[d.def.id] = d.agent;
+      }
+      if (arquiteto && !areas && !ctx.naoCadastrado) visible["arquiteto-agentes"] = arquiteto;
       return visible;
     },
     ...(memory

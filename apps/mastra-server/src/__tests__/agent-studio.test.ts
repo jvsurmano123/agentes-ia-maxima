@@ -170,7 +170,7 @@ async function seed(store: InMemoryGovernanceStore): Promise<Fixture> {
     await store.createCarteira(maxima.id, { usuarioId: renan, targetOrganizationId: target, nivelPermissao: 2 });
   }
   await store.registrarSessaoWaha(agua.id, { sessionName: "maxima-fazendas", riskProfile: "farm" });
-  await store.registrarGrupoWhatsapp(agua.id, { wahaGroupId: GRUPO, nome: "Operação Confinamento — Água Chapada", sessionId: "maxima-fazendas" });
+  await store.registrarGrupoWhatsapp(agua.id, { todasAreas: true, wahaGroupId: GRUPO, nome: "Operação Confinamento — Água Chapada", sessionId: "maxima-fazendas" });
 
   const rest = (path: string, extra: Record<string, unknown> = {}) => ({
     baseUrl: "https://maxsync.test/api",

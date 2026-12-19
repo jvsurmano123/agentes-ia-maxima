@@ -1,8 +1,9 @@
 /**
  * Pedidos de Agente (ADR-0012): a fazenda pede ao Max um agente novo; o Max registra o pedido
  * (sem LLM) e a equipe Máxima atende ou recusa na fila "Pedidos das fazendas" do Admin. Ao
- * concluir, o Max avisa quem pediu pelo WhatsApp — sem sessão ou sem telefone, o aviso fica
- * pendente e o Admin mostra "avise manualmente".
+ * concluir, o Max avisa quem pediu pelo Número da Máxima (ADR-0015): no grupo de origem,
+ * marcando a pessoa; se o pedido veio do privado, no privado. Sem número ou sem telefone, o
+ * aviso fica pendente e o Admin mostra "avise manualmente".
  */
 import { GovernanceError, type GovernanceStore, type PedidoAgenteRecord } from "@maxima/governance-db";
 import {
@@ -16,15 +17,24 @@ import {
 } from "@maxima/shared-types";
 import { redactSecrets } from "../env.js";
 import { escolherSessao } from "../metodologia/cobranca.js";
+import { grupoAtendido, numeroDaMaxima } from "../whatsapp/grupos.js";
 import type { DynamicAgentManager } from "./dynamic-manager.js";
 
 /** Envio de mensagem pelo canal WhatsApp (mesmo contrato da Cobrança Ativa). */
-export type EnviarMensagem = (msg: { sessionId: string; chatId: string; text: string; correlationId: string }) => Promise<unknown>;
+export type EnviarMensagem = (msg: {
+  sessionId: string;
+  chatId: string;
+  text: string;
+  correlationId: string;
+  mentions?: string[];
+}) => Promise<unknown>;
 
 export interface PedidosDeps {
   store: GovernanceStore;
   manager: DynamicAgentManager;
   send: EnviarMensagem;
+  /** Chat privado de um telefone no formato do provedor (padrão `<dígitos>@c.us`). */
+  chatPrivado?: (telefone: string) => string;
   now?: () => Date;
 }
 
@@ -197,8 +207,13 @@ async function resolverAgenteDoPedido(
 }
 
 /** Mensagem do Max a quem pediu quando o pedido é concluído. */
-export function mensagemConclusao(pedido: Pick<PedidoAgenteRecord, "id" | "descricao" | "status" | "motivo" | "solicitanteNome">, agenteNome: string | null): string {
-  const nome = primeiroNome(pedido.solicitanteNome);
+export function mensagemConclusao(
+  pedido: Pick<PedidoAgenteRecord, "id" | "descricao" | "status" | "motivo" | "solicitanteNome">,
+  agenteNome: string | null,
+  /** No grupo, a marcação `@<dígitos>` de quem pediu no lugar do nome. */
+  marcacao?: string,
+): string {
+  const nome = marcacao ?? primeiroNome(pedido.solicitanteNome);
   const saudacao = nome ? `${nome}, aqui é o Max, da Máxima.` : "Aqui é o Max, da Máxima.";
   const sobre = `Sobre o seu pedido de agente "${trecho(pedido.descricao)}" (protocolo ${protocoloDe(pedido.id)}):`;
   if (pedido.status === "recusado") {
@@ -217,20 +232,40 @@ export function mensagemConclusao(pedido: Pick<PedidoAgenteRecord, "id" | "descr
 
 type ResultadoAviso = Pick<AtualizarPedidoAgenteResponse, "aviso" | "avisoMotivo">;
 
-/** Envia o aviso de conclusão (DM ao solicitante; sem telefone, no grupo de origem). */
+/**
+ * Envia o aviso de conclusão: no grupo de origem marcando quem pediu (ADR-0015); do privado (ou
+ * com o grupo pausado), no privado; sem telefone, no chat de origem.
+ */
 async function enviarAviso(deps: PedidosDeps, pedido: PedidoAgenteRecord, agenteNome: string | null): Promise<ResultadoAviso> {
   if (pedido.canal === "admin_web") return { aviso: "nao_aplicavel", avisoMotivo: null };
   const telefone = pedido.solicitanteTelefone?.replace(/\D/g, "") ?? "";
-  const chatId = telefone ? `${telefone}@c.us` : pedido.canal === "whatsapp_group" ? pedido.chatId : null;
-  if (!chatId) return { aviso: "pendente", avisoMotivo: "O pedido não tem o telefone de quem pediu." };
-  const sessionId = pedido.sessionId ?? escolherSessao(await deps.store.listSessoesWaha(pedido.organizationId), "cliente");
-  if (!sessionId) return { aviso: "pendente", avisoMotivo: "Nenhuma sessão de WhatsApp conectada para esta fazenda." };
+  const grupo = pedido.canal === "whatsapp_group" && pedido.chatId ? await grupoAtendido(deps.store, pedido.chatId) : null;
+  const destino: { sessionId: string | null; chatId: string; text: string; mentions?: string[] } | null = grupo
+    ? {
+        sessionId: grupo.sessionId,
+        chatId: grupo.wahaGroupId,
+        text: mensagemConclusao(pedido, agenteNome, telefone ? `@${telefone}` : undefined),
+        ...(telefone ? { mentions: [telefone] } : {}),
+      }
+    : telefone
+      ? { sessionId: null, chatId: deps.chatPrivado?.(telefone) ?? `${telefone}@c.us`, text: mensagemConclusao(pedido, agenteNome) }
+      : pedido.canal === "whatsapp_group" && pedido.chatId
+        ? { sessionId: null, chatId: pedido.chatId, text: mensagemConclusao(pedido, agenteNome) }
+        : null;
+  if (!destino) return { aviso: "pendente", avisoMotivo: "O pedido não tem o telefone de quem pediu." };
+  const sessionId =
+    destino.sessionId ??
+    (await numeroDaMaxima(deps.store))?.sessionName ??
+    pedido.sessionId ??
+    escolherSessao(await deps.store.listSessoesWaha(pedido.organizationId), "cliente");
+  if (!sessionId) return { aviso: "pendente", avisoMotivo: "Nenhuma sessão de WhatsApp conectada: conecte o Número da Máxima." };
   try {
     await deps.send({
       sessionId,
-      chatId,
-      text: mensagemConclusao(pedido, agenteNome),
+      chatId: destino.chatId,
+      text: destino.text,
       correlationId: `pedido-agente:${pedido.id}`,
+      ...(destino.mentions ? { mentions: destino.mentions } : {}),
     });
     return { aviso: "enviado", avisoMotivo: null };
   } catch (error) {

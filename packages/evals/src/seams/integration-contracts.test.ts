@@ -256,16 +256,35 @@ describe("Integração End-to-End sobre Testing Seams (Wave 1 + Scorers)", () =>
       expect(finCheck.motivo).toBe("nivel_insuficiente");
     }
 
-    // 4) Produtor de OUTRA fazenda (Santa Luzia) tentando acessar o grupo da Água Chapada -> bloqueado!
+    // 4) Produtor de OUTRA fazenda (Santa Luzia) no grupo da Água Chapada (ADR-0015): o grupo é
+    //    resolvido antes da pessoa. Ele é participante SEM CADASTRO da Água Chapada, no Nível do
+    //    grupo (0) e sem Papéis: não opera a própria fazenda nem passa das ferramentas de Leitura.
     const intruderRes = await fixture.store.resolveRequestContext({
       correlationId: "corr-intruder",
       channelType: "whatsapp_group",
       senderPhone: CANONICAL_PHONES.SANTA_LUZIA_PRODUTOR,
       wahaGroupId: CANONICAL_WAHA_GROUP_IDS.AGUA_CHAPADA_CONFINAMENTO,
     });
-    expect(intruderRes.ok).toBe(false);
-    if (!intruderRes.ok) {
-      expect(intruderRes.code).toBe("USUARIO_SEM_ACESSO_AO_GRUPO");
+    expect(intruderRes.ok).toBe(true);
+    if (!intruderRes.ok) return;
+    expect(intruderRes.usuario).toBeNull();
+    expect(intruderRes.operatingOrganizationId).toBe(fixture.orgs.aguaChapada.id);
+    expect(intruderRes.context.organizationId).toBe(fixture.orgs.aguaChapada.id);
+    expect(intruderRes.context.userId).not.toBe(fixture.usuarios.santaLuzia.produtor.id);
+    expect(intruderRes.context.naoCadastrado).toBe(true);
+    expect(intruderRes.context.papeis).toEqual([]);
+    expect(intruderRes.context.maxNivelPermissao).toBe(0);
+
+    const intruderTools = await fixture.resolveToolsForOrg({
+      context: intruderRes.context,
+      operatingOrganizationId: intruderRes.operatingOrganizationId,
+      agentId: CANONICAL_AGENT_IDS.FAZENDA_CONFINAMENTO,
+      requiredCapabilities: ["erp_fazenda_financeiro_leitura", "maxsync_confinamento"],
+    });
+    for (const capability of ["erp_fazenda_financeiro_leitura", "maxsync_confinamento"] as const) {
+      const check = intruderTools.checkCapability(capability);
+      expect(check.disponivel).toBe(false);
+      if (!check.disponivel) expect(check.motivo).toBe("nivel_insuficiente");
     }
 
     // 5) Isolamento de dados no McpClientPool: ERP OB da Máxima vs ERP OB da Água Chapada

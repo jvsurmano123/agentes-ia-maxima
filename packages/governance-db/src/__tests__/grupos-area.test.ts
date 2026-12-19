@@ -164,6 +164,38 @@ function contratoGruposArea(nome: string, obterStore: () => GovernanceStore) {
       expect(await store.listParticipantesGrupo(m.fazA.id, g.id)).toEqual([]);
     });
 
+    it("participação acha o telefone com ou sem o 9º dígito; a transcrição do áudio ouvido fica na mensagem", async () => {
+      const store = obterStore();
+      const m = await semear(store);
+      const g = await store.registrarGrupoWhatsapp(m.fazA.id, { wahaGroupId: grupoJid(), nome: "Pecuária", sessionId: m.sessao, todasAreas: true });
+      const ddd = randomInt(11, 99);
+      const oitoDigitos = String(randomInt(60_000_000, 99_999_999));
+      // O WhatsApp devolve o número antigo (sem o 9º dígito); o cadastro tem o 9.
+      await store.substituirParticipantesGrupo(m.fazA.id, g.id, [{ participante: `55${ddd}${oitoDigitos}@s.whatsapp.net` }]);
+      expect((await store.listParticipacoesPorTelefone(m.fazA.id, `55${ddd}9${oitoDigitos}`)).map((p) => p.grupoId)).toEqual([g.id]);
+      expect((await store.listParticipacoesPorTelefone(m.fazA.id, `55${ddd}${oitoDigitos}`)).map((p) => p.grupoId)).toEqual([g.id]);
+
+      const { mensagem } = await store.registrarMensagemWhatsapp(m.fazA.id, {
+        sessionName: m.sessao,
+        chatId: g.wahaGroupId,
+        canal: "whatsapp_group",
+        grupoId: g.id,
+        direcao: "inbound",
+        providerMessageId: "AUDIO_1",
+        texto: "",
+        midia: { kind: "audio", mimeType: "audio/ogg" },
+        statusExecucao: "sem_acionamento",
+      });
+      expect(mensagem.textoTranscrito).toBeNull();
+      expect((await store.definirTranscricaoMensagemWhatsapp(m.fazA.id, mensagem.id, "  o vagão quebrou  "))?.textoTranscrito).toBe("o vagão quebrou");
+      expect((await store.findMensagemWhatsappPorProviderId(m.fazA.id, m.sessao, g.wahaGroupId, "AUDIO_1"))?.textoTranscrito).toBe("o vagão quebrou");
+      // Outra Organização não acha a mensagem; id inválido devolve null; transcrição vazia é recusada.
+      expect(await store.definirTranscricaoMensagemWhatsapp(m.fazB.id, mensagem.id, "outra coisa")).toBeNull();
+      expect(await store.definirTranscricaoMensagemWhatsapp(m.fazA.id, "nao-e-uuid", "x")).toBeNull();
+      await expectGovErr(store.definirTranscricaoMensagemWhatsapp(m.fazA.id, mensagem.id, "   "), "ENTRADA_INVALIDA");
+      expect((await store.findMensagemWhatsappPorProviderId(m.fazA.id, m.sessao, g.wahaGroupId, "AUDIO_1"))?.textoTranscrito).toBe("o vagão quebrou");
+    });
+
     it("a sessão do Número da Máxima não pode ser excluída enquanto atende grupo de outra Organização", async () => {
       const store = obterStore();
       const m = await semear(store);
@@ -243,6 +275,110 @@ function contratoGruposArea(nome: string, obterStore: () => GovernanceStore) {
       const logs = await store.listAuditLogs(m.fazA.id, { limit: 50 });
       expect(logs.some((l) => l.eventType === "whatsapp.kit_solicitado")).toBe(true);
       expect(logs.some((l) => l.eventType === "whatsapp.kit_concluido")).toBe(true);
+    });
+
+    it("resolve o grupo antes da pessoa: silêncio sem configuração; áreas no contexto; Nível 4 interno vale como 4", async () => {
+      const store = obterStore();
+      const m = await semear(store);
+      const ctx = (wahaGroupId: string, senderPhone: string, senderName?: string) =>
+        store.resolveRequestContext({
+          correlationId: `corr-${sufixo()}`,
+          channelType: "whatsapp_group",
+          senderPhone,
+          wahaGroupId,
+          ...(senderName ? { senderName } : {}),
+        });
+      const semConfig = await store.registrarGrupoWhatsapp(m.fazA.id, { wahaGroupId: grupoJid(), nome: "Sem config", sessionId: m.sessao });
+      expect(await ctx(semConfig.wahaGroupId, telefone())).toMatchObject({ ok: false, code: "GRUPO_NAO_CONFIGURADO" });
+      expect(await ctx(grupoJid(), telefone())).toMatchObject({ ok: false, code: "GRUPO_NAO_CADASTRADO" });
+
+      const financeiro = await store.registrarGrupoWhatsapp(m.fazA.id, {
+        wahaGroupId: grupoJid(),
+        nome: "Fazenda A · Financeiro",
+        sessionId: m.sessao,
+        areas: ["diretor-financeiro"],
+        nivelNaoCadastrado: 1,
+      });
+      const estranho = await ctx(financeiro.wahaGroupId, telefone(), "Visitante");
+      expect(estranho.ok).toBe(true);
+      if (!estranho.ok) return;
+      expect(estranho.usuario).toBeNull();
+      expect(estranho.context).toMatchObject({
+        organizationId: m.fazA.id,
+        naoCadastrado: true,
+        userName: "Visitante",
+        maxNivelPermissao: 1,
+        areasDoGrupo: ["diretor-financeiro"],
+        groupId: financeiro.wahaGroupId,
+      });
+
+      // Pessoa da própria Organização do grupo: os próprios Papéis.
+      const gerente = await store.createUsuario(m.fazA.id, { nome: "Gerente A", telefoneWhatsapp: telefone() });
+      const papel = await store.createPapel(m.fazA.id, { nome: "Gerente", nivelPermissao: 3 });
+      await store.atribuirPapel(m.fazA.id, gerente.id, papel.id);
+      const daCasa = await ctx(financeiro.wahaGroupId, gerente.telefoneWhatsapp!);
+      expect(daCasa).toMatchObject({ ok: true, context: { userId: gerente.id, maxNivelPermissao: 3, organizationId: m.fazA.id } });
+      expect(daCasa.ok && daCasa.context.naoCadastrado).toBeFalsy();
+
+      // Equipe Máxima: Nível 4 interno sem Carteira vale como Nível 4; abaixo disso, não cadastrado.
+      const n4 = await store.createUsuario(m.maxima.id, { nome: "Diretor Máxima", telefoneWhatsapp: telefone() });
+      const papelN4 = await store.createPapel(m.maxima.id, { nome: "Diretoria", nivelPermissao: 4 });
+      await store.atribuirPapel(m.maxima.id, n4.id, papelN4.id);
+      expect(await ctx(financeiro.wahaGroupId, n4.telefoneWhatsapp!)).toMatchObject({
+        ok: true,
+        operatingOrganizationId: m.fazA.id,
+        context: { organizationId: m.maxima.id, targetOrganizationId: m.fazA.id, maxNivelPermissao: 4 },
+      });
+      const analista = await store.createUsuario(m.maxima.id, { nome: "Analista Máxima", telefoneWhatsapp: telefone() });
+      const papelN2 = await store.createPapel(m.maxima.id, { nome: "Analista", nivelPermissao: 2 });
+      await store.atribuirPapel(m.maxima.id, analista.id, papelN2.id);
+      expect(await ctx(financeiro.wahaGroupId, analista.telefoneWhatsapp!)).toMatchObject({
+        ok: true,
+        context: { naoCadastrado: true, organizationId: m.fazA.id, maxNivelPermissao: 1 },
+      });
+      await store.createCarteira(m.maxima.id, { usuarioId: analista.id, targetOrganizationId: m.fazA.id, nivelPermissao: 2 });
+      expect(await ctx(financeiro.wahaGroupId, analista.telefoneWhatsapp!)).toMatchObject({
+        ok: true,
+        context: { organizationId: m.maxima.id, targetOrganizationId: m.fazA.id, maxNivelPermissao: 2 },
+      });
+
+      // Grupo pausado fica em silêncio.
+      await store.updateGrupoWhatsapp(m.fazA.id, financeiro.id, { ativo: false });
+      expect(await ctx(financeiro.wahaGroupId, gerente.telefoneWhatsapp!)).toMatchObject({ ok: false, code: "GRUPO_INATIVO" });
+    });
+
+    it("guarda o LID do número e acha mensagem pelo id do provedor", async () => {
+      const store = obterStore();
+      const m = await semear(store);
+      expect((await store.definirLidSessaoWaha(m.sessao, "123456789012345:7@lid"))?.lid).toBe("123456789012345@lid");
+      expect((await store.findSessaoWahaByName(m.sessao))?.lid).toBe("123456789012345@lid");
+      expect(await store.definirLidSessaoWaha("nao-existe", null)).toBeNull();
+      await expectGovErr(store.definirLidSessaoWaha(m.sessao, "abc"), "ENTRADA_INVALIDA");
+
+      const chatId = grupoJid();
+      await store.registrarMensagemWhatsapp(m.fazA.id, {
+        sessionName: m.sessao,
+        chatId,
+        canal: "whatsapp_group",
+        direcao: "outbound_agente",
+        providerMessageId: "OUT_1",
+        texto: "Resposta do Max",
+        statusExecucao: "respondido",
+      });
+      const conversa = await store.registrarMensagemWhatsapp(m.fazA.id, {
+        sessionName: m.sessao,
+        chatId,
+        canal: "whatsapp_group",
+        direcao: "inbound",
+        providerMessageId: "IN_1",
+        texto: "bom dia",
+        statusExecucao: "sem_acionamento",
+      });
+      // Conversa sem chamar o Max não muda a situação da conversa.
+      expect(conversa.conversa.ultimoStatus).toBe("respondido");
+      expect((await store.findMensagemWhatsappPorProviderId(m.fazA.id, m.sessao, chatId, "OUT_1"))?.texto).toBe("Resposta do Max");
+      expect(await store.findMensagemWhatsappPorProviderId(m.fazA.id, m.sessao, chatId, "NAO")).toBeNull();
+      expect(await store.findMensagemWhatsappPorProviderId(m.fazB.id, m.sessao, chatId, "OUT_1")).toBeNull();
     });
   });
 }

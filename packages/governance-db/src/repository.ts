@@ -14,7 +14,7 @@
  * Regras de negócio (resolução de identidade, nível efetivo, decisão de Tela Vermelha,
  * ativação de sandbox) são implementadas UMA vez e compartilhadas pelos dois stores.
  */
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { and, asc, desc, eq, gte, ilike, inArray, isNull, lt, lte, ne, or, sql, type SQL } from "drizzle-orm";
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
 import type { PgTable } from "drizzle-orm/pg-core";
@@ -265,6 +265,24 @@ export interface GovernanceStore {
   // Grupos de Área (migration 0011, ADR-0015)
   /** Grupos de todas as Organizações atendidos pela sessão (lookup pelo nome da sessão). */
   listGruposDaSessaoWhatsapp(sessionName: string): Promise<GrupoWhatsappRecord[]>;
+  /** Guarda o LID aprendido do número da sessão (`null` apaga). Sessão inexistente => `null`. */
+  definirLidSessaoWaha(sessionName: string, lid: string | null): Promise<SessaoWahaRecord | null>;
+  /** Mensagem da conversa `(sessionName, chatId)` pelo id do provedor (ex.: a citada numa resposta). */
+  findMensagemWhatsappPorProviderId(
+    organizationId: string,
+    sessionName: string,
+    chatId: string,
+    providerMessageId: string,
+  ): Promise<WhatsappMensagemRecord | null>;
+  /**
+   * Grava a transcrição de um áudio já salvo (o Max ouve o áudio do grupo só quando é chamado).
+   * Mensagem de outra Organização ou inexistente => `null`.
+   */
+  definirTranscricaoMensagemWhatsapp(
+    organizationId: string,
+    mensagemId: string,
+    textoTranscrito: string,
+  ): Promise<WhatsappMensagemRecord | null>;
   /** Troca a lista de participantes do grupo pela lida do WhatsApp e marca a hora da leitura. */
   substituirParticipantesGrupo(
     organizationId: string,
@@ -575,12 +593,132 @@ const MENSAGENS_NEGACAO: Record<IdentityDenialCode, string> = {
   ORGANIZACAO_INATIVA: "A Organização vinculada a este atendimento está desativada.",
   GRUPO_NAO_CADASTRADO: "Este grupo ainda não está vinculado a nenhuma Organização na plataforma.",
   GRUPO_INATIVO: "Este grupo está desativado na plataforma.",
-  USUARIO_SEM_ACESSO_AO_GRUPO: "Você não tem permissão para acionar os agentes nesta Organização.",
+  GRUPO_NAO_CONFIGURADO: "Este grupo ainda não foi configurado na plataforma.",
   CARTEIRA_NAO_AUTORIZADA: "Esta Organização não faz parte da sua Carteira de atendimento.",
 };
 
 function negar(code: IdentityDenialCode): ResolveRequestContextResult {
   return { ok: false, code, mensagem: MENSAGENS_NEGACAO[code] };
+}
+
+/**
+ * `userId` de quem fala sem cadastro num Grupo de Área (ADR-0015): estável por Organização e
+ * telefone (UUID derivado, versão 5), para memória e auditoria sem criar usuário.
+ */
+export function usuarioSintetico(organizationId: string, telefone: string): string {
+  const h = createHash("sha256").update(`nao-cadastrado:${organizationId}:${telefone}`).digest();
+  h[6] = (h[6]! & 0x0f) | 0x50;
+  h[8] = (h[8]! & 0x3f) | 0x80;
+  const hex = h.subarray(0, 16).toString("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+}
+
+/**
+ * Grupo de Área (ADR-0015): o grupo é resolvido ANTES da pessoa. Grupo não vinculado, pausado ou
+ * não configurado nega (o runtime silencia). Quem fala:
+ *  - pessoa da Organização do grupo: os próprios Papéis;
+ *  - Equipe Máxima: o Nível da Carteira para a Organização do grupo; sem Carteira, Nível 4 interno
+ *    vale como Nível 4;
+ *  - qualquer outra pessoa: não cadastrada, no Nível definido no grupo, sem Papéis.
+ */
+async function resolverContextoGrupo(
+  store: GovernanceStore,
+  input: ResolveRequestContextInput,
+): Promise<ResolveRequestContextResult> {
+  if (!input.wahaGroupId) return negar("IDENTIFICACAO_AUSENTE");
+  const grupo = await store.findGrupoByWahaGroupId(input.wahaGroupId);
+  if (!grupo) return negar("GRUPO_NAO_CADASTRADO");
+  if (!grupo.ativo) return negar("GRUPO_INATIVO");
+  if (!grupo.configuradoEm) return negar("GRUPO_NAO_CONFIGURADO");
+  const orgGrupo = await store.getOrganizacao(grupo.organizationId);
+  if (!orgGrupo || !orgGrupo.ativa) return negar("ORGANIZACAO_INATIVA");
+  if (!input.senderPhone) return negar("IDENTIFICACAO_AUSENTE");
+  let telefone: string;
+  try {
+    telefone = normalizarTelefone(input.senderPhone);
+  } catch {
+    return negar("IDENTIFICACAO_AUSENTE");
+  }
+
+  const base = {
+    correlationId: input.correlationId,
+    channelType: "whatsapp_group" as const,
+    groupId: grupo.wahaGroupId,
+    unitId: grupo.unidadeId,
+    activeAgentId: input.activeAgentId,
+    activeSopId: input.activeSopId,
+    ...(grupo.todasAreas ? {} : { areasDoGrupo: [...grupo.areas] }),
+  };
+  const papeisDe = (papeis: readonly PapelRecord[]): PapelAtribuicao[] =>
+    papeis.map((p) => ({
+      papelId: p.id,
+      nome: p.nome,
+      nivelPermissao: p.nivelPermissao,
+      unidadeIds: p.unidadeIds,
+      centroCustoIds: p.centroCustoIds,
+    }));
+
+  const usuario = await store.findUsuarioByTelefone(telefone);
+  if (usuario && usuario.ativo) {
+    const org = await store.getOrganizacao(usuario.organizationId);
+    if (org && org.ativa) {
+      const papeis = await store.listPapeisDoUsuario(org.id, usuario.id);
+      const carteira = org.tipo === "interna" ? await store.listCarteiraDoUsuario(org.id, usuario.id) : [];
+      const pessoa = { userId: usuario.id, userName: usuario.nome, userPhone: usuario.telefoneWhatsapp, carteira };
+      if (org.id === grupo.organizationId) {
+        const context = RequestContextDataSchema.parse({
+          ...base,
+          ...pessoa,
+          organizationId: org.id,
+          organizationSlug: org.slug,
+          organizationTipo: org.tipo,
+          targetOrganizationId: null,
+          papeis: papeisDe(papeis),
+          maxNivelPermissao: maxNivelDosPapeis(papeis),
+          unitScopes: uniao(papeis.map((p) => p.unidadeIds)),
+          costCenterScopes: uniao(papeis.map((p) => p.centroCustoIds)),
+        });
+        return { ok: true, context, usuario, grupo, operatingOrganizationId: org.id };
+      }
+      if (org.tipo === "interna") {
+        const entrada = carteira.find((c) => c.targetOrganizationId === grupo.organizationId);
+        const nivel = entrada ? entrada.nivelPermissao : maxNivelDosPapeis(papeis) === 4 ? 4 : null;
+        if (nivel !== null) {
+          const context = RequestContextDataSchema.parse({
+            ...base,
+            ...pessoa,
+            organizationId: org.id,
+            organizationSlug: org.slug,
+            organizationTipo: org.tipo,
+            targetOrganizationId: grupo.organizationId,
+            papeis: papeisDe(papeis),
+            maxNivelPermissao: nivel,
+            unitScopes: [],
+            costCenterScopes: [],
+          });
+          return { ok: true, context, usuario, grupo, operatingOrganizationId: grupo.organizationId };
+        }
+      }
+    }
+  }
+
+  const context = RequestContextDataSchema.parse({
+    ...base,
+    organizationId: grupo.organizationId,
+    organizationSlug: orgGrupo.slug,
+    organizationTipo: orgGrupo.tipo,
+    targetOrganizationId: null,
+    userId: usuarioSintetico(grupo.organizationId, telefone),
+    userName: input.senderName?.trim().slice(0, 80) || "Participante sem cadastro",
+    userPhone: telefone,
+    papeis: [],
+    maxNivelPermissao: grupo.nivelNaoCadastrado,
+    unitScopes: grupo.unidadeId ? [grupo.unidadeId] : [],
+    costCenterScopes: [],
+    carteira: [],
+    naoCadastrado: true,
+  });
+  return { ok: true, context, usuario: null, grupo, operatingOrganizationId: grupo.organizationId };
 }
 
 /** Resolução de identidade -> `RequestContextData` (1:1, grupo e Carteira cross-tenant). */
@@ -589,7 +727,8 @@ export async function resolverRequestContext(
   input: ResolveRequestContextInput,
 ): Promise<ResolveRequestContextResult> {
   assertTexto(input.correlationId, "correlationId");
-  const viaWhatsapp = input.channelType === "whatsapp_dm" || input.channelType === "whatsapp_group";
+  if (input.channelType === "whatsapp_group") return resolverContextoGrupo(store, input);
+  const viaWhatsapp = input.channelType === "whatsapp_dm";
 
   let usuario: UsuarioRecord | null;
   if (viaWhatsapp) {
@@ -616,23 +755,7 @@ export async function resolverRequestContext(
   const papeisUsuario = await store.listPapeisDoUsuario(org.id, usuario.id);
   const carteira = org.tipo === "interna" ? await store.listCarteiraDoUsuario(org.id, usuario.id) : [];
 
-  let grupo: GrupoWhatsappRecord | null = null;
   let alvo: string | null = input.targetOrganizationId ?? null;
-
-  if (input.channelType === "whatsapp_group") {
-    if (!input.wahaGroupId) return negar("IDENTIFICACAO_AUSENTE");
-    grupo = await store.findGrupoByWahaGroupId(input.wahaGroupId);
-    if (!grupo) return negar("GRUPO_NAO_CADASTRADO");
-    if (!grupo.ativo) return negar("GRUPO_INATIVO");
-    // Em grupo, a Organização é fixada pelo vínculo do grupo (ignora alvo informado).
-    if (grupo.organizationId === org.id) {
-      alvo = null;
-    } else if (carteira.some((c) => c.targetOrganizationId === grupo!.organizationId)) {
-      alvo = grupo.organizationId;
-    } else {
-      return negar("USUARIO_SEM_ACESSO_AO_GRUPO");
-    }
-  }
   if (alvo === org.id) alvo = null;
 
   let entradaCarteira: CarteiraEntry | undefined;
@@ -662,8 +785,8 @@ export async function resolverRequestContext(
     userName: usuario.nome,
     userPhone: usuario.telefoneWhatsapp,
     channelType: input.channelType,
-    groupId: grupo?.wahaGroupId ?? null,
-    unitId: grupo?.unidadeId ?? null,
+    groupId: null,
+    unitId: null,
     papeis: papeisCtx,
     // Sob Carteira, a autoridade é a da Carteira (escopo = Organização alvo inteira).
     maxNivelPermissao: entradaCarteira ? entradaCarteira.nivelPermissao : maxNivelDosPapeis(papeisUsuario),
@@ -674,7 +797,7 @@ export async function resolverRequestContext(
     activeSopId: input.activeSopId,
   });
 
-  return { ok: true, context, usuario, grupo, operatingOrganizationId: alvo ?? org.id };
+  return { ok: true, context, usuario, grupo: null, operatingOrganizationId: alvo ?? org.id };
 }
 
 export async function resolverNivelEfetivoCom(
@@ -2407,8 +2530,11 @@ function validarRegistrarMensagemWhatsapp(input: RegistrarMensagemWhatsappInput)
   const isGuardrail =
     (input.statusExecucao != null && WHATSAPP_GUARDRAIL_STATUS.has(input.statusExecucao)) ||
     (Array.isArray(input.raioX?.guardrailEvents) && input.raioX.guardrailEvents.length > 0);
+  // Conversa do grupo sem chamar o Max (ADR-0015) não muda a situação da conversa.
   const ultimoStatus =
-    input.statusExecucao ??
+    input.statusExecucao === "sem_acionamento"
+      ? null
+      : input.statusExecucao ??
     (input.direcao === "outbound_operador"
       ? "operador"
       : input.direcao === "outbound_rotina"
@@ -2901,6 +3027,50 @@ export class InMemoryGovernanceStore implements GovernanceStore {
     return clone(record);
   }
 
+  async definirLidSessaoWaha(sessionName: string, lid: string | null): Promise<SessaoWahaRecord | null> {
+    const lidNormalizado = normalizarLid(lid);
+    const ref = this.sessionIndex.get(sessionName);
+    if (!ref) return null;
+    const bucket = this.escrever(ref.organizationId);
+    const atual = bucket.sessoes.get(ref.id);
+    if (!atual) return null;
+    const record: SessaoWahaRecord = { ...atual, lid: lidNormalizado };
+    bucket.sessoes.set(ref.id, clone(record));
+    return clone(record);
+  }
+
+  async findMensagemWhatsappPorProviderId(
+    organizationId: string,
+    sessionName: string,
+    chatId: string,
+    providerMessageId: string,
+  ): Promise<WhatsappMensagemRecord | null> {
+    if (!providerMessageId) return null;
+    const entrada = [...this.ler(organizationId).whatsappConversas.values()].find(
+      (e) => e.record.sessionName === sessionName && e.record.chatId === chatId,
+    );
+    const m = entrada?.mensagens.find((x) => x.providerMessageId === providerMessageId);
+    return m ? clone(m) : null;
+  }
+
+  async definirTranscricaoMensagemWhatsapp(
+    organizationId: string,
+    mensagemId: string,
+    textoTranscrito: string,
+  ): Promise<WhatsappMensagemRecord | null> {
+    if (!isUuid(mensagemId)) return null;
+    const texto = textoTranscrito.trim();
+    if (!texto) throw new GovernanceError("ENTRADA_INVALIDA", "A transcrição está vazia.");
+    for (const entrada of this.escrever(organizationId).whatsappConversas.values()) {
+      const m = entrada.mensagens.find((x) => x.id === mensagemId);
+      if (m) {
+        m.textoTranscrito = texto;
+        return clone(m);
+      }
+    }
+    return null;
+  }
+
   async listGruposDaSessaoWhatsapp(sessionName: string): Promise<GrupoWhatsappRecord[]> {
     assertTexto(sessionName, "sessionName");
     const out: GrupoWhatsappRecord[] = [];
@@ -2966,10 +3136,11 @@ export class InMemoryGovernanceStore implements GovernanceStore {
   }
 
   async listParticipacoesPorTelefone(organizationId: string, telefone: string): Promise<ParticipanteWhatsappRecord[]> {
-    const digitos = digitosTelefone(telefone);
+    // Com e sem o 9º dígito: o WhatsApp costuma mandar o celular brasileiro sem ele.
+    const variantes = new Set(gerarVariantesTelefoneBr(digitosTelefone(telefone)));
     const out: ParticipanteWhatsappRecord[] = [];
     for (const mapa of this.ler(organizationId).participantes.values()) {
-      for (const p of mapa.values()) if (p.telefone === digitos) out.push(clone(p));
+      for (const p of mapa.values()) if (p.telefone && variantes.has(p.telefone)) out.push(clone(p));
     }
     return out;
   }
@@ -5460,6 +5631,69 @@ export class PostgresGovernanceStore implements GovernanceStore {
     });
   }
 
+  async definirLidSessaoWaha(sessionName: string, lid: string | null): Promise<SessaoWahaRecord | null> {
+    const lidNormalizado = normalizarLid(lid);
+    const sessao = await this.findSessaoWahaByName(sessionName);
+    if (!sessao) return null;
+    return this.withTenant(sessao.organizationId, async (tx) => {
+      const [row] = await tx
+        .update(sessoesWaha)
+        .set({ lid: lidNormalizado })
+        .where(and(eq(sessoesWaha.organizationId, sessao.organizationId), eq(sessoesWaha.id, sessao.id)))
+        .returning();
+      return row ? toSessao(row) : null;
+    });
+  }
+
+  async findMensagemWhatsappPorProviderId(
+    organizationId: string,
+    sessionName: string,
+    chatId: string,
+    providerMessageId: string,
+  ): Promise<WhatsappMensagemRecord | null> {
+    if (!providerMessageId) return null;
+    return this.withTenant(organizationId, async (tx) => {
+      const [row] = await tx
+        .select({ m: whatsappMensagens })
+        .from(whatsappMensagens)
+        .innerJoin(
+          whatsappConversas,
+          and(
+            eq(whatsappConversas.organizationId, whatsappMensagens.organizationId),
+            eq(whatsappConversas.id, whatsappMensagens.conversaId),
+          ),
+        )
+        .where(
+          and(
+            eq(whatsappMensagens.organizationId, organizationId),
+            eq(whatsappConversas.sessionName, sessionName),
+            eq(whatsappConversas.chatId, chatId),
+            eq(whatsappMensagens.providerMessageId, providerMessageId),
+          ),
+        )
+        .limit(1);
+      return row ? toWhatsappMensagem(row.m) : null;
+    });
+  }
+
+  async definirTranscricaoMensagemWhatsapp(
+    organizationId: string,
+    mensagemId: string,
+    textoTranscrito: string,
+  ): Promise<WhatsappMensagemRecord | null> {
+    if (!isUuid(mensagemId)) return null;
+    const texto = textoTranscrito.trim();
+    if (!texto) throw new GovernanceError("ENTRADA_INVALIDA", "A transcrição está vazia.");
+    return this.withTenant(organizationId, async (tx) => {
+      const [row] = await tx
+        .update(whatsappMensagens)
+        .set({ textoTranscrito: texto })
+        .where(and(eq(whatsappMensagens.organizationId, organizationId), eq(whatsappMensagens.id, mensagemId)))
+        .returning();
+      return row ? toWhatsappMensagem(row) : null;
+    });
+  }
+
   async listGruposDaSessaoWhatsapp(sessionName: string): Promise<GrupoWhatsappRecord[]> {
     assertTexto(sessionName, "sessionName");
     return this.withLookup("app.lookup_session_name", sessionName, async (tx) =>
@@ -5551,13 +5785,14 @@ export class PostgresGovernanceStore implements GovernanceStore {
   }
 
   async listParticipacoesPorTelefone(organizationId: string, telefone: string): Promise<ParticipanteWhatsappRecord[]> {
-    const digitos = digitosTelefone(telefone);
+    // Com e sem o 9º dígito: o WhatsApp costuma mandar o celular brasileiro sem ele.
+    const variantes = gerarVariantesTelefoneBr(digitosTelefone(telefone));
     return this.withTenant(organizationId, async (tx) =>
       (
         await tx
           .select()
           .from(whatsappParticipantes)
-          .where(and(eq(whatsappParticipantes.organizationId, organizationId), eq(whatsappParticipantes.telefone, digitos)))
+          .where(and(eq(whatsappParticipantes.organizationId, organizationId), inArray(whatsappParticipantes.telefone, variantes)))
       ).map(toParticipante),
     );
   }

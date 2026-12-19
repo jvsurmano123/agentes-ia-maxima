@@ -313,6 +313,66 @@ describe("Cobrança ativa", () => {
     expect(acoesParaCobrar([semCiclo], "2026-12-22")[0]!.escalar).toBe(true);
   });
 
+  it("no Grupo de Área do assunto: cobra no grupo marcando a pessoa; fora do grupo, no privado; a escalada vai no privado", async () => {
+    await preparar();
+    const grupo = await fx.store.registrarGrupoWhatsapp(fx.org, {
+      wahaGroupId: "120363000000000301@g.us",
+      nome: "Fazenda Teste · Gestão",
+      sessionId: "maxima",
+      areas: ["dir-resultado-fazenda"],
+    });
+    const dudu = { participante: "5565900000102@s.whatsapp.net", telefone: "5565900000102", nome: "Dudu" };
+    await fx.store.substituirParticipantesGrupo(fx.org, grupo.id, [dudu]);
+    const enviados: Array<{ sessionId: string; chatId: string; text: string; mentions?: string[] }> = [];
+    const areasConsultadas: string[] = [];
+    const rodarComGrupos = (agora: Date) =>
+      executarCobrancaPlanos(
+        {
+          store: fx.store,
+          send: async (m) => void enviados.push({ sessionId: m.sessionId, chatId: m.chatId, text: m.text, ...(m.mentions ? { mentions: m.mentions } : {}) }),
+          areaDoAgente: async (agentId) => {
+            areasConsultadas.push(agentId);
+            return "dir-resultado-fazenda";
+          },
+          chatPrivado: (telefone) => `${telefone}@s.whatsapp.net`,
+        },
+        {
+          organizationId: fx.org,
+          correlationId: `cron-${agora.toISOString()}`,
+          userId: "00000000-0000-4000-8000-00000000c120",
+          agentId: "fazenda-pdca-resultado",
+          agora,
+          sessionId: "sessao-fazenda",
+        },
+      );
+
+    const d1 = await rodarComGrupos(NOW);
+    expect(enviados).toEqual([
+      { sessionId: "maxima", chatId: "120363000000000301@g.us", text: expect.stringContaining("@5565900000102"), mentions: ["5565900000102"] },
+    ]);
+    expect(enviados[0]!.text).toContain("o prazo é hoje (18/12)");
+    expect(d1.enviadas).toEqual([expect.objectContaining({ para: "Dudu", escalada: false, grupo: "Fazenda Teste · Gestão" })]);
+    expect(resumoCobranca(d1)).toContain("1 no grupo da área");
+    expect(areasConsultadas).toEqual(["fazenda-pdca-resultado"]);
+
+    // Fora do grupo: no privado, no formato do provedor.
+    await fx.store.substituirParticipantesGrupo(fx.org, grupo.id, []);
+    await rodarComGrupos(new Date("2026-12-19T12:00:00Z"));
+    expect(enviados.at(-1)).toEqual({ sessionId: "sessao-fazenda", chatId: "5565900000102@s.whatsapp.net", text: expect.stringContaining("1 dia de atraso") });
+
+    // 3ª cobrança com o Dudu de volta ao grupo: ele é marcado lá; a escalada ao superior vai no privado.
+    await fx.store.substituirParticipantesGrupo(fx.org, grupo.id, [dudu]);
+    const d3 = await rodarComGrupos(new Date("2026-12-20T12:00:00Z"));
+    expect(d3.enviadas).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ para: "Dudu", escalada: false, grupo: "Fazenda Teste · Gestão" }),
+        expect.objectContaining({ para: "Carla Gerente", escalada: true }),
+      ]),
+    );
+    expect(d3.enviadas.find((e) => e.escalada)?.grupo).toBeUndefined();
+    expect(enviados.slice(-2).map((e) => e.chatId).sort()).toEqual(["120363000000000301@g.us", "5565900000101@s.whatsapp.net"]);
+  });
+
   it("quem não conversa com a IA é cobrado via o superior", async () => {
     await preparar({ vaqueiroFalaComIa: false });
     const enviados: Array<{ chatId: string; text: string }> = [];

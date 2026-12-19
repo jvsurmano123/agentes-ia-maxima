@@ -179,12 +179,14 @@ async function semear(store: GovernanceStore): Promise<Mundo> {
 
   await store.registrarSessaoWaha(maxima.id, { sessionName: `maxima-farm-${s}`, riskProfile: "farm" });
   const grupoA = await store.registrarGrupoWhatsapp(fazA.id, {
+    todasAreas: true,
     wahaGroupId: `1203630${randomInt(1e9)}-${s}@g.us`,
     nome: "Confinamento Santa Fé",
     sessionId: `maxima-farm-${s}`,
     unidadeId: unidadeA.id,
   });
   const grupoB = await store.registrarGrupoWhatsapp(fazB.id, {
+    todasAreas: true,
     wahaGroupId: `1203631${randomInt(1e9)}-${s}@g.us`,
     nome: "Gestão Boa Vista",
     sessionId: `maxima-farm-${s}`,
@@ -377,6 +379,7 @@ function contratoGovernanceStore(nome: string, obterStore: () => GovernanceStore
       await expectGovErr(store.atribuirPapel(m.fazA.id, m.diretorA.id, papelB.id), "NAO_ENCONTRADO");
       await expectGovErr(
         store.registrarGrupoWhatsapp(m.fazA.id, {
+          todasAreas: true,
           wahaGroupId: `999${randomInt(1e9)}@g.us`,
           nome: "Grupo com unidade alheia",
           sessionId: "s1",
@@ -400,7 +403,7 @@ function contratoGovernanceStore(nome: string, obterStore: () => GovernanceStore
         "CONFLITO",
       );
       await expectGovErr(
-        store.registrarGrupoWhatsapp(m.fazB.id, { wahaGroupId: m.grupoA.wahaGroupId, nome: "Sequestro", sessionId: "x1" }),
+        store.registrarGrupoWhatsapp(m.fazB.id, { todasAreas: true, wahaGroupId: m.grupoA.wahaGroupId, nome: "Sequestro", sessionId: "x1" }),
         "CONFLITO",
       );
       await expectGovErr(store.createOrganizacao({ slug: m.fazA.slug, nome: "Outra", tipo: "cliente" }), "CONFLITO");
@@ -461,21 +464,46 @@ function contratoGovernanceStore(nome: string, obterStore: () => GovernanceStore
       expect(r.grupo?.id).toBe(m.grupoA.id);
     });
 
-    it("bloqueia em grupo quem não pertence à Organização do grupo nem a tem na Carteira", async () => {
+    it("em grupo, quem não pertence à Organização do grupo nem a tem na Carteira é atendido como não cadastrado (ADR-0015)", async () => {
       const r = await store.resolveRequestContext({
         correlationId: "corr-g-2",
         channelType: "whatsapp_group",
         senderPhone: m.diretorA.telefoneWhatsapp,
+        senderName: "Diretor A no WhatsApp",
         wahaGroupId: m.grupoB.wahaGroupId,
       });
-      expect(r).toMatchObject({ ok: false, code: "USUARIO_SEM_ACESSO_AO_GRUPO" });
+      expect(r.ok).toBe(true);
+      if (!r.ok) return;
+      expect(r.usuario).toBeNull();
+      expect(r.operatingOrganizationId).toBe(m.fazB.id);
+      expect(r.context).toMatchObject({
+        organizationId: m.fazB.id,
+        targetOrganizationId: null,
+        naoCadastrado: true,
+        userName: "Diretor A no WhatsApp",
+        maxNivelPermissao: 0,
+        papeis: [],
+        carteira: [],
+      });
+      expect(r.context.userId).not.toBe(m.diretorA.id);
+      // O id sintético é estável para a mesma pessoa na mesma Organização.
+      const deNovo = await store.resolveRequestContext({
+        correlationId: "corr-g-2b",
+        channelType: "whatsapp_group",
+        senderPhone: m.diretorA.telefoneWhatsapp,
+        wahaGroupId: m.grupoB.wahaGroupId,
+      });
+      expect(deNovo.ok && deNovo.context.userId).toBe(r.context.userId);
+      expect(deNovo.ok && deNovo.context.userName).toBe("Participante sem cadastro");
+
+      // Consultor sem Carteira para a fazenda B e abaixo do Nível 4 também é não cadastrado ali.
       const consultorNoB = await store.resolveRequestContext({
         correlationId: "corr-g-3",
         channelType: "whatsapp_group",
         senderPhone: m.consultor.telefoneWhatsapp,
         wahaGroupId: m.grupoB.wahaGroupId,
       });
-      expect(consultorNoB).toMatchObject({ ok: false, code: "USUARIO_SEM_ACESSO_AO_GRUPO" });
+      expect(consultorNoB).toMatchObject({ ok: true, context: { naoCadastrado: true, organizationId: m.fazB.id } });
     });
 
     it("resolve Carteira cross-tenant da Máxima (consultor em grupo do cliente)", async () => {

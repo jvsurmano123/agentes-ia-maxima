@@ -263,6 +263,7 @@ export async function seedInitialEnvironment(runtime: MaximaRuntime): Promise<vo
     nome: "Operação Confinamento — Água Chapada",
     sessionId: farmSession,
     unidadeId: confAgua.id,
+    todasAreas: true,
   });
 
   // 8. Ficha da Organização (exemplo): organograma real da fazenda e fontes do ocorrido.

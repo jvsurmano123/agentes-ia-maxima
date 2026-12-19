@@ -86,12 +86,14 @@ async function semear(store: GovernanceStore): Promise<Mundo> {
   await store.registrarSessaoWaha(fazA.id, { sessionName: sessaoA, riskProfile: "farm", status: "WORKING" });
   await store.registrarSessaoWaha(fazB.id, { sessionName: sessaoB, riskProfile: "farm" });
   const grupoA = await store.registrarGrupoWhatsapp(fazA.id, {
+    todasAreas: true,
     wahaGroupId: grupoId(),
     nome: "Confinamento A",
     sessionId: sessaoA,
     unidadeId: unidadeA1.id,
   });
   const grupoB = await store.registrarGrupoWhatsapp(fazB.id, {
+    todasAreas: true,
     wahaGroupId: grupoId(),
     nome: "Confinamento B",
     sessionId: sessaoB,

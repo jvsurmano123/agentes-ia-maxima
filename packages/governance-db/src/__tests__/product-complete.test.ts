@@ -357,7 +357,7 @@ function contratoProdutoCompleto(nome: string, obterStore: () => GovernanceStore
       const store = obterStore();
       const m = await semear(store);
       const wahaGroupId = `1203630${randomInt(1e9)}-${sufixo()}@g.us`;
-      const grupo = await store.registrarGrupoWhatsapp(m.fazA.id, { wahaGroupId, nome: "Confinamento", sessionId: m.sessaoA });
+      const grupo = await store.registrarGrupoWhatsapp(m.fazA.id, { todasAreas: true, wahaGroupId, nome: "Confinamento", sessionId: m.sessaoA });
       await expectGovErr(store.deleteGrupoWhatsapp(m.fazB.id, grupo.id), "NAO_ENCONTRADO");
       expect((await store.findGrupoByWahaGroupId(wahaGroupId))?.id).toBe(grupo.id);
 
@@ -367,7 +367,7 @@ function contratoProdutoCompleto(nome: string, obterStore: () => GovernanceStore
       await expectGovErr(store.deleteGrupoWhatsapp(m.fazA.id, grupo.id), "NAO_ENCONTRADO");
 
       // O mesmo grupo pode ser vinculado de novo (inclusive a outra Organização).
-      const novo = await store.registrarGrupoWhatsapp(m.fazB.id, { wahaGroupId, nome: "Agora da B", sessionId: m.sessaoA });
+      const novo = await store.registrarGrupoWhatsapp(m.fazB.id, { todasAreas: true, wahaGroupId, nome: "Agora da B", sessionId: m.sessaoA });
       expect((await store.findGrupoByWahaGroupId(wahaGroupId))?.organizationId).toBe(m.fazB.id);
       expect(novo.id).not.toBe(grupo.id);
       expect((await store.listAuditLogs(m.fazA.id, { eventType: "grupo_whatsapp.excluido" }))[0]?.payload).toEqual({

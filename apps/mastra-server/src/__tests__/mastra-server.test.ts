@@ -157,7 +157,7 @@ async function seed(store: InMemoryGovernanceStore): Promise<Fixture> {
   await store.createCarteira(maxima.id, { usuarioId: ana, targetOrganizationId: santaRita.id, nivelPermissao: 3 });
 
   await store.registrarSessaoWaha(boaVista.id, { sessionName: "maxima-fazendas", riskProfile: "farm" });
-  await store.registrarGrupoWhatsapp(boaVista.id, { wahaGroupId: GRUPO_BOA_VISTA, nome: "Boa Vista — Confinamento", sessionId: "maxima-fazendas" });
+  await store.registrarGrupoWhatsapp(boaVista.id, { todasAreas: true, wahaGroupId: GRUPO_BOA_VISTA, nome: "Boa Vista — Confinamento", sessionId: "maxima-fazendas" });
 
   // Concessões: SOMENTE ferramentas externas (zero dado de negócio no store).
   await store.createConcessao(boaVista.id, {
@@ -703,6 +703,20 @@ describe("@maxima/mastra-server", () => {
   // -------------------------------------------------------------------------
   describe("agendador multi-Organização", () => {
     it("dispara cada agendamento no contexto `cron` da própria Organização, sem Carteira", async () => {
+      // Destino padrão da rotina (ADR-0015): o Grupo de Área do agente. O grupo específico da área vence o "Todas".
+      await h.store.registrarSessaoWaha(h.fx.maxima, { sessionName: "maxima-interno", riskProfile: "internal" });
+      await h.store.registrarGrupoWhatsapp(h.fx.maxima, {
+        todasAreas: true,
+        wahaGroupId: "120363000000000090@g.us",
+        nome: "Máxima · Geral",
+        sessionId: "maxima-interno",
+      });
+      await h.store.registrarGrupoWhatsapp(h.fx.maxima, {
+        areas: ["dir-financeiro-controladoria"],
+        wahaGroupId: "120363000000000091@g.us",
+        nome: "Máxima · Financeiro",
+        sessionId: "maxima-interno",
+      });
       await h.store.createAgendamento(h.fx.boaVista, { agentId: "fazenda-recria-suplementacao", cronExpr: "0 6 * * *", timezone: "America/Sao_Paulo" });
       await h.store.createAgendamento(h.fx.maxima, { agentId: "max-caixa-orcamento", cronExpr: "0 6 * * 1-5", timezone: "America/Sao_Paulo" });
       const seen: Array<{ org: string; ctxOrg: string; target: string | null; carteira: number; user: string }> = [];
@@ -732,9 +746,60 @@ describe("@maxima/mastra-server", () => {
       }
       // Cada execução resolveu ferramentas SOMENTE na sua Organização.
       expect(resolvedOrgIds(h)).toEqual([h.fx.boaVista, h.fx.maxima].sort());
+      // Cada rotina chegou no grupo da área do seu agente.
+      const chatsMaxima = h.driver.getSentMessages("maxima-interno").map((m) => m.chatId);
+      expect(chatsMaxima).toContain("120363000000000091@g.us");
+      expect(chatsMaxima).not.toContain("120363000000000090@g.us");
+      expect(h.driver.getSentMessages("maxima-fazendas").map((m) => m.chatId)).toContain(GRUPO_BOA_VISTA);
       // Mesmo minuto: não duplica.
       expect(await dispatcher.tick(new Date("2026-12-17T09:00:30Z"))).toEqual([]);
       expect(cronMatches(parseCron("*/15 8-18 * * 1-5"), new Date("2026-12-19T12:15:00Z"), "America/Sao_Paulo")).toBe(false);
+    });
+
+    it("rotina sem destino falha com o motivo, sem rodar o agente; destino privado e grupo escolhido", async () => {
+      const dispatcher = new CronDispatcher({
+        store: h.store,
+        listOrganizationIds: () => h.runtime.listOrganizationIds(),
+        execute: (job) => h.runtime.runScheduledJob(job),
+      });
+      // A Máxima não tem Grupo de Área: a rotina falha antes de chamar o modelo.
+      await h.store.createAgendamento(h.fx.maxima, { agentId: "max-caixa-orcamento", cronExpr: "0 6 * * *", timezone: "America/Sao_Paulo" });
+      const antes = h.executorCalls.length;
+      const [falha] = await dispatcher.tick(new Date("2026-12-17T09:00:00Z"));
+      expect(falha?.ok).toBe(false);
+      expect(falha?.erro).toContain("Nenhum Grupo de Área atende a área");
+      expect(falha?.erro).toContain("A rotina não foi executada.");
+      expect(h.executorCalls.length).toBe(antes);
+
+      // Destino "privado de uma pessoa": vai pelo Número da Máxima para o WhatsApp dela.
+      await h.store.registrarSessaoWaha(h.fx.maxima, { sessionName: "maxima-interno", riskProfile: "internal" });
+      await h.store.createAgendamento(h.fx.maxima, {
+        agentId: "max-caixa-orcamento",
+        cronExpr: "0 7 * * *",
+        timezone: "America/Sao_Paulo",
+        payload: { destino: { tipo: "privado", usuarioId: h.fx.users.bruno } },
+      });
+      const [privado] = await dispatcher.tick(new Date("2026-12-17T10:00:00Z"));
+      expect(privado?.ok).toBe(true);
+      expect(h.driver.getSentMessages("maxima-interno").map((m) => m.chatId)).toContain(`${PHONES.bruno}@c.us`);
+
+      // Destino "um grupo escolhido" que está pausado: falha com o motivo.
+      const pausado = await h.store.registrarGrupoWhatsapp(h.fx.boaVista, {
+        todasAreas: true,
+        ativo: false,
+        wahaGroupId: "120363000000000092@g.us",
+        nome: "Boa Vista · Pausado",
+        sessionId: "maxima-fazendas",
+      });
+      await h.store.createAgendamento(h.fx.boaVista, {
+        agentId: "fazenda-recria-suplementacao",
+        cronExpr: "0 8 * * *",
+        timezone: "America/Sao_Paulo",
+        payload: { destino: { tipo: "grupo", grupoId: pausado.id } },
+      });
+      const [grupoPausado] = await dispatcher.tick(new Date("2026-12-17T11:00:00Z"));
+      expect(grupoPausado?.ok).toBe(false);
+      expect(grupoPausado?.erro).toContain("O grupo escolhido como destino não existe, está pausado ou não foi configurado.");
     });
 
     it("rastreador de follow-up (sleepUntil) envia o acompanhamento na data marcada", async () => {

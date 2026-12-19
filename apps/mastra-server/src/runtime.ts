@@ -39,6 +39,7 @@ import {
   type TelaVermelhaRecord,
 } from "@maxima/governance-db";
 import {
+  DestinoRotinaSchema,
   ehRotinaCobranca,
   PlaygroundSimulateRequestSchema,
   type PlaygroundEventoGravado,
@@ -86,6 +87,7 @@ import { getAgentDefinition, requireAgentDefinition, type MaximaAgentDefinition 
 import { detectIrreversibleAction, requiresCriticalWorkflow, routeDemand } from "./hierarchy/router.js";
 import { createMaximaMemory, hardenMastraStorageFunctions, type MaximaMemory } from "./memory/memory.js";
 import { executarCobrancaPlanos, resumoCobranca } from "./metodologia/index.js";
+import { fusoDaOrganizacao } from "./metodologia/plano-acao.js";
 import { CentralIa, rotuloChamada } from "./models/central-ia.js";
 import { createCentralIaModelResolver, type ModelResolver } from "./models/model-resolver.js";
 import {
@@ -114,6 +116,37 @@ import {
   type CriticalWorkflowOutput,
   type ExecutorXRay,
 } from "./workflows/three-layer-audit.js";
+import {
+  aberturaPrivado,
+  analisarRajada,
+  aplicarEventoGrupo,
+  blocoContextoGrupo,
+  blocoEsteGrupo,
+  chatPrivadoDe,
+  comTelefoneDoParticipante,
+  ehAgradecimento,
+  ESPERA_RAJADA_MS,
+  grupoAtendido,
+  JANELA_CONTEXTO_GRUPO_MS,
+  grupoDaArea,
+  jaRespondeuDesconhecido,
+  numeroDaMaxima,
+  ouvirAudiosDoChamado,
+  participanteDoRemetente,
+  pedeDadoPessoal,
+  REACAO_AGRADECIMENTO,
+  registrarContextoGrupo,
+  registrarMensagemDoGrupo,
+  respondeMensagemDoNumero,
+  RESPOSTA_ARQUITETO_FORA_DO_GERAL,
+  RESPOSTA_AUDIO_FALHOU,
+  RESPOSTA_DESCONHECIDO_PRIVADO,
+  RESPOSTA_SEM_CADASTRO_ACAO,
+  respostaDadoPessoal,
+  respostaForaDoTema,
+  soChamouOMax,
+  type GruposDeps,
+} from "./whatsapp/grupos.js";
 
 // ---------------------------------------------------------------------------
 // Tipos públicos
@@ -144,6 +177,12 @@ export interface MaximaRuntimeOptions {
    * Garante que sessões criadas pelo Painel continuem válidas após restart.
    */
   loadStoredSessions?: boolean;
+  /**
+   * Rajada nos Grupos de Área (ADR-0015): quanto o Max espera antes de responder, para juntar as
+   * mensagens seguidas da mesma pessoa. Padrão: 4,5 s com gateway real; sem gateway real, sem
+   * rajada (`null`).
+   */
+  esperaRajadaMs?: number | null;
 }
 
 /** Estado do storage do Mastra (workflows suspensos, memória, traces). */
@@ -193,6 +232,18 @@ export interface HandleInboundOptions {
   onEvent?: RunEventListener;
   /** Cancela a execução do LLM (ex.: cliente do Playground desconectou). */
   abortSignal?: AbortSignal;
+  /** Uso interno: chamada num Grupo de Área já registrada na chegada (rajada, ADR-0015). */
+  chamadaDoGrupo?: {
+    correlationId: string;
+    /** A mensagem recebida já está no histórico. */
+    inboundJaRegistrado: boolean;
+    /** Mensagens que já fazem parte do pedido (rajada): não se repetem no contexto. */
+    providerIdsDoPedido: string[];
+    /** Texto da mensagem citada na resposta (a chamada, antes de juntar a rajada). */
+    textoCitado: string;
+  };
+  /** Uso interno: resposta no privado de um pedido com dado pessoal feito num grupo. */
+  privadoDoGrupo?: { grupoNome: string; pedido: string };
 }
 
 export interface CriticalRunResult {
@@ -375,12 +426,15 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
   };
 
   // Sessões WAHA já registradas no GovernanceStore (criadas pelo Painel) entram no canal.
+  /** LID aprendido de cada número (menção e resposta ao Max nos grupos). */
+  const lidsDasSessoes = new Map<string, string>();
   if (options.loadStoredSessions !== false) {
     try {
       const orgs = await store.listAllOrganizacoes();
       for (const org of orgs) {
         for (const sessao of await store.listSessoesWaha(org.id)) {
           if (!config.waha.sessions[sessao.sessionName]) config.waha.sessions[sessao.sessionName] = sessao.riskProfile;
+          if (sessao.lid) lidsDasSessoes.set(sessao.sessionName, sessao.lid);
         }
       }
     } catch (error) {
@@ -528,14 +582,24 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     sessions: config.waha.sessions,
     ...(config.whatsapp.webhookSecret ? { webhookSecret: config.whatsapp.webhookSecret } : {}),
     onInboundMessage: async (msg) => {
-      await handleInboundMessage(msg);
+      await atenderMensagem(msg);
     },
     onEnsureSession: async (sessionId) => {
       const stored = await store.findSessaoWahaByName(sessionId).catch(() => null);
       if (!stored) return null;
       config.waha.sessions[stored.sessionName] = stored.riskProfile;
+      if (stored.lid) channelParts.driver.setBotIdentities?.(stored.sessionName, [stored.lid]);
       return stored.riskProfile;
     },
+    // Grupos de Área (ADR-0015): conversa sem chamar o Max vira contexto; eventos atualizam os
+    // participantes; resposta a uma mensagem do número chama o Max.
+    onGroupContext: async (msg) => {
+      await registrarContextoGrupo({ store }, msg);
+    },
+    onGroupEvent: async (evento) => {
+      await aplicarEventoGrupo({ store, driver: channelParts.driver }, evento);
+    },
+    isReplyToOwnMessage: (msg) => respondeMensagemDoNumero({ store, driver: channelParts.driver }, msg),
     onSessionStatus: async (snapshot) => {
       if (snapshot.status === "UNKNOWN") return;
       const persisted = await store
@@ -578,6 +642,16 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
         .catch(() => undefined);
     },
   });
+
+  for (const [sessionName, lid] of lidsDasSessoes) channelParts.driver.setBotIdentities?.(sessionName, [lid]);
+  const gruposDeps: GruposDeps = { store, driver: channelParts.driver, transcritor: transcritorDoAudio, now: () => new Date() };
+  /** Área (Diretor) de um agente: o próprio Diretor, ou o Diretor do especialista. */
+  const areaDoAgente = (def: MaximaAgentDefinition): string | null =>
+    def.tier === 1 ? def.id : def.tier === 2 ? def.parentDirectorId : null;
+  /** Chat privado de um telefone no formato do provedor (mesma chave das conversas no histórico). */
+  const chatPrivado = (telefone: string) => chatPrivadoDe(channelParts.driver.driverKind, telefone);
+  /** Espera da rajada nos grupos (`null` = sem rajada: responde cada chamada na hora). */
+  const esperaRajadaMs = options.esperaRajadaMs !== undefined ? options.esperaRajadaMs : isRealGateway ? ESPERA_RAJADA_MS : null;
 
   // Workflows.
   const threeLayer = createThreeLayerAuditWorkflow({
@@ -783,31 +857,57 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
   // -------------------------------------------------------------------------
   // Mensagens de entrada
   // -------------------------------------------------------------------------
-  async function deliver(msg: InboundChannelMessage, text: string, correlationId: string, enabled: boolean): Promise<boolean> {
-    if (!enabled || !text) return false;
+  interface Entrega {
+    delivered: boolean;
+    /** Ids do provedor das bolhas enviadas (só no envio direto; na fila, o envio é depois). */
+    providerMessageIds: string[];
+  }
+
+  /**
+   * Envia a resposta no mesmo chat, citando a mensagem recebida. Num grupo a citação leva o autor
+   * e o texto (sem eles o WhatsApp não mostra a citação). `citarTexto: null` = sem citação.
+   */
+  async function deliver(
+    msg: InboundChannelMessage,
+    text: string,
+    correlationId: string,
+    enabled: boolean,
+    citarTexto: string | null = msg.text,
+  ): Promise<Entrega> {
+    if (!enabled || !text) return { delivered: false, providerMessageIds: [] };
     const chatTarget = msg.replyChatId ?? msg.chatId;
     const formatted = isRealGateway ? formatMarkdownForWhatsApp(text) : text;
     const chunks = isRealGateway ? splitWhatsAppMessage(formatted) : [formatted];
-    if (chunks.length === 0) return false;
+    if (chunks.length === 0) return { delivered: false, providerMessageIds: [] };
+    const citacao =
+      citarTexto === null
+        ? {}
+        : {
+            replyToMessageId: msg.messageId,
+            ...(msg.isGroup ? { replyToParticipant: participanteDoRemetente(msg) } : {}),
+            ...(msg.isGroup && citarTexto.trim() ? { replyToText: citarTexto.slice(0, 4096) } : {}),
+          };
 
     // Em modo serverless (Vercel `waitUntil`) com gateway real, envia cada bolha aguardando
     // o pacing antes de resolver, garantindo que a lambda não congele antes do envio.
     if (isRealGateway && isDirectQueue) {
+      const providerMessageIds: string[] = [];
       for (let i = 0; i < chunks.length; i += 1) {
         const chunk = chunks[i]!;
         if (i > 0) {
           const delayMs = channel.pacingPolicy.computeInterMessageDelay(msg.riskProfile);
           await new Promise((r) => setTimeout(r, Math.min(delayMs, 3_000)));
         }
-        await channelParts.driver.sendMessage({
+        const enviado = await channelParts.driver.sendMessage({
           sessionId: msg.sessionId,
           chatId: chatTarget,
           text: chunk,
-          ...(i === 0 ? { replyToMessageId: msg.messageId } : {}),
+          ...(i === 0 ? citacao : {}),
           correlationId,
         });
+        if (enviado?.providerMessageId) providerMessageIds.push(enviado.providerMessageId);
       }
-      return true;
+      return { delivered: true, providerMessageIds };
     }
 
     for (let i = 0; i < chunks.length; i += 1) {
@@ -815,16 +915,33 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
         sessionId: msg.sessionId,
         chatId: chatTarget,
         text: chunks[i]!,
-        ...(i === 0 ? { replyToMessageId: msg.messageId } : {}),
+        ...(i === 0 ? citacao : {}),
         correlationId,
       });
     }
-    return true;
+    return { delivered: true, providerMessageIds: [] };
+  }
+
+  /** 👍 na mensagem (agradecimento no grupo). Falha no envio não interrompe nada. */
+  async function reagir(msg: InboundChannelMessage, emoji: string): Promise<boolean> {
+    if (!channelParts.driver.sendReaction) return false;
+    try {
+      await channelParts.driver.sendReaction(msg.sessionId, {
+        chatId: msg.chatId,
+        messageId: msg.messageId,
+        ...(msg.isGroup ? { participant: participanteDoRemetente(msg) } : {}),
+        fromMe: false,
+      }, emoji);
+      return true;
+    } catch (err) {
+      console.warn(`[whatsapp] falha ao reagir à mensagem ${msg.messageId}:`, redactSecrets(err instanceof Error ? err.message : String(err)));
+      return false;
+    }
   }
 
   async function handleInboundMessage(msg: InboundChannelMessage, opts: HandleInboundOptions = {}): Promise<InboundHandlingResult> {
     const startedAt = Date.now();
-    const correlationId = randomUUID();
+    const correlationId = opts.chamadaDoGrupo?.correlationId ?? randomUUID();
     const shouldDeliver = opts.deliver !== false;
     const targetAgentId = opts.targetAgentId && opts.targetAgentId !== "orquestrador" ? opts.targetAgentId : "orquestrador";
     const mode: "orquestrador" | "direto" = targetAgentId === "orquestrador" ? "orquestrador" : "direto";
@@ -862,7 +979,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     let historyContatoNome: string | null = msg.senderName?.trim() || null;
     let historyContatoTelefone: string | null = msg.isGroup ? null : msg.senderPhone;
     let skipHistoryPersistence = false;
-    let inboundPersisted = false;
+    let inboundPersisted = opts.chamadaDoGrupo?.inboundJaRegistrado === true;
 
     const persistInboundHistory = async (orgId: string) => {
       if (!shouldPersistHistory || skipHistoryPersistence || inboundPersisted) return;
@@ -968,7 +1085,10 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
         telaVermelhaId: partial.telaVermelhaId ?? null,
         workflowRunId: partial.workflowRunId ?? null,
         status: partial.status,
-        resposta: partial.resposta,
+        resposta:
+          opts.privadoDoGrupo && partial.resposta.trim()
+            ? `${aberturaPrivado(opts.privadoDoGrupo.grupoNome, opts.privadoDoGrupo.pedido)}\n\n${partial.resposta}`
+            : partial.resposta,
         organizationId: partial.organizationId,
         effectiveOrganizationId: partial.effectiveOrganizationId,
         routing: partial.routing,
@@ -985,9 +1105,13 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
         mode,
       };
       let delivered = false;
+      let providerMessageIds: string[] = [];
       let deliveryError: string | null = null;
       try {
-        delivered = await deliver(msg, result.resposta, correlationId, shouldDeliver);
+        const citarTexto = opts.privadoDoGrupo ? null : (opts.chamadaDoGrupo?.textoCitado ?? msg.text);
+        const entrega = await deliver(msg, result.resposta, correlationId, shouldDeliver, citarTexto);
+        delivered = entrega.delivered;
+        providerMessageIds = entrega.providerMessageIds;
       } catch (err) {
         deliveryError = redactSecrets(err instanceof Error ? err.message : String(err)).slice(0, 300);
         console.error(`[whatsapp] falha ao entregar resposta (${msg.sessionId} → ${msg.chatId}):`, deliveryError);
@@ -1029,6 +1153,8 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
                 grupoId: historyGrupoId,
                 riskProfile: msg.riskProfile,
                 direcao: "outbound_agente",
+                // Id da 1ª bolha: responder a ela (citação) chama o Max no grupo.
+                ...(providerMessageIds[0] ? { providerMessageId: providerMessageIds[0] } : {}),
                 correlationId,
                 texto: result.resposta,
                 statusExecucao: result.status,
@@ -1072,22 +1198,53 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
       return fullResult;
     };
 
-    // 1. Identidade (Pessoa → Organização → Papéis/Carteira; em grupo, Organização do grupo).
+    // 0. Grupo em que o WhatsApp esconde o telefone (só o LID): procura nos participantes.
+    if (msg.isGroup && msg.senderLid) {
+      const grupoDaMensagem = await grupoAtendido(store, msg.chatId);
+      if (grupoDaMensagem) msg = await comTelefoneDoParticipante(store, msg, grupoDaMensagem);
+    }
+
+    // 1. Identidade. Em grupo, o grupo vem antes da pessoa (ADR-0015): Organização do grupo,
+    // depois quem fala (cadastrado, Equipe Máxima pela Carteira, ou não cadastrado).
     const identity = await store.resolveRequestContext({
       correlationId,
       channelType: msg.isGroup ? "whatsapp_group" : "whatsapp_dm",
       senderPhone: msg.senderPhone,
+      ...(msg.senderName ? { senderName: msg.senderName } : {}),
       ...(msg.isGroup ? { wahaGroupId: msg.chatId } : {}),
     });
     if (!identity.ok) {
       guard("identidade", targetAgentId, identity.code);
-      // Em grupos reais não vinculados ou inativos, silencia para nunca fazer spam em grupos aleatórios.
+      // Grupo não cadastrado, não configurado ou pausado: silêncio (nunca spam em grupos aleatórios).
       const silentGroup =
         shouldDeliver &&
         isRealGateway &&
         msg.isGroup &&
-        (identity.code === "GRUPO_NAO_CADASTRADO" || identity.code === "GRUPO_INATIVO");
+        (identity.code === "GRUPO_NAO_CADASTRADO" || identity.code === "GRUPO_INATIVO" || identity.code === "GRUPO_NAO_CONFIGURADO");
       if (silentGroup) skipHistoryPersistence = true;
+      // Número desconhecido no privado: resposta fixa, sem LLM, no máximo uma vez a cada 24 h.
+      if (!msg.isGroup && identity.code === "USUARIO_NAO_CADASTRADO") {
+        historyOrgId = (await store.findSessaoWahaByName(msg.sessionId).catch(() => null))?.organizationId ?? null;
+        const agora = new Date();
+        const recentes =
+          shouldPersistHistory && historyOrgId
+            ? await store
+                .listMensagensRecentesWhatsapp(historyOrgId, msg.sessionId, chatKey, {
+                  limit: 30,
+                  desde: new Date(agora.getTime() - 24 * 60 * 60_000).toISOString(),
+                })
+                .catch(() => [])
+            : [];
+        const jaRespondeu = jaRespondeuDesconhecido(recentes, agora);
+        return finish({
+          status: "negado",
+          resposta: jaRespondeu ? "" : RESPOSTA_DESCONHECIDO_PRIVADO,
+          organizationId: null,
+          effectiveOrganizationId: null,
+          routing: null,
+          ...(jaRespondeu ? { skipOutboundHistory: true } : {}),
+        });
+      }
       const out = await finish({
         status: "negado",
         resposta: silentGroup ? "" : identity.mensagem,
@@ -1099,12 +1256,16 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     }
     let ctx: RequestContextData = identity.context;
     knownOrgs.add(ctx.organizationId);
+    /** Grupo de Área onde a pessoa chamou o Max (`null` no privado). */
+    const grupoAtual = msg.isGroup ? identity.grupo : null;
+    /** Quem pergunta tem cadastro (da Organização do grupo ou Equipe Máxima). */
+    const cadastrado = identity.usuario !== null && ctx.naoCadastrado !== true;
     historyOrgId = msg.isGroup ? identity.operatingOrganizationId : identity.context.organizationId;
-    historyUsuarioId = identity.usuario.id;
+    historyUsuarioId = identity.usuario?.id ?? null;
     historyGrupoId = identity.grupo?.id ?? null;
-    historyContatoNome = identity.usuario.nome;
-    historyContatoTelefone = msg.isGroup ? null : identity.usuario.telefoneWhatsapp;
-    historyTitle = msg.isGroup && identity.grupo ? identity.grupo.nome : identity.usuario.nome;
+    historyContatoNome = identity.usuario?.nome ?? (msg.senderName?.trim() || null);
+    historyContatoTelefone = msg.isGroup ? null : (identity.usuario?.telefoneWhatsapp ?? msg.senderPhone);
+    historyTitle = grupoAtual ? grupoAtual.nome : (identity.usuario?.nome ?? historyTitle);
 
     // Feedback visual de leitura e "digitando..." para mensagens reais de WhatsApp.
     const liveChatTarget = msg.replyChatId ?? msg.chatId;
@@ -1182,6 +1343,51 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
       }
     }
 
+    // 1d. Agradecimento no grupo ("valeu, Max"): só a reação 👍, sem LLM.
+    if (grupoAtual && !msg.media && ehAgradecimento(msg.text)) {
+      const reagiu = shouldDeliver ? await reagir(msg, REACAO_AGRADECIMENTO) : false;
+      guard("agradecimento", targetAgentId, reagiu ? "reacao_enviada" : "reacao");
+      return finish({
+        status: "respondido",
+        resposta: shouldDeliver ? "" : `${REACAO_AGRADECIMENTO} (reação à mensagem)`,
+        organizationId: ctx.organizationId,
+        effectiveOrganizationId: effectiveOrganizationId(ctx),
+        routing: null,
+        skipOutboundHistory: true,
+      });
+    }
+
+    // 1e. Áudio só quando o Max é chamado (ADR-0015): o áudio citado ou os áudios de quem chamou
+    // nos últimos 10 minutos. A transcrição fica no histórico (e no contexto das próximas vezes).
+    const audiosOuvidos: string[] = [];
+    // Simulação do Playground não ouve os áudios reais do grupo.
+    if (grupoAtual && !msg.media && shouldPersistHistory) {
+      const ouvidos = await ouvirAudiosDoChamado(gruposDeps, msg, grupoAtual.organizationId);
+      for (const audio of ouvidos) {
+        if (!audio.texto) continue;
+        audiosOuvidos.push(audio.texto);
+        if (shouldPersistHistory) {
+          const salvo = await store
+            .findMensagemWhatsappPorProviderId(grupoAtual.organizationId, msg.sessionId, msg.chatId, audio.providerMessageId)
+            .catch(() => null);
+          if (salvo) await store.definirTranscricaoMensagemWhatsapp(grupoAtual.organizationId, salvo.id, audio.texto).catch(() => null);
+        }
+      }
+      if (ouvidos.length > 0) {
+        guard("audio_sob_demanda", targetAgentId, `${audiosOuvidos.length}/${ouvidos.length} ouvido(s)`);
+        // Sem conseguir ouvir e sem pedido escrito: pede para escrever.
+        if (audiosOuvidos.length === 0 && (msg.quoted?.kind === "audio" || soChamouOMax(msg.text))) {
+          return finish({
+            status: "erro",
+            resposta: RESPOSTA_AUDIO_FALHOU,
+            organizationId: ctx.organizationId,
+            effectiveOrganizationId: effectiveOrganizationId(ctx),
+            routing: null,
+          });
+        }
+      }
+    }
+
     if (shouldDeliver && isRealGateway) {
       void channel.sendPresence(msg.sessionId, liveChatTarget, "composing", 3_000).catch(() => undefined);
     }
@@ -1192,6 +1398,9 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     let text = normalizeInboundText(effectiveMsg);
     if (!text && mediaAttachments.length > 0) {
       text = "Analise o arquivo enviado e responda de acordo com o contexto da Organização.";
+    }
+    if (audiosOuvidos.length > 0) {
+      text = [...audiosOuvidos.map((t) => `[Áudio] ${t}`), text].filter(Boolean).join("\n");
     }
     const pendingKey = `${ctx.organizationId}:${ctx.userId}:${msg.chatId}${opts.sessionThreadId ? `:${opts.sessionThreadId}` : ""}`;
     let pend = pending.get(pendingKey);
@@ -1290,7 +1499,9 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     /** Catálogos onde a demanda pode cair, em ordem de preferência (empate fica com o primeiro). */
     const catalogosDe = async (c: RequestContextData, hasTarget: boolean): Promise<Catalogo[]> => {
       const dados = effectiveOrganizationId(c);
-      if (c.organizationTipo !== "interna") return [await getCatalogMemo(dados)];
+      // No Grupo de Área vale só a equipe da Organização do grupo (ADR-0015): o consultor no
+      // grupo da fazenda não alcança as áreas da Máxima.
+      if (grupoAtual || c.organizationTipo !== "interna") return [await getCatalogMemo(dados)];
       const propria = await getCatalogMemo(c.organizationId);
       // Fazenda definida: a equipe dela + as áreas da Máxima (ex.: Consultoria com os dados dela).
       if (dados !== c.organizationId) return [propria, await getCatalogMemo(dados)];
@@ -1335,51 +1546,84 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
       return melhor!;
     };
     if (forcedTarget) ctx = { ...ctx, targetOrganizationId: forcedTarget.targetOrganizationId };
-    let { routing, def: routedDef, catalog: routedCatalog } = await routeFor(ctx, ctx.carteira.length > 0 || forcedTarget !== null);
+    let { routing, def: routedDef, catalog: routedCatalog } = await routeFor(
+      ctx,
+      grupoAtual ? ctx.targetOrganizationId !== null : ctx.carteira.length > 0 || forcedTarget !== null,
+    );
 
-    const carteira = checkCarteiraDisambiguation({ ctx, text, routing, specialist: routedDef });
-    if (carteira.status === "ambigua") {
-      const pendAt = Date.now();
-      pending.set(pendingKey, { text, options: carteira.options, at: pendAt });
-      await store.appendAuditLog(ctx.organizationId, {
-        correlationId,
-        userId: ctx.userId,
-        agentId: targetAgentId,
-        eventType: "desambiguacao.pendente",
-        payload: { pendingKey, originalText: text, options: carteira.options, at: pendAt },
-      });
-      guard("carteiraDisambiguationGuard", targetAgentId, "ambigua");
-      return finish({
-        status: "desambiguacao",
-        resposta: carteira.prompt,
-        organizationId: ctx.organizationId,
-        effectiveOrganizationId: null,
-        routing,
-      });
-    }
-    if (carteira.status === "resolvida") {
-      // Reconstrói o contexto sob a Carteira: Nível = nível da Carteira; org efetiva = alvo.
-      const underCarteira = await store.resolveRequestContext({
-        correlationId,
-        channelType: "whatsapp_dm",
-        senderPhone: msg.senderPhone,
-        targetOrganizationId: carteira.target.targetOrganizationId,
-      });
-      if (!underCarteira.ok) {
-        guard("carteira", targetAgentId, underCarteira.code);
+    // Carteira só no privado: no grupo, a Organização é a do grupo (já resolvida na identidade).
+    if (!grupoAtual) {
+      const carteira = checkCarteiraDisambiguation({ ctx, text, routing, specialist: routedDef });
+      if (carteira.status === "ambigua") {
+        const pendAt = Date.now();
+        pending.set(pendingKey, { text, options: carteira.options, at: pendAt });
+        await store.appendAuditLog(ctx.organizationId, {
+          correlationId,
+          userId: ctx.userId,
+          agentId: targetAgentId,
+          eventType: "desambiguacao.pendente",
+          payload: { pendingKey, originalText: text, options: carteira.options, at: pendAt },
+        });
+        guard("carteiraDisambiguationGuard", targetAgentId, "ambigua");
         return finish({
-          status: "negado",
-          resposta: underCarteira.mensagem,
+          status: "desambiguacao",
+          resposta: carteira.prompt,
           organizationId: ctx.organizationId,
           effectiveOrganizationId: null,
           routing,
         });
       }
-      ctx = underCarteira.context;
-      knownOrgs.add(carteira.target.targetOrganizationId);
-      ({ routing, def: routedDef, catalog: routedCatalog } = await routeFor(ctx, true));
-    } else if (ctx.organizationTipo === "interna" && ctx.carteira.length > 0) {
-      ({ routing, def: routedDef, catalog: routedCatalog } = await routeFor(ctx, false));
+      if (carteira.status === "resolvida") {
+        // Reconstrói o contexto sob a Carteira: Nível = nível da Carteira; org efetiva = alvo.
+        const underCarteira = await store.resolveRequestContext({
+          correlationId,
+          channelType: "whatsapp_dm",
+          senderPhone: msg.senderPhone,
+          targetOrganizationId: carteira.target.targetOrganizationId,
+        });
+        if (!underCarteira.ok) {
+          guard("carteira", targetAgentId, underCarteira.code);
+          return finish({
+            status: "negado",
+            resposta: underCarteira.mensagem,
+            organizationId: ctx.organizationId,
+            effectiveOrganizationId: null,
+            routing,
+          });
+        }
+        ctx = underCarteira.context;
+        knownOrgs.add(carteira.target.targetOrganizationId);
+        ({ routing, def: routedDef, catalog: routedCatalog } = await routeFor(ctx, true));
+      } else if (ctx.organizationTipo === "interna" && ctx.carteira.length > 0) {
+        ({ routing, def: routedDef, catalog: routedCatalog } = await routeFor(ctx, false));
+      }
+    }
+
+    // Áreas do grupo (ADR-0015): dentro do tema, só especialistas das áreas; assunto claro de
+    // outra área recebe a indicação do grupo certo.
+    const rotaCompleta = routing;
+    let foraDoTema: MaximaAgentDefinition | null = null;
+    const areasDoGrupo = grupoAtual ? ctx.areasDoGrupo : undefined;
+    if (areasDoGrupo && mode === "orquestrador" && !routing.architect && routing.specialistId) {
+      const daArea = routing.directorId !== null && areasDoGrupo.includes(routing.directorId);
+      if (!daArea) {
+        const cat = routedCatalog;
+        const restrita = routeDemand(text, {
+          organizationTipo: ctx.organizationTipo,
+          hasTarget: ctx.targetOrganizationId !== null,
+          skills: [...canonicalSkills, ...cat.orgSkills],
+          specialists: cat.definitions.filter(
+            (d) => d.tier !== 2 || (d.parentDirectorId !== null && areasDoGrupo.includes(d.parentDirectorId)),
+          ),
+          lookup: (id) => cat.byId.get(id),
+        });
+        if (restrita.specialistId) {
+          routing = restrita;
+          routedDef = cat.byId.get(restrita.specialistId) ?? null;
+        } else {
+          foraDoTema = (routing.directorId ? cat.byId.get(routing.directorId) : undefined) ?? null;
+        }
+      }
     }
     const effOrg = effectiveOrganizationId(ctx);
     // Equipe que executa: a do agente roteado (a da fazenda, ou a da Máxima quando a Consultoria
@@ -1387,6 +1631,88 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     const roteado = mode === "direto" || routedDef !== null || routing.architect;
     const catalog = roteado && routedCatalog.escopo === "organizacao" ? routedCatalog : await getCatalogMemo(effOrg);
     if (catalog.organizationId !== effOrg) ctx = { ...ctx, agentOrganizationId: catalog.organizationId };
+
+    // 4a. Regras do Grupo de Área (ADR-0015), antes de qualquer LLM.
+    if (grupoAtual && mode === "orquestrador") {
+      // Dado pessoal: nunca no grupo. Quem tem cadastro recebe a resposta no privado.
+      if (pedeDadoPessoal(text, rotaCompleta.specialistId) || pedeDadoPessoal(text, routing.specialistId)) {
+        emit({ type: "routing", routing });
+        guard("dadoPessoal", targetAgentId, cadastrado ? "responde_no_privado" : "sem_cadastro");
+        const out = await finish({
+          status: "respondido",
+          resposta: respostaDadoPessoal(ctx.userName, cadastrado),
+          organizationId: ctx.organizationId,
+          effectiveOrganizationId: effOrg,
+          routing,
+        });
+        if (cadastrado && shouldPersistHistory && identity.usuario) {
+          const telefone = (identity.usuario.telefoneWhatsapp ?? msg.senderPhone).replace(/\D/g, "");
+          const privado: InboundChannelMessage = {
+            messageId: `${msg.messageId}:privado`,
+            sessionId: msg.sessionId,
+            riskProfile: msg.riskProfile,
+            chatId: chatPrivado(telefone),
+            isGroup: false,
+            senderPhone: telefone,
+            ...(msg.senderName ? { senderName: msg.senderName } : {}),
+            text,
+            mentionsBot: false,
+            isReplyToBot: false,
+            timestamp: msg.timestamp,
+          };
+          await handleInboundMessage(privado, {
+            deliver: shouldDeliver,
+            privadoDoGrupo: { grupoNome: grupoAtual.nome, pedido: text },
+          }).catch((err) => {
+            console.warn(
+              `[whatsapp] falha ao responder no privado o pedido do grupo ${grupoAtual.nome}:`,
+              redactSecrets(err instanceof Error ? err.message : String(err)),
+            );
+          });
+        }
+        return out;
+      }
+      // Assunto de outra área: indica o grupo certo.
+      if (foraDoTema) {
+        emit({ type: "routing", routing });
+        const outros = (await store.listGruposWhatsapp(grupoAtual.organizationId).catch(() => [])).filter((g) => g.id !== grupoAtual.id);
+        const certo = grupoDaArea(outros, foraDoTema.id);
+        guard("areaDoGrupo", targetAgentId, `fora_do_tema:${foraDoTema.id}`);
+        return finish({
+          status: "respondido",
+          resposta: respostaForaDoTema({ areaNome: foraDoTema.nome, grupoCerto: certo?.nome ?? null, podePrivado: cadastrado }),
+          organizationId: ctx.organizationId,
+          effectiveOrganizationId: effOrg,
+          routing,
+        });
+      }
+      // Criar agente (Arquiteto na Máxima, Pedido de Agente na fazenda): só com cadastro; na
+      // Máxima, só no grupo que atende todas as áreas.
+      if (routing.architect) {
+        if (!cadastrado) {
+          emit({ type: "routing", routing });
+          guard("naoCadastrado", targetAgentId, "pedido_de_agente");
+          return finish({
+            status: "nao_autorizado",
+            resposta: RESPOSTA_SEM_CADASTRO_ACAO,
+            organizationId: ctx.organizationId,
+            effectiveOrganizationId: effOrg,
+            routing,
+          });
+        }
+        if (catalog.equipe !== "fazenda" && ctx.areasDoGrupo) {
+          emit({ type: "routing", routing });
+          guard("areaDoGrupo", targetAgentId, "arquiteto_fora_do_geral");
+          return finish({
+            status: "respondido",
+            resposta: RESPOSTA_ARQUITETO_FORA_DO_GERAL,
+            organizationId: ctx.organizationId,
+            effectiveOrganizationId: effOrg,
+            routing,
+          });
+        }
+      }
+    }
 
     // 4b. Pedido de agente novo numa fazenda: o Max da fazenda não cria agentes — registra o pedido
     // para a equipe Máxima e responde na hora (determinístico, sem LLM). ADR-0012.
@@ -1398,7 +1724,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
         canal: msg.isGroup ? "whatsapp_group" : "whatsapp_dm",
         solicitanteUsuarioId: ctx.userId,
         solicitanteNome: ctx.userName,
-        solicitanteTelefone: identity.usuario.telefoneWhatsapp ?? msg.senderPhone,
+        solicitanteTelefone: identity.usuario?.telefoneWhatsapp ?? msg.senderPhone,
         chatId: msg.replyChatId ?? msg.chatId,
         sessionId: msg.sessionId,
         correlationId,
@@ -1422,6 +1748,20 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     const isCritical = !!criticalSpecialist && requiresCriticalWorkflow(criticalSpecialist.id, text, criticalSpecialist);
     ensureStart({ modelUsed: xr.modelUsed, critico: isCritical });
     emit({ type: "routing", routing });
+
+    // Quem não tem cadastro nunca pede Ação Irreversível, que abre aprovação (ADR-0015). A consulta
+    // auditada (Workflow Crítico sem ação) continua liberada no Nível do grupo.
+    const acaoPedida = isCritical && criticalSpecialist ? detectIrreversibleAction(text, criticalSpecialist.id, criticalSpecialist) : null;
+    if (acaoPedida !== null && ctx.naoCadastrado) {
+      guard("naoCadastrado", targetAgentId, "acao_irreversivel");
+      return finish({
+        status: "nao_autorizado",
+        resposta: RESPOSTA_SEM_CADASTRO_ACAO,
+        organizationId: ctx.organizationId,
+        effectiveOrganizationId: effOrg,
+        routing,
+      });
+    }
 
     if (mode === "direto" && !routedDef) {
       guard("catalogo", targetAgentId, "AGENTE_INEXISTENTE");
@@ -1466,6 +1806,33 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
       }
     }
 
+    // No grupo: as regras do grupo (sistema) e a conversa recente (só contexto, fora da memória),
+    // no caminho normal e no Workflow Crítico.
+    let sistemaGrupo: string | null = null;
+    let contextoGrupo: string | null = null;
+    if (grupoAtual) {
+      const orgGrupo = await store.getOrganizacao(grupoAtual.organizationId).catch(() => null);
+      sistemaGrupo = blocoEsteGrupo({
+        grupoNome: grupoAtual.nome,
+        organizacaoNome: orgGrupo?.nome ?? "do grupo",
+        areasNomes: ctx.areasDoGrupo ? ctx.areasDoGrupo.map((id) => catalog.byId.get(id)?.nome ?? id) : null,
+        naoCadastrado: ctx.naoCadastrado === true,
+      });
+      const agora = new Date();
+      const recentes = await store
+        .listMensagensRecentesWhatsapp(grupoAtual.organizationId, msg.sessionId, msg.chatId, {
+          limit: 40,
+          desde: new Date(agora.getTime() - JANELA_CONTEXTO_GRUPO_MS).toISOString(),
+        })
+        .catch(() => []);
+      contextoGrupo = blocoContextoGrupo(recentes, {
+        agora,
+        timeZone: fusoDaOrganizacao(orgGrupo?.parametrosMetodologia),
+        ignorarProviderIds: [msg.messageId, ...(opts.chamadaDoGrupo?.providerIdsDoPedido ?? [])],
+        quemPergunta: ctx.userName,
+      });
+    }
+
     // 6. Execução no grafo EFETIVO da Organização.
     const allowSandbox = mode === "direto";
     try {
@@ -1477,10 +1844,12 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
           specialistId: criticalSpecialist.id,
           directorId: criticalSpecialist.parentDirectorId,
           prompt: text,
-          requestedAction: detectIrreversibleAction(text, criticalSpecialist.id, criticalSpecialist),
+          requestedAction: acaoPedida ?? detectIrreversibleAction(text, criticalSpecialist.id, criticalSpecialist),
           contexto: ctx,
           useMemory: memory !== null && targetAgentId !== "auditor-cross-model",
           ...(opts.sessionThreadId ? { sessionThreadId: opts.sessionThreadId } : {}),
+          ...(sistemaGrupo ? { sistemaGrupo } : {}),
+          ...(contextoGrupo ? { contextoGrupo: [contextoGrupo] } : {}),
           allowSandbox,
         }, onEvent ? (event) => emit(event) : undefined);
         absorb({ toolLog: crit.toolLog, ...(crit.xray ?? {}) });
@@ -1528,6 +1897,8 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
         useMemory: memory !== null && targetAgentId !== "auditor-cross-model",
         ...(mediaAttachments.length > 0 ? { attachments: mediaAttachments } : {}),
         ...(opts.sessionThreadId ? { sessionThreadId: opts.sessionThreadId } : {}),
+        ...(sistemaGrupo ? { system: sistemaGrupo } : {}),
+        ...(contextoGrupo ? { context: [contextoGrupo] } : {}),
         ...(allowSandbox ? { extra: { [MAXIMA_PLAYGROUND_KEY]: { allowSandbox: true } } } : {}),
         ...(onEvent ? { onTextDelta: (delta: string) => emit({ type: "text-delta", delta }) } : {}),
         ...(opts.abortSignal ? { abortSignal: opts.abortSignal } : {}),
@@ -1577,6 +1948,58 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     }
   }
 
+  /**
+   * Mensagem que chamou o Max (webhook ou fila). No Grupo de Área com rajada ligada, a chamada
+   * fica registrada na chegada; o Max espera e responde uma vez só, pela última chamada da mesma
+   * pessoa, juntando as mensagens seguidas dela (ADR-0015).
+   */
+  async function atenderMensagem(recebida: InboundChannelMessage): Promise<void> {
+    if (esperaRajadaMs === null || !recebida.isGroup || recebida.media || recebida.messageId.startsWith("sim_")) {
+      await handleInboundMessage(recebida, { deliver: true });
+      return;
+    }
+    const grupo = await grupoAtendido(store, recebida.chatId);
+    if (!grupo) {
+      await handleInboundMessage(recebida, { deliver: true });
+      return;
+    }
+    const msg = await comTelefoneDoParticipante(store, recebida, grupo);
+    const correlationId = randomUUID();
+    const registrada = await registrarMensagemDoGrupo({ store }, msg, grupo, { correlationId }).then(
+      () => true,
+      () => false,
+    );
+    if (esperaRajadaMs > 0) await new Promise((r) => setTimeout(r, esperaRajadaMs));
+    const recentes = registrada
+      ? await store
+          .listMensagensRecentesWhatsapp(grupo.organizationId, msg.sessionId, msg.chatId, {
+            limit: 60,
+            desde: new Date(Date.parse(msg.timestamp) - 2 * 60_000).toISOString(),
+          })
+          .catch(() => [])
+      : [];
+    const rajada = analisarRajada(recentes, { providerMessageId: msg.messageId, telefone: msg.senderPhone });
+    // Quem responde é a chamada mais nova da mesma pessoa (ela junta esta).
+    if (rajada.maisNovo) return;
+    const doPedido = [...rajada.anteriores, ...rajada.seguintes];
+    const texto = [...rajada.anteriores.map((m) => m.texto), msg.text, ...rajada.seguintes.map((m) => m.texto)]
+      .map((t) => t.trim())
+      .filter(Boolean)
+      .join("\n");
+    await handleInboundMessage(
+      { ...msg, text: texto },
+      {
+        deliver: true,
+        chamadaDoGrupo: {
+          correlationId,
+          inboundJaRegistrado: registrada,
+          providerIdsDoPedido: doPedido.map((m) => m.providerMessageId).filter((id): id is string => Boolean(id)),
+          textoCitado: msg.text,
+        },
+      },
+    );
+  }
+
   async function simulateChat(rawInput: SimulateChatInput | z.input<typeof SimulateChatSchema>): Promise<InboundHandlingResult> {
     return runSimulation(rawInput, {});
   }
@@ -1599,14 +2022,17 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     let chatId = input.chatId;
     let groupSession: string | null = null;
     if (isGroup && !chatId) {
-      // Grupo sem chatId: usa o primeiro grupo registrado da Organização da persona.
+      // Grupo sem chatId: usa o primeiro Grupo de Área configurado da Organização da persona.
       const usuario = await store.findUsuarioByTelefone(input.senderPhone);
       const grupos = usuario ? await store.listGruposWhatsapp(usuario.organizationId) : [];
-      const grupo = grupos.find((g) => g.ativo) ?? grupos[0];
+      const grupo = grupos.find((g) => g.ativo && g.configuradoEm) ?? grupos.find((g) => g.ativo) ?? grupos[0];
       if (grupo) {
         chatId = grupo.wahaGroupId;
         groupSession = grupo.sessionId;
       }
+    } else if (isGroup && chatId) {
+      // "Simular no grupo": a sessão é a do grupo (o Número da Máxima).
+      groupSession = (await store.findGrupoByWahaGroupId(chatId).catch(() => null))?.sessionId ?? null;
     }
     const sessionId =
       input.sessionId ?? (groupSession && config.waha.sessions[groupSession] ? groupSession : undefined) ?? sessions[0] ?? "maxima-interno";
@@ -1640,7 +2066,15 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     if (ehRotinaCobranca(job.agendamento.payload)) {
       const sessao = job.agendamento.payload.sessionId;
       const resultado = await executarCobrancaPlanos(
-        { store, send: (m) => channel.sendMessage(m) },
+        {
+          store,
+          send: (m) => channel.sendMessage(m),
+          areaDoAgente: async (id) => {
+            const d = await agentManager.getDefinition(orgId, id);
+            return d ? areaDoAgente(d) : null;
+          },
+          chatPrivado,
+        },
         {
           organizationId: orgId,
           correlationId: job.requestContext.correlationId,
@@ -1661,6 +2095,11 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
         `O agente '${agentId}' não existe (ou está oculto) na equipe desta Organização: a rotina não foi executada.`,
       );
     }
+    // Destino antes de rodar o agente: sem destino, a rotina falha com o motivo (ADR-0015).
+    const destino = await destinoDaRotina(job, def);
+    if ("erro" in destino) {
+      throw new GovernanceError("NAO_ENCONTRADO", `${destino.erro} A rotina não foi executada.`);
+    }
     const prompt =
       typeof job.agendamento.payload?.prompt === "string"
         ? job.agendamento.payload.prompt
@@ -1676,9 +2115,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     const agent = await agentManager.getAgent(orgId, agentId);
     const out = await runAgent(agent, prompt, { ctx: job.requestContext, runState, useMemory: false });
     const safe = enforceAntiHallucination(out.tripwire ? out.tripwire.reason : out.text, runState.toolLog);
-    const destino = job.agendamento.payload as { sessionId?: unknown; chatId?: unknown };
-    if (typeof destino.sessionId === "string" && typeof destino.chatId === "string" && safe.text) {
-      const isGroupDest = destino.chatId.endsWith("@g.us");
+    if (safe.text) {
       let deliveryError: string | null = null;
       try {
         await channel.sendMessage({
@@ -1695,7 +2132,9 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
           .registrarMensagemWhatsapp(orgId, {
             sessionName: destino.sessionId,
             chatId: destino.chatId,
-            canal: isGroupDest ? "whatsapp_group" : "whatsapp_dm",
+            canal: destino.canal,
+            ...(destino.titulo ? { titulo: destino.titulo } : {}),
+            ...(destino.grupoId ? { grupoId: destino.grupoId } : {}),
             direcao: "outbound_rotina",
             correlationId: job.requestContext.correlationId,
             texto: safe.text,
@@ -1708,6 +2147,55 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
       }
     }
     return { text: safe.text };
+  }
+
+  interface DestinoResolvido {
+    sessionId: string;
+    chatId: string;
+    canal: "whatsapp_group" | "whatsapp_dm";
+    grupoId: string | null;
+    titulo: string | null;
+  }
+
+  /**
+   * Para onde vai a mensagem da rotina (ADR-0015): `payload.destino` (grupo da área — padrão —,
+   * um grupo, ou o privado de uma pessoa) ou o formato antigo `{ sessionId, chatId }`.
+   */
+  async function destinoDaRotina(job: CronJobContext, def: MaximaAgentDefinition): Promise<DestinoResolvido | { erro: string }> {
+    const orgId = job.agendamento.organizationId;
+    const payload = (job.agendamento.payload ?? {}) as Record<string, unknown>;
+    if (payload.destino === undefined && typeof payload.sessionId === "string" && typeof payload.chatId === "string") {
+      const chatId = payload.chatId;
+      return { sessionId: payload.sessionId, chatId, canal: chatId.endsWith("@g.us") ? "whatsapp_group" : "whatsapp_dm", grupoId: null, titulo: null };
+    }
+    const parsed = DestinoRotinaSchema.safeParse(payload.destino ?? { tipo: "grupo_da_area" });
+    if (!parsed.success) return { erro: "O destino da rotina é inválido: escolha o grupo da área, um grupo ou o privado de uma pessoa." };
+    const destino = parsed.data;
+    if (destino.tipo === "privado") {
+      const usuario = await store.getUsuario(orgId, destino.usuarioId).catch(() => null);
+      if (!usuario || !usuario.ativo) return { erro: "A pessoa escolhida como destino não existe ou está desativada nesta Organização." };
+      if (!usuario.telefoneWhatsapp) return { erro: `${usuario.nome} não tem WhatsApp cadastrado.` };
+      const numero = await numeroDaMaxima(store);
+      if (!numero) return { erro: "O Número da Máxima não está configurado." };
+      return { sessionId: numero.sessionName, chatId: chatPrivado(usuario.telefoneWhatsapp), canal: "whatsapp_dm", grupoId: null, titulo: usuario.nome };
+    }
+    const grupos = await store.listGruposWhatsapp(orgId).catch(() => []);
+    if (destino.tipo === "grupo") {
+      const grupo = grupos.find((g) => g.id === destino.grupoId && g.ativo && g.configuradoEm !== null);
+      if (!grupo) return { erro: "O grupo escolhido como destino não existe, está pausado ou não foi configurado." };
+      return { sessionId: grupo.sessionId, chatId: grupo.wahaGroupId, canal: "whatsapp_group", grupoId: grupo.id, titulo: grupo.nome };
+    }
+    const area = areaDoAgente(def);
+    const grupo = grupoDaArea(grupos, area);
+    if (!grupo) {
+      const areaNome = area ? ((await agentManager.getDefinition(orgId, area).catch(() => undefined))?.nome ?? area) : null;
+      return {
+        erro: areaNome
+          ? `Nenhum Grupo de Área atende a área ${areaNome} nesta Organização: configure um grupo para a área ou escolha outro destino na rotina.`
+          : "Nenhum grupo desta Organização atende todas as áreas: configure um grupo Geral ou escolha outro destino na rotina.",
+      };
+    }
+    return { sessionId: grupo.sessionId, chatId: grupo.wahaGroupId, canal: "whatsapp_group", grupoId: grupo.id, titulo: grupo.nome };
   }
 
   const cron = new CronDispatcher({
@@ -1805,6 +2293,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
         const stored = await store.findSessaoWahaByName(event.sessionId).catch(() => null);
         if (stored) {
           runtime.registerWhatsappSession(stored.sessionName, stored.riskProfile);
+          if (stored.lid) channelParts.driver.setBotIdentities?.(stored.sessionName, [stored.lid]);
           event = channelParts.driver.parseWebhookEvent(payload);
         }
       }
@@ -1826,32 +2315,50 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
       const normalized: InboundChannelMessage =
         msg.riskProfile === configuredRisk ? msg : { ...msg, riskProfile: configuredRisk };
 
-      if (normalized.isGroup && !channel.pacingPolicy.shouldProcessGroupMessage(normalized)) {
-        return { result: { outcome: "ignored", reason: "group_chatter_ignored", message: normalized } };
+      // Grupo: chama o Max (menção, "Max, …", resposta a ele, inclusive pela citação) ou é conversa.
+      let alvo = normalized;
+      let chamouOMax = true;
+      if (normalized.isGroup) {
+        const trigger = await channel.resolveGroupTrigger(normalized);
+        alvo = trigger.message;
+        chamouOMax = trigger.triggered;
+      }
+      const sessao = await store.findSessaoWahaByName(alvo.sessionId).catch(() => null);
+      const reivindicar = () =>
+        sessao ? store.tryClaimInboundMessage(sessao.organizationId, alvo.sessionId, alvo.messageId).catch(() => true) : Promise.resolve(true);
+
+      if (!chamouOMax) {
+        // Conversa do grupo sem chamar o Max: vira contexto, sem LLM (ADR-0015). Só em grupo
+        // configurado, e uma vez só mesmo com o webhook repetido.
+        const backgroundWork = (async () => {
+          if (!(await grupoAtendido(store, alvo.chatId))) return;
+          if (!(await reivindicar())) return;
+          await registrarContextoGrupo({ store }, alvo);
+        })().catch((error) => {
+          console.warn(
+            `[whatsapp] falha ao guardar contexto do grupo ${alvo.chatId}:`,
+            redactSecrets(error instanceof Error ? error.message : String(error)),
+          );
+        });
+        return { result: { outcome: "ignored", reason: "group_chatter_ignored", message: alvo }, backgroundWork };
       }
 
       // Deduplicação atômica no Postgres (evita resposta dupla em retries do webhook).
-      const sessao = await store.findSessaoWahaByName(normalized.sessionId).catch(() => null);
-      if (sessao) {
-        const claimed = await store
-          .tryClaimInboundMessage(sessao.organizationId, normalized.sessionId, normalized.messageId)
-          .catch(() => true);
-        if (!claimed) {
-          return { result: { outcome: "ignored", reason: "duplicate_message", message: normalized } };
-        }
+      if (!(await reivindicar())) {
+        return { result: { outcome: "ignored", reason: "duplicate_message", message: alvo } };
       }
 
-      const backgroundWork = handleInboundMessage(normalized, { deliver: true })
+      const backgroundWork = atenderMensagem(alvo)
         .then(() => undefined)
         .catch((error) => {
           console.error(
-            `[whatsapp] falha ao processar mensagem ${normalized.messageId} na sessão ${normalized.sessionId}:`,
+            `[whatsapp] falha ao processar mensagem ${alvo.messageId} na sessão ${alvo.sessionId}:`,
             redactSecrets(error instanceof Error ? error.message : String(error)),
           );
         });
 
       return {
-        result: { outcome: "queued", message: normalized, jobId: normalized.messageId },
+        result: { outcome: "queued", message: alvo, jobId: alvo.messageId },
         backgroundWork,
       };
     },

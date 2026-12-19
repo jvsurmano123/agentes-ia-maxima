@@ -51,6 +51,7 @@ import { AGENT_CATALOG, buildHierarchyTree } from "./hierarchy/catalog.js";
 import type { MaximaRuntime } from "./runtime.js";
 import { SimulateChatSchema, type SimulateChatInput } from "./runtime.js";
 import { ArchitectProposalSchema } from "./workflows/architect-sandbox.js";
+import { chatPrivadoDe } from "./whatsapp/grupos.js";
 
 const ERROR_STATUS: Record<GovernanceErrorCode, number> = {
   ENTRADA_INVALIDA: 400,
@@ -673,7 +674,9 @@ export function createApp(runtime: MaximaRuntime, options: CreateAppOptions = {}
   const pedidosDeps = {
     store,
     manager,
-    send: (m: { sessionId: string; chatId: string; text: string; correlationId: string }) => runtime.channel.sendMessage(m),
+    send: (m: { sessionId: string; chatId: string; text: string; correlationId: string; mentions?: string[] }) =>
+      runtime.channel.sendMessage(m),
+    chatPrivado: (telefone: string) => chatPrivadoDe(runtime.driver.driverKind, telefone),
   };
   admin.get("/pedidos-agente", async (c) =>
     c.json({ pedidos: await listarPedidosDasFazendas(pedidosDeps, operadorDe(c), filtroPedidos(c)) }),

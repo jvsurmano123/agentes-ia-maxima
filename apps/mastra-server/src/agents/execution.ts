@@ -39,6 +39,13 @@ export interface RunAgentOptions {
   attachments?: readonly InboundMediaAttachment[];
   /** Cancela a execução (ex.: cliente do Playground desconectou). */
   abortSignal?: AbortSignal;
+  /** Instrução extra de sistema só desta execução (ex.: regras do Grupo de Área). */
+  system?: string;
+  /**
+   * Mensagens de contexto só desta execução (ex.: conversa recente do grupo): o modelo as lê,
+   * mas elas não entram na memória nem passam pelos guardrails do pedido.
+   */
+  context?: readonly string[];
 }
 
 type TripwireLike = { reason?: string; processorId?: string; metadata?: unknown } | undefined;
@@ -84,6 +91,10 @@ export async function runAgent(agent: Agent, prompt: string, options: RunAgentOp
     maxSteps: options.maxSteps ?? 8,
     ...(options.useMemory ? { memory: { thread: scope.thread, resource: scope.resource } } : {}),
     ...(options.abortSignal ? { abortSignal: options.abortSignal } : {}),
+    ...(options.system ? { system: options.system } : {}),
+    ...(options.context && options.context.length > 0
+      ? { context: options.context.map((content) => ({ role: "user" as const, content })) }
+      : {}),
   };
   const hasAttachments = Boolean(options.attachments && options.attachments.length > 0);
   const inputMessage = hasAttachments

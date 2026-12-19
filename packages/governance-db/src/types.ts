@@ -834,6 +834,8 @@ export interface ResolveRequestContextInput {
   senderPhone?: string;
   /** Obrigatório para `whatsapp_group` (`...@g.us`). */
   wahaGroupId?: string;
+  /** Nome do perfil no WhatsApp: identifica quem fala sem cadastro num Grupo de Área. */
+  senderName?: string;
   /** Obrigatório para `admin_web`, `cron` e `eval` (identidade já autenticada). */
   userRef?: AprovadorRef;
   /** Organização cliente alvo escolhida via Carteira (apenas usuários da Organização interna). */
@@ -849,14 +851,15 @@ export type IdentityDenialCode =
   | "ORGANIZACAO_INATIVA"
   | "GRUPO_NAO_CADASTRADO"
   | "GRUPO_INATIVO"
-  | "USUARIO_SEM_ACESSO_AO_GRUPO"
+  | "GRUPO_NAO_CONFIGURADO"
   | "CARTEIRA_NAO_AUTORIZADA";
 
 export type ResolveRequestContextResult =
   | {
       ok: true;
       context: RequestContextData;
-      usuario: UsuarioRecord;
+      /** `null` para quem fala sem cadastro num Grupo de Área (`context.naoCadastrado`). */
+      usuario: UsuarioRecord | null;
       grupo: GrupoWhatsappRecord | null;
       /** Organização efetivamente operada (própria, do grupo ou alvo da Carteira). */
       operatingOrganizationId: string;

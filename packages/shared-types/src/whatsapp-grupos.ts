@@ -313,3 +313,23 @@ export const KIT_STATUS_LABELS: Record<KitStatus, string> = {
   concluido_com_falhas: "Concluído com falhas",
   falhou: "Falhou",
 };
+
+// ---------------------------------------------------------------------------
+// Destino das rotinas agendadas
+// ---------------------------------------------------------------------------
+/**
+ * Para onde vai a mensagem de uma rotina (`payload.destino`). Sem destino, vale o grupo da
+ * área do agente; se nenhum grupo atende a área, a execução falha com o motivo.
+ */
+export const DestinoRotinaSchema = z.discriminatedUnion("tipo", [
+  z.object({ tipo: z.literal("grupo_da_area") }).strict(),
+  z.object({ tipo: z.literal("grupo"), grupoId: Uuid }).strict(),
+  z.object({ tipo: z.literal("privado"), usuarioId: Uuid }).strict(),
+]);
+export type DestinoRotina = z.infer<typeof DestinoRotinaSchema>;
+
+export const DESTINO_ROTINA_LABELS: Record<DestinoRotina["tipo"], string> = {
+  grupo_da_area: "Grupo da área (automático)",
+  grupo: "Um grupo escolhido",
+  privado: "Privado de uma pessoa",
+};
