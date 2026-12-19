@@ -8,6 +8,7 @@
  * Concessões, sessões WAHA, Telas Vermelhas, agentes dinâmicos e arquiteto).
  */
 import { timingSafeEqual } from "node:crypto";
+import { waitUntil } from "@vercel/functions";
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { cors } from "hono/cors";
 import { stream } from "hono/streaming";
@@ -266,8 +267,32 @@ export function createApp(runtime: MaximaRuntime, options: CreateAppOptions = {}
   // -------------------------------------------------------------------------
   // Públicas
   // -------------------------------------------------------------------------
-  app.get("/health", (c) =>
-    c.json({
+  app.get("/health", async (c) => {
+    const driverKind = runtime.driver.driverKind ?? "in-memory";
+    const checkWhatsapp = c.req.query("probe") === "whatsapp";
+    let whatsappHealth: { status: "ok" | "degraded" | "offline"; detalhe: string; driver: string } = {
+      status: driverKind === "in-memory" ? "degraded" : "ok",
+      detalhe:
+        driverKind === "evolution"
+          ? "Evolution API v2 configurada (multi-sessão)"
+          : driverKind === "waha"
+            ? "WAHA Plus (GOWS) configurado"
+            : "Driver em memória (defina EVOLUTION_BASE_URL + EVOLUTION_API_KEY)",
+      driver: driverKind,
+    };
+    if (checkWhatsapp && runtime.driver.checkHealth) {
+      const probe = await runtime.driver.checkHealth().catch((err) => ({
+        ok: false,
+        detail: err instanceof Error ? err.message : String(err),
+      }));
+      whatsappHealth = {
+        status: probe.ok ? "ok" : "offline",
+        detalhe: probe.detail,
+        driver: driverKind,
+      };
+    }
+
+    return c.json({
       status: "ok",
       servico: "@maxima/mastra-server",
       agentes: Object.keys(runtime.agents.all).length,
@@ -280,22 +305,56 @@ export function createApp(runtime: MaximaRuntime, options: CreateAppOptions = {}
         inicializado: runtime.storageStatus.inicializado,
         ...(runtime.storageStatus.erro ? { erro: runtime.storageStatus.erro } : {}),
       },
+      whatsappDriver: driverKind,
+      whisperConfigurado: Boolean(runtime.config.whisper.baseUrl),
       sessoesWhatsapp: Object.keys(runtime.config.waha.sessions),
-    }),
-  );
+      services: {
+        whatsapp: whatsappHealth,
+        mastra: {
+          status: "ok",
+          detalhe: `${Object.keys(runtime.agents.all).length} agentes · ${runtime.canonicalSkills.length} POPs`,
+        },
+        supabase: {
+          status: store.kind === "postgres" ? "ok" : "degraded",
+          detalhe: store.kind === "postgres" ? "PostgreSQL RLS ativo" : "Modo em memória",
+        },
+      },
+    });
+  });
 
-  app.post("/webhooks/waha", async (c) => {
+  const handleWhatsappWebhook = async (c: Context) => {
     const raw = await c.req.text();
     const headers: Record<string, string> = {};
     c.req.raw.headers.forEach((value, key) => {
       headers[key] = value;
     });
-    const signature = headers["x-webhook-hmac"] ?? headers["x-hub-signature-256"] ?? headers["x-signature"] ?? null;
-    const result = await runtime.processWebhook(raw, { signature, headers });
+    const signature =
+      headers["x-webhook-hmac"] ??
+      headers["x-webhook-secret"] ??
+      headers["x-hub-signature-256"] ??
+      headers["x-signature"] ??
+      null;
+
+    const { result, backgroundWork } = await runtime.processWebhookAsync(raw, { signature, headers });
+    if (backgroundWork) {
+      try {
+        waitUntil(backgroundWork);
+      } catch {
+        // Fora do runtime da Vercel (ex.: testes ou Node local): executa sem derrubar a resposta.
+        void backgroundWork;
+      }
+    }
     if (result.outcome === "invalid_signature") return c.json({ outcome: result.outcome }, 401);
     if (result.outcome === "invalid_payload") return c.json({ outcome: result.outcome }, 400);
-    return c.json({ outcome: result.outcome, ...("reason" in result && result.reason ? { reason: result.reason } : {}) }, 200);
-  });
+    return c.json(
+      { outcome: result.outcome, ...("reason" in result && result.reason ? { reason: result.reason } : {}) },
+      200,
+    );
+  };
+
+  app.post("/webhooks/whatsapp", handleWhatsappWebhook);
+  app.post("/webhooks/evolution", handleWhatsappWebhook);
+  app.post("/webhooks/waha", handleWhatsappWebhook);
 
   // -------------------------------------------------------------------------
   // Protegidas

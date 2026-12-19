@@ -14,10 +14,15 @@ import {
   normalizeSessionsConfig,
   type ChannelDriver,
   type ChannelSendResult,
+  type EnsureSessionOptions,
   type MessageQueue,
+  type PairingCodeResult,
   type SessionDisconnectAlert,
   type SessionStatus,
   type SessionStatusSnapshot,
+  type StartSessionResult,
+  type WhatsAppGroupInfo,
+  type WhatsAppPresence,
   type WhatsAppSessionsConfig,
   type WhatsAppSessionDefinition,
 } from "./types.js";
@@ -34,9 +39,20 @@ export interface WhatsAppChannelAdapterOptions {
   onInboundMessage?: (
     message: InboundChannelMessage,
   ) => Promise<void> | void;
+  /** Chamado em TODA transição de status de sessão (`WORKING`, `SCAN_QR_CODE`, `STOPPED`, `FAILED`, `STARTING`). */
+  onSessionStatus?: (
+    snapshot: SessionStatusSnapshot,
+  ) => Promise<void> | void;
   onDisconnectAlert?: (
     alert: SessionDisconnectAlert,
   ) => Promise<void> | void;
+  /**
+   * Auto-descoberta sob demanda de sessão (ex.: cold-start serverless quando uma sessão
+   * foi criada recentemente no banco e ainda não estava no Map local).
+   */
+  onEnsureSession?: (
+    sessionId: string,
+  ) => Promise<SessionRiskProfile | null> | SessionRiskProfile | null;
   /** Optional hook marking a message as an explicit POP event. */
   isExplicitPopEvent?: (message: InboundChannelMessage) => boolean;
 }
@@ -92,8 +108,14 @@ export class WhatsAppChannelAdapter {
   private readonly onInboundMessage:
     | ((message: InboundChannelMessage) => Promise<void> | void)
     | undefined;
+  private readonly onSessionStatus:
+    | ((snapshot: SessionStatusSnapshot) => Promise<void> | void)
+    | undefined;
   private readonly onDisconnectAlert:
     | ((alert: SessionDisconnectAlert) => Promise<void> | void)
+    | undefined;
+  private readonly onEnsureSession:
+    | ((sessionId: string) => Promise<SessionRiskProfile | null> | SessionRiskProfile | null)
     | undefined;
   private readonly isExplicitPopEvent:
     | ((message: InboundChannelMessage) => boolean)
@@ -115,8 +137,20 @@ export class WhatsAppChannelAdapter {
     this.now = options.now ?? (() => Date.now());
     this.random = options.random ?? Math.random;
     this.onInboundMessage = options.onInboundMessage;
+    this.onSessionStatus = options.onSessionStatus;
     this.onDisconnectAlert = options.onDisconnectAlert;
+    this.onEnsureSession = options.onEnsureSession;
     this.isExplicitPopEvent = options.isExplicitPopEvent;
+  }
+
+  registerSession(sessionId: string, riskProfile: SessionRiskProfile): void {
+    this.sessions.set(sessionId, riskProfile);
+    this.driver.registerSession?.(sessionId, riskProfile);
+  }
+
+  unregisterSession(sessionId: string): void {
+    this.sessions.delete(sessionId);
+    this.driver.unregisterSession?.(sessionId);
   }
 
   getSessionDefinition(sessionId: string): WhatsAppSessionDefinition | undefined {
@@ -189,7 +223,19 @@ export class WhatsAppChannelAdapter {
   }
 
   async processWebhookPayload(payload: unknown): Promise<WebhookProcessResult> {
-    const event = this.driver.parseWebhookEvent(payload);
+    let event = this.driver.parseWebhookEvent(payload);
+    if (
+      event.type === "ignored" &&
+      event.reason === "unknown_session" &&
+      event.sessionId &&
+      this.onEnsureSession
+    ) {
+      const discovered = await this.onEnsureSession(event.sessionId);
+      if (discovered) {
+        this.registerSession(event.sessionId, discovered);
+        event = this.driver.parseWebhookEvent(payload);
+      }
+    }
     switch (event.type) {
       case "message":
         return this.ingestInboundMessage(event.message);
@@ -328,6 +374,10 @@ export class WhatsAppChannelAdapter {
       return { outcome: "ignored", reason: "unknown_session" };
     }
 
+    if (this.onSessionStatus) {
+      await this.onSessionStatus(snapshot);
+    }
+
     if (!DISCONNECT_STATUSES.has(snapshot.status)) {
       return { outcome: "status", status: snapshot };
     }
@@ -382,6 +432,71 @@ export class WhatsAppChannelAdapter {
   async requestQrCode(sessionId: string): Promise<string | null> {
     const result = await this.driver.getQrCode(sessionId);
     return result.qrCode;
+  }
+
+  async ensureSession(
+    sessionId: string,
+    options?: EnsureSessionOptions,
+  ): Promise<StartSessionResult> {
+    if (this.driver.ensureSession) {
+      return this.driver.ensureSession(sessionId, options);
+    }
+    return this.driver.startSession(sessionId);
+  }
+
+  async requestPairingCode(
+    sessionId: string,
+    phoneNumber: string,
+  ): Promise<PairingCodeResult> {
+    if (!this.driver.requestPairingCode) {
+      return { sessionId, pairingCode: null, phoneNumber };
+    }
+    return this.driver.requestPairingCode(sessionId, phoneNumber);
+  }
+
+  async listGroups(sessionId: string): Promise<WhatsAppGroupInfo[]> {
+    if (!this.driver.listGroups) return [];
+    return this.driver.listGroups(sessionId);
+  }
+
+  async sendPresence(
+    sessionId: string,
+    chatId: string,
+    presence: WhatsAppPresence,
+    delayMs?: number,
+  ): Promise<void> {
+    if (this.driver.sendPresence) {
+      await this.driver.sendPresence(sessionId, chatId, presence, delayMs);
+    }
+  }
+
+  async markAsRead(
+    sessionId: string,
+    chatId: string,
+    messageId: string,
+  ): Promise<void> {
+    if (this.driver.markAsRead) {
+      await this.driver.markAsRead(sessionId, chatId, messageId);
+    }
+  }
+
+  async logoutSession(sessionId: string): Promise<void> {
+    if (this.driver.logoutSession) {
+      await this.driver.logoutSession(sessionId);
+    }
+  }
+
+  async deleteSession(sessionId: string): Promise<void> {
+    if (this.driver.deleteSession) {
+      await this.driver.deleteSession(sessionId);
+    }
+  }
+
+  async restartSession(sessionId: string): Promise<StartSessionResult> {
+    if (this.driver.restartSession) {
+      return this.driver.restartSession(sessionId);
+    }
+    return this.driver.startSession(sessionId);
   }
 
   getScheduledTimestamps(sessionId: string): number[] {

@@ -2,5 +2,8 @@ export * from "./types.js";
 export * from "./pacing.js";
 export * from "./queue.js";
 export * from "./adapter.js";
+export * from "./formatting.js";
+export * from "./media.js";
+export * from "./drivers/evolution.js";
 export * from "./drivers/waha-gows.js";
 export * from "./drivers/in-memory.js";

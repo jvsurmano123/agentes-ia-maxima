@@ -70,4 +70,14 @@ No painel da Vercel, use **Instant Rollback** no deploy anterior de cada projeto
 vercel rollback <url-do-deploy-anterior> --scope jvsurmanos-projects
 ```
 
-Se o Admin novo depende de rota nova da API, volte o Admin antes da API.
+- Se o Admin novo depende de rota nova da API, volte o Admin antes da API.
+
+## Gateway WhatsApp (Evolution API v2 na VPS)
+
+A Evolution API v2 roda isolada na VPS em `/opt/evolution-api` (Postgres 16 + Redis 7 dedicados) atrás do Caddy com HTTPS automático (`https://evolution.187-127-1-42.sslip.io`), sem interferir no WAHA Core do Máxima Sensores.
+
+- Subir/atualizar: `cd /opt/evolution-api && docker compose up -d`
+- Logs: `docker logs -f evolution-api --tail 100`
+- Saúde: `curl -s -H "apikey: $EVOLUTION_API_KEY" https://evolution.187-127-1-42.sslip.io/instance/fetchInstances`
+- Transcrição de áudio: usa o container Whisper/Speaches (`https://whisper.187-127-1-42.sslip.io/v1`, modelo `Systran/faster-whisper-small`).
+- Webhooks: cada instância criada pelo painel `/whatsapp` aponta automaticamente para `https://agentes-ia-maxima-api.vercel.app/webhooks/whatsapp` com header `x-webhook-secret`.

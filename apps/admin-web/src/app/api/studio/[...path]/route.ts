@@ -121,6 +121,8 @@ async function encaminhar(request: NextRequest, ctx: { params: Promise<{ path: s
     const texto = await upstream.text();
     const respostaHeaders = new Headers({ "cache-control": "no-store" });
     if (tipo) respostaHeaders.set("content-type", tipo);
+    const disp = upstream.headers.get("content-disposition");
+    if (disp) respostaHeaders.set("content-disposition", disp);
     return new Response(upstream.status === 204 ? null : texto, {
       status: upstream.status,
       headers: respostaHeaders,

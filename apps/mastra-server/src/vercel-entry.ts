@@ -37,6 +37,8 @@ async function getApp(): Promise<Hono> {
       });
       await runtime.initStorage();
       await bootstrapOrganizations(runtime);
+      // Liga os consumidores do canal (fila direta em memória) sem iniciar o loop de CronDispatcher.
+      await runtime.channel.start();
       return createApp(runtime);
     })().catch((err) => {
       appPromise = null;

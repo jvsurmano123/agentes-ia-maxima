@@ -10,6 +10,8 @@ export const InboundMediaSchema = z.object({
   base64: z.string().optional(),
   filename: z.string().optional(),
   caption: z.string().optional(),
+  /** Identificador de mensagem/chave do provedor para download sob demanda (ex.: Evolution API). */
+  mediaMessageId: z.string().optional(),
 });
 export type InboundMedia = z.infer<typeof InboundMediaSchema>;
 
@@ -21,6 +23,10 @@ export const InboundChannelMessageSchema = z.object({
   isGroup: z.boolean(),
   senderPhone: z.string().min(5),
   senderName: z.string().optional(),
+  /** LID original do WhatsApp quando resolvido via remoteJidAlt/participantAlt. */
+  senderLid: z.string().optional(),
+  /** JID preferencial de resposta quando diferente do chatId original. */
+  replyChatId: z.string().optional(),
   text: z.string().default(""),
   media: InboundMediaSchema.optional(),
   mentionsBot: z.boolean().default(false),

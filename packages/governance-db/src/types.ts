@@ -28,6 +28,13 @@ import type {
   SessionRiskProfile,
   SkillPopFrontmatter,
   TelaVermelhaStatus,
+  WhatsappConversaDetalhe,
+  WhatsappConversaResumo,
+  WhatsappConversasMetricas,
+  WhatsappDirecaoMensagem,
+  WhatsappMensagemSalva,
+  WhatsappMidiaResumo,
+  WhatsappStatusEntrega,
 } from "@maxima/shared-types";
 
 export type StatusDinamico = "sandbox" | "ativo" | "inativo";
@@ -99,6 +106,8 @@ export interface CarteiraRecord {
   nivelPermissao: NivelPermissao;
 }
 
+export type SessaoWahaDriver = "evolution" | "waha";
+
 export interface SessaoWahaRecord {
   id: string;
   organizationId: string;
@@ -106,6 +115,17 @@ export interface SessaoWahaRecord {
   riskProfile: SessionRiskProfile;
   status: SessaoWahaStatus;
   ultimoEventoEm: string | null;
+  phoneNumber: string | null;
+  pushName: string | null;
+  driver: SessaoWahaDriver;
+  lastError: string | null;
+}
+
+export interface AtualizarStatusSessaoExtra {
+  phoneNumber?: string | null;
+  pushName?: string | null;
+  driver?: SessaoWahaDriver;
+  lastError?: string | null;
 }
 
 export interface GrupoWhatsappRecord {
@@ -409,6 +429,7 @@ export interface RegistrarSessaoWahaInput {
   sessionName: string;
   riskProfile: SessionRiskProfile;
   status?: SessaoWahaStatus;
+  driver?: SessaoWahaDriver;
 }
 
 export interface RegistrarGrupoWhatsappInput {
@@ -716,4 +737,65 @@ export interface RegistrarTurnoPlaygroundInput {
   erro: { code: string; message: string } | null;
   eventos: PlaygroundEventoGravado[];
   duracaoMs: number | null;
+}
+
+// ---------------------------------------------------------------------------
+// Conversas reais de WhatsApp (migration 0009) — histórico completo + observabilidade
+// ---------------------------------------------------------------------------
+export type WhatsappConversaRecord = WhatsappConversaResumo;
+export type WhatsappMensagemRecord = WhatsappMensagemSalva;
+export type WhatsappConversaDetalheRecord = WhatsappConversaDetalhe;
+
+export interface RegistrarMensagemWhatsappInput {
+  sessionName: string;
+  chatId: string;
+  canal: PlaygroundChannel;
+  /** Título da thread (nome do usuário/contato ou nome do grupo). */
+  titulo?: string;
+  contatoTelefone?: string | null;
+  contatoNome?: string | null;
+  usuarioId?: string | null;
+  grupoId?: string | null;
+  riskProfile?: SessionRiskProfile;
+  direcao: WhatsappDirecaoMensagem;
+  providerMessageId?: string | null;
+  correlationId?: string | null;
+  remetenteTelefone?: string | null;
+  remetenteNome?: string | null;
+  remetenteUsuarioId?: string | null;
+  texto: string;
+  textoTranscrito?: string | null;
+  midia?: WhatsappMidiaResumo | null;
+  statusExecucao?: string | null;
+  statusEntrega?: WhatsappStatusEntrega | null;
+  erroEntrega?: string | null;
+  agenteId?: string | null;
+  modeloUsado?: string | null;
+  latenciaMs?: number | null;
+  raioX?: PlaygroundSimulateResponse | null;
+  eventos?: PlaygroundEventoGravado[];
+  enviadoEm?: string;
+}
+
+export interface ListWhatsappConversasFiltro {
+  q?: string;
+  canal?: PlaygroundChannel;
+  sessionName?: string;
+  status?: string;
+  agenteId?: string;
+  somenteComAlerta?: boolean;
+  somentePausadas?: boolean;
+  limit?: number;
+  offset?: number;
+}
+
+export interface ListWhatsappConversasResult {
+  conversas: WhatsappConversaRecord[];
+  total: number;
+  metricas: WhatsappConversasMetricas;
+}
+
+export interface UpdateWhatsappConversaPatch {
+  agentePausado?: boolean;
+  observacoesOperador?: string | null;
 }

@@ -7,3 +7,4 @@ export * from "./studio.js";
 export * from "./admin.js";
 export * from "./metodologia.js";
 export * from "./equipes.js";
+export * from "./whatsapp-conversas.js";

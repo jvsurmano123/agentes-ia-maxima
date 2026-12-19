@@ -14,12 +14,19 @@ import type { Agent } from "@mastra/core/agent";
 import { createTool } from "@mastra/core/tools";
 import { MastraStorageExporter, Observability } from "@mastra/observability";
 import {
+  EvolutionApiDriver,
   InMemoryChannelDriver,
   InMemoryMessageQueue,
   PgBossMessageQueue,
   WahaGowsDriver,
   WhatsAppChannelAdapter,
+  WhisperTranscriber,
+  formatMarkdownForWhatsApp,
+  processInboundMedia,
+  splitWhatsAppMessage,
+  type AudioTranscriber,
   type ChannelDriver,
+  type InboundMediaAttachment,
   type MessageQueue,
   type RawWebhookAuth,
   type WebhookProcessResult,
@@ -35,6 +42,7 @@ import {
 import {
   ehRotinaCobranca,
   PlaygroundSimulateRequestSchema,
+  type PlaygroundEventoGravado,
   type PlaygroundRunEvent,
   type CarteiraEntry,
   type EscopoRegistro,
@@ -43,6 +51,7 @@ import {
   type PlaygroundSimulateResponse,
   type RequestContextData,
   type SkillPopDocument,
+  type WhatsappMidiaResumo,
 } from "@maxima/shared-types";
 import type { AnyWorkflow } from "@mastra/core/workflows";
 import { loadCanonicalSkills } from "@maxima/sop-engine";
@@ -129,6 +138,8 @@ export interface MaximaRuntimeOptions {
   credentials?: ProviderCredentialResolver;
   /** Ambiente usado no fallback de chaves de provedores (padrão `process.env`). */
   env?: Record<string, string | undefined>;
+  /** Transcritor de áudio (padrão: Whisper/Speaches via WHISPER_BASE_URL). */
+  transcriber?: AudioTranscriber | null;
   /**
    * Carrega as Sessões WAHA já registradas no GovernanceStore no canal (padrão `true`).
    * Garante que sessões criadas pelo Painel continuem válidas após restart.
@@ -257,6 +268,15 @@ export interface MaximaRuntime {
   listOrganizationIds(): string[];
   handleInboundMessage(msg: InboundChannelMessage, options?: HandleInboundOptions): Promise<InboundHandlingResult>;
   processWebhook(rawBody: string, auth?: RawWebhookAuth): Promise<WebhookProcessResult>;
+  /**
+   * Processamento de webhook otimizado para Vercel Serverless (`waitUntil`): valida assinatura,
+   * aplica deduplicação atômica no Postgres e separa o processamento pesado dos agentes em
+   * `backgroundWork` para devolver `200 OK` ao gateway em <150ms.
+   */
+  processWebhookAsync(
+    rawBody: string,
+    auth?: RawWebhookAuth,
+  ): Promise<{ result: WebhookProcessResult; backgroundWork?: Promise<void> }>;
   simulateChat(input: z.input<typeof SimulateChatSchema>): Promise<InboundHandlingResult>;
   /**
    * Igual a `simulateChat`, mas emite os eventos ao vivo (`PlaygroundRunEvent`) em `onEvent`.
@@ -440,34 +460,125 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
   const definitionFor = async (id: string, ctx: RequestContextData): Promise<MaximaAgentDefinition | undefined> =>
     (await agentManager.getDefinition(agentOrganizationId(ctx), id)) ?? getAgentDefinition(id);
 
-  // Canal WhatsApp.
+  // Canal WhatsApp (Evolution API v2 multi-sessão | WAHA Plus GOWS | In-Memory).
+  const isDirectQueue =
+    config.whatsapp.queueMode === "direct" ||
+    (config.whatsapp.queueMode === "auto" && config.whatsapp.isVercel);
+
+  const transcriber: AudioTranscriber | null =
+    options.transcriber !== undefined
+      ? options.transcriber
+      : config.whisper.baseUrl
+        ? new WhisperTranscriber({
+            baseUrl: config.whisper.baseUrl,
+            ...(config.whisper.apiKey ? { apiKey: config.whisper.apiKey } : {}),
+            model: config.whisper.model,
+            language: "pt",
+          })
+        : null;
+
   const channelParts = options.channel ?? (() => {
-    if (config.waha.baseUrl && config.env === "production") {
+    const resolvedDriverKind = (() => {
+      if (config.whatsapp.driver !== "auto") return config.whatsapp.driver;
+      if (config.whatsapp.evolutionBaseUrl && config.whatsapp.evolutionApiKey) return "evolution";
+      if (config.waha.baseUrl && config.env === "production") return "waha";
+      return "in-memory";
+    })();
+
+    const queue: MessageQueue =
+      !isDirectQueue && config.databaseUrl && resolvedDriverKind !== "in-memory"
+        ? new PgBossMessageQueue({ connectionString: config.databaseUrl })
+        : new InMemoryMessageQueue({ honorDelays: !isDirectQueue && resolvedDriverKind !== "in-memory" });
+
+    if (resolvedDriverKind === "evolution" && config.whatsapp.evolutionBaseUrl && config.whatsapp.evolutionApiKey) {
+      return {
+        driver: new EvolutionApiDriver({
+          baseUrl: config.whatsapp.evolutionBaseUrl,
+          apiKey: config.whatsapp.evolutionApiKey,
+          ...(config.whatsapp.webhookSecret ? { webhookSecret: config.whatsapp.webhookSecret } : {}),
+          ...(config.whatsapp.webhookPublicUrl ? { webhookUrl: config.whatsapp.webhookPublicUrl } : {}),
+          sessions: config.waha.sessions,
+        }) as ChannelDriver,
+        queue,
+      };
+    }
+
+    if (resolvedDriverKind === "waha" && config.waha.baseUrl) {
       return {
         driver: new WahaGowsDriver({
           baseUrl: config.waha.baseUrl,
           ...(config.waha.apiKey ? { apiKey: config.waha.apiKey } : {}),
-          ...(config.waha.webhookSecret ? { webhookSecret: config.waha.webhookSecret } : {}),
+          ...(config.whatsapp.webhookSecret ? { webhookSecret: config.whatsapp.webhookSecret } : {}),
+          ...(config.whatsapp.webhookPublicUrl ? { webhookUrl: config.whatsapp.webhookPublicUrl } : {}),
           sessions: config.waha.sessions,
         }) as ChannelDriver,
-        queue: (config.databaseUrl
-          ? new PgBossMessageQueue({ connectionString: config.databaseUrl })
-          : new InMemoryMessageQueue({ honorDelays: true })) as MessageQueue,
+        queue,
       };
     }
+
     return {
       driver: new InMemoryChannelDriver({ sessions: config.waha.sessions }) as ChannelDriver,
       queue: new InMemoryMessageQueue() as MessageQueue,
     };
   })();
 
+  const isRealGateway =
+    channelParts.driver.driverKind === "evolution" || channelParts.driver.driverKind === "waha";
+
   const channel = new WhatsAppChannelAdapter({
     driver: channelParts.driver,
     queue: channelParts.queue,
     sessions: config.waha.sessions,
-    ...(config.waha.webhookSecret ? { webhookSecret: config.waha.webhookSecret } : {}),
+    ...(config.whatsapp.webhookSecret ? { webhookSecret: config.whatsapp.webhookSecret } : {}),
     onInboundMessage: async (msg) => {
       await handleInboundMessage(msg);
+    },
+    onEnsureSession: async (sessionId) => {
+      const stored = await store.findSessaoWahaByName(sessionId).catch(() => null);
+      if (!stored) return null;
+      config.waha.sessions[stored.sessionName] = stored.riskProfile;
+      return stored.riskProfile;
+    },
+    onSessionStatus: async (snapshot) => {
+      if (snapshot.status === "UNKNOWN") return;
+      const persisted = await store
+        .atualizarStatusSessaoWaha(snapshot.sessionId, snapshot.status, new Date(snapshot.updatedAt), {
+          ...(snapshot.phoneNumber !== undefined ? { phoneNumber: snapshot.phoneNumber } : {}),
+          ...(snapshot.pushName !== undefined ? { pushName: snapshot.pushName } : {}),
+          ...(snapshot.status === "WORKING" ? { lastError: null } : {}),
+          ...(snapshot.lastError !== undefined ? { lastError: snapshot.lastError } : {}),
+        })
+        .catch(() => null);
+      if (persisted) {
+        await store
+          .appendAuditLog(persisted.organizationId, {
+            correlationId: `whatsapp:status:${snapshot.sessionId}:${Date.now()}`,
+            eventType: "whatsapp.sessao_status",
+            payload: {
+              sessionName: snapshot.sessionId,
+              status: snapshot.status,
+              phoneNumber: persisted.phoneNumber,
+            },
+          })
+          .catch(() => undefined);
+      }
+    },
+    onDisconnectAlert: async (alert) => {
+      const sessao = await store.findSessaoWahaByName(alert.sessionId).catch(() => null);
+      if (!sessao) return;
+      await store
+        .appendAuditLog(sessao.organizationId, {
+          correlationId: `whatsapp:disconnect:${alert.sessionId}:${Date.now()}`,
+          eventType: "whatsapp.sessao_desconectada",
+          payload: {
+            sessionName: alert.sessionId,
+            riskProfile: alert.riskProfile,
+            status: alert.status,
+            reason: alert.reason,
+            detail: alert.detail,
+          },
+        })
+        .catch(() => undefined);
     },
   });
 
@@ -689,13 +800,40 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
   // -------------------------------------------------------------------------
   async function deliver(msg: InboundChannelMessage, text: string, correlationId: string, enabled: boolean): Promise<boolean> {
     if (!enabled || !text) return false;
-    await channel.sendMessage({
-      sessionId: msg.sessionId,
-      chatId: msg.chatId,
-      text,
-      replyToMessageId: msg.messageId,
-      correlationId,
-    });
+    const chatTarget = msg.replyChatId ?? msg.chatId;
+    const formatted = isRealGateway ? formatMarkdownForWhatsApp(text) : text;
+    const chunks = isRealGateway ? splitWhatsAppMessage(formatted) : [formatted];
+    if (chunks.length === 0) return false;
+
+    // Em modo serverless (Vercel `waitUntil`) com gateway real, envia cada bolha aguardando
+    // o pacing antes de resolver, garantindo que a lambda não congele antes do envio.
+    if (isRealGateway && isDirectQueue) {
+      for (let i = 0; i < chunks.length; i += 1) {
+        const chunk = chunks[i]!;
+        if (i > 0) {
+          const delayMs = channel.pacingPolicy.computeInterMessageDelay(msg.riskProfile);
+          await new Promise((r) => setTimeout(r, Math.min(delayMs, 3_000)));
+        }
+        await channelParts.driver.sendMessage({
+          sessionId: msg.sessionId,
+          chatId: chatTarget,
+          text: chunk,
+          ...(i === 0 ? { replyToMessageId: msg.messageId } : {}),
+          correlationId,
+        });
+      }
+      return true;
+    }
+
+    for (let i = 0; i < chunks.length; i += 1) {
+      await channel.sendMessage({
+        sessionId: msg.sessionId,
+        chatId: chatTarget,
+        text: chunks[i]!,
+        ...(i === 0 ? { replyToMessageId: msg.messageId } : {}),
+        correlationId,
+      });
+    }
     return true;
   }
 
@@ -715,8 +853,74 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
       toolResolutions: [] as RunState["toolResolutions"],
       modelUsed: null as string | null,
     };
-    // Playground ao vivo: `start` é SEMPRE o primeiro evento (emitido no máximo uma vez).
-    const onEvent = opts.onEvent;
+
+    // Histórico completo de conversas reais de WhatsApp (não inclui simulações `sim_*` do Playground).
+    const shouldPersistHistory = !msg.messageId.startsWith("sim_");
+    const chatKey = msg.isGroup ? msg.chatId : (msg.replyChatId ?? msg.chatId);
+    const recordedEvents: PlaygroundEventoGravado[] = [];
+    let transcribedText: string | null = null;
+    let mediaSummary: WhatsappMidiaResumo | null = msg.media
+      ? {
+          kind: msg.media.kind,
+          mimeType: msg.media.mimeType,
+          ...(msg.media.filename ? { filename: msg.media.filename } : {}),
+          ...(msg.media.caption ? { caption: msg.media.caption } : {}),
+        }
+      : null;
+    let historyOrgId: string | null = null;
+    let historyTitle: string | null = msg.senderName?.trim() || msg.senderPhone || null;
+    let historyUsuarioId: string | null = null;
+    let historyGrupoId: string | null = null;
+    let historyContatoNome: string | null = msg.senderName?.trim() || null;
+    let historyContatoTelefone: string | null = msg.isGroup ? null : msg.senderPhone;
+    let skipHistoryPersistence = false;
+    let inboundPersisted = false;
+
+    const persistInboundHistory = async (orgId: string) => {
+      if (!shouldPersistHistory || skipHistoryPersistence || inboundPersisted) return;
+      inboundPersisted = true;
+      try {
+        await store.registrarMensagemWhatsapp(orgId, {
+          sessionName: msg.sessionId,
+          chatId: chatKey,
+          canal: msg.isGroup ? "whatsapp_group" : "whatsapp_dm",
+          ...(historyTitle ? { titulo: historyTitle } : {}),
+          contatoTelefone: historyContatoTelefone,
+          contatoNome: historyContatoNome,
+          usuarioId: historyUsuarioId,
+          grupoId: historyGrupoId,
+          riskProfile: msg.riskProfile,
+          direcao: "inbound",
+          providerMessageId: msg.messageId,
+          correlationId,
+          remetenteTelefone: msg.senderPhone,
+          remetenteNome: historyContatoNome ?? msg.senderName ?? null,
+          remetenteUsuarioId: historyUsuarioId,
+          texto: msg.text,
+          textoTranscrito: transcribedText,
+          midia: mediaSummary,
+          statusEntrega: "recebida",
+          enviadoEm: msg.timestamp,
+        });
+      } catch (err) {
+        console.warn(
+          `[whatsapp] falha ao salvar mensagem inbound no histórico (${msg.sessionId} → ${chatKey}):`,
+          redactSecrets(err instanceof Error ? err.message : String(err)),
+        );
+      }
+    };
+
+    // Playground ao vivo + gravador de timeline para histórico real do WhatsApp.
+    const userOnEvent = opts.onEvent;
+    const onEvent: RunEventListener | undefined =
+      userOnEvent || shouldPersistHistory
+        ? (event) => {
+            if (shouldPersistHistory && event.type !== "text-delta") {
+              recordedEvents.push({ t: Math.max(0, Date.now() - startedAt), evento: event });
+            }
+            if (userOnEvent) safeEmit(userOnEvent, event);
+          }
+        : undefined;
     let started = false;
     const ensureStart = (extra: { modelUsed: string | null; critico?: boolean }) => {
       if (started || !onEvent) return;
@@ -745,7 +949,10 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     };
 
     type Partial0 = Pick<InboundHandlingResult, "status" | "resposta" | "organizationId" | "effectiveOrganizationId" | "routing"> &
-      Partial<Pick<InboundHandlingResult, "trail" | "telaVermelhaId" | "workflowRunId">>;
+      Partial<Pick<InboundHandlingResult, "trail" | "telaVermelhaId" | "workflowRunId">> & {
+        /** Quando true (ex.: agente pausado), não registra bolha `outbound_agente`. */
+        skipOutboundHistory?: boolean;
+      };
     const finish = async (partial: Partial0): Promise<InboundHandlingResult> => {
       const kind = (toolId: string) => (deterministicIds.has(toolId) ? ("deterministica" as const) : ("externa" as const));
       const toolLog = xr.toolLog.map((r) => ({
@@ -782,7 +989,72 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
         targetAgentId,
         mode,
       };
-      const delivered = await deliver(msg, result.resposta, correlationId, shouldDeliver);
+      let delivered = false;
+      let deliveryError: string | null = null;
+      try {
+        delivered = await deliver(msg, result.resposta, correlationId, shouldDeliver);
+      } catch (err) {
+        deliveryError = redactSecrets(err instanceof Error ? err.message : String(err)).slice(0, 300);
+        console.error(`[whatsapp] falha ao entregar resposta (${msg.sessionId} → ${msg.chatId}):`, deliveryError);
+      }
+      const latencyMs = Math.max(0, Date.now() - startedAt);
+      const fullResult: InboundHandlingResult = { ...result, delivered, latencyMs };
+
+      if (shouldPersistHistory && !skipHistoryPersistence) {
+        const persistOrg =
+          historyOrgId ??
+          result.effectiveOrganizationId ??
+          result.organizationId ??
+          (await store.findSessaoWahaByName(msg.sessionId).catch(() => null))?.organizationId ??
+          null;
+        if (persistOrg) {
+          await persistInboundHistory(persistOrg);
+          if (!partial.skipOutboundHistory && (result.resposta.trim().length > 0 || result.status !== "respondido")) {
+            const statusEntrega = !shouldDeliver
+              ? "nao_enviada"
+              : deliveryError
+                ? "falha"
+                : delivered
+                  ? "enviada"
+                  : "nao_enviada";
+            const agentePrincipal =
+              result.trail[result.trail.length - 1] ??
+              result.routing?.specialistId ??
+              result.routing?.directorId ??
+              result.targetAgentId;
+            try {
+              await store.registrarMensagemWhatsapp(persistOrg, {
+                sessionName: msg.sessionId,
+                chatId: chatKey,
+                canal: msg.isGroup ? "whatsapp_group" : "whatsapp_dm",
+                ...(historyTitle ? { titulo: historyTitle } : {}),
+                contatoTelefone: historyContatoTelefone,
+                contatoNome: historyContatoNome,
+                usuarioId: historyUsuarioId,
+                grupoId: historyGrupoId,
+                riskProfile: msg.riskProfile,
+                direcao: "outbound_agente",
+                correlationId,
+                texto: result.resposta,
+                statusExecucao: result.status,
+                statusEntrega,
+                erroEntrega: deliveryError,
+                agenteId: agentePrincipal,
+                modeloUsado: result.modelUsed,
+                latenciaMs: latencyMs,
+                raioX: fullResult,
+                eventos: recordedEvents,
+              });
+            } catch (err) {
+              console.warn(
+                `[whatsapp] falha ao salvar resposta do agente no histórico (${msg.sessionId} → ${chatKey}):`,
+                redactSecrets(err instanceof Error ? err.message : String(err)),
+              );
+            }
+          }
+        }
+      }
+
       if (result.effectiveOrganizationId ?? result.organizationId) {
         await store.appendAuditLog((result.effectiveOrganizationId ?? result.organizationId)!, {
           correlationId,
@@ -796,11 +1068,13 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
             trilha: result.trail,
             telaVermelhaId: result.telaVermelhaId,
             modo: mode,
+            delivered,
+            ...(deliveryError ? { deliveryError } : {}),
             ...(xr.guardrailEvents.length > 0 ? { guardrails: [...new Set(xr.guardrailEvents.map((g) => g.guard))] } : {}),
           },
         });
       }
-      return { ...result, delivered, latencyMs: Math.max(0, Date.now() - startedAt) };
+      return fullResult;
     };
 
     // 1. Identidade (Pessoa → Organização → Papéis/Carteira; em grupo, Organização do grupo).
@@ -812,21 +1086,118 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     });
     if (!identity.ok) {
       guard("identidade", targetAgentId, identity.code);
-      return finish({
+      // Em grupos reais não vinculados ou inativos, silencia para nunca fazer spam em grupos aleatórios.
+      const silentGroup =
+        shouldDeliver &&
+        isRealGateway &&
+        msg.isGroup &&
+        (identity.code === "GRUPO_NAO_CADASTRADO" || identity.code === "GRUPO_INATIVO");
+      if (silentGroup) skipHistoryPersistence = true;
+      const out = await finish({
         status: "negado",
-        resposta: identity.mensagem,
+        resposta: silentGroup ? "" : identity.mensagem,
         organizationId: null,
         effectiveOrganizationId: null,
         routing: null,
       });
+      return silentGroup ? { ...out, resposta: identity.mensagem } : out;
     }
     let ctx: RequestContextData = identity.context;
     knownOrgs.add(ctx.organizationId);
+    historyOrgId = msg.isGroup ? identity.operatingOrganizationId : identity.context.organizationId;
+    historyUsuarioId = identity.usuario.id;
+    historyGrupoId = identity.grupo?.id ?? null;
+    historyContatoNome = identity.usuario.nome;
+    historyContatoTelefone = msg.isGroup ? null : identity.usuario.telefoneWhatsapp;
+    historyTitle = msg.isGroup && identity.grupo ? identity.grupo.nome : identity.usuario.nome;
+
+    // Feedback visual de leitura e "digitando..." para mensagens reais de WhatsApp.
+    const liveChatTarget = msg.replyChatId ?? msg.chatId;
+    if (shouldDeliver && isRealGateway) {
+      void channel.markAsRead(msg.sessionId, liveChatTarget, msg.messageId).catch(() => undefined);
+    }
+
+    // 1b. Mídia de entrada (áudio → Whisper, imagem → visão LLM, documento → texto/PDF).
+    let mediaAttachments: InboundMediaAttachment[] = [];
+    let effectiveMsg: InboundChannelMessage = msg;
+    if (msg.media) {
+      try {
+        const processed = await processInboundMedia({
+          driver: channelParts.driver,
+          message: msg,
+          transcriber,
+        });
+        if (processed) {
+          mediaAttachments = processed.attachments;
+          if (mediaSummary) {
+            mediaSummary = { ...mediaSummary, summary: processed.summary };
+          }
+          if (processed.extractedText) {
+            if (msg.media.kind === "audio") {
+              transcribedText = processed.extractedText.replace(/^\[Áudio transcrito do WhatsApp\]:\s*/i, "").trim();
+            }
+            const combined = [msg.text.trim(), processed.extractedText].filter(Boolean).join("\n\n");
+            effectiveMsg = { ...msg, text: combined };
+          }
+          await store.appendAuditLog(ctx.organizationId, {
+            correlationId,
+            userId: ctx.userId,
+            eventType: "whatsapp.midia_processada",
+            payload: { kind: msg.media.kind, mimeType: msg.media.mimeType, summary: processed.summary },
+          });
+        }
+      } catch (mediaErr) {
+        const errDetail = redactSecrets(mediaErr instanceof Error ? mediaErr.message : String(mediaErr)).slice(0, 300);
+        await store
+          .appendAuditLog(ctx.organizationId, {
+            correlationId,
+            userId: ctx.userId,
+            eventType: "whatsapp.midia_erro",
+            payload: { kind: msg.media.kind, erro: errDetail },
+          })
+          .catch(() => undefined);
+        const fallbackNote =
+          msg.media.kind === "audio"
+            ? "[Não foi possível transcrever o áudio enviado.]"
+            : `[Não foi possível ler o anexo (${msg.media.kind}).]`;
+        effectiveMsg = {
+          ...msg,
+          text: [msg.text.trim(), fallbackNote].filter(Boolean).join("\n\n"),
+        };
+      }
+    }
+
+    // 1c. Human Takeover: se o operador pausou o agente nesta conversa, salva a mensagem
+    // recebida (inclusive transcrição de áudio) mas não aciona o agente nem responde automaticamente.
+    if (shouldPersistHistory && historyOrgId) {
+      const conversaExistente = await store
+        .findWhatsappConversaByChat(historyOrgId, msg.sessionId, chatKey)
+        .catch(() => null);
+      if (conversaExistente?.agentePausado) {
+        await persistInboundHistory(historyOrgId);
+        guard("human_takeover", targetAgentId, "Agente pausado pelo operador nesta conversa.");
+        return finish({
+          status: "bloqueado",
+          resposta: "",
+          organizationId: ctx.organizationId,
+          effectiveOrganizationId: effectiveOrganizationId(ctx),
+          routing: null,
+          skipOutboundHistory: true,
+        });
+      }
+    }
+
+    if (shouldDeliver && isRealGateway) {
+      void channel.sendPresence(msg.sessionId, liveChatTarget, "composing", 3_000).catch(() => undefined);
+    }
 
     // 2. Pedido pendente de desambiguação de Carteira?
     // Suporte serverless (Vercel): além do Map em RAM, persiste e restaura via audit_logs
     // no GovernanceStore para sobreviver entre instâncias Lambda distintas.
-    let text = normalizeInboundText(msg);
+    let text = normalizeInboundText(effectiveMsg);
+    if (!text && mediaAttachments.length > 0) {
+      text = "Analise o arquivo enviado e responda de acordo com o contexto da Organização.";
+    }
     const pendingKey = `${ctx.organizationId}:${ctx.userId}:${msg.chatId}${opts.sessionThreadId ? `:${opts.sessionThreadId}` : ""}`;
     let pend = pending.get(pendingKey);
     if (!pend && !msg.isGroup) {
@@ -1033,10 +1404,10 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
         solicitanteUsuarioId: ctx.userId,
         solicitanteNome: ctx.userName,
         solicitanteTelefone: identity.usuario.telefoneWhatsapp ?? msg.senderPhone,
-        chatId: msg.chatId,
+        chatId: msg.replyChatId ?? msg.chatId,
         sessionId: msg.sessionId,
         correlationId,
-        simulacao: msg.messageId.startsWith("sim_"),
+        simulacao: !shouldPersistHistory,
       });
       return finish({
         status: "respondido",
@@ -1158,6 +1529,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
         ctx,
         runState,
         useMemory: memory !== null && targetAgentId !== "auditor-cross-model",
+        ...(mediaAttachments.length > 0 ? { attachments: mediaAttachments } : {}),
         ...(opts.sessionThreadId ? { sessionThreadId: opts.sessionThreadId } : {}),
         ...(allowSandbox ? { extra: { [MAXIMA_PLAYGROUND_KEY]: { allowSandbox: true } } } : {}),
         ...(onEvent ? { onTextDelta: (delta: string) => emit({ type: "text-delta", delta }) } : {}),
@@ -1201,6 +1573,10 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
         effectiveOrganizationId: effOrg,
         routing,
       });
+    } finally {
+      if (shouldDeliver && isRealGateway) {
+        void channel.sendPresence(msg.sessionId, liveChatTarget, "paused", 0).catch(() => undefined);
+      }
     }
   }
 
@@ -1305,7 +1681,34 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     const safe = enforceAntiHallucination(out.tripwire ? out.tripwire.reason : out.text, runState.toolLog);
     const destino = job.agendamento.payload as { sessionId?: unknown; chatId?: unknown };
     if (typeof destino.sessionId === "string" && typeof destino.chatId === "string" && safe.text) {
-      await channel.sendMessage({ sessionId: destino.sessionId, chatId: destino.chatId, text: safe.text, correlationId: job.requestContext.correlationId });
+      const isGroupDest = destino.chatId.endsWith("@g.us");
+      let deliveryError: string | null = null;
+      try {
+        await channel.sendMessage({
+          sessionId: destino.sessionId,
+          chatId: destino.chatId,
+          text: safe.text,
+          correlationId: job.requestContext.correlationId,
+        });
+      } catch (err) {
+        deliveryError = redactSecrets(err instanceof Error ? err.message : String(err)).slice(0, 300);
+        throw err;
+      } finally {
+        await store
+          .registrarMensagemWhatsapp(orgId, {
+            sessionName: destino.sessionId,
+            chatId: destino.chatId,
+            canal: isGroupDest ? "whatsapp_group" : "whatsapp_dm",
+            direcao: "outbound_rotina",
+            correlationId: job.requestContext.correlationId,
+            texto: safe.text,
+            statusExecucao: "respondido",
+            statusEntrega: deliveryError ? "falha" : "enviada",
+            erroEntrega: deliveryError,
+            agenteId: agentId,
+          })
+          .catch(() => undefined);
+      }
     }
     return { text: safe.text };
   }
@@ -1351,24 +1754,12 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     },
     registerWhatsappSession: (sessionName, riskProfile) => {
       config.waha.sessions[sessionName] = riskProfile;
-      // Best-effort: o adaptador e o driver em memória mantêm um Map privado de sessões.
-      let ok = false;
-      for (const target of [channel as unknown, channelParts.driver as unknown]) {
-        const sessions = (target as { sessions?: unknown } | null)?.sessions;
-        if (sessions instanceof Map) {
-          sessions.set(sessionName, riskProfile);
-          if (target === channel) ok = true;
-        }
-      }
-      return ok && channel.getRiskProfile(sessionName) === riskProfile;
+      channel.registerSession(sessionName, riskProfile);
+      return channel.getRiskProfile(sessionName) === riskProfile;
     },
     unregisterWhatsappSession: (sessionName) => {
       delete config.waha.sessions[sessionName];
-      // Best-effort: remove dos Maps privados do adaptador e do driver.
-      for (const target of [channel as unknown, channelParts.driver as unknown]) {
-        const sessions = (target as { sessions?: unknown } | null)?.sessions;
-        if (sessions instanceof Map) sessions.delete(sessionName);
-      }
+      channel.unregisterSession(sessionName);
       return channel.getRiskProfile(sessionName) === undefined;
     },
     registerOrganization: (id) => {
@@ -1383,6 +1774,90 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     listOrganizationIds: () => [...knownOrgs],
     handleInboundMessage,
     processWebhook: (rawBody, auth) => channel.processWebhookRaw(rawBody, auth),
+    processWebhookAsync: async (rawBody, auth) => {
+      // Em servidores persistentes ou testes (in-memory), usa o fluxo padrão da fila.
+      if (!isDirectQueue || !isRealGateway) {
+        const result = await channel.processWebhookRaw(rawBody, auth);
+        return { result };
+      }
+
+      const authObj =
+        typeof auth === "string" || auth === null || auth === undefined
+          ? { signature: auth ?? null }
+          : auth;
+      const verified = channelParts.driver.verifyWebhookSignature({
+        rawBody,
+        signature: authObj.signature ?? null,
+        ...(authObj.headers ? { headers: authObj.headers } : {}),
+        ...(authObj.algorithm ? { algorithm: authObj.algorithm } : {}),
+        ...(config.whatsapp.webhookSecret ? { secret: config.whatsapp.webhookSecret } : {}),
+      });
+      if (!verified) {
+        return { result: { outcome: "invalid_signature", reason: "webhook_signature_verification_failed" } };
+      }
+
+      let payload: unknown;
+      try {
+        payload = JSON.parse(rawBody);
+      } catch {
+        return { result: { outcome: "invalid_payload", reason: "invalid_json" } };
+      }
+
+      let event = channelParts.driver.parseWebhookEvent(payload);
+      if (event.type === "ignored" && event.reason === "unknown_session" && event.sessionId) {
+        const stored = await store.findSessaoWahaByName(event.sessionId).catch(() => null);
+        if (stored) {
+          runtime.registerWhatsappSession(stored.sessionName, stored.riskProfile);
+          event = channelParts.driver.parseWebhookEvent(payload);
+        }
+      }
+
+      if (event.type === "ignored") {
+        return { result: { outcome: "ignored", reason: event.reason } };
+      }
+
+      if (event.type === "session.status") {
+        const result = await channel.processWebhookPayload(payload);
+        return { result };
+      }
+
+      const msg = event.message;
+      const configuredRisk = channel.getRiskProfile(msg.sessionId);
+      if (!configuredRisk) {
+        return { result: { outcome: "ignored", reason: "unknown_session" } };
+      }
+      const normalized: InboundChannelMessage =
+        msg.riskProfile === configuredRisk ? msg : { ...msg, riskProfile: configuredRisk };
+
+      if (normalized.isGroup && !channel.pacingPolicy.shouldProcessGroupMessage(normalized)) {
+        return { result: { outcome: "ignored", reason: "group_chatter_ignored", message: normalized } };
+      }
+
+      // Deduplicação atômica no Postgres (evita resposta dupla em retries do webhook).
+      const sessao = await store.findSessaoWahaByName(normalized.sessionId).catch(() => null);
+      if (sessao) {
+        const claimed = await store
+          .tryClaimInboundMessage(sessao.organizationId, normalized.sessionId, normalized.messageId)
+          .catch(() => true);
+        if (!claimed) {
+          return { result: { outcome: "ignored", reason: "duplicate_message", message: normalized } };
+        }
+      }
+
+      const backgroundWork = handleInboundMessage(normalized, { deliver: true })
+        .then(() => undefined)
+        .catch((error) => {
+          console.error(
+            `[whatsapp] falha ao processar mensagem ${normalized.messageId} na sessão ${normalized.sessionId}:`,
+            redactSecrets(error instanceof Error ? error.message : String(error)),
+          );
+        });
+
+      return {
+        result: { outcome: "queued", message: normalized, jobId: normalized.messageId },
+        backgroundWork,
+      };
+    },
     simulateChat,
     simulateChatStream,
     runCriticalWorkflow,

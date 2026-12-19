@@ -4,6 +4,7 @@
  * Step 1 do workflow de auditoria em 3 camadas.
  */
 import type { Agent } from "@mastra/core/agent";
+import type { InboundMediaAttachment } from "@maxima/channel-whatsapp";
 import type { RequestContextData } from "@maxima/shared-types";
 import { buildMastraRequestContext, type RunState } from "../context.js";
 import { resolveMemoryScope } from "../memory/memory.js";
@@ -34,6 +35,8 @@ export interface RunAgentOptions {
    * são ignoradas). O texto final continua sendo o de `getFullOutput()`.
    */
   onTextDelta?: (delta: string) => void;
+  /** Anexos multimodais (imagens / PDFs recebidos pelo WhatsApp). */
+  attachments?: readonly InboundMediaAttachment[];
   /** Cancela a execução (ex.: cliente do Playground desconectou). */
   abortSignal?: AbortSignal;
 }
@@ -82,11 +85,34 @@ export async function runAgent(agent: Agent, prompt: string, options: RunAgentOp
     ...(options.useMemory ? { memory: { thread: scope.thread, resource: scope.resource } } : {}),
     ...(options.abortSignal ? { abortSignal: options.abortSignal } : {}),
   };
+  const hasAttachments = Boolean(options.attachments && options.attachments.length > 0);
+  const inputMessage = hasAttachments
+    ? [
+        {
+          role: "user" as const,
+          content: [
+            { type: "text" as const, text: prompt || "Analise o arquivo enviado pelo usuário." },
+            ...options.attachments!.map((att) =>
+              att.type === "image"
+                ? { type: "image" as const, image: att.dataUrl, mimeType: att.mimeType }
+                : {
+                    type: "file" as const,
+                    data: att.data,
+                    mimeType: att.mimeType,
+                    ...(att.filename ? { filename: att.filename } : {}),
+                  },
+            ),
+          ],
+        },
+      ]
+    : prompt;
+
   let text: string;
   let tripwire: TripwireLike;
   if (options.onTextDelta) {
     const onTextDelta = options.onTextDelta;
-    const stream = await agent.stream(prompt, execOptions);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const stream = await agent.stream(inputMessage as any, execOptions);
     const reader = stream.fullStream.getReader();
     try {
       for (;;) {
@@ -111,7 +137,8 @@ export async function runAgent(agent: Agent, prompt: string, options: RunAgentOp
     text = textoFinal(full as { text?: string; steps?: PassoLike[] });
     tripwire = (full as { tripwire?: TripwireLike }).tripwire ?? (stream as { tripwire?: TripwireLike }).tripwire;
   } else {
-    const result = await agent.generate(prompt, execOptions);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const result = await agent.generate(inputMessage as any, execOptions);
     text = textoFinal(result as { text?: string; steps?: PassoLike[] });
     tripwire = (result as { tripwire?: TripwireLike }).tripwire;
   }

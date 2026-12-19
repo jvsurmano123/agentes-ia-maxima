@@ -2,16 +2,21 @@
 
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import {
+  AlertTriangle,
   Briefcase,
   Building2,
   CheckCircle2,
   Clock,
+  Copy,
+  KeyRound,
   Loader2,
+  LogOut,
   Pencil,
   Plus,
   QrCode as QrCodeIcon,
   Radio,
   RefreshCw,
+  Send,
   Smartphone,
   Tractor,
   Trash2,
@@ -39,6 +44,7 @@ import type {
   ApiSource,
   HealthBlock,
   SessaoWahaAtualizada,
+  WahaPairingCodeResponse,
   WahaQrResponse,
   WahaSession,
   WahaSessionStatus,
@@ -75,9 +81,13 @@ const MOTIVO_OFFLINE =
 const MOTIVO_OFFLINE_EDICAO =
   "Backend offline: o mastra-server não respondeu via /api/studio. Editar e apagar sessões fica bloqueado até a conexão voltar.";
 
+type ModoPareamento = "qr" | "codigo";
+
 interface Pareamento {
   sessao: WahaSession;
+  modo: ModoPareamento;
   qr: WahaQrResponse | null;
+  pairing: WahaPairingCodeResponse | null;
   erro: ApiErrorInfo | null;
   carregando: boolean;
 }
@@ -86,6 +96,18 @@ function formatarContagem(segundos: number): string {
   const minutos = Math.floor(segundos / 60);
   const resto = segundos % 60;
   return `${minutos}:${String(resto).padStart(2, "0")}`;
+}
+
+function formatarTelefoneExibicao(raw: string | null | undefined): string {
+  if (!raw) return "Sem número pareado";
+  const digits = raw.replace(/\D/g, "");
+  if (digits.startsWith("55") && digits.length === 13) {
+    return `+55 (${digits.slice(2, 4)}) ${digits.slice(4, 9)}-${digits.slice(9)}`;
+  }
+  if (digits.startsWith("55") && digits.length === 12) {
+    return `+55 (${digits.slice(2, 4)}) ${digits.slice(4, 8)}-${digits.slice(8)}`;
+  }
+  return `+${digits}`;
 }
 
 function resumoPacing(sessoes: WahaSession[]): string | null {
@@ -109,16 +131,19 @@ export default function WhatsappPage() {
   const [carregando, setCarregando] = useState(true);
   const [refreshKey, setRefreshKey] = useState(0);
   const [pareamento, setPareamento] = useState<Pareamento | null>(null);
+  const [telefoneCodigo, setTelefoneCodigo] = useState("");
   const [agora, setAgora] = useState(() => Date.now());
   const [novaSessaoAberta, setNovaSessaoAberta] = useState(false);
   const [sessoesCriadas, setSessoesCriadas] = useState(0);
   const [editandoSessao, setEditandoSessao] = useState<WahaSession | null>(null);
   const [apagandoSessao, setApagandoSessao] = useState<WahaSession | null>(null);
+  const [desconectandoSessao, setDesconectandoSessao] = useState<WahaSession | null>(null);
+  const [testandoSessao, setTestandoSessao] = useState<WahaSession | null>(null);
 
   useEffect(() => {
     let ativo = true;
     setCarregando(true);
-    void api.listSessoesWaha(orgId).then((resposta) => {
+    void api.listSessoesWaha(orgId, { sync: true }).then((resposta) => {
       if (!ativo) return;
       setSessoes(resposta.data);
       setFonte(resposta.source);
@@ -129,20 +154,21 @@ export default function WhatsappPage() {
     };
   }, [orgId, refreshKey]);
 
-  const temQr = pareamento?.qr != null;
+  const temContagem = pareamento?.qr != null || pareamento?.pairing != null;
   useEffect(() => {
-    if (!temQr) return;
+    if (!temContagem) return;
     const timer = window.setInterval(() => setAgora(Date.now()), 1000);
     return () => window.clearInterval(timer);
-  }, [temQr]);
+  }, [temContagem]);
 
-  // Pareamento ao vivo: enquanto o QR está aberto, consulta o status da sessão a cada 5 s.
-  const sessaoPareando = pareamento?.qr ? pareamento.sessao.sessionName : null;
+  // Pareamento ao vivo: enquanto o modal de pareamento está aberto (e ainda não conectado), consulta a cada 3 s.
+  const sessaoPareando =
+    pareamento && pareamento.sessao.status !== "WORKING" ? pareamento.sessao.sessionName : null;
   useEffect(() => {
     if (!sessaoPareando) return;
     let ativo = true;
     const timer = window.setInterval(() => {
-      void api.listSessoesWaha(orgId).then((resposta) => {
+      void api.listSessoesWaha(orgId, { sync: true }).then((resposta) => {
         if (!ativo || resposta.source !== "live") return;
         setSessoes(resposta.data);
         const atual = resposta.data.find((sessao) => sessao.sessionName === sessaoPareando);
@@ -150,14 +176,20 @@ export default function WhatsappPage() {
           setPareamento((anterior) =>
             anterior && anterior.sessao.sessionName === sessaoPareando ? { ...anterior, sessao: atual } : anterior,
           );
+          if (atual.status === "WORKING") {
+            toast.success(
+              "Número conectado com sucesso",
+              `${atual.sessionName}${atual.phoneNumber ? ` · ${formatarTelefoneExibicao(atual.phoneNumber)}` : ""}`,
+            );
+          }
         }
       });
-    }, 5000);
+    }, 3000);
     return () => {
       ativo = false;
       window.clearInterval(timer);
     };
-  }, [sessaoPareando, orgId]);
+  }, [sessaoPareando, orgId, toast]);
 
   const ordenadas = useMemo(
     () =>
@@ -177,9 +209,12 @@ export default function WhatsappPage() {
 
   async function parear(sessao: WahaSession) {
     if (bloqueado) return;
+    setTelefoneCodigo("");
     setPareamento((atual) => ({
       sessao,
+      modo: "qr",
       qr: atual && atual.sessao.sessionName === sessao.sessionName ? atual.qr : null,
+      pairing: null,
       erro: null,
       carregando: true,
     }));
@@ -194,6 +229,22 @@ export default function WhatsappPage() {
       return;
     }
     setAgora(Date.now());
+    if (resultado.data.alreadyConnected) {
+      const atualizada: WahaSession = {
+        ...sessao,
+        status: "WORKING",
+        phoneNumber: resultado.data.phoneNumber ?? sessao.phoneNumber,
+        pushName: resultado.data.pushName ?? sessao.pushName,
+      };
+      setPareamento((atual) =>
+        mesmaSessao(atual) && atual
+          ? { ...atual, sessao: atualizada, qr: resultado.data, carregando: false, erro: null }
+          : atual,
+      );
+      toast.success("Sessão já conectada", sessao.sessionName);
+      setRefreshKey((valor) => valor + 1);
+      return;
+    }
     setPareamento((atual) =>
       mesmaSessao(atual) && atual ? { ...atual, qr: resultado.data, carregando: false, erro: null } : atual,
     );
@@ -201,10 +252,48 @@ export default function WhatsappPage() {
     setRefreshKey((valor) => valor + 1);
   }
 
-  const restante = pareamento?.qr
-    ? Math.max(0, Math.round((Date.parse(pareamento.qr.expiresAt) - agora) / 1000))
-    : 0;
-  const expirado = pareamento?.qr != null && restante === 0;
+  async function gerarCodigoPareamento(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!pareamento || pareamento.carregando || bloqueado) return;
+    const digits = telefoneCodigo.replace(/\D/g, "");
+    if (digits.length < 10) {
+      setPareamento((atual) =>
+        atual
+          ? {
+              ...atual,
+              erro: {
+                status: 400,
+                code: "ENTRADA_INVALIDA",
+                offline: false,
+                mensagem: "Informe o telefone completo com DDI + DDD (ex.: 5562999990000).",
+              },
+            }
+          : atual,
+      );
+      return;
+    }
+    const nomeAlvo = pareamento.sessao.sessionName;
+    setPareamento((atual) => (atual ? { ...atual, carregando: true, erro: null, pairing: null } : atual));
+    const resultado = await api.requestPairingCode(orgId, nomeAlvo, digits);
+    if (!resultado.ok) {
+      setPareamento((atual) =>
+        atual && atual.sessao.sessionName === nomeAlvo ? { ...atual, carregando: false, erro: resultado.error } : atual,
+      );
+      toast.error("Não foi possível gerar o código", resumoErro(resultado.error));
+      return;
+    }
+    setAgora(Date.now());
+    setPareamento((atual) =>
+      atual && atual.sessao.sessionName === nomeAlvo
+        ? { ...atual, pairing: resultado.data, carregando: false, erro: null }
+        : atual,
+    );
+    toast.success("Código de pareamento gerado", `Digite ${resultado.data.pairingCode} no WhatsApp`);
+  }
+
+  const expiresAtIso = pareamento?.modo === "codigo" ? pareamento.pairing?.expiresAt : pareamento?.qr?.expiresAt;
+  const restante = expiresAtIso ? Math.max(0, Math.round((Date.parse(expiresAtIso) - agora) / 1000)) : 0;
+  const expirado = Boolean(expiresAtIso) && restante === 0;
 
   return (
     <PageFrame
@@ -216,7 +305,7 @@ export default function WhatsappPage() {
             className="icon-btn"
             onClick={() => setRefreshKey((valor) => valor + 1)}
             disabled={carregando}
-            title="Atualizar sessões"
+            title="Sincronizar sessões com o gateway"
             aria-label="Atualizar sessões"
           >
             <RefreshCw size={15} className={carregando ? "spin" : undefined} />
@@ -228,7 +317,7 @@ export default function WhatsappPage() {
             disabled={bloqueado}
             title={bloqueado ? MOTIVO_OFFLINE : undefined}
           >
-            <Plus size={14} /> Nova sessão WAHA
+            <Plus size={14} /> Novo número WhatsApp
           </button>
         </>
       }
@@ -238,8 +327,8 @@ export default function WhatsappPage() {
           <div className="grow">
             <h1 className="page-title">WhatsApp</h1>
             <p className="page-desc">
-              Sessões WAHA Plus isoladas por perfil de risco, com fila de pacing anti-ban e pareamento por QR
-              Code.
+              Números de WhatsApp isolados por perfil de risco (Evolution API v2 multi-sessão), com transcrição de
+              áudio, leitura de imagens/PDFs, pacing anti-ban e pareamento via QR Code ou código numérico.
             </p>
           </div>
         </div>
@@ -258,8 +347,7 @@ export default function WhatsappPage() {
                     {sessoesHealth.length > 0 ? (
                       <>
                         {" "}
-                        Sessões ativas no health:{" "}
-                        <span className="mono">{sessoesHealth.join(", ")}</span>.
+                        Sessões ativas: <span className="mono">{sessoesHealth.join(", ")}</span>.
                       </>
                     ) : null}
                   </div>
@@ -280,10 +368,10 @@ export default function WhatsappPage() {
         <section className="section">
           <div className="section-head">
             <div className="grow">
-              <h2 className="section-title">Sessões WAHA Plus (GOWS)</h2>
+              <h2 className="section-title">Números e Sessões WhatsApp</h2>
               <p className="section-desc">
                 {carregando && sessoes.length === 0
-                  ? "Carregando sessões…"
+                  ? "Sincronizando sessões…"
                   : `${conectadas} de ${sessoes.length} conectada${sessoes.length === 1 ? "" : "s"} · ${fila} mensage${fila === 1 ? "m" : "ns"} na fila de pacing`}
               </p>
             </div>
@@ -291,13 +379,13 @@ export default function WhatsappPage() {
           <div className="card">
             {carregando && sessoes.length === 0 ? (
               <div className="loading-row">
-                <Loader2 size={14} className="spin" /> Carregando sessões WAHA…
+                <Loader2 size={14} className="spin" /> Carregando sessões WhatsApp…
               </div>
             ) : ordenadas.length === 0 ? (
               <div className="empty">
                 <Smartphone size={20} />
-                <span className="empty-title">Nenhuma sessão WAHA</span>
-                <span>Esta Organização ainda não tem sessões de WhatsApp registradas.</span>
+                <span className="empty-title">Nenhum número conectado</span>
+                <span>Crie uma sessão para parear um número de WhatsApp para {activeOrg.nome}.</span>
                 <button
                   type="button"
                   className="btn btn-sm"
@@ -305,16 +393,16 @@ export default function WhatsappPage() {
                   disabled={bloqueado}
                   title={bloqueado ? MOTIVO_OFFLINE : undefined}
                 >
-                  <Plus size={13} /> Nova sessão WAHA
+                  <Plus size={13} /> Novo número WhatsApp
                 </button>
               </div>
             ) : (
               ordenadas.map((sessao) => {
                 const gerando = pareamento?.carregando === true && pareamento.sessao.sessionName === sessao.sessionName;
                 const partes = [
-                  sessao.phoneNumber ?? "Sem número pareado",
+                  formatarTelefoneExibicao(sessao.phoneNumber),
+                  ...(sessao.pushName ? [sessao.pushName] : []),
                   `Intervalo ${formatarIntervaloMs(sessao.pacingMs)}`,
-                  `Fila ${sessao.queueDepth} msg`,
                   `${sessao.sentLastHour}/${sessao.hourlyLimit} por hora`,
                 ];
                 return (
@@ -328,6 +416,7 @@ export default function WhatsappPage() {
                         <span className="badge" title={DESCRICOES_PERFIL_RISCO[sessao.riskProfile]}>
                           {ROTULOS_PERFIL_RISCO[sessao.riskProfile]}
                         </span>
+                        <span className="id-mono">{sessao.driver === "waha" ? "WAHA" : "Evolution"}</span>
                       </div>
                       <div
                         className="card-row-desc truncate"
@@ -335,22 +424,55 @@ export default function WhatsappPage() {
                       >
                         {partes.join(" · ")}
                       </div>
+                      {sessao.lastError ? (
+                        <div className="row text-sm text-amber" style={{ gap: 5, marginTop: 4 }}>
+                          <AlertTriangle size={12} />
+                          <span className="truncate" title={sessao.lastError}>
+                            {sessao.lastError}
+                          </span>
+                        </div>
+                      ) : null}
                     </div>
                     <div className="card-row-control">
                       <span className="chip">
                         <span className={`dot ${DOT_WAHA[sessao.status]}`} aria-hidden="true" />
                         {ROTULOS_STATUS_WAHA[sessao.status]}
                       </span>
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        onClick={() => void parear(sessao)}
-                        disabled={bloqueado || gerando}
-                        title={bloqueado ? MOTIVO_OFFLINE : `Gerar QR Code de pareamento para ${sessao.sessionName}`}
-                      >
-                        {gerando ? <Loader2 size={13} className="spin" /> : <QrCodeIcon size={13} />}
-                        Parear
-                      </button>
+                      {sessao.status === "WORKING" ? (
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => setTestandoSessao(sessao)}
+                          disabled={bloqueado}
+                          title={bloqueado ? MOTIVO_OFFLINE : `Enviar mensagem de teste por ${sessao.sessionName}`}
+                        >
+                          <Send size={13} />
+                          Testar
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-primary"
+                          onClick={() => void parear(sessao)}
+                          disabled={bloqueado || gerando}
+                          title={bloqueado ? MOTIVO_OFFLINE : `Conectar número na sessão ${sessao.sessionName}`}
+                        >
+                          {gerando ? <Loader2 size={13} className="spin" /> : <QrCodeIcon size={13} />}
+                          Parear
+                        </button>
+                      )}
+                      {sessao.status === "WORKING" ? (
+                        <button
+                          type="button"
+                          className="icon-btn is-sm"
+                          onClick={() => setDesconectandoSessao(sessao)}
+                          disabled={bloqueado}
+                          title={bloqueado ? MOTIVO_OFFLINE : "Desconectar número (logout)"}
+                          aria-label={`Desconectar a sessão ${sessao.sessionName}`}
+                        >
+                          <LogOut size={13} />
+                        </button>
+                      ) : null}
                       <button
                         type="button"
                         className="icon-btn is-sm"
@@ -381,7 +503,7 @@ export default function WhatsappPage() {
 
         <GruposWhatsappSection
           titulo="Grupos vinculados"
-          descricao={`Grupos de WhatsApp atendidos pelos agentes de ${activeOrg.nome}, cada um ligado a uma Sessão WAHA.`}
+          descricao={`Grupos de WhatsApp atendidos pelos agentes de ${activeOrg.nome}, cada um ligado a uma sessão conectada.`}
           recarregarSessoes={sessoesCriadas}
         />
 
@@ -391,8 +513,7 @@ export default function WhatsappPage() {
               <h2 className="section-title">Isolamento por perfil de risco</h2>
               <p className="section-desc">
                 Cada perfil usa sessões e números próprios: um bloqueio no comercial não derruba a operação das
-                fazendas. Webhooks são validados por HMAC e a fila <span className="mono">pg-boss</span> impõe o
-                pacing anti-ban.
+                fazendas. Webhooks são autenticados com segredo dedicado e deduplicação atômica no banco.
               </p>
             </div>
           </div>
@@ -433,12 +554,13 @@ export default function WhatsappPage() {
         </section>
       </div>
 
+      {/* Modal de Pareamento (QR Code + Código de 8 dígitos) */}
       <Modal
         open={pareamento !== null}
         title={pareamento ? `Parear ${pareamento.sessao.sessionName}` : "Parear sessão"}
         subtitle={
           pareamento
-            ? `WAHA Plus · GOWS · ${ROTULOS_PERFIL_RISCO[pareamento.sessao.riskProfile]}`
+            ? `${pareamento.sessao.driver === "waha" ? "WAHA" : "Evolution API v2"} · ${ROTULOS_PERFIL_RISCO[pareamento.sessao.riskProfile]}`
             : undefined
         }
         onClose={() => setPareamento(null)}
@@ -448,66 +570,183 @@ export default function WhatsappPage() {
             <button type="button" className="btn" onClick={() => setPareamento(null)}>
               Fechar
             </button>
-            <button
-              type="button"
-              className="btn btn-primary"
-              onClick={() => pareamento && void parear(pareamento.sessao)}
-              disabled={!pareamento || pareamento.carregando || bloqueado}
-              title={bloqueado ? MOTIVO_OFFLINE : undefined}
-            >
-              {pareamento?.carregando ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />}
-              Gerar novo QR
-            </button>
+            {pareamento && pareamento.modo === "qr" && pareamento.sessao.status !== "WORKING" ? (
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => void parear(pareamento.sessao)}
+                disabled={pareamento.carregando || bloqueado}
+                title={bloqueado ? MOTIVO_OFFLINE : undefined}
+              >
+                {pareamento.carregando ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />}
+                Gerar novo QR
+              </button>
+            ) : null}
           </>
         }
       >
         {pareamento ? (
           <div className="stack">
-            {pareamento.erro ? <ErrorAlert erro={pareamento.erro} titulo="Falha ao gerar o QR Code" /> : null}
+            {pareamento.sessao.status !== "WORKING" ? (
+              <div className="row" style={{ gap: 6 }}>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${pareamento.modo === "qr" ? "btn-primary" : ""}`}
+                  onClick={() => setPareamento((a) => (a ? { ...a, modo: "qr", erro: null } : a))}
+                >
+                  <QrCodeIcon size={13} /> QR Code
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${pareamento.modo === "codigo" ? "btn-primary" : ""}`}
+                  onClick={() => setPareamento((a) => (a ? { ...a, modo: "codigo", erro: null } : a))}
+                >
+                  <KeyRound size={13} /> Código por telefone
+                </button>
+              </div>
+            ) : null}
+
+            {pareamento.erro ? <ErrorAlert erro={pareamento.erro} titulo="Falha no pareamento" /> : null}
+
             {pareamento.sessao.status === "WORKING" ? (
               <div className="alert alert-success" role="status">
                 <CheckCircle2 size={15} />
                 <div className="alert-body">
                   <div className="alert-title">Sessão conectada</div>
                   <div>
-                    {pareamento.sessao.phoneNumber ? `Número ${pareamento.sessao.phoneNumber} pareado. ` : ""}A fila de
-                    pacing já pode enviar mensagens por {pareamento.sessao.sessionName}.
+                    {pareamento.sessao.phoneNumber
+                      ? `Número ${formatarTelefoneExibicao(pareamento.sessao.phoneNumber)} pareado. `
+                      : ""}
+                    Os agentes já estão ativos e recebendo mensagens em {pareamento.sessao.sessionName}.
                   </div>
                 </div>
               </div>
-            ) : pareamento.qr ? (
-              <div className="qr-frame" style={expirado || pareamento.carregando ? { opacity: 0.35 } : undefined}>
-                <QrCode value={pareamento.qr.qrCode} sessionName={pareamento.sessao.sessionName} />
-              </div>
-            ) : pareamento.carregando ? (
-              <div className="qr-frame is-loading">
-                <Loader2 size={18} className="spin" />
-              </div>
-            ) : null}
-            {pareamento.qr && pareamento.sessao.status !== "WORKING" ? (
-              <div className="row text-sm" style={{ justifyContent: "center" }}>
-                <Clock size={13} className="text-3" />
-                {expirado ? (
-                  <span className="text-amber">QR Code expirado. Gere um novo para continuar.</span>
-                ) : (
-                  <span className="text-2">
-                    Expira em <span className="mono">{formatarContagem(restante)}</span> ·{" "}
-                    {formatarDataHora(pareamento.qr.expiresAt)} · status{" "}
-                    <span className="mono">{ROTULOS_STATUS_WAHA[pareamento.sessao.status]}</span>
-                  </span>
-                )}
-              </div>
-            ) : null}
-            <ol className="qr-steps">
-              <li>Abra o WhatsApp no celular desta sessão.</li>
-              <li>
-                Toque em <strong>Dispositivos conectados</strong> → <strong>Conectar dispositivo</strong>.
-              </li>
-              <li>Aponte a câmera para o QR Code. A sessão passa a Conectada e a fila de pacing assume o envio.</li>
-            </ol>
+            ) : pareamento.modo === "qr" ? (
+              <>
+                {pareamento.qr?.qrCode ? (
+                  <div className="qr-frame" style={expirado || pareamento.carregando ? { opacity: 0.35 } : undefined}>
+                    <QrCode value={pareamento.qr.qrCode} sessionName={pareamento.sessao.sessionName} />
+                  </div>
+                ) : pareamento.carregando ? (
+                  <div className="qr-frame is-loading">
+                    <Loader2 size={18} className="spin" />
+                  </div>
+                ) : null}
+                {pareamento.qr?.qrCode ? (
+                  <div className="row text-sm" style={{ justifyContent: "center" }}>
+                    <Clock size={13} className="text-3" />
+                    {expirado ? (
+                      <span className="text-amber">QR Code expirado. Clique em “Gerar novo QR”.</span>
+                    ) : (
+                      <span className="text-2">
+                        Expira em <span className="mono">{formatarContagem(restante)}</span> · status{" "}
+                        <span className="mono">{ROTULOS_STATUS_WAHA[pareamento.sessao.status]}</span>
+                      </span>
+                    )}
+                  </div>
+                ) : null}
+                <ol className="qr-steps">
+                  <li>Abra o WhatsApp no celular que vai responder pelos agentes.</li>
+                  <li>
+                    Toque em <strong>Dispositivos conectados</strong> → <strong>Conectar dispositivo</strong>.
+                  </li>
+                  <li>Aponte a câmera para o QR Code. Esta tela atualiza automaticamente ao conectar.</li>
+                </ol>
+              </>
+            ) : (
+              <form className="form-stack" onSubmit={gerarCodigoPareamento} noValidate>
+                <div className="field">
+                  <label htmlFor="pairing-phone" className="field-label">
+                    Telefone do WhatsApp (com DDI + DDD) <span className="req">*</span>
+                  </label>
+                  <div className="row" style={{ gap: 6 }}>
+                    <input
+                      id="pairing-phone"
+                      className="input input-mono grow"
+                      value={telefoneCodigo}
+                      onChange={(e) => setTelefoneCodigo(e.target.value)}
+                      placeholder="5562999990000"
+                      autoComplete="off"
+                      disabled={pareamento.carregando}
+                    />
+                    <button
+                      type="submit"
+                      className="btn btn-primary btn-sm"
+                      disabled={pareamento.carregando || bloqueado}
+                    >
+                      {pareamento.carregando ? <Loader2 size={13} className="spin" /> : null}
+                      Gerar código
+                    </button>
+                  </div>
+                  <p className="field-hint">Use somente números com DDI 55 + DDD (ex.: 5562994725360).</p>
+                </div>
+
+                {pareamento.pairing ? (
+                  <div className="card" style={{ padding: 14, textAlign: "center" }}>
+                    <div className="text-3 text-sm" style={{ marginBottom: 6 }}>
+                      Código de pareamento
+                    </div>
+                    <div
+                      className="mono"
+                      style={{ fontSize: 26, fontWeight: 700, letterSpacing: "0.18em", marginBottom: 8 }}
+                    >
+                      {pareamento.pairing.pairingCode}
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(pareamento.pairing!.pairingCode);
+                        toast.success("Código copiado", pareamento.pairing!.pairingCode);
+                      }}
+                    >
+                      <Copy size={12} /> Copiar código
+                    </button>
+                  </div>
+                ) : null}
+
+                <ol className="qr-steps">
+                  <li>Abra o WhatsApp no celular → <strong>Dispositivos conectados</strong>.</li>
+                  <li>Toque em <strong>Conectar dispositivo</strong> → <strong>Conectar com número de telefone</strong>.</li>
+                  <li>Digite o código de 8 dígitos acima. A conexão aparece aqui automaticamente.</li>
+                </ol>
+              </form>
+            )}
           </div>
         ) : null}
       </Modal>
+
+      <TestarEnvioModal
+        sessao={testandoSessao}
+        orgId={orgId}
+        bloqueado={bloqueado}
+        onClose={() => setTestandoSessao(null)}
+        onEnviado={(destino) => {
+          setTestandoSessao(null);
+          toast.success("Mensagem de teste enviada", `Destino ${destino}`);
+        }}
+      />
+
+      <ConfirmDialog
+        open={desconectandoSessao !== null}
+        titulo={desconectandoSessao ? `Desconectar ${desconectandoSessao.sessionName}?` : "Desconectar sessão"}
+        descricao={
+          desconectandoSessao
+            ? `O número ${formatarTelefoneExibicao(desconectandoSessao.phoneNumber)} será deslogado do gateway. A sessão continua cadastrada para parear outro número.`
+            : undefined
+        }
+        rotuloConfirmar="Desconectar"
+        bloqueado={bloqueado}
+        motivoBloqueio={MOTIVO_OFFLINE}
+        onClose={() => setDesconectandoSessao(null)}
+        onConfirmar={() => api.desconectarSessaoWaha(orgId, desconectandoSessao!.sessionName)}
+        onConcluido={() => {
+          const alvo = desconectandoSessao;
+          setDesconectandoSessao(null);
+          setRefreshKey((v) => v + 1);
+          if (alvo) toast.success("Sessão desconectada", alvo.sessionName);
+        }}
+      />
 
       <EditarSessaoModal
         sessao={editandoSessao}
@@ -527,20 +766,16 @@ export default function WhatsappPage() {
           }
           setSessoesCriadas((valor) => valor + 1);
           setRefreshKey((valor) => valor + 1);
-          toast.success(
-            "Sessão WAHA atualizada",
-            atualizada?.registradoNoCanal === false
-              ? `${sessionName} · o canal WhatsApp do mastra-server ainda não aplicou o novo perfil de risco.`
-              : sessionName,
-          );
+          toast.success("Sessão atualizada", sessionName);
         }}
       />
+
       <ConfirmDialog
         open={apagandoSessao !== null}
-        titulo={apagandoSessao ? `Apagar a sessão ${apagandoSessao.sessionName}?` : "Apagar sessão WAHA"}
+        titulo={apagandoSessao ? `Apagar a sessão ${apagandoSessao.sessionName}?` : "Apagar sessão"}
         descricao={
           apagandoSessao
-            ? `O registro da sessão sai de ${activeOrg.nome} e a fila de pacing deixa de usá-la. O número no WhatsApp não é desconectado por aqui.`
+            ? `O registro da sessão sai de ${activeOrg.nome} e a instância também é removida do gateway WhatsApp.`
             : undefined
         }
         rotuloConfirmar="Apagar sessão"
@@ -556,7 +791,7 @@ export default function WhatsappPage() {
           setPareamento((atual) => (atual && atual.sessao.sessionName === alvo.sessionName ? null : atual));
           setSessoesCriadas((valor) => valor + 1);
           setRefreshKey((valor) => valor + 1);
-          toast.success("Sessão WAHA apagada", alvo.sessionName);
+          toast.success("Sessão apagada", alvo.sessionName);
         }}
       >
         <p className="text-2 text-sm">
@@ -575,11 +810,125 @@ export default function WhatsappPage() {
           setNovaSessaoAberta(false);
           setSessoesCriadas((valor) => valor + 1);
           setRefreshKey((valor) => valor + 1);
-          toast.success("Sessão WAHA criada", `${sessionName} · gere o QR Code para parear o número.`);
+          toast.success("Sessão criada", `${sessionName} · escaneie o QR Code para conectar o número.`);
           if (sessao) void parear(sessao);
         }}
       />
     </PageFrame>
+  );
+}
+
+function TestarEnvioModal({
+  sessao,
+  orgId,
+  bloqueado,
+  onClose,
+  onEnviado,
+}: {
+  sessao: WahaSession | null;
+  orgId: string;
+  bloqueado: boolean;
+  onClose: () => void;
+  onEnviado: (destino: string) => void;
+}) {
+  const [destino, setDestino] = useState("");
+  const [texto, setTexto] = useState("");
+  const [erroLocal, setErroLocal] = useState<string | null>(null);
+  const [erroApi, setErroApi] = useState<ApiErrorInfo | null>(null);
+  const [enviando, setEnviando] = useState(false);
+
+  useEffect(() => {
+    if (!sessao) return;
+    setDestino(sessao.phoneNumber ?? "");
+    setTexto("");
+    setErroLocal(null);
+    setErroApi(null);
+  }, [sessao]);
+
+  async function enviar(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!sessao || enviando || bloqueado) return;
+    const limpo = destino.trim();
+    if (limpo.length < 8) {
+      setErroLocal("Informe um número com DDI+DDD (ex.: 5562999990000) ou ID de grupo (@g.us).");
+      return;
+    }
+    setErroLocal(null);
+    setErroApi(null);
+    setEnviando(true);
+    const res = await api.testarEnvioWhatsapp(orgId, sessao.sessionName, {
+      destino: limpo,
+      ...(texto.trim() ? { texto: texto.trim() } : {}),
+    });
+    setEnviando(false);
+    if (!res.ok) {
+      setErroApi(res.error);
+      return;
+    }
+    onEnviado(limpo);
+  }
+
+  return (
+    <Modal
+      open={sessao !== null}
+      title={sessao ? `Testar envio · ${sessao.sessionName}` : "Testar envio"}
+      subtitle="Envia uma mensagem real pelo número conectado para confirmar que a saída está operacional."
+      size="sm"
+      onClose={() => (enviando ? undefined : onClose())}
+      footer={
+        <>
+          <button type="button" className="btn" onClick={onClose} disabled={enviando}>
+            Cancelar
+          </button>
+          <button
+            type="submit"
+            form="form-testar-envio"
+            className="btn btn-primary"
+            disabled={enviando || bloqueado}
+          >
+            {enviando ? <Loader2 size={14} className="spin" /> : <Send size={13} />}
+            Enviar teste
+          </button>
+        </>
+      }
+    >
+      <form id="form-testar-envio" className="form-stack" onSubmit={enviar} noValidate>
+        {erroApi ? <ErrorAlert erro={erroApi} /> : null}
+        <div className="field">
+          <label htmlFor="teste-destino" className="field-label">
+            Telefone ou grupo de destino <span className="req">*</span>
+          </label>
+          <input
+            id="teste-destino"
+            className="input input-mono"
+            value={destino}
+            onChange={(e) => {
+              setDestino(e.target.value);
+              setErroLocal(null);
+            }}
+            placeholder="5562999990000 ou 120363...@g.us"
+            autoComplete="off"
+            disabled={enviando}
+            data-autofocus
+          />
+        </div>
+        <div className="field">
+          <label htmlFor="teste-texto" className="field-label">
+            Mensagem (opcional)
+          </label>
+          <textarea
+            id="teste-texto"
+            className="textarea"
+            rows={3}
+            value={texto}
+            onChange={(e) => setTexto(e.target.value)}
+            placeholder="Deixe vazio para enviar a mensagem padrão de verificação."
+            disabled={enviando}
+          />
+        </div>
+        {erroLocal ? <p className="field-error">{erroLocal}</p> : null}
+      </form>
+    </Modal>
   );
 }
 
@@ -641,8 +990,8 @@ function NovaSessaoModal({
   return (
     <Modal
       open={open}
-      title="Nova sessão WAHA"
-      subtitle="Cada sessão é um número de WhatsApp isolado por perfil de risco, com fila de pacing própria."
+      title="Novo número WhatsApp"
+      subtitle="Cada sessão é um número de WhatsApp isolado por perfil de risco, com webhook e pacing próprios."
       size="sm"
       onClose={() => (enviando ? undefined : onClose())}
       footer={
@@ -658,7 +1007,7 @@ function NovaSessaoModal({
             title={bloqueado ? MOTIVO_OFFLINE : undefined}
           >
             {enviando ? <Loader2 size={14} className="spin" /> : null}
-            Criar sessão
+            Criar e parear
           </button>
         </>
       }
@@ -683,7 +1032,7 @@ function NovaSessaoModal({
             disabled={enviando}
             data-autofocus
           />
-          <p className="field-hint">Identificador estável na WAHA: minúsculas, números, hífen ou sublinhado.</p>
+          <p className="field-hint">Identificador estável da instância: minúsculas, números, hífen ou sublinhado.</p>
         </div>
         <div className="field">
           <span className="field-label">Perfil de risco</span>
@@ -769,8 +1118,8 @@ function EditarSessaoModal({
   return (
     <Modal
       open={sessao !== null}
-      title={sessao ? `Editar ${sessao.sessionName}` : "Editar sessão WAHA"}
-      subtitle="O nome da sessão é a chave dos webhooks da WAHA e não muda depois da criação."
+      title={sessao ? `Editar ${sessao.sessionName}` : "Editar sessão"}
+      subtitle="O nome da sessão é a chave dos webhooks e não muda depois da criação."
       size="sm"
       onClose={() => (enviando ? undefined : onClose())}
       footer={
@@ -840,8 +1189,7 @@ function EditarSessaoModal({
             ))}
           </select>
           <p className="field-hint">
-            Normalmente atualizado pelos webhooks da WAHA — ajuste manual só para corrigir o registro (ex.: marcar como
-            Parada).
+            Atualizado automaticamente pelo gateway WhatsApp — ajuste manual apenas para corrigir o registro.
           </p>
         </div>
       </form>

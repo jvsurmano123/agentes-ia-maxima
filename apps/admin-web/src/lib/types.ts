@@ -74,8 +74,11 @@ export interface WahaSession {
   sessionName: string;
   riskProfile: SessionRiskProfile;
   status: WahaSessionStatus;
-  engine: "GOWS";
+  engine: "GOWS" | "EVOLUTION";
+  driver?: "evolution" | "waha";
   phoneNumber: string | null;
+  pushName?: string | null;
+  lastError?: string | null;
   queueDepth: number;
   pacingMs: number;
   sentLastHour: number;
@@ -86,8 +89,33 @@ export interface WahaSession {
 
 export interface WahaQrResponse {
   sessionName: string;
-  qrCode: string;
+  qrCode: string | null;
   expiresAt: string;
+  alreadyConnected?: boolean;
+  phoneNumber?: string | null;
+  pushName?: string | null;
+}
+
+export interface WahaPairingCodeResponse {
+  sessionName: string;
+  pairingCode: string;
+  phoneNumber: string;
+  expiresAt: string;
+}
+
+export interface GrupoDisponivelWhatsappView {
+  wahaGroupId: string;
+  nome: string;
+  participantes: number;
+  jaVinculado: boolean;
+}
+
+export interface TestarEnvioWhatsappResponse {
+  ok: boolean;
+  sessionName: string;
+  chatId: string;
+  providerMessageId: string;
+  enviadoEm: string;
 }
 
 export interface AgenteDinamicoRascunho {

@@ -13,6 +13,7 @@ import {
   Inbox,
   LayoutGrid,
   MessageCircle,
+  MessagesSquare,
   Moon,
   Plug,
   ScrollText,
@@ -39,6 +40,7 @@ const NAV_GROUPS: ReadonlyArray<{ label: string; items: readonly NavItem[] }> = 
     label: "Operação",
     items: [
       { href: "/", label: "Visão Geral", icon: LayoutGrid },
+      { href: "/conversas", label: "Conversas WhatsApp", icon: MessagesSquare },
       { href: "/telas-vermelhas", label: "Telas Vermelhas", icon: ShieldAlert, contador: "telas" },
       { href: "/playground", label: "Playground", icon: FlaskConical },
       { href: "/rotinas", label: "Rotinas", icon: CalendarClock },

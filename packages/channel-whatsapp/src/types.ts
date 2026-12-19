@@ -18,6 +18,8 @@ export type SessionStatus =
   | "FAILED"
   | "UNKNOWN";
 
+export type WhatsAppPresence = "composing" | "recording" | "paused";
+
 /** Configuration binding an isolated provider session to a risk profile. */
 export interface WhatsAppSessionDefinition {
   sessionId: string;
@@ -51,19 +53,57 @@ export interface SessionStatusSnapshot {
   sessionId: string;
   status: SessionStatus;
   updatedAt: string;
+  /** Número WhatsApp pareado em dígitos E.164 sem `+` quando conectado. */
+  phoneNumber?: string | null;
+  /** Nome de perfil WhatsApp pareado (`pushName`). */
+  pushName?: string | null;
+  /** Último erro reportado pelo provedor (quando houver). */
+  lastError?: string | null;
   raw?: unknown;
 }
 
 export interface QrCodeResult {
   sessionId: string;
-  /** Data URL, raw QR payload/text, or an image URL. Null when unavailable. */
+  /** Data URL (`data:image/png;base64,...`), raw QR string (`2@...`), or URL. Null when unavailable. */
   qrCode: string | null;
   mimeType?: string;
+  /** Optional pairing code returned alongside QR by providers that support it. */
+  pairingCode?: string | null;
+}
+
+export interface PairingCodeResult {
+  sessionId: string;
+  /** 8-character WhatsApp pairing code (e.g. `ABCD-1234`), or null if unavailable. */
+  pairingCode: string | null;
+  phoneNumber: string;
+}
+
+export interface EnsureSessionOptions {
+  webhookUrl?: string;
+  webhookSecret?: string;
+  /** Telefone E.164 (somente dígitos) quando criando instância para Pairing Code. */
+  number?: string;
 }
 
 export interface StartSessionResult {
   sessionId: string;
   status: SessionStatus;
+  qrCode?: string | null;
+  pairingCode?: string | null;
+  phoneNumber?: string | null;
+  pushName?: string | null;
+}
+
+export interface WhatsAppGroupInfo {
+  id: string;
+  subject: string;
+  size: number;
+}
+
+export interface DownloadedMedia {
+  buffer: Buffer;
+  mimeType: string;
+  filename?: string;
 }
 
 export interface ChannelSendResult {
@@ -77,7 +117,7 @@ export interface ChannelSendResult {
 export interface WebhookSignatureVerificationInput {
   rawBody: string | Uint8Array;
   signature?: string | null;
-  /** Optional lowercase/case-insensitive HTTP headers (e.g. X-Webhook-Hmac). */
+  /** Optional lowercase/case-insensitive HTTP headers (e.g. X-Webhook-Hmac, X-Webhook-Secret). */
   headers?: Record<string, string | string[] | undefined>;
   /** Optional override; defaults to the driver's configured webhook secret. */
   secret?: string;
@@ -101,12 +141,29 @@ export type ChannelWebhookEvent =
  * `src/drivers/` should.
  */
 export interface ChannelDriver {
+  readonly driverKind?: "evolution" | "waha" | "in-memory";
   sendMessage(message: OutboundChannelMessage): Promise<ChannelSendResult>;
   getSessionStatus(sessionId: string): Promise<SessionStatusSnapshot>;
   getQrCode(sessionId: string): Promise<QrCodeResult>;
   startSession(sessionId: string): Promise<StartSessionResult>;
   verifyWebhookSignature(input: WebhookSignatureVerificationInput): boolean;
   parseWebhookEvent(payload: unknown): ChannelWebhookEvent;
+
+  // Dynamic session registration (zero-restart)
+  registerSession?(sessionId: string, riskProfile: SessionRiskProfile): void;
+  unregisterSession?(sessionId: string): void;
+
+  // Full production lifecycle (optional for minimal drivers)
+  ensureSession?(sessionId: string, options?: EnsureSessionOptions): Promise<StartSessionResult>;
+  requestPairingCode?(sessionId: string, phoneNumber: string): Promise<PairingCodeResult>;
+  logoutSession?(sessionId: string): Promise<void>;
+  deleteSession?(sessionId: string): Promise<void>;
+  restartSession?(sessionId: string): Promise<StartSessionResult>;
+  listGroups?(sessionId: string): Promise<WhatsAppGroupInfo[]>;
+  sendPresence?(sessionId: string, chatId: string, presence: WhatsAppPresence, delayMs?: number): Promise<void>;
+  markAsRead?(sessionId: string, chatId: string, messageId: string): Promise<void>;
+  downloadMedia?(sessionId: string, message: InboundChannelMessage): Promise<DownloadedMedia | null>;
+  checkHealth?(): Promise<{ ok: boolean; detail: string; version?: string }>;
 }
 
 export interface EnqueueOptions {

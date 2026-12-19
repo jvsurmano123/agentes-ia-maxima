@@ -164,6 +164,9 @@ export function PlaygroundView() {
   const pathname = usePathname();
   const agentIdParam = searchParams.get("agentId") ?? searchParams.get("agente");
   const conversaParam = searchParams.get("conversa");
+  const textoParam = searchParams.get("texto");
+  const canalParam = searchParams.get("canal");
+  const telefoneParam = searchParams.get("telefone");
   const { activeOrg, organizacoes } = useOrg();
   const toast = useToast();
 
@@ -173,10 +176,12 @@ export function PlaygroundView() {
   const [motivoPersonas, setMotivoPersonas] = useState<string | undefined>(undefined);
   const [agentes, setAgentes] = useState<EffectiveAgent[]>([]);
   const [personaId, setPersonaId] = useState<string>("");
-  const [canal, setCanal] = useState<PlaygroundChannel>("whatsapp_dm");
+  const [canal, setCanal] = useState<PlaygroundChannel>(
+    canalParam === "whatsapp_group" ? "whatsapp_group" : "whatsapp_dm",
+  );
   const [alvo, setAlvo] = useState<string>(agentIdParam || ALVO_ORQUESTRADOR);
   const [orgAlvoCarteira, setOrgAlvoCarteira] = useState<string>("");
-  const [texto, setTexto] = useState("");
+  const [texto, setTexto] = useState(textoParam ?? "");
   const [turnos, setTurnos] = useState<Turno[]>([]);
   const [selecionadoId, setSelecionadoId] = useState<string | null>(null);
   const [avisoCenario, setAvisoCenario] = useState<string | null>(null);
@@ -340,6 +345,25 @@ export function PlaygroundView() {
   useEffect(() => {
     if (agentIdParam) setAlvo(agentIdParam);
   }, [agentIdParam]);
+
+  // Pré-seleciona persona pelo telefone quando vindo de "Testar no Playground" (/conversas).
+  const telefoneAplicadoRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!telefoneParam || carregandoPersonas || personas.length === 0) return;
+    if (telefoneAplicadoRef.current === telefoneParam) return;
+    const alvoDigitos = telefoneParam.replace(/\D/g, "");
+    const encontrada = personas.find((p) => {
+      const pDig = p.telefoneWhatsapp.replace(/\D/g, "");
+      return pDig === alvoDigitos || pDig.endsWith(alvoDigitos.slice(-8));
+    });
+    if (encontrada) {
+      setPersonaId(encontrada.userId);
+      if (canalParam === "whatsapp_group" && personaTemGrupo(encontrada)) {
+        setCanal("whatsapp_group");
+      }
+      telefoneAplicadoRef.current = telefoneParam;
+    }
+  }, [telefoneParam, canalParam, carregandoPersonas, personas]);
 
   // Personas reais da Organização ativa (GET /api/admin/organizacoes/:orgId/personas).
   useEffect(() => {

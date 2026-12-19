@@ -1,0 +1,1005 @@
+import { randomUUID, timingSafeEqual } from "node:crypto";
+import {
+  InboundChannelMessageSchema,
+  type InboundChannelMessage,
+  type OutboundChannelMessage,
+  type SessionRiskProfile,
+} from "@maxima/shared-types";
+import {
+  normalizeSessionsConfig,
+  type ChannelDriver,
+  type ChannelSendResult,
+  type ChannelWebhookEvent,
+  type DownloadedMedia,
+  type EnsureSessionOptions,
+  type PairingCodeResult,
+  type QrCodeResult,
+  type SessionStatus,
+  type SessionStatusSnapshot,
+  type StartSessionResult,
+  type WebhookSignatureVerificationInput,
+  type WhatsAppGroupInfo,
+  type WhatsAppPresence,
+  type WhatsAppSessionsConfig,
+} from "../types.js";
+import { verifyHmacSignature, type FetchLike } from "./waha-gows.js";
+
+export interface EvolutionApiDriverOptions {
+  /** Base URL da Evolution API v2, ex.: `https://evolution.187-127-1-42.sslip.io`. */
+  baseUrl: string;
+  /** Chave global ou da instância enviada no header `apikey`. */
+  apiKey: string;
+  /** Segredo compartilhado enviado nos webhooks (`x-webhook-secret` / `authorization`) ou HMAC. */
+  webhookSecret?: string;
+  /** URL pública de webhook configurada automaticamente ao criar/iniciar instâncias. */
+  webhookUrl?: string;
+  /** Sessões isoladas mapeadas por perfil de risco. */
+  sessions: WhatsAppSessionsConfig;
+  /** Perfil fallback para sessões não pré-registradas (omitir para rejeitar desconhecidas). */
+  defaultRiskProfile?: SessionRiskProfile;
+  /** Identidades conhecidas do bot (JIDs/telefones) para detecção de menção/reply. */
+  botIds?: readonly string[];
+  fetch?: FetchLike;
+  now?: () => number;
+}
+
+export class EvolutionApiError extends Error {
+  readonly status: number;
+  readonly url: string;
+  readonly body: string;
+
+  constructor(message: string, status: number, url: string, body: string) {
+    super(message);
+    this.name = "EvolutionApiError";
+    this.status = status;
+    this.url = url;
+    this.body = body;
+  }
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  return value as Record<string, unknown>;
+}
+
+function asString(value: unknown): string | undefined {
+  if (typeof value === "string" && value.length > 0) return value;
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  return undefined;
+}
+
+function firstString(...values: unknown[]): string | undefined {
+  for (const v of values) {
+    const s = asString(v);
+    if (s !== undefined) return s;
+  }
+  return undefined;
+}
+
+function stripDeviceSuffix(jid: string): string {
+  const trimmed = jid.trim();
+  const at = trimmed.indexOf("@");
+  if (at === -1) return trimmed.split(":")[0] ?? trimmed;
+  const user = (trimmed.slice(0, at).split(":")[0] ?? "").trim();
+  const domain = trimmed.slice(at + 1).trim();
+  return `${user}@${domain}`;
+}
+
+function jidToDigits(jid: string): string {
+  const cleaned = stripDeviceSuffix(jid).toLowerCase();
+  const at = cleaned.indexOf("@");
+  const user = at === -1 ? cleaned : cleaned.slice(0, at);
+  return user.replace(/\D/g, "");
+}
+
+function isLidJid(jid: string | undefined): boolean {
+  return typeof jid === "string" && jid.toLowerCase().endsWith("@lid");
+}
+
+function isPhoneJid(jid: string | undefined): boolean {
+  if (!jid) return false;
+  const lower = jid.toLowerCase();
+  return lower.endsWith("@s.whatsapp.net") || lower.endsWith("@c.us");
+}
+
+function headerValue(
+  headers: Record<string, string | string[] | undefined> | undefined,
+  name: string,
+): string | undefined {
+  if (!headers) return undefined;
+  const target = name.toLowerCase();
+  for (const [k, v] of Object.entries(headers)) {
+    if (k.toLowerCase() === target) {
+      return Array.isArray(v) ? v[0] : v;
+    }
+  }
+  return undefined;
+}
+
+function safeEqual(a: string, b: string): boolean {
+  const ba = Buffer.from(a, "utf8");
+  const bb = Buffer.from(b, "utf8");
+  if (ba.length !== bb.length) return false;
+  return timingSafeEqual(ba, bb);
+}
+
+function toIsoTimestamp(value: unknown, fallbackNow: () => number): string {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    const ms = Math.abs(value) < 1e12 ? value * 1000 : value;
+    const d = new Date(ms);
+    if (!Number.isNaN(d.getTime())) return d.toISOString();
+  }
+  if (typeof value === "string") {
+    const t = value.trim();
+    if (/^\d+$/.test(t)) return toIsoTimestamp(Number(t), fallbackNow);
+    const d = new Date(t);
+    if (!Number.isNaN(d.getTime())) return d.toISOString();
+  }
+  return new Date(fallbackNow()).toISOString();
+}
+
+export function normalizeEvolutionState(raw: unknown, statusReason?: unknown): SessionStatus {
+  const s = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  switch (s) {
+    case "open":
+    case "connected":
+    case "working":
+      return "WORKING";
+    case "connecting":
+    case "starting":
+      return "STARTING";
+    case "qrcode":
+    case "qr":
+    case "scan_qr_code":
+      return "SCAN_QR_CODE";
+    case "close":
+    case "closed":
+    case "disconnected":
+    case "stopped": {
+      const reason = typeof statusReason === "number" ? statusReason : Number(statusReason);
+      // 401 (loggedOut) ou 408/515 exigem atenção/novo QR
+      if (reason === 401) return "SCAN_QR_CODE";
+      if (Number.isFinite(reason) && reason >= 400 && reason !== 200) return "FAILED";
+      return "STOPPED";
+    }
+    case "failed":
+    case "error":
+      return "FAILED";
+    default:
+      return "UNKNOWN";
+  }
+}
+
+function unwrapMessageContent(rawMessage: Record<string, unknown> | undefined): Record<string, unknown> {
+  let current = rawMessage;
+  for (let depth = 0; depth < 4 && current; depth += 1) {
+    const ephemeral = asRecord(asRecord(current.ephemeralMessage)?.message);
+    if (ephemeral) {
+      current = ephemeral;
+      continue;
+    }
+    const viewOnce = asRecord(asRecord(current.viewOnceMessage)?.message);
+    if (viewOnce) {
+      current = viewOnce;
+      continue;
+    }
+    const viewOnceV2 = asRecord(asRecord(current.viewOnceMessageV2)?.message);
+    if (viewOnceV2) {
+      current = viewOnceV2;
+      continue;
+    }
+    const docCaption = asRecord(asRecord(current.documentWithCaptionMessage)?.message);
+    if (docCaption) {
+      current = docCaption;
+      continue;
+    }
+    break;
+  }
+  return current ?? {};
+}
+
+function extractEvolutionContextInfo(msg: Record<string, unknown>): Record<string, unknown> | undefined {
+  return (
+    asRecord(asRecord(msg.extendedTextMessage)?.contextInfo) ??
+    asRecord(asRecord(msg.imageMessage)?.contextInfo) ??
+    asRecord(asRecord(msg.audioMessage)?.contextInfo) ??
+    asRecord(asRecord(msg.documentMessage)?.contextInfo) ??
+    asRecord(asRecord(msg.videoMessage)?.contextInfo) ??
+    asRecord(msg.contextInfo)
+  );
+}
+
+function matchesBotIdentity(candidate: string, botIds: readonly string[]): boolean {
+  const cDigits = jidToDigits(candidate);
+  const cNorm = stripDeviceSuffix(candidate).toLowerCase();
+  for (const botId of botIds) {
+    const bNorm = stripDeviceSuffix(botId).toLowerCase();
+    if (cNorm === bNorm) return true;
+    const bDigits = jidToDigits(botId);
+    if (cDigits.length >= 8 && bDigits.length >= 8) {
+      if (cDigits === bDigits || cDigits.endsWith(bDigits.slice(-8)) && bDigits.slice(0, 4) === cDigits.slice(0, 4)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function inferEvolutionMediaType(url: string): { mediatype: "image" | "document" | "audio"; mimetype: string; fileName: string } {
+  const clean = (url.split("?")[0] ?? url).toLowerCase();
+  const segments = clean.split("/");
+  const fileName = segments[segments.length - 1] || "file";
+  if (clean.endsWith(".pdf")) return { mediatype: "document", mimetype: "application/pdf", fileName };
+  if (clean.endsWith(".csv")) return { mediatype: "document", mimetype: "text/csv", fileName };
+  if (clean.endsWith(".xlsx")) {
+    return { mediatype: "document", mimetype: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", fileName };
+  }
+  if (clean.endsWith(".ogg") || clean.endsWith(".mp3") || clean.endsWith(".m4a")) {
+    return { mediatype: "audio", mimetype: clean.endsWith(".mp3") ? "audio/mpeg" : "audio/ogg", fileName };
+  }
+  if (clean.endsWith(".png")) return { mediatype: "image", mimetype: "image/png", fileName };
+  if (clean.endsWith(".webp")) return { mediatype: "image", mimetype: "image/webp", fileName };
+  return { mediatype: "image", mimetype: "image/jpeg", fileName: fileName.includes(".") ? fileName : "image.jpg" };
+}
+
+/**
+ * Driver oficial para **Evolution API v2.3+** (multi-sessão open-source via Baileys).
+ * Suporta QR Code, Pairing Code (8 dígitos), auto-descoberta de grupos, resolução de LIDs,
+ * indicador de digitação (`composing`), download de mídia base64 e webhooks autenticados.
+ */
+export class EvolutionApiDriver implements ChannelDriver {
+  readonly driverKind = "evolution" as const;
+
+  private readonly baseUrl: string;
+  private readonly apiKey: string;
+  private readonly webhookSecret: string | undefined;
+  private readonly webhookUrl: string | undefined;
+  private readonly sessions: Map<string, SessionRiskProfile>;
+  private readonly defaultRiskProfile: SessionRiskProfile | undefined;
+  private readonly botIds: readonly string[];
+  private readonly fetchImpl: FetchLike;
+  private readonly now: () => number;
+
+  constructor(options: EvolutionApiDriverOptions) {
+    this.baseUrl = options.baseUrl.replace(/\/+$/, "");
+    this.apiKey = options.apiKey;
+    this.webhookSecret = options.webhookSecret;
+    this.webhookUrl = options.webhookUrl;
+    this.sessions = normalizeSessionsConfig(options.sessions);
+    this.defaultRiskProfile = options.defaultRiskProfile;
+    this.botIds = options.botIds ?? [];
+    this.fetchImpl = options.fetch ?? ((input, init) => fetch(input, init));
+    this.now = options.now ?? (() => Date.now());
+  }
+
+  registerSession(sessionId: string, riskProfile: SessionRiskProfile): void {
+    this.sessions.set(sessionId, riskProfile);
+  }
+
+  unregisterSession(sessionId: string): void {
+    this.sessions.delete(sessionId);
+  }
+
+  private headers(extra: Record<string, string> = {}): Record<string, string> {
+    return {
+      Accept: "application/json",
+      apikey: this.apiKey,
+      ...extra,
+    };
+  }
+
+  private async request(path: string, init: RequestInit, timeoutMs = 15_000): Promise<Response> {
+    const url = `${this.baseUrl}${path}`;
+    const signal = init.signal ?? AbortSignal.timeout(timeoutMs);
+    return this.fetchImpl(url, { ...init, signal });
+  }
+
+  private async readErrorBody(response: Response): Promise<string> {
+    try {
+      return (await response.text()).slice(0, 500);
+    } catch {
+      return "";
+    }
+  }
+
+  private resolveRiskProfile(sessionId: string): SessionRiskProfile | undefined {
+    return this.sessions.get(sessionId) ?? this.defaultRiskProfile;
+  }
+
+  verifyWebhookSignature(input: WebhookSignatureVerificationInput): boolean {
+    const secret = input.secret ?? this.webhookSecret;
+    if (!secret) return true;
+
+    // 1. Header compartilhado configurado no webhook da Evolution API (`x-webhook-secret` / `x-evolution-secret`)
+    const headerSecret =
+      headerValue(input.headers, "x-webhook-secret") ??
+      headerValue(input.headers, "x-evolution-secret");
+    if (headerSecret && safeEqual(headerSecret.trim(), secret)) {
+      return true;
+    }
+
+    // 2. Authorization: Bearer <secret>
+    const authHeader = headerValue(input.headers, "authorization");
+    if (authHeader) {
+      const match = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
+      if (match?.[1] && safeEqual(match[1].trim(), secret)) {
+        return true;
+      }
+    }
+
+    // 3. Fallback para HMAC (caso um proxy/Evolution assine o corpo)
+    if (input.signature || headerValue(input.headers, "x-webhook-hmac")) {
+      return verifyHmacSignature(input, secret, input.algorithm ?? "sha256");
+    }
+
+    return false;
+  }
+
+  parseWebhookEvent(payload: unknown): ChannelWebhookEvent {
+    const root = asRecord(payload);
+    if (!root) return { type: "ignored", reason: "invalid_payload" };
+
+    const rawEvent = firstString(root.event)?.toLowerCase().replace(/_/g, ".");
+    const sessionId = firstString(root.instance, root.instanceName, root.session);
+    if (!sessionId) return { type: "ignored", reason: "missing_session" };
+
+    const riskProfile = this.resolveRiskProfile(sessionId);
+    if (!riskProfile) return { type: "ignored", reason: "unknown_session", sessionId };
+
+    const data = asRecord(root.data) ?? {};
+
+    // Evento de conexão / status de sessão
+    if (rawEvent === "connection.update" || rawEvent === "connection-update") {
+      const state = firstString(data.state, data.status, root.state);
+      const statusReason = data.statusReason;
+      const status = normalizeEvolutionState(state, statusReason);
+      const ownerRaw = firstString(data.wuid, root.sender, data.ownerJid);
+      const phoneNumber = ownerRaw ? jidToDigits(ownerRaw) || null : undefined;
+      const snapshot: SessionStatusSnapshot = {
+        sessionId,
+        status,
+        updatedAt: toIsoTimestamp(root.date_time ?? root.timestamp, this.now),
+        ...(phoneNumber !== undefined ? { phoneNumber } : {}),
+        raw: payload,
+      };
+      return { type: "session.status", status: snapshot };
+    }
+
+    if (rawEvent === "qrcode.updated" || rawEvent === "qrcode-updated") {
+      return {
+        type: "session.status",
+        status: {
+          sessionId,
+          status: "SCAN_QR_CODE",
+          updatedAt: toIsoTimestamp(root.date_time ?? root.timestamp, this.now),
+          raw: payload,
+        },
+      };
+    }
+
+    if (rawEvent !== "messages.upsert" && rawEvent !== "messages-upsert") {
+      return { type: "ignored", reason: `unsupported_event:${rawEvent ?? "unknown"}`, sessionId };
+    }
+
+    const key = asRecord(data.key);
+    if (!key) return { type: "ignored", reason: "missing_message_key", sessionId };
+    if (key.fromMe === true) return { type: "ignored", reason: "message_from_me", sessionId };
+
+    const remoteJid = firstString(key.remoteJid);
+    if (!remoteJid) return { type: "ignored", reason: "missing_chat_id", sessionId };
+    if (remoteJid === "status@broadcast" || remoteJid.endsWith("@broadcast") || remoteJid.endsWith("@newsletter")) {
+      return { type: "ignored", reason: "broadcast_ignored", sessionId };
+    }
+
+    const isGroup = remoteJid.toLowerCase().endsWith("@g.us");
+    const remoteJidAlt = firstString(key.remoteJidAlt, data.remoteJidAlt);
+    const participant = firstString(key.participant, data.participant);
+    const participantAlt = firstString(key.participantAlt, data.participantAlt);
+
+    // Resolução de LID: prioriza o JID baseado em telefone (`@s.whatsapp.net` / `@c.us`) quando o principal for `@lid`.
+    let senderJid: string;
+    let senderLid: string | undefined;
+    if (isGroup) {
+      if (isLidJid(participant) && isPhoneJid(participantAlt)) {
+        senderJid = participantAlt!;
+        senderLid = participant;
+      } else {
+        senderJid = participant ?? participantAlt ?? remoteJid;
+        if (isLidJid(participant)) senderLid = participant;
+      }
+    } else {
+      if (isLidJid(remoteJid) && isPhoneJid(remoteJidAlt)) {
+        senderJid = remoteJidAlt!;
+        senderLid = remoteJid;
+      } else {
+        senderJid = remoteJid;
+        if (isLidJid(remoteJid)) senderLid = remoteJid;
+      }
+    }
+
+    const senderPhone = jidToDigits(senderJid);
+    if (senderPhone.length < 5) {
+      return { type: "ignored", reason: "invalid_sender", sessionId };
+    }
+
+    // Para responder DM, prefere o JID original (Evolution aceita tanto `@s.whatsapp.net` quanto `@lid`, ou `remoteJidAlt`).
+    const replyChatId = isGroup ? remoteJid : (isPhoneJid(remoteJidAlt) ? remoteJidAlt! : remoteJid);
+
+    const rawMessage = unwrapMessageContent(asRecord(data.message));
+    if (Object.keys(rawMessage).length === 0) {
+      return { type: "ignored", reason: "empty_message_payload", sessionId };
+    }
+
+    // Ignora mensagens de protocolo/reação/recibo sem texto nem mídia relevante
+    if (
+      rawMessage.protocolMessage ||
+      rawMessage.reactionMessage ||
+      rawMessage.senderKeyDistributionMessage && Object.keys(rawMessage).length === 1
+    ) {
+      return { type: "ignored", reason: "protocol_or_reaction", sessionId };
+    }
+
+    const extText = asRecord(rawMessage.extendedTextMessage);
+    const imageMsg = asRecord(rawMessage.imageMessage);
+    const audioMsg = asRecord(rawMessage.audioMessage);
+    const docMsg = asRecord(rawMessage.documentMessage);
+    const videoMsg = asRecord(rawMessage.videoMessage);
+
+    const text =
+      firstString(
+        rawMessage.conversation,
+        extText?.text,
+        imageMsg?.caption,
+        docMsg?.caption,
+        videoMsg?.caption,
+      ) ?? "";
+
+    const messageId = firstString(key.id) ?? `evo_${randomUUID()}`;
+    const base64Inline = firstString(rawMessage.base64, data.base64);
+
+    let media: InboundChannelMessage["media"] | undefined;
+    if (audioMsg) {
+      media = {
+        kind: "audio",
+        mimeType: firstString(audioMsg.mimetype) ?? "audio/ogg; codecs=opus",
+        mediaMessageId: messageId,
+        ...(base64Inline ? { base64: base64Inline } : {}),
+      };
+    } else if (imageMsg) {
+      const caption = firstString(imageMsg.caption);
+      media = {
+        kind: "image",
+        mimeType: firstString(imageMsg.mimetype) ?? "image/jpeg",
+        mediaMessageId: messageId,
+        ...(caption ? { caption } : {}),
+        ...(base64Inline ? { base64: base64Inline } : {}),
+      };
+    } else if (docMsg) {
+      const filename = firstString(docMsg.fileName, docMsg.title);
+      const caption = firstString(docMsg.caption);
+      media = {
+        kind: "document",
+        mimeType: firstString(docMsg.mimetype) ?? "application/octet-stream",
+        mediaMessageId: messageId,
+        ...(filename ? { filename } : {}),
+        ...(caption ? { caption } : {}),
+        ...(base64Inline ? { base64: base64Inline } : {}),
+      };
+    }
+
+    if (!text && !media) {
+      return { type: "ignored", reason: "unsupported_message_type", sessionId };
+    }
+
+    // Identidades do próprio bot (instância conectada) para detecção de menção e reply em grupos.
+    const instanceOwner = firstString(root.sender, data.owner);
+    const botIds = instanceOwner ? [...this.botIds, instanceOwner] : this.botIds;
+
+    const contextInfo = extractEvolutionContextInfo(rawMessage);
+    const mentionedJids = Array.isArray(contextInfo?.mentionedJid)
+      ? contextInfo.mentionedJid.filter((x): x is string => typeof x === "string")
+      : [];
+    const mentionsBot =
+      mentionedJids.some((m) => matchesBotIdentity(m, botIds)) ||
+      botIds.some((id) => {
+        const digits = jidToDigits(id);
+        return digits.length >= 8 && text.includes(`@${digits}`);
+      });
+
+    const quotedParticipant = firstString(contextInfo?.participant);
+    const isReplyToBot = Boolean(quotedParticipant && matchesBotIdentity(quotedParticipant, botIds));
+
+    const senderName = firstString(data.pushName);
+    const timestamp = toIsoTimestamp(data.messageTimestamp ?? root.date_time, this.now);
+
+    const parsed = InboundChannelMessageSchema.parse({
+      messageId,
+      sessionId,
+      riskProfile,
+      chatId: isGroup ? remoteJid : replyChatId,
+      isGroup,
+      senderPhone,
+      ...(senderName ? { senderName } : {}),
+      ...(senderLid ? { senderLid } : {}),
+      ...(replyChatId !== remoteJid ? { replyChatId } : {}),
+      text,
+      ...(media ? { media } : {}),
+      mentionsBot,
+      isReplyToBot,
+      timestamp,
+      rawPayload: data,
+    });
+
+    return { type: "message", message: parsed };
+  }
+
+  private buildWebhookPayload(options?: EnsureSessionOptions): Record<string, unknown> | undefined {
+    const url = options?.webhookUrl ?? this.webhookUrl;
+    if (!url) return undefined;
+    const secret = options?.webhookSecret ?? this.webhookSecret;
+    return {
+      enabled: true,
+      url,
+      byEvents: false,
+      base64: false,
+      ...(secret ? { headers: { "x-webhook-secret": secret } } : {}),
+      events: ["MESSAGES_UPSERT", "CONNECTION_UPDATE", "QRCODE_UPDATED"],
+    };
+  }
+
+  async configureWebhook(sessionId: string, options?: EnsureSessionOptions): Promise<void> {
+    const webhook = this.buildWebhookPayload(options);
+    if (!webhook) return;
+    const path = `/webhook/set/${encodeURIComponent(sessionId)}`;
+    const response = await this.request(path, {
+      method: "POST",
+      headers: this.headers({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ webhook }),
+    });
+    if (!response.ok) {
+      // Algumas versões v2.2 aceitam o payload plano sem wrapper `{ webhook }`
+      const fallback = await this.request(path, {
+        method: "POST",
+        headers: this.headers({ "Content-Type": "application/json" }),
+        body: JSON.stringify(webhook),
+      });
+      if (!fallback.ok) {
+        const body = await this.readErrorBody(fallback);
+        throw new EvolutionApiError(
+          `Failed to configure Evolution webhook for ${sessionId}: ${fallback.status}`,
+          fallback.status,
+          `${this.baseUrl}${path}`,
+          body,
+        );
+      }
+    }
+  }
+
+  async ensureSession(sessionId: string, options?: EnsureSessionOptions): Promise<StartSessionResult> {
+    const webhook = this.buildWebhookPayload(options);
+    const createBody: Record<string, unknown> = {
+      instanceName: sessionId,
+      integration: "WHATSAPP-BAILEYS",
+      qrcode: true,
+      ...(options?.number ? { number: options.number.replace(/\D/g, "") } : {}),
+      rejectCall: false,
+      groupsIgnore: false,
+      alwaysOnline: false,
+      readMessages: false,
+      readStatus: false,
+      syncFullHistory: false,
+      ...(webhook ? { webhook } : {}),
+    };
+
+    const createRes = await this.request("/instance/create", {
+      method: "POST",
+      headers: this.headers({ "Content-Type": "application/json" }),
+      body: JSON.stringify(createBody),
+    });
+
+    if (createRes.ok) {
+      const data = asRecord(await createRes.json().catch(() => null));
+      const instance = asRecord(data?.instance);
+      const qr = asRecord(data?.qrcode);
+      const qrCode = firstString(qr?.base64, qr?.code);
+      const pairingCode = firstString(qr?.pairingCode);
+      const status = normalizeEvolutionState(firstString(instance?.status, instance?.state));
+      return {
+        sessionId,
+        status: qrCode || pairingCode ? "SCAN_QR_CODE" : status === "UNKNOWN" ? "STARTING" : status,
+        ...(qrCode ? { qrCode } : {}),
+        ...(pairingCode ? { pairingCode } : {}),
+      };
+    }
+
+    // 403 / 409 = instância já existe: garante webhook atualizado e retorna estado atual
+    if (createRes.status === 403 || createRes.status === 409) {
+      await this.configureWebhook(sessionId, options).catch(() => undefined);
+      const snap = await this.getSessionStatus(sessionId);
+      return {
+        sessionId,
+        status: snap.status,
+        ...(snap.phoneNumber !== undefined ? { phoneNumber: snap.phoneNumber } : {}),
+        ...(snap.pushName !== undefined ? { pushName: snap.pushName } : {}),
+      };
+    }
+
+    const errBody = await this.readErrorBody(createRes);
+    throw new EvolutionApiError(
+      `Failed to create Evolution instance ${sessionId}: ${createRes.status}`,
+      createRes.status,
+      `${this.baseUrl}/instance/create`,
+      errBody,
+    );
+  }
+
+  async startSession(sessionId: string): Promise<StartSessionResult> {
+    return this.ensureSession(sessionId);
+  }
+
+  async restartSession(sessionId: string): Promise<StartSessionResult> {
+    const path = `/instance/restart/${encodeURIComponent(sessionId)}`;
+    const res = await this.request(path, { method: "POST", headers: this.headers() });
+    if (res.status === 404) {
+      return this.ensureSession(sessionId);
+    }
+    if (!res.ok) {
+      // Alguns builds usam PUT em vez de POST
+      const putRes = await this.request(path, { method: "PUT", headers: this.headers() });
+      if (!putRes.ok && putRes.status !== 404) {
+        const body = await this.readErrorBody(putRes);
+        throw new EvolutionApiError(
+          `Failed to restart Evolution instance ${sessionId}: ${putRes.status}`,
+          putRes.status,
+          `${this.baseUrl}${path}`,
+          body,
+        );
+      }
+    }
+    await this.configureWebhook(sessionId).catch(() => undefined);
+    const snap = await this.getSessionStatus(sessionId);
+    return {
+      sessionId,
+      status: snap.status === "UNKNOWN" ? "STARTING" : snap.status,
+      ...(snap.phoneNumber !== undefined ? { phoneNumber: snap.phoneNumber } : {}),
+      ...(snap.pushName !== undefined ? { pushName: snap.pushName } : {}),
+    };
+  }
+
+  async logoutSession(sessionId: string): Promise<void> {
+    const path = `/instance/logout/${encodeURIComponent(sessionId)}`;
+    const res = await this.request(path, { method: "DELETE", headers: this.headers() });
+    if (!res.ok && res.status !== 404) {
+      const body = await this.readErrorBody(res);
+      throw new EvolutionApiError(
+        `Failed to logout Evolution instance ${sessionId}: ${res.status}`,
+        res.status,
+        `${this.baseUrl}${path}`,
+        body,
+      );
+    }
+  }
+
+  async deleteSession(sessionId: string): Promise<void> {
+    const path = `/instance/delete/${encodeURIComponent(sessionId)}`;
+    const res = await this.request(path, { method: "DELETE", headers: this.headers() });
+    if (!res.ok && res.status !== 404) {
+      const body = await this.readErrorBody(res);
+      throw new EvolutionApiError(
+        `Failed to delete Evolution instance ${sessionId}: ${res.status}`,
+        res.status,
+        `${this.baseUrl}${path}`,
+        body,
+      );
+    }
+  }
+
+  async getSessionStatus(sessionId: string): Promise<SessionStatusSnapshot> {
+    const statePath = `/instance/connectionState/${encodeURIComponent(sessionId)}`;
+    const stateRes = await this.request(statePath, { method: "GET", headers: this.headers() });
+    if (stateRes.status === 404) {
+      return {
+        sessionId,
+        status: "STOPPED",
+        updatedAt: new Date(this.now()).toISOString(),
+        phoneNumber: null,
+        pushName: null,
+      };
+    }
+    if (!stateRes.ok) {
+      const body = await this.readErrorBody(stateRes);
+      throw new EvolutionApiError(
+        `Failed to get Evolution status for ${sessionId}: ${stateRes.status}`,
+        stateRes.status,
+        `${this.baseUrl}${statePath}`,
+        body,
+      );
+    }
+
+    const stateJson = asRecord(await stateRes.json().catch(() => null));
+    const instanceState = asRecord(stateJson?.instance);
+    const status = normalizeEvolutionState(firstString(instanceState?.state, stateJson?.state));
+
+    // Busca metadados (ownerJid/phoneNumber, profileName) via fetchInstances (best-effort)
+    let phoneNumber: string | null = null;
+    let pushName: string | null = null;
+    try {
+      const infoRes = await this.request(
+        `/instance/fetchInstances?instanceName=${encodeURIComponent(sessionId)}`,
+        { method: "GET", headers: this.headers() },
+      );
+      if (infoRes.ok) {
+        const list: unknown = await infoRes.json().catch(() => null);
+        const items = Array.isArray(list) ? list : [list];
+        const match = items
+          .map((item) => asRecord(item))
+          .find((item) => {
+            const inner = asRecord(item?.instance);
+            return firstString(item?.name, inner?.instanceName, item?.instanceName) === sessionId;
+          });
+        if (match) {
+          const inner = asRecord(match.instance);
+          const owner = firstString(match.ownerJid, inner?.owner, match.number);
+          phoneNumber = owner ? jidToDigits(owner) || null : null;
+          pushName = firstString(match.profileName, inner?.profileName) ?? null;
+        }
+      }
+    } catch {
+      // Metadados são best-effort.
+    }
+
+    return {
+      sessionId,
+      status,
+      updatedAt: new Date(this.now()).toISOString(),
+      phoneNumber,
+      pushName,
+      raw: stateJson,
+    };
+  }
+
+  async getQrCode(sessionId: string): Promise<QrCodeResult> {
+    const path = `/instance/connect/${encodeURIComponent(sessionId)}`;
+    const response = await this.request(path, { method: "GET", headers: this.headers() });
+    if (response.status === 404) {
+      return { sessionId, qrCode: null };
+    }
+    if (!response.ok) {
+      const body = await this.readErrorBody(response);
+      throw new EvolutionApiError(
+        `Failed to get Evolution QR for ${sessionId}: ${response.status}`,
+        response.status,
+        `${this.baseUrl}${path}`,
+        body,
+      );
+    }
+    const data = asRecord(await response.json().catch(() => null));
+    const base64 = firstString(data?.base64);
+    const code = firstString(data?.code);
+    const pairingCode = firstString(data?.pairingCode) ?? null;
+    if (base64) {
+      const qrCode = base64.startsWith("data:") ? base64 : `data:image/png;base64,${base64}`;
+      return { sessionId, qrCode, mimeType: "image/png", pairingCode };
+    }
+    if (code) {
+      return { sessionId, qrCode: code, pairingCode };
+    }
+    return { sessionId, qrCode: null, pairingCode };
+  }
+
+  async requestPairingCode(sessionId: string, phoneNumber: string): Promise<PairingCodeResult> {
+    const digits = phoneNumber.replace(/\D/g, "");
+    const path = `/instance/connect/${encodeURIComponent(sessionId)}?number=${encodeURIComponent(digits)}`;
+    const fetchCode = async (): Promise<string | null> => {
+      const response = await this.request(path, { method: "GET", headers: this.headers() });
+      if (!response.ok) {
+        const body = await this.readErrorBody(response);
+        throw new EvolutionApiError(
+          `Failed to request pairing code for ${sessionId}: ${response.status}`,
+          response.status,
+          `${this.baseUrl}${path}`,
+          body,
+        );
+      }
+      const data = asRecord(await response.json().catch(() => null));
+      return firstString(data?.pairingCode) ?? null;
+    };
+
+    let pairingCode = await fetchCode();
+    if (!pairingCode) {
+      // Se a instância ainda não está conectada e estava presa no modo QR, recria com `number` + webhook.
+      const snap = await this.getSessionStatus(sessionId).catch(() => null);
+      if (snap?.status !== "WORKING") {
+        await this.deleteSession(sessionId).catch(() => undefined);
+        await new Promise((r) => setTimeout(r, 1_500));
+        const recreated = await this.ensureSession(sessionId, { number: digits });
+        if (recreated.pairingCode) {
+          return { sessionId, pairingCode: recreated.pairingCode, phoneNumber: digits };
+        }
+        await new Promise((r) => setTimeout(r, 1_500));
+        pairingCode = await fetchCode().catch(() => null);
+      }
+    }
+    return { sessionId, pairingCode, phoneNumber: digits };
+  }
+
+  async listGroups(sessionId: string): Promise<WhatsAppGroupInfo[]> {
+    const path = `/group/fetchAllGroups/${encodeURIComponent(sessionId)}?getParticipants=false`;
+    const response = await this.request(path, { method: "GET", headers: this.headers() });
+    if (!response.ok) {
+      const body = await this.readErrorBody(response);
+      throw new EvolutionApiError(
+        `Failed to list groups for ${sessionId}: ${response.status}`,
+        response.status,
+        `${this.baseUrl}${path}`,
+        body,
+      );
+    }
+    const raw: unknown = await response.json().catch(() => []);
+    const list = Array.isArray(raw) ? raw : [];
+    const groups: WhatsAppGroupInfo[] = [];
+    for (const item of list) {
+      const rec = asRecord(item);
+      const id = firstString(rec?.id);
+      if (!id || !id.endsWith("@g.us")) continue;
+      const subject = firstString(rec?.subject, rec?.name) ?? id;
+      const size =
+        typeof rec?.size === "number"
+          ? rec.size
+          : Array.isArray(rec?.participants)
+            ? rec.participants.length
+            : 0;
+      groups.push({ id, subject, size });
+    }
+    return groups.sort((a, b) => a.subject.localeCompare(b.subject, "pt-BR"));
+  }
+
+  async sendPresence(
+    sessionId: string,
+    chatId: string,
+    presence: WhatsAppPresence,
+    delayMs = 1_200,
+  ): Promise<void> {
+    const path = `/chat/sendPresence/${encodeURIComponent(sessionId)}`;
+    await this.request(
+      path,
+      {
+        method: "POST",
+        headers: this.headers({ "Content-Type": "application/json" }),
+        body: JSON.stringify({
+          number: chatId,
+          presence,
+          delay: Math.max(0, Math.min(10_000, Math.round(delayMs))),
+        }),
+      },
+      5_000,
+    ).catch(() => undefined);
+  }
+
+  async markAsRead(sessionId: string, chatId: string, messageId: string): Promise<void> {
+    const path = `/chat/markMessageAsRead/${encodeURIComponent(sessionId)}`;
+    await this.request(
+      path,
+      {
+        method: "POST",
+        headers: this.headers({ "Content-Type": "application/json" }),
+        body: JSON.stringify({
+          readMessages: [{ remoteJid: chatId, fromMe: false, id: messageId }],
+        }),
+      },
+      5_000,
+    ).catch(() => undefined);
+  }
+
+  async downloadMedia(sessionId: string, message: InboundChannelMessage): Promise<DownloadedMedia | null> {
+    const media = message.media;
+    if (!media) return null;
+    const rawData = asRecord(message.rawPayload);
+    const rawKey = asRecord(rawData?.key);
+    const messagePayload = rawKey
+      ? { key: rawKey, ...(rawData?.message ? { message: rawData.message } : {}) }
+      : { key: { id: media.mediaMessageId ?? message.messageId, remoteJid: message.chatId, fromMe: false } };
+
+    const path = `/chat/getBase64FromMediaMessage/${encodeURIComponent(sessionId)}`;
+    const response = await this.request(path, {
+      method: "POST",
+      headers: this.headers({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ message: messagePayload, convertToMp4: false }),
+    });
+    if (!response.ok) return null;
+
+    const json = asRecord(await response.json().catch(() => null));
+    const b64 = firstString(json?.base64);
+    if (!b64) return null;
+    const cleaned = b64.replace(/^data:[^;]+;base64,/i, "");
+    const mimeType = firstString(json?.mimetype, media.mimeType) ?? media.mimeType;
+    return {
+      buffer: Buffer.from(cleaned, "base64"),
+      mimeType,
+      ...(media.filename ? { filename: media.filename } : {}),
+    };
+  }
+
+  async sendMessage(message: OutboundChannelMessage): Promise<ChannelSendResult> {
+    const isMedia = typeof message.mediaUrl === "string" && message.mediaUrl.length > 0;
+    const quoted = message.replyToMessageId
+      ? { key: { id: message.replyToMessageId, remoteJid: message.chatId, fromMe: false } }
+      : undefined;
+
+    if (isMedia && message.mediaUrl) {
+      const info = inferEvolutionMediaType(message.mediaUrl);
+      const path = `/message/sendMedia/${encodeURIComponent(message.sessionId)}`;
+      const body: Record<string, unknown> = {
+        number: message.chatId,
+        mediatype: info.mediatype,
+        mimetype: info.mimetype,
+        caption: message.text,
+        media: message.mediaUrl,
+        fileName: info.fileName,
+        ...(quoted ? { quoted } : {}),
+      };
+      return this.postSend(path, body, message);
+    }
+
+    const path = `/message/sendText/${encodeURIComponent(message.sessionId)}`;
+    const body: Record<string, unknown> = {
+      number: message.chatId,
+      text: message.text,
+      delay: 600,
+      ...(quoted ? { quoted } : {}),
+    };
+    return this.postSend(path, body, message);
+  }
+
+  private async postSend(
+    path: string,
+    body: Record<string, unknown>,
+    message: OutboundChannelMessage,
+  ): Promise<ChannelSendResult> {
+    const response = await this.request(path, {
+      method: "POST",
+      headers: this.headers({ "Content-Type": "application/json" }),
+      body: JSON.stringify(body),
+    });
+    if (!response.ok) {
+      const errBody = await this.readErrorBody(response);
+      throw new EvolutionApiError(
+        `Evolution request to ${path} failed with status ${response.status}`,
+        response.status,
+        `${this.baseUrl}${path}`,
+        errBody,
+      );
+    }
+    const data = asRecord(await response.json().catch(() => null));
+    const key = asRecord(data?.key);
+    const providerMessageId =
+      firstString(key?.id, data?.messageId, data?.id) ?? `evo_${randomUUID()}`;
+    return {
+      providerMessageId,
+      sessionId: message.sessionId,
+      chatId: message.chatId,
+      timestamp: new Date(this.now()).toISOString(),
+      raw: data,
+    };
+  }
+
+  async checkHealth(): Promise<{ ok: boolean; detail: string; version?: string }> {
+    try {
+      const res = await this.request("/instance/fetchInstances", {
+        method: "GET",
+        headers: this.headers(),
+      }, 6_000);
+      if (!res.ok) {
+        return { ok: false, detail: `Evolution API respondeu HTTP ${res.status}` };
+      }
+      const list = await res.json().catch(() => []);
+      const count = Array.isArray(list) ? list.length : 0;
+      return { ok: true, detail: `Evolution API conectada (${count} instância${count === 1 ? "" : "s"})` };
+    } catch (error) {
+      return {
+        ok: false,
+        detail: `Evolution API inacessível: ${error instanceof Error ? error.message : String(error)}`,
+      };
+    }
+  }
+}

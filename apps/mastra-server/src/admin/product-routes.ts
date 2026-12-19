@@ -27,6 +27,7 @@ import {
 } from "@maxima/governance-db";
 import {
   AtribuirPapelRequestSchema,
+  AtualizarWhatsappConversaRequestSchema,
   AuthMeQuerySchema,
   CreateAgendamentoRequestSchema,
   CreateCarteiraRequestSchema,
@@ -39,6 +40,9 @@ import {
   LlmProviderSchema,
   McpOAuthCallbackRequestSchema,
   McpOAuthStartRequestSchema,
+  RequestPairingCodeRequestSchema,
+  ResponderWhatsappConversaRequestSchema,
+  TestarEnvioWhatsappRequestSchema,
   UnidadeTipoSchema,
   UpdateAgendamentoRequestSchema,
   UpdateCarteiraRequestSchema,
@@ -129,6 +133,10 @@ function toSessao(s: SessaoWahaRecord) {
     riskProfile: s.riskProfile,
     status: s.status,
     ultimoEventoEm: s.ultimoEventoEm,
+    phoneNumber: s.phoneNumber,
+    pushName: s.pushName,
+    driver: s.driver,
+    lastError: s.lastError,
   };
 }
 
@@ -460,22 +468,104 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
   });
 
   // -------------------------------------------------------------------------
-  // Sessões WAHA
+  // Sessões WhatsApp (Evolution API v2 / WAHA Plus)
   // -------------------------------------------------------------------------
+  const isRealWhatsappDriver =
+    runtime.driver.driverKind === "evolution" || runtime.driver.driverKind === "waha";
+  const activeDriverKind: "evolution" | "waha" =
+    runtime.driver.driverKind === "waha" ? "waha" : "evolution";
+  const webhookEnsureOpts = {
+    ...(runtime.config.whatsapp.webhookPublicUrl ? { webhookUrl: runtime.config.whatsapp.webhookPublicUrl } : {}),
+    ...(runtime.config.whatsapp.webhookSecret ? { webhookSecret: runtime.config.whatsapp.webhookSecret } : {}),
+  };
+
+  function enrichSessaoResponse(s: SessaoWahaRecord) {
+    const pacing = runtime.channel.pacingPolicy.getConfig(s.riskProfile);
+    return {
+      ...toSessao(s),
+      registradoNoCanal: runtime.channel.getRiskProfile(s.sessionName) === s.riskProfile,
+      pacingMs: pacing.minDelayMs,
+      hourlyLimit: pacing.maxMessagesPerMinute * 60,
+      queueDepth: 0,
+      sentLastHour: runtime.channel.getScheduledTimestamps(s.sessionName).length,
+    };
+  }
+
+  async function requireOrgSessao(orgId: string, sessionName: string): Promise<SessaoWahaRecord> {
+    const sessao = await store.findSessaoWahaByName(sessionName);
+    if (!sessao || sessao.organizationId !== orgId) {
+      throw new GovernanceError("NAO_ENCONTRADO", "Sessão WhatsApp não encontrada nesta Organização.");
+    }
+    return sessao;
+  }
+
   admin.get("/organizacoes/:orgId/sessoes-waha", async (c) => {
-    const sessoes = await store.listSessoesWaha(c.req.param("orgId"));
+    const orgId = c.req.param("orgId");
+    const shouldSync = isRealWhatsappDriver && c.req.query("sync") !== "false";
+    const sessoes = await store.listSessoesWaha(orgId);
+
+    const sincronizadas = await Promise.all(
+      sessoes.map(async (s) => {
+        if (!shouldSync) return s;
+        try {
+          const snap = await runtime.driver.getSessionStatus(s.sessionName);
+          if (snap.status === "UNKNOWN") return s;
+          const changed =
+            snap.status !== s.status ||
+            (snap.phoneNumber !== undefined && snap.phoneNumber !== s.phoneNumber) ||
+            (snap.pushName !== undefined && snap.pushName !== s.pushName) ||
+            (snap.status === "WORKING" && s.lastError !== null);
+          if (!changed) return s;
+          const updated = await store.atualizarStatusSessaoWaha(s.sessionName, snap.status, new Date(snap.updatedAt), {
+            ...(snap.phoneNumber !== undefined ? { phoneNumber: snap.phoneNumber } : {}),
+            ...(snap.pushName !== undefined ? { pushName: snap.pushName } : {}),
+            driver: activeDriverKind,
+            ...(snap.status === "WORKING" ? { lastError: null } : {}),
+          });
+          return updated ?? s;
+        } catch {
+          return s;
+        }
+      }),
+    );
+
     return c.json({
-      sessoes: sessoes.map((s) => ({ ...s, registradoNoCanal: runtime.channel.getRiskProfile(s.sessionName) === s.riskProfile })),
+      sessoes: sincronizadas.map(enrichSessaoResponse),
+      driver: runtime.driver.driverKind ?? "in-memory",
     });
   });
+
   admin.post("/organizacoes/:orgId/sessoes-waha", async (c) => {
     const orgId = c.req.param("orgId");
     const input = await body(c, CreateSessaoWahaRequestSchema);
     await requireOrg(orgId);
-    const sessao = await store.registrarSessaoWaha(orgId, input);
+    let sessao = await store.registrarSessaoWaha(orgId, { ...input, driver: activeDriverKind });
     const registradoNoCanal = runtime.registerWhatsappSession(sessao.sessionName, sessao.riskProfile);
-    return c.json({ ...sessao, registradoNoCanal }, 201);
+
+    // Provisiona instância + webhook no gateway real (best-effort; erro fica registrado em lastError).
+    if (isRealWhatsappDriver) {
+      try {
+        const started = await runtime.channel.ensureSession(sessao.sessionName, webhookEnsureOpts);
+        const nextStatus = started.status === "UNKNOWN" ? "STARTING" : started.status;
+        const updated = await store.atualizarStatusSessaoWaha(sessao.sessionName, nextStatus, now(), {
+          driver: activeDriverKind,
+          ...(started.phoneNumber !== undefined ? { phoneNumber: started.phoneNumber } : {}),
+          ...(started.pushName !== undefined ? { pushName: started.pushName } : {}),
+          lastError: null,
+        });
+        if (updated) sessao = updated;
+      } catch (err) {
+        const msg = redactSecrets(err instanceof Error ? err.message : String(err)).slice(0, 480);
+        const updated = await store
+          .atualizarStatusSessaoWaha(sessao.sessionName, "FAILED", now(), { driver: activeDriverKind, lastError: msg })
+          .catch(() => null);
+        if (updated) sessao = updated;
+      }
+    }
+
+    return c.json({ ...enrichSessaoResponse(sessao), registradoNoCanal }, 201);
   });
+
   admin.put("/organizacoes/:orgId/sessoes-waha/:sessionName", async (c) => {
     const orgId = c.req.param("orgId");
     const sessionName = c.req.param("sessionName");
@@ -488,8 +578,9 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
       runtime.registerWhatsappSession(sessao.sessionName, sessao.riskProfile);
     }
     const registradoNoCanal = runtime.channel.getRiskProfile(sessao.sessionName) === sessao.riskProfile;
-    return c.json({ ...toSessao(sessao), registradoNoCanal });
+    return c.json({ ...enrichSessaoResponse(sessao), registradoNoCanal });
   });
+
   admin.delete("/organizacoes/:orgId/sessoes-waha/:sessionName", async (c) => {
     const orgId = c.req.param("orgId");
     const sessionName = c.req.param("sessionName");
@@ -497,20 +588,512 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
     // Outra Organização => 404; ainda usada por grupo WhatsApp => CONFLITO (409).
     await store.deleteSessaoWaha(orgId, sessionName);
     runtime.unregisterWhatsappSession(sessionName);
+    if (isRealWhatsappDriver) {
+      await runtime.channel.deleteSession(sessionName).catch(() => undefined);
+    }
     return c.json({ ok: true });
   });
+
   admin.post("/organizacoes/:orgId/sessoes-waha/:sessionName/qr", async (c) => {
+    const orgId = c.req.param("orgId");
     const sessionName = c.req.param("sessionName");
-    const sessao = await store.findSessaoWahaByName(sessionName);
-    if (!sessao || sessao.organizationId !== c.req.param("orgId")) {
-      throw new GovernanceError("NAO_ENCONTRADO", "Sessão WAHA não encontrada nesta Organização.");
+    const sessao = await requireOrgSessao(orgId, sessionName);
+
+    // Garante registro no canal (serverless cold-start).
+    if (runtime.channel.getRiskProfile(sessionName) !== sessao.riskProfile) {
+      runtime.registerWhatsappSession(sessionName, sessao.riskProfile);
     }
-    const real = await runtime.channel.requestQrCode(sessionName).catch(() => null);
-    return c.json({
-      sessionName,
-      status: sessao.status,
-      qrPayload: real ?? `2@MAXIMA-WAHA-GOWS::${sessionName}::${Date.now().toString(36)}`,
-      expiraEmSegundos: 60,
+
+    if (!isRealWhatsappDriver) {
+      const real = await runtime.channel.requestQrCode(sessionName).catch(() => null);
+      return c.json({
+        sessionName,
+        status: sessao.status,
+        qrPayload: real ?? `2@MAXIMA-WAHA-GOWS::${sessionName}::${Date.now().toString(36)}`,
+        expiraEmSegundos: 60,
+      });
+    }
+
+    // Gateway real: cria/garante instância + webhook, checa se já está conectada, e busca QR real com retry curto.
+    try {
+      const ensured = await runtime.channel.ensureSession(sessionName, webhookEnsureOpts);
+      if (ensured.status === "WORKING") {
+        const updated = await store.atualizarStatusSessaoWaha(sessionName, "WORKING", now(), {
+          driver: activeDriverKind,
+          ...(ensured.phoneNumber !== undefined ? { phoneNumber: ensured.phoneNumber } : {}),
+          ...(ensured.pushName !== undefined ? { pushName: ensured.pushName } : {}),
+          lastError: null,
+        });
+        return c.json({
+          sessionName,
+          status: "WORKING",
+          alreadyConnected: true,
+          phoneNumber: updated?.phoneNumber ?? ensured.phoneNumber ?? null,
+          pushName: updated?.pushName ?? ensured.pushName ?? null,
+          qrPayload: null,
+          expiraEmSegundos: 0,
+        });
+      }
+
+      let qrPayload: string | null = ensured.qrCode ?? null;
+      for (let attempt = 0; !qrPayload && attempt < 3; attempt += 1) {
+        if (attempt > 0) await new Promise((r) => setTimeout(r, 1_500));
+        const qrRes = await runtime.driver.getQrCode(sessionName).catch(() => null);
+        if (qrRes?.qrCode) {
+          qrPayload = qrRes.qrCode;
+          break;
+        }
+        // Re-verifica se conectou durante a espera
+        const snap = await runtime.driver.getSessionStatus(sessionName).catch(() => null);
+        if (snap?.status === "WORKING") {
+          await store.atualizarStatusSessaoWaha(sessionName, "WORKING", now(), {
+            driver: activeDriverKind,
+            ...(snap.phoneNumber !== undefined ? { phoneNumber: snap.phoneNumber } : {}),
+            ...(snap.pushName !== undefined ? { pushName: snap.pushName } : {}),
+            lastError: null,
+          });
+          return c.json({
+            sessionName,
+            status: "WORKING",
+            alreadyConnected: true,
+            phoneNumber: snap.phoneNumber ?? null,
+            pushName: snap.pushName ?? null,
+            qrPayload: null,
+            expiraEmSegundos: 0,
+          });
+        }
+      }
+
+      if (!qrPayload) {
+        throw new GovernanceError(
+          "CONFLITO",
+          "O gateway WhatsApp ainda não emitiu o QR Code para esta sessão. Tente novamente em alguns segundos.",
+        );
+      }
+
+      await store.atualizarStatusSessaoWaha(sessionName, "SCAN_QR_CODE", now(), {
+        driver: activeDriverKind,
+        lastError: null,
+      });
+
+      return c.json({
+        sessionName,
+        status: "SCAN_QR_CODE",
+        qrPayload,
+        expiraEmSegundos: 45,
+      });
+    } catch (error) {
+      if (error instanceof GovernanceError) throw error;
+      const detalhe = redactSecrets(error instanceof Error ? error.message : String(error)).slice(0, 400);
+      await store
+        .atualizarStatusSessaoWaha(sessionName, "FAILED", now(), { driver: activeDriverKind, lastError: detalhe })
+        .catch(() => undefined);
+      return c.json(
+        { error: "GATEWAY_WHATSAPP_ERRO", mensagem: `Falha ao gerar QR Code no gateway WhatsApp: ${detalhe}` },
+        502,
+      );
+    }
+  });
+
+  admin.post("/organizacoes/:orgId/sessoes-waha/:sessionName/pairing-code", async (c) => {
+    const orgId = c.req.param("orgId");
+    const sessionName = c.req.param("sessionName");
+    const sessao = await requireOrgSessao(orgId, sessionName);
+    const input = await body(c, RequestPairingCodeRequestSchema);
+
+    if (runtime.channel.getRiskProfile(sessionName) !== sessao.riskProfile) {
+      runtime.registerWhatsappSession(sessionName, sessao.riskProfile);
+    }
+
+    try {
+      if (isRealWhatsappDriver) {
+        await runtime.channel.ensureSession(sessionName, webhookEnsureOpts);
+      }
+      const result = await runtime.channel.requestPairingCode(sessionName, input.phoneNumber);
+      if (!result.pairingCode) {
+        return c.json(
+          {
+            error: "PAIRING_CODE_INDISPONIVEL",
+            mensagem: "O gateway não retornou um código de pareamento para este número. Use o QR Code ou verifique o DDD/DDI (ex.: 5511999999999).",
+          },
+          422,
+        );
+      }
+      await store.atualizarStatusSessaoWaha(sessionName, "SCAN_QR_CODE", now(), {
+        driver: activeDriverKind,
+        lastError: null,
+      });
+      return c.json({
+        sessionName,
+        pairingCode: result.pairingCode,
+        phoneNumber: result.phoneNumber,
+        expiraEmSegundos: 60,
+      });
+    } catch (error) {
+      const detalhe = redactSecrets(error instanceof Error ? error.message : String(error)).slice(0, 400);
+      return c.json(
+        { error: "GATEWAY_WHATSAPP_ERRO", mensagem: `Falha ao solicitar código de pareamento: ${detalhe}` },
+        502,
+      );
+    }
+  });
+
+  admin.post("/organizacoes/:orgId/sessoes-waha/:sessionName/desconectar", async (c) => {
+    const orgId = c.req.param("orgId");
+    const sessionName = c.req.param("sessionName");
+    await requireOrgSessao(orgId, sessionName);
+    try {
+      await runtime.channel.logoutSession(sessionName);
+      const updated = await store.atualizarStatusSessaoWaha(sessionName, "STOPPED", now(), {
+        phoneNumber: null,
+        pushName: null,
+        lastError: null,
+      });
+      await store.appendAuditLog(orgId, {
+        correlationId: `admin:whatsapp-logout:${sessionName}:${Date.now()}`,
+        eventType: "whatsapp.sessao_desconectada_manual",
+        payload: { sessionName },
+      });
+      return c.json({ ok: true, sessao: updated ? enrichSessaoResponse(updated) : null });
+    } catch (error) {
+      const detalhe = redactSecrets(error instanceof Error ? error.message : String(error)).slice(0, 400);
+      return c.json({ error: "GATEWAY_WHATSAPP_ERRO", mensagem: `Falha ao desconectar sessão: ${detalhe}` }, 502);
+    }
+  });
+
+  admin.post("/organizacoes/:orgId/sessoes-waha/:sessionName/reiniciar", async (c) => {
+    const orgId = c.req.param("orgId");
+    const sessionName = c.req.param("sessionName");
+    const sessao = await requireOrgSessao(orgId, sessionName);
+    if (runtime.channel.getRiskProfile(sessionName) !== sessao.riskProfile) {
+      runtime.registerWhatsappSession(sessionName, sessao.riskProfile);
+    }
+    try {
+      const restarted = await runtime.channel.restartSession(sessionName);
+      const status = restarted.status === "UNKNOWN" ? "STARTING" : restarted.status;
+      const updated = await store.atualizarStatusSessaoWaha(sessionName, status, now(), {
+        driver: activeDriverKind,
+        ...(restarted.phoneNumber !== undefined ? { phoneNumber: restarted.phoneNumber } : {}),
+        ...(restarted.pushName !== undefined ? { pushName: restarted.pushName } : {}),
+        lastError: null,
+      });
+      return c.json({ ok: true, sessao: updated ? enrichSessaoResponse(updated) : null });
+    } catch (error) {
+      const detalhe = redactSecrets(error instanceof Error ? error.message : String(error)).slice(0, 400);
+      return c.json({ error: "GATEWAY_WHATSAPP_ERRO", mensagem: `Falha ao reiniciar sessão: ${detalhe}` }, 502);
+    }
+  });
+
+  admin.get("/organizacoes/:orgId/sessoes-waha/:sessionName/grupos-disponiveis", async (c) => {
+    const orgId = c.req.param("orgId");
+    const sessionName = c.req.param("sessionName");
+    await requireOrgSessao(orgId, sessionName);
+    try {
+      const [gruposGateway, gruposOrg] = await Promise.all([
+        runtime.channel.listGroups(sessionName),
+        store.listGruposWhatsapp(orgId),
+      ]);
+      const vinculados = new Set(gruposOrg.map((g) => g.wahaGroupId));
+      return c.json({
+        grupos: gruposGateway.map((g) => ({
+          wahaGroupId: g.id,
+          nome: g.subject,
+          participantes: g.size,
+          jaVinculado: vinculados.has(g.id),
+        })),
+      });
+    } catch (error) {
+      const detalhe = redactSecrets(error instanceof Error ? error.message : String(error)).slice(0, 400);
+      return c.json(
+        {
+          error: "GATEWAY_WHATSAPP_ERRO",
+          mensagem: `Não foi possível listar grupos da sessão ${sessionName} (verifique se está conectada): ${detalhe}`,
+        },
+        502,
+      );
+    }
+  });
+
+  admin.post("/organizacoes/:orgId/sessoes-waha/:sessionName/testar-envio", async (c) => {
+    const orgId = c.req.param("orgId");
+    const sessionName = c.req.param("sessionName");
+    const sessao = await requireOrgSessao(orgId, sessionName);
+    const input = await body(c, TestarEnvioWhatsappRequestSchema);
+    if (runtime.channel.getRiskProfile(sessionName) !== sessao.riskProfile) {
+      runtime.registerWhatsappSession(sessionName, sessao.riskProfile);
+    }
+    const rawDest = input.destino.trim();
+    const chatId = rawDest.includes("@") ? rawDest : `${rawDest.replace(/\D/g, "")}@s.whatsapp.net`;
+    const texto =
+      input.texto?.trim() ||
+      `✅ Teste de conexão do Ecossistema Máxima IA pela sessão *${sessionName}* (${new Date().toLocaleTimeString("pt-BR", { timeZone: ADMIN_TZ })}).`;
+    const correlationId = `admin:whatsapp-teste:${sessionName}:${Date.now()}`;
+    try {
+      const sent = await runtime.driver.sendMessage({
+        sessionId: sessionName,
+        chatId,
+        text: texto,
+        correlationId,
+      });
+      await store.appendAuditLog(orgId, {
+        correlationId,
+        eventType: "whatsapp.teste_envio",
+        payload: { sessionName, chatId, providerMessageId: sent.providerMessageId, ok: true },
+      });
+      await store
+        .registrarMensagemWhatsapp(orgId, {
+          sessionName,
+          chatId,
+          canal: chatId.endsWith("@g.us") ? "whatsapp_group" : "whatsapp_dm",
+          riskProfile: sessao.riskProfile,
+          direcao: "outbound_operador",
+          providerMessageId: sent.providerMessageId,
+          correlationId,
+          texto,
+          statusEntrega: "enviada",
+          enviadoEm: sent.timestamp,
+        })
+        .catch(() => undefined);
+      return c.json({
+        ok: true,
+        sessionName,
+        chatId,
+        providerMessageId: sent.providerMessageId,
+        enviadoEm: sent.timestamp,
+      });
+    } catch (error) {
+      const detalhe = redactSecrets(error instanceof Error ? error.message : String(error)).slice(0, 400);
+      await store
+        .appendAuditLog(orgId, {
+          correlationId,
+          eventType: "whatsapp.teste_envio",
+          payload: { sessionName, chatId, ok: false, erro: detalhe },
+        })
+        .catch(() => undefined);
+      return c.json({ error: "GATEWAY_WHATSAPP_ERRO", mensagem: `Falha ao enviar mensagem de teste: ${detalhe}` }, 502);
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // Histórico completo e observabilidade de conversas reais de WhatsApp
+  // -------------------------------------------------------------------------
+  const parseBoolQuery = (val: string | undefined): boolean | undefined => {
+    if (!val) return undefined;
+    const v = val.trim().toLowerCase();
+    if (v === "true" || v === "1") return true;
+    if (v === "false" || v === "0") return false;
+    return undefined;
+  };
+
+  admin.get("/organizacoes/:orgId/whatsapp-conversas", async (c) => {
+    const orgId = c.req.param("orgId");
+    await requireOrg(orgId);
+    const canalRaw = c.req.query("canal")?.trim();
+    const canal =
+      canalRaw === "whatsapp_dm" || canalRaw === "whatsapp_group" ? canalRaw : undefined;
+    const rawLimit = c.req.query("limit") ? Number(c.req.query("limit")) : undefined;
+    const rawOffset = c.req.query("offset") ? Number(c.req.query("offset")) : undefined;
+    const res = await store.listWhatsappConversas(orgId, {
+      ...(c.req.query("q")?.trim() ? { q: c.req.query("q")!.trim() } : {}),
+      ...(canal ? { canal } : {}),
+      ...(c.req.query("sessionName")?.trim() ? { sessionName: c.req.query("sessionName")!.trim() } : {}),
+      ...(c.req.query("status")?.trim() ? { status: c.req.query("status")!.trim() } : {}),
+      ...(c.req.query("agenteId")?.trim() ? { agenteId: c.req.query("agenteId")!.trim() } : {}),
+      ...(parseBoolQuery(c.req.query("somenteComAlerta")) !== undefined
+        ? { somenteComAlerta: parseBoolQuery(c.req.query("somenteComAlerta")) }
+        : {}),
+      ...(parseBoolQuery(c.req.query("somentePausadas")) !== undefined
+        ? { somentePausadas: parseBoolQuery(c.req.query("somentePausadas")) }
+        : {}),
+      ...(rawLimit !== undefined && Number.isFinite(rawLimit) ? { limit: rawLimit } : {}),
+      ...(rawOffset !== undefined && Number.isFinite(rawOffset) ? { offset: rawOffset } : {}),
+    });
+    return c.json(res);
+  });
+
+  admin.get("/organizacoes/:orgId/whatsapp-conversas/:conversaId", async (c) => {
+    const orgId = c.req.param("orgId");
+    const conversaId = c.req.param("conversaId");
+    await requireOrg(orgId);
+    const rawLimit = c.req.query("limit") ? Number(c.req.query("limit")) : undefined;
+    const conversa = await store.getWhatsappConversa(
+      orgId,
+      conversaId,
+      rawLimit !== undefined && Number.isFinite(rawLimit) ? { limit: rawLimit } : {},
+    );
+    if (!conversa) throw new GovernanceError("NAO_ENCONTRADO", "Conversa WhatsApp não encontrada nesta Organização.");
+    return c.json(conversa);
+  });
+
+  admin.patch("/organizacoes/:orgId/whatsapp-conversas/:conversaId", async (c) => {
+    const orgId = c.req.param("orgId");
+    const conversaId = c.req.param("conversaId");
+    await requireOrg(orgId);
+    const input = await body(c, AtualizarWhatsappConversaRequestSchema);
+    const atualizada = await store.updateWhatsappConversa(orgId, conversaId, input);
+    return c.json(atualizada);
+  });
+
+  admin.post("/organizacoes/:orgId/whatsapp-conversas/:conversaId/responder", async (c) => {
+    const orgId = c.req.param("orgId");
+    const conversaId = c.req.param("conversaId");
+    await requireOrg(orgId);
+    const input = await body(c, ResponderWhatsappConversaRequestSchema);
+    const conversa = await store.getWhatsappConversa(orgId, conversaId, { limit: 1 });
+    if (!conversa) throw new GovernanceError("NAO_ENCONTRADO", "Conversa WhatsApp não encontrada nesta Organização.");
+
+    const sessao = await store.findSessaoWahaByName(conversa.sessionName).catch(() => null);
+    if (sessao && runtime.channel.getRiskProfile(conversa.sessionName) !== sessao.riskProfile) {
+      runtime.registerWhatsappSession(conversa.sessionName, sessao.riskProfile);
+    }
+
+    const correlationId = `admin:whatsapp-responder:${conversaId}:${Date.now()}`;
+    try {
+      const sent = await runtime.driver.sendMessage({
+        sessionId: conversa.sessionName,
+        chatId: conversa.chatId,
+        text: input.texto,
+        correlationId,
+      });
+      const salvo = await store.registrarMensagemWhatsapp(orgId, {
+        sessionName: conversa.sessionName,
+        chatId: conversa.chatId,
+        canal: conversa.canal,
+        titulo: conversa.titulo,
+        contatoTelefone: conversa.contatoTelefone,
+        contatoNome: conversa.contatoNome,
+        usuarioId: conversa.usuarioId,
+        grupoId: conversa.grupoId,
+        riskProfile: conversa.riskProfile,
+        direcao: "outbound_operador",
+        providerMessageId: sent.providerMessageId,
+        correlationId,
+        texto: input.texto,
+        statusEntrega: "enviada",
+        enviadoEm: sent.timestamp,
+      });
+      await store.appendAuditLog(orgId, {
+        correlationId,
+        eventType: "whatsapp_conversa.resposta_operador",
+        payload: {
+          conversaId,
+          sessionName: conversa.sessionName,
+          chatId: conversa.chatId,
+          providerMessageId: sent.providerMessageId,
+          ok: true,
+        },
+      });
+      return c.json({ ok: true, conversa: salvo.conversa, mensagem: salvo.mensagem }, 201);
+    } catch (error) {
+      const detalhe = redactSecrets(error instanceof Error ? error.message : String(error)).slice(0, 400);
+      await store
+        .registrarMensagemWhatsapp(orgId, {
+          sessionName: conversa.sessionName,
+          chatId: conversa.chatId,
+          canal: conversa.canal,
+          titulo: conversa.titulo,
+          riskProfile: conversa.riskProfile,
+          direcao: "outbound_operador",
+          correlationId,
+          texto: input.texto,
+          statusEntrega: "falha",
+          erroEntrega: detalhe,
+        })
+        .catch(() => undefined);
+      await store
+        .appendAuditLog(orgId, {
+          correlationId,
+          eventType: "whatsapp_conversa.resposta_operador",
+          payload: { conversaId, sessionName: conversa.sessionName, chatId: conversa.chatId, ok: false, erro: detalhe },
+        })
+        .catch(() => undefined);
+      return c.json({ error: "GATEWAY_WHATSAPP_ERRO", mensagem: `Falha ao enviar mensagem manual: ${detalhe}` }, 502);
+    }
+  });
+
+  admin.get("/organizacoes/:orgId/whatsapp-conversas/:conversaId/exportar", async (c) => {
+    const orgId = c.req.param("orgId");
+    const conversaId = c.req.param("conversaId");
+    await requireOrg(orgId);
+    const formato = c.req.query("formato")?.trim().toLowerCase() === "md" ? "md" : "json";
+    const conversa = await store.getWhatsappConversa(orgId, conversaId, { limit: 2000 });
+    if (!conversa) throw new GovernanceError("NAO_ENCONTRADO", "Conversa WhatsApp não encontrada nesta Organização.");
+
+    const slugSeguro =
+      conversa.titulo
+        .toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-+|-+$/g, "")
+        .slice(0, 40) || conversa.id.slice(0, 8);
+
+    if (formato === "md") {
+      const direcaoLabel: Record<string, string> = {
+        inbound: "Recebida (WhatsApp)",
+        outbound_agente: "Agente IA",
+        outbound_operador: "Operador (Manual)",
+        outbound_rotina: "Rotina Agendada",
+      };
+      const linhas: string[] = [
+        `# Conversa WhatsApp — ${conversa.titulo}`,
+        "",
+        `- **ID:** \`${conversa.id}\``,
+        `- **Canal:** ${conversa.canal === "whatsapp_group" ? "Grupo" : "DM"}`,
+        `- **Sessão:** \`${conversa.sessionName}\` (${conversa.riskProfile})`,
+        `- **Chat ID:** \`${conversa.chatId}\``,
+        ...(conversa.contatoTelefone ? [`- **Telefone:** ${conversa.contatoTelefone}`] : []),
+        `- **Mensagens:** ${conversa.totalMensagens} · **Turnos IA:** ${conversa.totalTurnosAgente} · **Erros:** ${conversa.totalErros} · **Guardrails:** ${conversa.totalGuardrails}`,
+        `- **Agente pausado:** ${conversa.agentePausado ? "Sim (Human Takeover)" : "Não"}`,
+        ...(conversa.observacoesOperador ? [`- **Observações:** ${conversa.observacoesOperador}`] : []),
+        "",
+        "---",
+        "",
+      ];
+      for (const m of conversa.mensagens) {
+        const hora = new Date(m.enviadoEm).toLocaleString("pt-BR", { timeZone: ADMIN_TZ });
+        const autor = m.remetenteNome || m.agenteId || direcaoLabel[m.direcao] || m.direcao;
+        linhas.push(`### #${m.ordem} · ${direcaoLabel[m.direcao] ?? m.direcao} — ${autor} (${hora})`);
+        const meta: string[] = [];
+        if (m.statusExecucao) meta.push(`status: \`${m.statusExecucao}\``);
+        if (m.statusEntrega) meta.push(`entrega: \`${m.statusEntrega}\``);
+        if (m.modeloUsado) meta.push(`modelo: \`${m.modeloUsado}\``);
+        if (m.latenciaMs !== null) meta.push(`latência: ${m.latenciaMs}ms`);
+        if (m.raioX?.toolLog?.length) meta.push(`ferramentas: ${m.raioX.toolLog.map((t) => `\`${t.toolId}\``).join(", ")}`);
+        if (m.raioX?.guardrailEvents?.length) {
+          meta.push(`guardrails: ${m.raioX.guardrailEvents.map((g) => `\`${g.guard}\``).join(", ")}`);
+        }
+        if (meta.length > 0) linhas.push(`_${meta.join(" · ")}_`);
+        linhas.push("");
+        if (m.midia) {
+          linhas.push(`> **Anexo (${m.midia.kind}):** ${m.midia.summary || m.midia.filename || m.midia.mimeType}`);
+        }
+        if (m.textoTranscrito) {
+          linhas.push(`> **Transcrição Whisper:** ${m.textoTranscrito}`);
+        }
+        if (m.texto) {
+          linhas.push(m.texto);
+        }
+        if (m.erroEntrega) {
+          linhas.push("", `> **Erro de entrega:** ${m.erroEntrega}`);
+        }
+        linhas.push("");
+      }
+      return new Response(linhas.join("\n"), {
+        status: 200,
+        headers: {
+          "content-type": "text/markdown; charset=utf-8",
+          "content-disposition": `attachment; filename="conversa-${slugSeguro}.md"`,
+        },
+      });
+    }
+
+    return new Response(JSON.stringify(conversa, null, 2), {
+      status: 200,
+      headers: {
+        "content-type": "application/json; charset=utf-8",
+        "content-disposition": `attachment; filename="conversa-${slugSeguro}.json"`,
+      },
     });
   });
 

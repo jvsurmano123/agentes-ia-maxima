@@ -10,11 +10,14 @@ import {
   type ChannelDriver,
   type ChannelSendResult,
   type ChannelWebhookEvent,
+  type EnsureSessionOptions,
   type QrCodeResult,
   type SessionStatus,
   type SessionStatusSnapshot,
   type StartSessionResult,
   type WebhookSignatureVerificationInput,
+  type WhatsAppGroupInfo,
+  type WhatsAppPresence,
   type WhatsAppSessionsConfig,
 } from "../types.js";
 
@@ -27,6 +30,8 @@ export interface WahaGowsDriverOptions {
   apiKey?: string;
   /** HMAC secret configured on WAHA webhooks (`config.webhooks[].hmac.key`). */
   webhookSecret?: string;
+  /** Public webhook URL configured when creating/starting sessions. */
+  webhookUrl?: string;
   /** Algorithm used when the signature header has no `sha256=`/`sha512=` prefix. */
   signatureAlgorithm?: "sha256" | "sha512";
   /** Isolated sessions mapped to risk profiles. */
@@ -581,9 +586,11 @@ function parseInboundMessage(
 }
 
 export class WahaGowsDriver implements ChannelDriver {
+  readonly driverKind = "waha" as const;
   private readonly baseUrl: string;
   private readonly apiKey: string | undefined;
   private readonly webhookSecret: string | undefined;
+  private readonly webhookUrl: string | undefined;
   private readonly signatureAlgorithm: "sha256" | "sha512";
   private readonly sessions: Map<string, SessionRiskProfile>;
   private readonly defaultRiskProfile: SessionRiskProfile | undefined;
@@ -595,12 +602,21 @@ export class WahaGowsDriver implements ChannelDriver {
     this.baseUrl = options.baseUrl.replace(/\/+$/, "");
     this.apiKey = options.apiKey;
     this.webhookSecret = options.webhookSecret;
+    this.webhookUrl = options.webhookUrl;
     this.signatureAlgorithm = options.signatureAlgorithm ?? "sha512";
     this.sessions = normalizeSessionsConfig(options.sessions);
     this.defaultRiskProfile = options.defaultRiskProfile;
     this.botIds = options.botIds ?? [];
     this.fetchImpl = options.fetch ?? ((input, init) => fetch(input, init));
     this.now = options.now ?? (() => Date.now());
+  }
+
+  registerSession(sessionId: string, riskProfile: SessionRiskProfile): void {
+    this.sessions.set(sessionId, riskProfile);
+  }
+
+  unregisterSession(sessionId: string): void {
+    this.sessions.delete(sessionId);
   }
 
   private headers(extra: Record<string, string> = {}): Record<string, string> {
@@ -617,9 +633,11 @@ export class WahaGowsDriver implements ChannelDriver {
   private async request(
     path: string,
     init: RequestInit,
+    timeoutMs = 15_000,
   ): Promise<Response> {
     const url = `${this.baseUrl}${path}`;
-    const response = await this.fetchImpl(url, init);
+    const signal = init.signal ?? AbortSignal.timeout(timeoutMs);
+    const response = await this.fetchImpl(url, { ...init, signal });
     return response;
   }
 
@@ -834,20 +852,35 @@ export class WahaGowsDriver implements ChannelDriver {
     const status = normalizeSessionStatus(
       firstString(record?.status, record?.state, asRecord(record?.session)?.status),
     );
+    const meRecord = asRecord(record?.me);
+    const meId = firstString(meRecord?.id, meRecord?.jid);
+    const phoneNumber = meId ? jidToPhone(meId) || null : null;
+    const pushName = firstString(meRecord?.pushName) ?? null;
     return {
       sessionId,
       status,
       updatedAt: new Date(this.now()).toISOString(),
+      phoneNumber,
+      pushName,
       raw: data,
     };
   }
 
   async getQrCode(sessionId: string): Promise<QrCodeResult> {
-    const path = `/api/sessions/${encodeURIComponent(sessionId)}/auth/qr`;
-    const response = await this.request(path, {
+    const encoded = encodeURIComponent(sessionId);
+    // WAHA 2024+ usa `/api/{session}/auth/qr`; fallback para `/api/sessions/{session}/auth/qr` (legado).
+    let path = `/api/${encoded}/auth/qr`;
+    let response = await this.request(path, {
       method: "GET",
       headers: this.headers({ Accept: "application/json, image/png" }),
     });
+    if (response.status === 404) {
+      path = `/api/sessions/${encoded}/auth/qr`;
+      response = await this.request(path, {
+        method: "GET",
+        headers: this.headers({ Accept: "application/json, image/png" }),
+      });
+    }
     if (response.status === 404) {
       return { sessionId, qrCode: null };
     }
@@ -893,7 +926,21 @@ export class WahaGowsDriver implements ChannelDriver {
     return { sessionId, qrCode: text.length > 0 ? text : null };
   }
 
-  async startSession(sessionId: string): Promise<StartSessionResult> {
+  async ensureSession(sessionId: string, options?: EnsureSessionOptions): Promise<StartSessionResult> {
+    const webhookUrl = options?.webhookUrl ?? this.webhookUrl;
+    const webhookSecret = options?.webhookSecret ?? this.webhookSecret;
+    const config = webhookUrl
+      ? {
+          webhooks: [
+            {
+              url: webhookUrl,
+              events: ["message", "session.status"],
+              ...(webhookSecret ? { hmac: { key: webhookSecret } } : {}),
+            },
+          ],
+        }
+      : undefined;
+
     const path = `/api/sessions/${encodeURIComponent(sessionId)}/start`;
     let response = await this.request(path, {
       method: "POST",
@@ -904,8 +951,14 @@ export class WahaGowsDriver implements ChannelDriver {
       response = await this.request("/api/sessions", {
         method: "POST",
         headers: this.headers({ "Content-Type": "application/json" }),
-        body: JSON.stringify({ name: sessionId, start: true }),
+        body: JSON.stringify({ name: sessionId, start: true, ...(config ? { config } : {}) }),
       });
+    } else if (response.ok && config) {
+      await this.request(`/api/sessions/${encodeURIComponent(sessionId)}`, {
+        method: "PUT",
+        headers: this.headers({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ config }),
+      }).catch(() => undefined);
     }
 
     if (!response.ok) {
@@ -929,5 +982,118 @@ export class WahaGowsDriver implements ChannelDriver {
       sessionId,
       status: status === "UNKNOWN" ? "STARTING" : status,
     };
+  }
+
+  async startSession(sessionId: string): Promise<StartSessionResult> {
+    return this.ensureSession(sessionId);
+  }
+
+  async restartSession(sessionId: string): Promise<StartSessionResult> {
+    const path = `/api/sessions/${encodeURIComponent(sessionId)}/restart`;
+    const response = await this.request(path, { method: "POST", headers: this.headers() });
+    if (response.status === 404) return this.ensureSession(sessionId);
+    if (!response.ok) {
+      const errorBody = await this.readErrorBody(response);
+      throw new WahaApiError(
+        `Failed to restart WAHA session ${sessionId}: ${response.status}`,
+        response.status,
+        `${this.baseUrl}${path}`,
+        errorBody,
+      );
+    }
+    const data = asRecord(await response.json().catch(() => null));
+    const status = normalizeSessionStatus(data?.status);
+    return { sessionId, status: status === "UNKNOWN" ? "STARTING" : status };
+  }
+
+  async logoutSession(sessionId: string): Promise<void> {
+    const path = `/api/sessions/${encodeURIComponent(sessionId)}/logout`;
+    const response = await this.request(path, { method: "POST", headers: this.headers() });
+    if (!response.ok && response.status !== 404) {
+      const errorBody = await this.readErrorBody(response);
+      throw new WahaApiError(
+        `Failed to logout WAHA session ${sessionId}: ${response.status}`,
+        response.status,
+        `${this.baseUrl}${path}`,
+        errorBody,
+      );
+    }
+  }
+
+  async deleteSession(sessionId: string): Promise<void> {
+    const path = `/api/sessions/${encodeURIComponent(sessionId)}`;
+    const response = await this.request(path, { method: "DELETE", headers: this.headers() });
+    if (!response.ok && response.status !== 404) {
+      const errorBody = await this.readErrorBody(response);
+      throw new WahaApiError(
+        `Failed to delete WAHA session ${sessionId}: ${response.status}`,
+        response.status,
+        `${this.baseUrl}${path}`,
+        errorBody,
+      );
+    }
+  }
+
+  async listGroups(sessionId: string): Promise<WhatsAppGroupInfo[]> {
+    const path = `/api/${encodeURIComponent(sessionId)}/groups`;
+    const response = await this.request(path, { method: "GET", headers: this.headers() });
+    if (!response.ok) {
+      const errorBody = await this.readErrorBody(response);
+      throw new WahaApiError(
+        `Failed to list WAHA groups for ${sessionId}: ${response.status}`,
+        response.status,
+        `${this.baseUrl}${path}`,
+        errorBody,
+      );
+    }
+    const raw: unknown = await response.json().catch(() => []);
+    const list = Array.isArray(raw) ? raw : [];
+    const groups: WhatsAppGroupInfo[] = [];
+    for (const item of list) {
+      const rec = asRecord(item);
+      const id = firstString(rec?.JID, rec?.id);
+      if (!id || !id.endsWith("@g.us")) continue;
+      const subject = firstString(rec?.Name, rec?.subject, rec?.name) ?? id;
+      const size = Array.isArray(rec?.Participants)
+        ? rec.Participants.length
+        : Array.isArray(rec?.participants)
+          ? rec.participants.length
+          : 0;
+      groups.push({ id, subject, size });
+    }
+    return groups.sort((a, b) => a.subject.localeCompare(b.subject, "pt-BR"));
+  }
+
+  async sendPresence(
+    sessionId: string,
+    chatId: string,
+    presence: WhatsAppPresence,
+  ): Promise<void> {
+    const endpoint = presence === "paused" ? "/api/stopTyping" : "/api/startTyping";
+    await this.request(endpoint, {
+      method: "POST",
+      headers: this.headers({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ session: sessionId, chatId }),
+    }).catch(() => undefined);
+  }
+
+  async checkHealth(): Promise<{ ok: boolean; detail: string; version?: string }> {
+    try {
+      const res = await this.request("/api/version", { method: "GET", headers: this.headers() });
+      if (!res.ok) return { ok: false, detail: `WAHA respondeu HTTP ${res.status}` };
+      const data = asRecord(await res.json().catch(() => null));
+      const version = firstString(data?.version);
+      const tier = firstString(data?.tier);
+      return {
+        ok: true,
+        detail: `WAHA ${tier ?? ""} ${version ?? ""} conectado`.trim(),
+        ...(version ? { version } : {}),
+      };
+    } catch (error) {
+      return {
+        ok: false,
+        detail: `WAHA inacessível: ${error instanceof Error ? error.message : String(error)}`,
+      };
+    }
   }
 }

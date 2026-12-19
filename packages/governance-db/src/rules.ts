@@ -74,6 +74,29 @@ export function normalizarTelefone(raw: string): string {
   return digitos;
 }
 
+/**
+ * Gera variantes de lookup para celulares brasileiros (com e sem o 9º dígito).
+ * No WhatsApp (Baileys/GOWS), números do Brasil frequentemente chegam com 12 dígitos
+ * (`556294725360`) enquanto o cadastro usa 13 dígitos (`5562994725360`), ou vice-versa.
+ * Sempre retorna primeiro o número exato; nunca altera números internacionais ou fixos.
+ */
+export function gerarVariantesTelefoneBr(normalizado: string): string[] {
+  const variantes = [normalizado];
+  // Brasil: 55 + DDD (2 dígitos) + número local (8 ou 9 dígitos).
+  if (!normalizado.startsWith("55")) return variantes;
+  const ddd = normalizado.slice(2, 4);
+  const local = normalizado.slice(4);
+  if (!/^[1-9][0-9]$/.test(ddd)) return variantes;
+  if (local.length === 9 && local.startsWith("9") && /^[6-9]/.test(local.slice(1, 2))) {
+    // 13 dígitos -> variante sem o 9º dígito (12 dígitos)
+    variantes.push(`55${ddd}${local.slice(1)}`);
+  } else if (local.length === 8 && /^[6-9]/.test(local.slice(0, 1))) {
+    // 12 dígitos -> variante com o 9º dígito (13 dígitos)
+    variantes.push(`55${ddd}9${local}`);
+  }
+  return variantes;
+}
+
 export function assertWahaGroupId(value: unknown): asserts value is string {
   if (typeof value !== "string" || !/^[^\s]+@g\.us$/.test(value)) {
     throw new GovernanceError("ENTRADA_INVALIDA", "waha_group_id deve terminar em @g.us.");

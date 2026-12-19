@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
-import { Loader2, MessagesSquare, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { Loader2, MessagesSquare, Pencil, Plus, RefreshCw, Search, Trash2 } from "lucide-react";
 import type { Unidade } from "@maxima/shared-types";
 import { Modal } from "@/components/Modal";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
@@ -10,7 +10,7 @@ import { useOrg } from "@/components/OrgContext";
 import { useToast } from "@/components/Toast";
 import { api } from "@/lib/api";
 import { ROTULOS_PERFIL_RISCO } from "@/lib/labels";
-import type { ApiErrorInfo, GrupoWhatsappView, WahaSession } from "@/lib/types";
+import type { ApiErrorInfo, GrupoDisponivelWhatsappView, GrupoWhatsappView, WahaSession } from "@/lib/types";
 import { LinhasCarregando } from "./OrganizacoesTab";
 
 const MOTIVO_OFFLINE = "mastra-server indisponível — vincular e editar grupos fica bloqueado.";
@@ -278,16 +278,41 @@ function NovoGrupoModal({
   const [erroLocal, setErroLocal] = useState<string | null>(null);
   const [erroApi, setErroApi] = useState<ApiErrorInfo | null>(null);
   const [enviando, setEnviando] = useState(false);
+  const [disponiveis, setDisponiveis] = useState<GrupoDisponivelWhatsappView[] | null>(null);
+  const [buscandoGrupos, setBuscandoGrupos] = useState(false);
+  const [filtroGrupo, setFiltroGrupo] = useState("");
 
   useEffect(() => {
     if (!open) return;
     setWahaGroupId("");
     setNome("");
-    setSessionId(sessoes[0]?.sessionName ?? "");
+    setSessionId(sessoes.find((s) => s.status === "WORKING")?.sessionName ?? sessoes[0]?.sessionName ?? "");
     setUnidadeId("");
     setErroLocal(null);
     setErroApi(null);
+    setDisponiveis(null);
+    setFiltroGrupo("");
   }, [open, sessoes]);
+
+  async function buscarGruposDaSessao() {
+    if (!sessionId || buscandoGrupos || offline) return;
+    setBuscandoGrupos(true);
+    setErroApi(null);
+    const res = await api.listarGruposDisponiveis(orgId, sessionId);
+    setBuscandoGrupos(false);
+    if (!res.ok) {
+      setErroApi(res.error);
+      return;
+    }
+    setDisponiveis(res.data);
+  }
+
+  const filtrados = useMemo(() => {
+    if (!disponiveis) return [];
+    const q = filtroGrupo.trim().toLowerCase();
+    if (!q) return disponiveis;
+    return disponiveis.filter((g) => g.nome.toLowerCase().includes(q) || g.wahaGroupId.toLowerCase().includes(q));
+  }, [disponiveis, filtroGrupo]);
 
   async function criar(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -376,23 +401,81 @@ function NovoGrupoModal({
         </div>
         <div className="field">
           <label htmlFor="grupo-sessao" className="field-label">
-            Sessão WAHA <span className="req">*</span>
+            Sessão WhatsApp <span className="req">*</span>
           </label>
-          <select
-            id="grupo-sessao"
-            className="select"
-            value={sessionId}
-            onChange={(event) => setSessionId(event.target.value)}
-            disabled={enviando}
-          >
-            <option value="">{sessoes.length === 0 ? "Nenhuma sessão — crie uma em WhatsApp" : "Selecione…"}</option>
-            {sessoes.map((sessao) => (
-              <option key={sessao.id} value={sessao.sessionName}>
-                {sessao.sessionName} · {ROTULOS_PERFIL_RISCO[sessao.riskProfile]}
-              </option>
-            ))}
-          </select>
+          <div className="row" style={{ gap: 6 }}>
+            <select
+              id="grupo-sessao"
+              className="select grow"
+              value={sessionId}
+              onChange={(event) => {
+                setSessionId(event.target.value);
+                setDisponiveis(null);
+              }}
+              disabled={enviando}
+            >
+              <option value="">{sessoes.length === 0 ? "Nenhuma sessão — crie uma em WhatsApp" : "Selecione…"}</option>
+              {sessoes.map((sessao) => (
+                <option key={sessao.id} value={sessao.sessionName}>
+                  {sessao.sessionName} · {ROTULOS_PERFIL_RISCO[sessao.riskProfile]}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => void buscarGruposDaSessao()}
+              disabled={!sessionId || buscandoGrupos || offline}
+              title="Carregar grupos reais do WhatsApp desta sessão"
+            >
+              {buscandoGrupos ? <Loader2 size={13} className="spin" /> : <Search size={13} />}
+              Buscar grupos
+            </button>
+          </div>
         </div>
+        {disponiveis !== null ? (
+          <div className="field">
+            <input
+              className="input"
+              value={filtroGrupo}
+              onChange={(e) => setFiltroGrupo(e.target.value)}
+              placeholder={`Filtrar ${disponiveis.length} grupo(s) encontrado(s)…`}
+            />
+            <div
+              className="card"
+              style={{ maxHeight: 180, overflowY: "auto", marginTop: 6 }}
+            >
+              {filtrados.length === 0 ? (
+                <div className="loading-row text-3">Nenhum grupo encontrado.</div>
+              ) : (
+                filtrados.map((g) => (
+                  <button
+                    key={g.wahaGroupId}
+                    type="button"
+                    className="card-row is-compact"
+                    style={{ width: "100%", textAlign: "left", background: "transparent", border: 0, cursor: "pointer" }}
+                    onClick={() => {
+                      setWahaGroupId(g.wahaGroupId);
+                      setNome(g.nome);
+                      setErroLocal(null);
+                    }}
+                  >
+                    <div className="card-row-main">
+                      <div className="card-row-title">
+                        <span className="truncate">{g.nome}</span>
+                        {g.jaVinculado ? <span className="badge">Já vinculado</span> : null}
+                      </div>
+                      <div className="card-row-desc mono truncate">
+                        {g.wahaGroupId}
+                        {g.participantes > 0 ? ` · ${g.participantes} membros` : ""}
+                      </div>
+                    </div>
+                  </button>
+                ))
+              )}
+            </div>
+          </div>
+        ) : null}
         <div className="field">
           <label htmlFor="grupo-unidade" className="field-label">
             Unidade

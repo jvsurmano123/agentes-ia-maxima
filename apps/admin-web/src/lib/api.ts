@@ -8,6 +8,10 @@ import {
   PlaygroundStreamEventSchema,
   SkillCatalogEntrySchema,
   SkillVersionRecordSchema,
+  WhatsappConversaDetalheSchema,
+  WhatsappConversaResumoSchema,
+  WhatsappConversasListResponseSchema,
+  WhatsappMensagemSalvaSchema,
   emptyTrainingConfig,
   isStructuralAgentId,
 } from "@maxima/shared-types";
@@ -15,16 +19,19 @@ import type {
   AgentDefinition,
   AgentFront,
   AgentTrainingConfig,
+  AtualizarWhatsappConversaRequest,
   CloneAgentRequest,
   CreateAgentRequest,
   DeleteAgentResult,
   EffectiveAgent,
+  PlaygroundChannel,
   PlaygroundConversaDetalhe,
   PlaygroundConversaResumo,
   PlaygroundPersona,
   PlaygroundSimulateRequest,
   PlaygroundSimulateResponse,
   PlaygroundStreamEvent,
+  ResponderWhatsappConversaRequest,
   SkillCatalogEntry,
   SkillVersionRecord,
   UpdateAgentRequest,
@@ -37,6 +44,10 @@ import type {
   TelaVermelha,
   TelaVermelhaStatus,
   Unidade,
+  WhatsappConversaDetalhe,
+  WhatsappConversaResumo,
+  WhatsappConversasListResponse,
+  WhatsappMensagemSalva,
 } from "@maxima/shared-types";
 import {
   PREVIEW_AGENTS,
@@ -148,6 +159,9 @@ import type {
   ProporArquitetoInput,
   ResultadoExcluirOrganizacao,
   SessaoWahaAtualizada,
+  GrupoDisponivelWhatsappView,
+  TestarEnvioWhatsappResponse,
+  WahaPairingCodeResponse,
   WahaQrResponse,
   WahaSession,
   WahaSessionStatus,
@@ -522,14 +536,19 @@ function normalizarSessaoWaha(
   const status = normalizarStatusWaha(raw.status);
   const qrPayload =
     asString(raw.qrPayload) ?? asString(raw.qrCode) ?? (status === "SCAN_QR_CODE" ? gerarQrPayloadPreview(sessionName) : undefined);
+  const driverRaw = asString(raw.driver);
+  const driver: "evolution" | "waha" = driverRaw === "evolution" ? "evolution" : "waha";
   return {
     id,
     organizationId: asString(raw.organizationId) ?? organizationId,
     sessionName,
     riskProfile,
     status,
-    engine: "GOWS",
+    engine: driverRaw === "evolution" ? "EVOLUTION" : "GOWS",
+    driver,
     phoneNumber: asString(raw.phoneNumber) ?? asString(raw.phone) ?? null,
+    pushName: asString(raw.pushName) ?? null,
+    lastError: asString(raw.lastError) ?? null,
     queueDepth:
       asNumber(raw.queueDepth) ??
       asNumber(raw.filaPendente) ??
@@ -1439,8 +1458,9 @@ export class AdminApiClient {
     });
   }
 
-  async listSessoesWaha(orgId: string): Promise<ApiResult<WahaSession[]>> {
-    const res = await this.rawRequest(`${this.orgPath(orgId)}/sessoes-waha`);
+  async listSessoesWaha(orgId: string, options?: { sync?: boolean }): Promise<ApiResult<WahaSession[]>> {
+    const query = options?.sync === false ? "?sync=false" : "";
+    const res = await this.rawRequest(`${this.orgPath(orgId)}/sessoes-waha${query}`);
     if (!res.ok) return previewResult(getPreviewSessoesWaha(orgId), res.reason);
     const lista = extrairArray<unknown>(res.data, ["sessoes", "sessions", "items"]);
     if (!lista) return previewResult(getPreviewSessoesWaha(orgId), "Resposta sem sessões WAHA");
@@ -1453,7 +1473,7 @@ export class AdminApiClient {
     return liveResult(sessoes);
   }
 
-  /** `POST /sessoes-waha/:sessionName/qr` — QR de pareamento real (aceita `qrPayload`). */
+  /** `POST /sessoes-waha/:sessionName/qr` — QR de pareamento real (aceita `qrPayload` ou `alreadyConnected`). */
   async requestWahaQr(orgId: string, sessionName: string): Promise<StudioResult<WahaQrResponse>> {
     const agora = this.now();
     return this.escrita(
@@ -1463,6 +1483,7 @@ export class AdminApiClient {
       (data) => {
         const registro = extrairRegistro(data, ["qr", "resultado", "pairing"]);
         const raiz = isRecord(data) ? data : {};
+        const alreadyConnected = asBoolean(raiz.alreadyConnected) === true || asString(raiz.status) === "WORKING";
         const qrCode =
           asString(raiz.qrCode) ??
           asString(raiz.qrPayload) ??
@@ -1473,17 +1494,106 @@ export class AdminApiClient {
           asString(registro?.qrPayload) ??
           asString(registro?.qr) ??
           asString(registro?.dataUrl) ??
-          asString(registro?.base64);
-        if (!qrCode) return null;
+          asString(registro?.base64) ??
+          null;
+        if (!qrCode && !alreadyConnected) return null;
         const expiraEm = asNumber(raiz.expiraEmSegundos);
         const expiresAt =
           asString(raiz.expiresAt) ??
           asString(registro?.expiresAt) ??
-          new Date(agora.getTime() + (expiraEm ?? 120) * 1000).toISOString();
+          new Date(agora.getTime() + (expiraEm ?? 45) * 1000).toISOString();
         return {
           sessionName: asString(raiz.sessionName) ?? asString(registro?.sessionName) ?? sessionName,
           qrCode,
           expiresAt,
+          ...(alreadyConnected ? { alreadyConnected: true } : {}),
+          ...(asString(raiz.phoneNumber) ? { phoneNumber: asString(raiz.phoneNumber) } : {}),
+          ...(asString(raiz.pushName) ? { pushName: asString(raiz.pushName) } : {}),
+        };
+      },
+    );
+  }
+
+  /** `POST /sessoes-waha/:sessionName/pairing-code` — pareamento por código numérico de 8 dígitos. */
+  async requestPairingCode(
+    orgId: string,
+    sessionName: string,
+    phoneNumber: string,
+  ): Promise<StudioResult<WahaPairingCodeResponse>> {
+    const agora = this.now();
+    return this.escrita(
+      `${this.sessaoWahaPath(orgId, sessionName)}/pairing-code`,
+      "POST",
+      { phoneNumber: phoneNumber.trim() },
+      (data) => {
+        const raiz = isRecord(data) ? data : {};
+        const pairingCode = asString(raiz.pairingCode);
+        if (!pairingCode) return null;
+        const expiraEm = asNumber(raiz.expiraEmSegundos) ?? 60;
+        return {
+          sessionName: asString(raiz.sessionName) ?? sessionName,
+          pairingCode,
+          phoneNumber: asString(raiz.phoneNumber) ?? phoneNumber.replace(/\D/g, ""),
+          expiresAt: new Date(agora.getTime() + expiraEm * 1000).toISOString(),
+        };
+      },
+    );
+  }
+
+  /** `POST /sessoes-waha/:sessionName/desconectar` — faz logout do número na instância. */
+  desconectarSessaoWaha(orgId: string, sessionName: string): Promise<StudioResult<WahaSession | null>> {
+    return this.mutacao(`${this.sessaoWahaPath(orgId, sessionName)}/desconectar`, "POST", undefined, (data) => {
+      const registro = registroDe(data, ["sessao", "session"]);
+      return registro ? normalizarSessaoWaha(registro, orgId, 0) : null;
+    });
+  }
+
+  /** `POST /sessoes-waha/:sessionName/reiniciar` — reinicia instância e reconfigura webhook. */
+  reiniciarSessaoWaha(orgId: string, sessionName: string): Promise<StudioResult<WahaSession | null>> {
+    return this.mutacao(`${this.sessaoWahaPath(orgId, sessionName)}/reiniciar`, "POST", undefined, (data) => {
+      const registro = registroDe(data, ["sessao", "session"]);
+      return registro ? normalizarSessaoWaha(registro, orgId, 0) : null;
+    });
+  }
+
+  /** `GET /sessoes-waha/:sessionName/grupos-disponiveis` — auto-descoberta de grupos da sessão. */
+  listarGruposDisponiveis(orgId: string, sessionName: string): Promise<StudioResult<GrupoDisponivelWhatsappView[]>> {
+    return this.leitura(`${this.sessaoWahaPath(orgId, sessionName)}/grupos-disponiveis`, (data) => {
+      const lista = listaDe(data, ["grupos", "groups"]);
+      if (!lista) return [];
+      return lista
+        .filter(isRecord)
+        .map((item) => ({
+          wahaGroupId: asString(item.wahaGroupId) ?? asString(item.id) ?? "",
+          nome: asString(item.nome) ?? asString(item.subject) ?? "",
+          participantes: asNumber(item.participantes) ?? asNumber(item.size) ?? 0,
+          jaVinculado: asBoolean(item.jaVinculado) ?? false,
+        }))
+        .filter((g) => g.wahaGroupId.endsWith("@g.us"));
+    });
+  }
+
+  /** `POST /sessoes-waha/:sessionName/testar-envio` — envia mensagem de teste real pelo WhatsApp. */
+  testarEnvioWhatsapp(
+    orgId: string,
+    sessionName: string,
+    input: { destino: string; texto?: string },
+  ): Promise<StudioResult<TestarEnvioWhatsappResponse>> {
+    return this.escrita(
+      `${this.sessaoWahaPath(orgId, sessionName)}/testar-envio`,
+      "POST",
+      {
+        destino: input.destino.trim(),
+        ...(input.texto?.trim() ? { texto: input.texto.trim() } : {}),
+      },
+      (data) => {
+        const raiz = isRecord(data) ? data : {};
+        return {
+          ok: asBoolean(raiz.ok) ?? true,
+          sessionName: asString(raiz.sessionName) ?? sessionName,
+          chatId: asString(raiz.chatId) ?? input.destino.trim(),
+          providerMessageId: asString(raiz.providerMessageId) ?? "",
+          enviadoEm: asString(raiz.enviadoEm) ?? new Date().toISOString(),
         };
       },
     );
@@ -2463,6 +2573,86 @@ export class AdminApiClient {
   /** 409 CONFLITO quando a sessão ainda atende grupos WhatsApp. */
   excluirSessaoWaha(orgId: string, sessionName: string): Promise<StudioResult<null>> {
     return this.mutacao(this.sessaoWahaPath(orgId, sessionName), "DELETE", undefined, () => null);
+  }
+
+  // -------------------------------------------------------------------------
+  // Histórico completo e observabilidade de conversas reais de WhatsApp
+  // -------------------------------------------------------------------------
+  private whatsappConversasPath(orgId: string, conversaId?: string): string {
+    return `${this.orgPath(orgId)}/whatsapp-conversas${conversaId ? `/${encodeURIComponent(conversaId)}` : ""}`;
+  }
+
+  listWhatsappConversas(
+    orgId: string,
+    filtro: {
+      q?: string;
+      canal?: PlaygroundChannel;
+      sessionName?: string;
+      status?: string;
+      agenteId?: string;
+      somenteComAlerta?: boolean;
+      somentePausadas?: boolean;
+      limit?: number;
+      offset?: number;
+    } = {},
+  ): Promise<StudioResult<WhatsappConversasListResponse>> {
+    const params = new URLSearchParams();
+    if (filtro.q?.trim()) params.set("q", filtro.q.trim());
+    if (filtro.canal) params.set("canal", filtro.canal);
+    if (filtro.sessionName) params.set("sessionName", filtro.sessionName);
+    if (filtro.status) params.set("status", filtro.status);
+    if (filtro.agenteId) params.set("agenteId", filtro.agenteId);
+    if (filtro.somenteComAlerta) params.set("somenteComAlerta", "true");
+    if (filtro.somentePausadas) params.set("somentePausadas", "true");
+    if (filtro.limit !== undefined) params.set("limit", String(filtro.limit));
+    if (filtro.offset !== undefined) params.set("offset", String(filtro.offset));
+    const qs = params.toString();
+    const path = `${this.whatsappConversasPath(orgId)}${qs ? `?${qs}` : ""}`;
+    return this.leitura(path, (data) => {
+      const parsed = WhatsappConversasListResponseSchema.safeParse(data);
+      return parsed.success ? parsed.data : null;
+    });
+  }
+
+  getWhatsappConversa(
+    orgId: string,
+    conversaId: string,
+    opts: { limit?: number } = {},
+  ): Promise<StudioResult<WhatsappConversaDetalhe>> {
+    const qs = opts.limit ? `?limit=${opts.limit}` : "";
+    return this.leitura(`${this.whatsappConversasPath(orgId, conversaId)}${qs}`, (data) => {
+      const parsed = WhatsappConversaDetalheSchema.safeParse(data);
+      return parsed.success ? parsed.data : null;
+    });
+  }
+
+  atualizarWhatsappConversa(
+    orgId: string,
+    conversaId: string,
+    input: AtualizarWhatsappConversaRequest,
+  ): Promise<StudioResult<WhatsappConversaResumo>> {
+    return this.escrita(this.whatsappConversasPath(orgId, conversaId), "PATCH", input, (data) => {
+      const parsed = WhatsappConversaResumoSchema.safeParse(data);
+      return parsed.success ? parsed.data : null;
+    });
+  }
+
+  responderWhatsappConversa(
+    orgId: string,
+    conversaId: string,
+    input: ResponderWhatsappConversaRequest,
+  ): Promise<StudioResult<{ ok: true; conversa: WhatsappConversaResumo; mensagem: WhatsappMensagemSalva }>> {
+    return this.escrita(`${this.whatsappConversasPath(orgId, conversaId)}/responder`, "POST", input, (data) => {
+      if (!isRecord(data)) return null;
+      const conv = WhatsappConversaResumoSchema.safeParse(data.conversa);
+      const msg = WhatsappMensagemSalvaSchema.safeParse(data.mensagem);
+      if (!conv.success || !msg.success) return null;
+      return { ok: true as const, conversa: conv.data, mensagem: msg.data };
+    });
+  }
+
+  exportWhatsappConversaUrl(orgId: string, conversaId: string, formato: "json" | "md" = "json"): string {
+    return `${this.baseUrl}${this.whatsappConversasPath(orgId, conversaId)}/exportar?formato=${formato}`;
   }
 
   // -------------------------------------------------------------------------

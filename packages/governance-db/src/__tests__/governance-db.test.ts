@@ -21,7 +21,9 @@ const MIGRATION_URL = new URL("../../drizzle/0001_initial_governance_rls.sql", i
 const MIGRATION_0002_URL = new URL("../../drizzle/0002_agent_studio_crud.sql", import.meta.url);
 const MIGRATION_0003_URL = new URL("../../drizzle/0003_product_complete_supabase.sql", import.meta.url);
 const MIGRATION_0006_URL = new URL("../../drizzle/0006_playground_conversas.sql", import.meta.url);
+const MIGRATION_0007_URL = new URL("../../drizzle/0007_whatsapp_layer.sql", import.meta.url);
 const MIGRATION_0008_URL = new URL("../../drizzle/0008_equipes_modelo_fazenda.sql", import.meta.url);
+const MIGRATION_0009_URL = new URL("../../drizzle/0009_whatsapp_conversas.sql", import.meta.url);
 
 async function expectGovErr(p: Promise<unknown>, code: GovernanceError["code"]): Promise<void> {
   await expect(p).rejects.toSatisfy((e: unknown) => e instanceof GovernanceError && e.code === code);
@@ -786,22 +788,137 @@ describe("InMemoryGovernanceStore — garantias específicas", () => {
       "2026-12-17T09:00:00.000Z",
     );
   });
+
+  it("persiste histórico completo de conversas WhatsApp com métricas, filtros, pausa e isolamento multi-tenant", async () => {
+    const store = new InMemoryGovernanceStore({ vaultKey: KEY_HEX });
+    const a = await store.createOrganizacao({ slug: "faz-wa-a", nome: "Fazenda WA A", tipo: "cliente" });
+    const b = await store.createOrganizacao({ slug: "faz-wa-b", nome: "Fazenda WA B", tipo: "cliente" });
+
+    const r1 = await store.registrarMensagemWhatsapp(a.id, {
+      sessionName: "sess-faz-a",
+      chatId: "5511999990001@s.whatsapp.net",
+      canal: "whatsapp_dm",
+      titulo: "João Produtor",
+      contatoTelefone: "5511999990001",
+      contatoNome: "João Produtor",
+      riskProfile: "farm",
+      direcao: "inbound",
+      providerMessageId: "msg-in-1",
+      correlationId: "corr-1",
+      remetenteTelefone: "5511999990001",
+      remetenteNome: "João Produtor",
+      texto: "",
+      textoTranscrito: "Como está o estoque de sal mineral?",
+      midia: { kind: "audio", mimeType: "audio/ogg", summary: "Áudio 4s" },
+      statusEntrega: "recebida",
+    });
+
+    expect(r1.conversa.totalMensagens).toBe(1);
+    expect(r1.conversa.ultimaMensagemPreview).toContain("estoque de sal mineral");
+    expect(r1.mensagem.ordem).toBe(1);
+
+    const r2 = await store.registrarMensagemWhatsapp(a.id, {
+      sessionName: "sess-faz-a",
+      chatId: "5511999990001@s.whatsapp.net",
+      canal: "whatsapp_dm",
+      direcao: "outbound_agente",
+      correlationId: "corr-1",
+      texto: "O estoque atual está em 12 toneladas.",
+      statusExecucao: "respondido",
+      statusEntrega: "enviada",
+      agenteId: "fazenda-recria-suplementacao",
+      modeloUsado: "claude-sonnet-4-6",
+      latenciaMs: 1240,
+      eventos: [{ t: 10, evento: { type: "agent", agentId: "fazenda-recria-suplementacao" } }],
+    });
+
+    expect(r2.conversa.id).toBe(r1.conversa.id);
+    expect(r2.conversa.totalMensagens).toBe(2);
+    expect(r2.conversa.totalTurnosAgente).toBe(1);
+    expect(r2.conversa.ultimoAgenteId).toBe("fazenda-recria-suplementacao");
+    expect(r2.mensagem.ordem).toBe(2);
+
+    // Segunda conversa com alerta (bloqueado + falha de entrega)
+    await store.registrarMensagemWhatsapp(a.id, {
+      sessionName: "sess-faz-a",
+      chatId: "12036300001@g.us",
+      canal: "whatsapp_group",
+      titulo: "Grupo Confinamento",
+      direcao: "outbound_agente",
+      texto: "Bloqueado por guardrail.",
+      statusExecucao: "bloqueado",
+      statusEntrega: "falha",
+      erroEntrega: "timeout evolution",
+      agenteId: "orquestrador",
+      latenciaMs: 760,
+    });
+
+    // Isolamento multi-tenant: outra organização não vê conversas da A
+    const listaB = await store.listWhatsappConversas(b.id);
+    expect(listaB.total).toBe(0);
+    expect(await store.getWhatsappConversa(b.id, r1.conversa.id)).toBeNull();
+
+    // Pausa do agente + observação do operador
+    const atualizada = await store.updateWhatsappConversa(a.id, r1.conversa.id, {
+      agentePausado: true,
+      observacoesOperador: "Cliente em atendimento humano.",
+    });
+    expect(atualizada.agentePausado).toBe(true);
+    expect(atualizada.observacoesOperador).toBe("Cliente em atendimento humano.");
+
+    const porChat = await store.findWhatsappConversaByChat(a.id, "sess-faz-a", "5511999990001@s.whatsapp.net");
+    expect(porChat?.agentePausado).toBe(true);
+
+    // Filtros e KPIs
+    const listaA = await store.listWhatsappConversas(a.id);
+    expect(listaA.total).toBe(2);
+    expect(listaA.metricas).toEqual({
+      totalConversas: 2,
+      totalMensagens: 3,
+      totalTurnosAgente: 2,
+      totalErros: 1,
+      totalGuardrails: 1,
+      totalPausadas: 1,
+      latenciaMediaMs: 1000,
+      taxaEntregaPct: 50,
+    });
+
+    const somenteAlertas = await store.listWhatsappConversas(a.id, { somenteComAlerta: true });
+    expect(somenteAlertas.total).toBe(1);
+    expect(somenteAlertas.conversas[0]!.canal).toBe("whatsapp_group");
+
+    const somentePausadas = await store.listWhatsappConversas(a.id, { somentePausadas: true });
+    expect(somentePausadas.total).toBe(1);
+    expect(somentePausadas.conversas[0]!.id).toBe(r1.conversa.id);
+
+    const busca = await store.listWhatsappConversas(a.id, { q: "João" });
+    expect(busca.total).toBe(1);
+
+    const detalhe = await store.getWhatsappConversa(a.id, r1.conversa.id);
+    expect(detalhe?.mensagens).toHaveLength(2);
+    expect(detalhe?.mensagens[0]!.ordem).toBe(1);
+    expect(detalhe?.mensagens[0]!.textoTranscrito).toBe("Como está o estoque de sal mineral?");
+    expect(detalhe?.mensagens[1]!.ordem).toBe(2);
+    expect(detalhe?.mensagens[1]!.eventos).toHaveLength(1);
+  });
 });
 
 // ===========================================================================
 // 5. Verificação estrutural da migration SQL (RLS + zero dados de negócio)
 // ===========================================================================
-describe("migrations 0001 + 0002 + 0003 + 0006 + 0008 — verificação estrutural", () => {
+describe("migrations 0001 + 0002 + 0003 + 0006 + 0007 + 0008 + 0009 — verificação estrutural", () => {
   const sqlText = readFileSync(MIGRATION_URL, "utf8");
   const sql0001 = sqlText.replace(/--.*$/gm, "");
   const sql0002 = readFileSync(MIGRATION_0002_URL, "utf8").replace(/--.*$/gm, "");
   const sql0003 = readFileSync(MIGRATION_0003_URL, "utf8").replace(/--.*$/gm, "");
   const sql0006 = readFileSync(MIGRATION_0006_URL, "utf8").replace(/--.*$/gm, "");
+  const sql0007 = readFileSync(MIGRATION_0007_URL, "utf8").replace(/--.*$/gm, "");
   const sql0008 = readFileSync(MIGRATION_0008_URL, "utf8").replace(/--.*$/gm, "");
-  /** Esquema final = 0001 ⊕ 0002 ⊕ 0003 ⊕ 0006 ⊕ 0008 (o schema Drizzle reflete o estado após todas as migrations). */
-  const semComentarios = `${sql0001}\n${sql0002}\n${sql0003}\n${sql0006}\n${sql0008}`;
+  const sql0009 = readFileSync(MIGRATION_0009_URL, "utf8").replace(/--.*$/gm, "");
+  /** Esquema final = 0001..0009 (o schema Drizzle reflete o estado após todas as migrations). */
+  const semComentarios = `${sql0001}\n${sql0002}\n${sql0003}\n${sql0006}\n${sql0007}\n${sql0008}\n${sql0009}`;
   const todasMigracoes = semComentarios;
-  const posteriores = `${sql0002}\n${sql0003}\n${sql0006}\n${sql0008}`;
+  const posteriores = `${sql0002}\n${sql0003}\n${sql0006}\n${sql0007}\n${sql0008}\n${sql0009}`;
   const tabelasCriadas = [...semComentarios.matchAll(/CREATE TABLE public\.([a-z_]+)\s*\(/g)].map((x) => x[1]!);
 
   function blocoTabela(nome: string): string {
@@ -816,7 +933,7 @@ describe("migrations 0001 + 0002 + 0003 + 0006 + 0008 — verificação estrutur
     return [...posteriores.matchAll(new RegExp(`ALTER TABLE public\\.${nome}\\b[\\s\\S]*?;`, "g"))].map((x) => x[0]).join("\n");
   }
 
-  it("cria exatamente as 18 tabelas de governança definidas no schema Drizzle", () => {
+  it("cria exatamente as 21 tabelas de governança definidas no schema Drizzle", () => {
     expect([...tabelasCriadas].sort()).toEqual([...GOVERNANCE_TABLE_NAMES].sort());
     const drizzleNames = Object.values(governanceSchema).map((t) => getTableConfig(t).name);
     expect(drizzleNames.sort()).toEqual([...GOVERNANCE_TABLE_NAMES].sort());
@@ -912,7 +1029,7 @@ describe("migrations 0001 + 0002 + 0003 + 0006 + 0008 — verificação estrutur
       /(gado|bovin|animal|rebanho|lote|curral|pasto|cattle|custo|cost|despesa|receita|lancamento|extrato|transac|banc|bank|conta_|pagamento|payment|boleto|nota|fiscal|invoice|nfe|estoque|inventar|inventory|pedido|order|compra|venda|sale)/i;
     for (const t of tabelasCriadas) expect(t, t).not.toMatch(proibido);
     expect(semComentarios).not.toMatch(/CREATE TABLE (?!public\.)/);
-    expect(tabelasCriadas).toHaveLength(18);
+    expect(tabelasCriadas).toHaveLength(21);
   });
 });
 

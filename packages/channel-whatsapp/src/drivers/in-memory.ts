@@ -10,11 +10,15 @@ import {
   type ChannelDriver,
   type ChannelSendResult,
   type ChannelWebhookEvent,
+  type EnsureSessionOptions,
+  type PairingCodeResult,
   type QrCodeResult,
   type SessionStatus,
   type SessionStatusSnapshot,
   type StartSessionResult,
   type WebhookSignatureVerificationInput,
+  type WhatsAppGroupInfo,
+  type WhatsAppPresence,
   type WhatsAppSessionsConfig,
 } from "../types.js";
 import {
@@ -69,11 +73,13 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
  * inbound messages and session status transitions.
  */
 export class InMemoryChannelDriver implements ChannelDriver {
+  readonly driverKind = "in-memory" as const;
   private readonly sessions: Map<string, SessionRiskProfile>;
   private readonly webhookSecret: string | undefined;
   private readonly signatureAlgorithm: "sha256" | "sha512";
   private readonly now: () => number;
   private readonly sessionStates = new Map<string, InMemorySessionState>();
+  private readonly groupsBySession = new Map<string, WhatsAppGroupInfo[]>();
   private readonly sentRecords: SentChannelMessageRecord[] = [];
   private readonly timestampsBySession = new Map<string, number[]>();
   private sequence = 0;
@@ -91,6 +97,27 @@ export class InMemoryChannelDriver implements ChannelDriver {
         updatedAt: this.now(),
       });
     }
+  }
+
+  registerSession(sessionId: string, riskProfile: SessionRiskProfile): void {
+    this.sessions.set(sessionId, riskProfile);
+    if (!this.sessionStates.has(sessionId)) {
+      this.sessionStates.set(sessionId, {
+        status: "STOPPED",
+        qrCode: null,
+        updatedAt: this.now(),
+      });
+    }
+  }
+
+  unregisterSession(sessionId: string): void {
+    this.sessions.delete(sessionId);
+    this.sessionStates.delete(sessionId);
+    this.groupsBySession.delete(sessionId);
+  }
+
+  setSessionGroups(sessionId: string, groups: WhatsAppGroupInfo[]): void {
+    this.groupsBySession.set(sessionId, [...groups]);
   }
 
   private resolveRiskProfile(sessionId: string): SessionRiskProfile | undefined {
@@ -333,6 +360,56 @@ export class InMemoryChannelDriver implements ChannelDriver {
     state.qrCode = null;
     state.updatedAt = this.now();
     return { sessionId, status: "WORKING" };
+  }
+
+  async ensureSession(sessionId: string, _options?: EnsureSessionOptions): Promise<StartSessionResult> {
+    return this.startSession(sessionId);
+  }
+
+  async restartSession(sessionId: string): Promise<StartSessionResult> {
+    return this.startSession(sessionId);
+  }
+
+  async requestPairingCode(sessionId: string, phoneNumber: string): Promise<PairingCodeResult> {
+    if (!this.resolveRiskProfile(sessionId)) {
+      throw new Error(`Unknown in-memory session: ${sessionId}`);
+    }
+    const digits = phoneNumber.replace(/\D/g, "");
+    return { sessionId, pairingCode: "MAXI-2026", phoneNumber: digits };
+  }
+
+  async logoutSession(sessionId: string): Promise<void> {
+    const state = this.sessionStates.get(sessionId);
+    if (state) {
+      state.status = "STOPPED";
+      state.qrCode = null;
+      state.updatedAt = this.now();
+    }
+  }
+
+  async deleteSession(sessionId: string): Promise<void> {
+    this.sessionStates.delete(sessionId);
+    this.groupsBySession.delete(sessionId);
+  }
+
+  async listGroups(sessionId: string): Promise<WhatsAppGroupInfo[]> {
+    return [...(this.groupsBySession.get(sessionId) ?? [])];
+  }
+
+  async sendPresence(
+    _sessionId: string,
+    _chatId: string,
+    _presence: WhatsAppPresence,
+  ): Promise<void> {
+    // no-op in memory
+  }
+
+  async markAsRead(_sessionId: string, _chatId: string, _messageId: string): Promise<void> {
+    // no-op in memory
+  }
+
+  async checkHealth(): Promise<{ ok: boolean; detail: string }> {
+    return { ok: true, detail: "Driver em memória (desenvolvimento/testes)" };
   }
 
   /** Captured outbound messages, optionally filtered by session. */

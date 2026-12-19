@@ -124,6 +124,9 @@ export const CreateGrupoWhatsappRequestSchema = z.object({
 });
 export type CreateGrupoWhatsappRequest = z.input<typeof CreateGrupoWhatsappRequestSchema>;
 
+export const WhatsappDriverKindSchema = z.enum(["evolution", "waha"]);
+export type WhatsappDriverKind = z.infer<typeof WhatsappDriverKindSchema>;
+
 export const SessaoWahaStatusSchema = z.enum(["STOPPED", "STARTING", "SCAN_QR_CODE", "WORKING", "FAILED"]);
 export type SessaoWahaStatusValue = z.infer<typeof SessaoWahaStatusSchema>;
 
@@ -143,8 +146,32 @@ export const SessaoWahaResponseSchema = z.object({
   riskProfile: SessionRiskProfileSchema,
   status: SessaoWahaStatusSchema,
   ultimoEventoEm: IsoDate.nullable(),
+  phoneNumber: z.string().nullable().optional(),
+  pushName: z.string().nullable().optional(),
+  driver: WhatsappDriverKindSchema.optional(),
+  lastError: z.string().nullable().optional(),
+  registradoNoCanal: z.boolean().optional(),
 });
 export type SessaoWahaResponse = z.infer<typeof SessaoWahaResponseSchema>;
+
+export const RequestPairingCodeRequestSchema = z.object({
+  phoneNumber: z.string().trim().min(10).max(24),
+});
+export type RequestPairingCodeRequest = z.input<typeof RequestPairingCodeRequestSchema>;
+
+export const TestarEnvioWhatsappRequestSchema = z.object({
+  destino: z.string().trim().min(8).max(120),
+  texto: z.string().trim().min(1).max(2000).optional(),
+});
+export type TestarEnvioWhatsappRequest = z.input<typeof TestarEnvioWhatsappRequestSchema>;
+
+export const GrupoDisponivelWhatsappSchema = z.object({
+  wahaGroupId: z.string(),
+  nome: z.string(),
+  participantes: z.number().int().nonnegative(),
+  jaVinculado: z.boolean(),
+});
+export type GrupoDisponivelWhatsapp = z.infer<typeof GrupoDisponivelWhatsappSchema>;
 
 // ---------------------------------------------------------------------------
 // CRUD completo (migration 0004): Organizações, Unidades, Papéis, Carteiras,

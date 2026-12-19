@@ -30,6 +30,7 @@ import {
   integer,
   jsonb,
   pgTable,
+  primaryKey,
   smallint,
   text,
   timestamp,
@@ -44,6 +45,9 @@ import type {
   PlaygroundEventoGravado,
   PlaygroundSimulateResponse,
   SkillPopFrontmatter,
+  WhatsappDirecaoMensagem,
+  WhatsappMidiaResumo,
+  WhatsappStatusEntrega,
 } from "@maxima/shared-types";
 
 const tstz = (name: string) => timestamp(name, { withTimezone: true, mode: "date" });
@@ -230,6 +234,14 @@ export const sessoesWaha = pgTable(
       .notNull()
       .default("STOPPED"),
     ultimoEventoEm: tstz("ultimo_evento_em"),
+    /** Número WhatsApp pareado em dígitos E.164 sem `+` (migration 0007). */
+    phoneNumber: text("phone_number"),
+    /** Nome de exibição do perfil WhatsApp pareado (migration 0007). */
+    pushName: text("push_name"),
+    /** Driver ativo do gateway (`evolution` | `waha`, migration 0007). */
+    driver: text("driver", { enum: ["evolution", "waha"] }).notNull().default("evolution"),
+    /** Último erro operacional da sessão, truncado a 500 caracteres (migration 0007). */
+    lastError: text("last_error"),
   },
   (t) => [
     unique("sessoes_waha_session_name_key").on(t.sessionName),
@@ -239,6 +251,24 @@ export const sessoesWaha = pgTable(
       "sessoes_waha_status_check",
       sql`${t.status} in ('STOPPED', 'STARTING', 'SCAN_QR_CODE', 'WORKING', 'FAILED')`,
     ),
+    check("sessoes_waha_driver_check", sql`${t.driver} in ('evolution', 'waha')`),
+    check("sessoes_waha_last_error_len_check", sql`${t.lastError} is null or char_length(${t.lastError}) <= 500`),
+  ],
+);
+
+export const whatsappInboundDedup = pgTable(
+  "whatsapp_inbound_dedup",
+  {
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizacoes.id, { onDelete: "cascade" }),
+    sessionName: text("session_name").notNull(),
+    messageId: text("message_id").notNull(),
+    receivedAt: tstz("received_at").notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ name: "whatsapp_inbound_dedup_pkey", columns: [t.organizationId, t.sessionName, t.messageId] }),
+    index("whatsapp_inbound_dedup_org_received_at_idx").on(t.organizationId, t.receivedAt),
   ],
 );
 
@@ -709,6 +739,113 @@ export const playgroundTurnos = pgTable(
   ],
 );
 
+// ---------------------------------------------------------------------------
+// Conversas reais de WhatsApp (migration 0009): histórico completo + observabilidade.
+// ---------------------------------------------------------------------------
+export const WHATSAPP_DIRECOES_MENSAGEM = [
+  "inbound",
+  "outbound_agente",
+  "outbound_operador",
+  "outbound_rotina",
+] as const;
+
+export const WHATSAPP_STATUS_ENTREGA = ["recebida", "enviada", "falha", "nao_enviada"] as const;
+
+export const whatsappConversas = pgTable(
+  "whatsapp_conversas",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizacoes.id, { onDelete: "cascade" }),
+    sessionName: text("session_name").notNull(),
+    chatId: text("chat_id").notNull(),
+    canal: text("canal", { enum: PLAYGROUND_CANAIS }).notNull(),
+    titulo: text("titulo").notNull(),
+    contatoTelefone: text("contato_telefone"),
+    contatoNome: text("contato_nome"),
+    usuarioId: uuid("usuario_id"),
+    grupoId: uuid("grupo_id"),
+    riskProfile: text("risk_profile", { enum: ["internal", "farm", "commercial"] }).notNull().default("internal"),
+    totalMensagens: integer("total_mensagens").notNull().default(0),
+    totalTurnosAgente: integer("total_turnos_agente").notNull().default(0),
+    totalErros: integer("total_erros").notNull().default(0),
+    totalGuardrails: integer("total_guardrails").notNull().default(0),
+    ultimaMensagemPreview: text("ultima_mensagem_preview"),
+    ultimoStatus: text("ultimo_status"),
+    ultimoAgenteId: text("ultimo_agente_id"),
+    agentePausado: boolean("agente_pausado").notNull().default(false),
+    observacoesOperador: text("observacoes_operador"),
+    criadoEm: tstz("criado_em").notNull().defaultNow(),
+    atualizadoEm: tstz("atualizado_em").notNull().defaultNow(),
+  },
+  (t) => [
+    unique("whatsapp_conversas_org_id_key").on(t.organizationId, t.id),
+    unique("whatsapp_conversas_org_session_chat_key").on(t.organizationId, t.sessionName, t.chatId),
+    index("whatsapp_conversas_org_atualizado_idx").on(t.organizationId, t.atualizadoEm),
+    index("whatsapp_conversas_org_session_atualizado_idx").on(t.organizationId, t.sessionName, t.atualizadoEm),
+    index("whatsapp_conversas_org_canal_atualizado_idx").on(t.organizationId, t.canal, t.atualizadoEm),
+    check("whatsapp_conversas_canal_check", sql`${t.canal} in ('whatsapp_dm', 'whatsapp_group')`),
+    check("whatsapp_conversas_risk_profile_check", sql`${t.riskProfile} in ('internal', 'farm', 'commercial')`),
+    check("whatsapp_conversas_titulo_check", sql`char_length(btrim(${t.titulo})) between 1 and 160`),
+    check(
+      "whatsapp_conversas_obs_len_check",
+      sql`${t.observacoesOperador} is null or char_length(${t.observacoesOperador}) <= 4000`,
+    ),
+  ],
+);
+
+export const whatsappMensagens = pgTable(
+  "whatsapp_mensagens",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id").notNull(),
+    conversaId: uuid("conversa_id").notNull(),
+    ordem: integer("ordem").notNull(),
+    direcao: text("direcao", { enum: WHATSAPP_DIRECOES_MENSAGEM })
+      .$type<WhatsappDirecaoMensagem>()
+      .notNull(),
+    providerMessageId: text("provider_message_id"),
+    correlationId: text("correlation_id"),
+    remetenteTelefone: text("remetente_telefone"),
+    remetenteNome: text("remetente_nome"),
+    remetenteUsuarioId: uuid("remetente_usuario_id"),
+    texto: text("texto").notNull().default(""),
+    textoTranscrito: text("texto_transcrito"),
+    midia: jsonb("midia").$type<WhatsappMidiaResumo | null>(),
+    statusExecucao: text("status_execucao"),
+    statusEntrega: text("status_entrega", { enum: WHATSAPP_STATUS_ENTREGA }).$type<WhatsappStatusEntrega | null>(),
+    erroEntrega: text("erro_entrega"),
+    agenteId: text("agente_id"),
+    modeloUsado: text("modelo_usado"),
+    latenciaMs: integer("latencia_ms"),
+    raioX: jsonb("raio_x").$type<PlaygroundSimulateResponse | null>(),
+    eventos: jsonb("eventos").$type<PlaygroundEventoGravado[]>().notNull().default(sql`'[]'::jsonb`),
+    enviadoEm: tstz("enviado_em").notNull().defaultNow(),
+    criadoEm: tstz("criado_em").notNull().defaultNow(),
+  },
+  (t) => [
+    unique("whatsapp_mensagens_conversa_ordem_key").on(t.organizationId, t.conversaId, t.ordem),
+    index("whatsapp_mensagens_org_conversa_ordem_idx").on(t.organizationId, t.conversaId, t.ordem),
+    index("whatsapp_mensagens_org_enviado_idx").on(t.organizationId, t.enviadoEm),
+    index("whatsapp_mensagens_org_correlation_idx").on(t.organizationId, t.correlationId),
+    foreignKey({
+      name: "whatsapp_mensagens_conversa_fk",
+      columns: [t.organizationId, t.conversaId],
+      foreignColumns: [whatsappConversas.organizationId, whatsappConversas.id],
+    }).onDelete("cascade"),
+    check(
+      "whatsapp_mensagens_direcao_check",
+      sql`${t.direcao} in ('inbound', 'outbound_agente', 'outbound_operador', 'outbound_rotina')`,
+    ),
+    check(
+      "whatsapp_mensagens_entrega_check",
+      sql`${t.statusEntrega} is null or ${t.statusEntrega} in ('recebida', 'enviada', 'falha', 'nao_enviada')`,
+    ),
+    check("whatsapp_mensagens_eventos_check", sql`jsonb_typeof(${t.eventos}) = 'array'`),
+  ],
+);
+
 /** Tabelas tenant-scoped (todas exceto `organizacoes`, cuja PK é o próprio organization_id). */
 export const TENANT_TABLE_NAMES = [
   "unidades",
@@ -727,7 +864,10 @@ export const TENANT_TABLE_NAMES = [
   "provedores_llm",
   "playground_conversas",
   "playground_turnos",
+  "whatsapp_inbound_dedup",
   "solicitacoes_agente",
+  "whatsapp_conversas",
+  "whatsapp_mensagens",
 ] as const;
 
 export const GOVERNANCE_TABLE_NAMES = ["organizacoes", ...TENANT_TABLE_NAMES] as const;
@@ -751,7 +891,10 @@ export const governanceSchema = {
   provedoresLlm,
   playgroundConversas,
   playgroundTurnos,
+  whatsappInboundDedup,
   solicitacoesAgente,
+  whatsappConversas,
+  whatsappMensagens,
 };
 
 export type OrganizacaoRow = typeof organizacoes.$inferSelect;
@@ -772,3 +915,5 @@ export type ProvedorLlmRow = typeof provedoresLlm.$inferSelect;
 export type PlaygroundConversaRow = typeof playgroundConversas.$inferSelect;
 export type PlaygroundTurnoRow = typeof playgroundTurnos.$inferSelect;
 export type SolicitacaoAgenteRow = typeof solicitacoesAgente.$inferSelect;
+export type WhatsappConversaRow = typeof whatsappConversas.$inferSelect;
+export type WhatsappMensagemRow = typeof whatsappMensagens.$inferSelect;
