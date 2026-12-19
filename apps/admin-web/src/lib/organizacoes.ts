@@ -7,7 +7,7 @@
  *   cobre as chaves tipadas e um bloco JSON preserva as chaves extras existentes.
  */
 import { PARAMETROS_METODOLOGIA_MAX_BYTES, type Organizacao, type UpdateOrganizacaoRequest } from "@maxima/shared-types";
-import type { ContagemRemocaoOrganizacao } from "./types";
+import type { ContagemRemocaoOrganizacao, NovaOrganizacaoInput } from "./types";
 
 export const MOTIVO_INTERNA_NAO_APAGA = "A Organização interna é protegida e não pode ser apagada.";
 export const MOTIVO_INTERNA_NAO_DESATIVA =
@@ -19,6 +19,14 @@ export function podeApagarOrganizacao(org: Pick<Organizacao, "tipo">): boolean {
 
 export function podeDesativarOrganizacao(org: Pick<Organizacao, "tipo">): boolean {
   return org.tipo !== "interna";
+}
+
+/**
+ * Pedido de criação de Organização. Toda Organização nova é cliente: a Máxima é a única
+ * `interna` (ADR-0012) e o servidor responde 422 `ORGANIZACAO_INTERNA_UNICA` a uma segunda.
+ */
+export function novaOrganizacaoCliente(nome: string, slug: string): NovaOrganizacaoInput {
+  return { nome, slug, tipo: "cliente" };
 }
 
 // ---------------------------------------------------------------------------

@@ -892,6 +892,7 @@ const MENSAGENS_ERRO_PADRAO: Record<string, string> = {
   NAO_AUTENTICADO: "Token de administração ausente ou inválido.",
   SESSAO_EXPIRADA: "Sessão ausente ou expirada. Entre novamente.",
   ORGANIZACAO_INTERNA_PROTEGIDA: "A Organização interna Máxima é protegida: não pode ser apagada nem desativada.",
+  ORGANIZACAO_INTERNA_UNICA: "A Máxima já é a Organização interna da plataforma: toda Organização nova é cliente.",
 };
 
 const CHAVES_REMOCAO_ORGANIZACAO = [

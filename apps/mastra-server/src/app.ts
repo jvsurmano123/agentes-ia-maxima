@@ -65,6 +65,7 @@ const ERROR_STATUS: Record<GovernanceErrorCode, number> = {
   AGENTE_ESTRUTURAL_PROTEGIDO: 422,
   INDEPENDENCIA_CROSS_MODEL: 422,
   ORGANIZACAO_INTERNA_PROTEGIDA: 422,
+  ORGANIZACAO_INTERNA_UNICA: 422,
 };
 
 /** Intervalo do keep-alive (`ping`) do Playground ao vivo. */

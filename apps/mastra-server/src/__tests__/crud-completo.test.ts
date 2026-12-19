@@ -176,6 +176,20 @@ describe("CRUD completo (migration 0004)", () => {
     expect((await call(h, "DELETE", org(INEXISTENTE))).status).toBe(404);
   });
 
+  it("POST /organizacoes: a Máxima é a única interna; sem tipo, a Organização nova é cliente", async () => {
+    const segunda = await call(h, "POST", "/api/admin/organizacoes", { slug: "maxima-2", nome: "Máxima 2", tipo: "interna" });
+    expect(segunda.status).toBe(422);
+    expect(segunda.body).toMatchObject({ error: "ORGANIZACAO_INTERNA_UNICA" });
+    expect(String(segunda.body.mensagem)).toContain("toda Organização nova é cliente");
+    const todas = await call<{ organizacoes: Array<{ slug: string; tipo: string }> }>(h, "GET", "/api/admin/organizacoes");
+    expect(todas.body.organizacoes.filter((o) => o.tipo === "interna").map((o) => o.slug)).toEqual(["maxima-agronegocios"]);
+
+    const semTipo = await call(h, "POST", "/api/admin/organizacoes", { slug: "fazenda-sem-tipo", nome: "Fazenda Sem Tipo" });
+    expect(semTipo.status).toBe(201);
+    expect(semTipo.body).toMatchObject({ slug: "fazenda-sem-tipo", tipo: "cliente" });
+    expect(h.runtime.listOrganizationIds()).toContain(semTipo.body.id);
+  });
+
   it("DELETE de Organização cliente vazia: cascata, some do GET/runtime e audita na interna", async () => {
     const criada = await call(h, "POST", "/api/admin/organizacoes", { slug: "fazenda-vazia", nome: "Fazenda Vazia", tipo: "cliente" });
     expect(criada.status).toBe(201);

@@ -22,6 +22,7 @@ import {
   PARAMETROS_NUMERICOS,
   formParametrosDe,
   montarPatchOrganizacao,
+  novaOrganizacaoCliente,
   podeApagarOrganizacao,
   podeDesativarOrganizacao,
   resumoRemocaoOrganizacao,
@@ -113,10 +114,10 @@ function formatarParametro(chave: string, valor: unknown): string {
 interface FormOrganizacao {
   nome: string;
   slug: string;
-  tipo: Organizacao["tipo"];
 }
 
-const FORM_INICIAL: FormOrganizacao = { nome: "", slug: "", tipo: "cliente" };
+/** Toda Organização nova é cliente: a Máxima é a única Organização interna (ADR-0012). */
+const FORM_INICIAL: FormOrganizacao = { nome: "", slug: "" };
 
 export function OrganizacoesTab() {
   const {
@@ -191,7 +192,7 @@ export function OrganizacoesTab() {
     setErroValidacao(null);
     setErroApi(null);
     setEnviando(true);
-    const resposta = await api.createOrganizacao({ nome, slug, tipo: form.tipo });
+    const resposta = await api.createOrganizacao(novaOrganizacaoCliente(nome, slug));
     setEnviando(false);
     if (!resposta.ok) {
       setErroApi(resposta.error);
@@ -466,20 +467,13 @@ export function OrganizacoesTab() {
             <p className="field-hint">Identificador estável: letras minúsculas, números e hífen.</p>
           </div>
           <div className="field">
-            <label htmlFor="org-tipo" className="field-label">
-              Tipo
-            </label>
-            <select
-              id="org-tipo"
-              className="select"
-              value={form.tipo}
-              onChange={(event) => setForm((prev) => ({ ...prev, tipo: event.target.value as Organizacao["tipo"] }))}
-              disabled={enviando}
-            >
-              <option value="cliente">{ROTULOS_TIPO_ORGANIZACAO.cliente}</option>
-              <option value="interna">{ROTULOS_TIPO_ORGANIZACAO.interna}</option>
-            </select>
-            <p className="field-hint">Somente a Organização interna Máxima possui Carteira cross-tenant.</p>
+            <span className="field-label">Tipo</span>
+            <span>
+              <span className="badge">{ROTULOS_TIPO_ORGANIZACAO.cliente}</span>
+            </span>
+            <p className="field-hint">
+              Recebe a equipe das fazendas (Modelo Fazenda). A Máxima é a única Organização interna.
+            </p>
           </div>
           {erroValidacao ? <p className="field-error">{erroValidacao}</p> : null}
           {erroApi ? <ErrorAlert erro={erroApi} titulo="Não foi possível criar a Organização" /> : null}

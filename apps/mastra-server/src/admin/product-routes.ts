@@ -282,10 +282,20 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
         id: z.string().uuid().optional(),
         slug: z.string(),
         nome: z.string(),
-        tipo: z.enum(["interna", "cliente"]),
+        // Toda Organização nova é cliente; `interna` só serve para o bootstrap de uma base vazia.
+        tipo: z.enum(["interna", "cliente"]).default("cliente"),
         parametrosMetodologia: z.record(z.string(), z.unknown()).optional(),
       }),
     );
+    if (input.tipo === "interna") {
+      const organizacoes = await store.listAllOrganizacoes();
+      if (organizacoes.some((org) => org.tipo === "interna")) {
+        throw new GovernanceError(
+          "ORGANIZACAO_INTERNA_UNICA",
+          "A Máxima já é a Organização interna da plataforma: toda Organização nova é cliente.",
+        );
+      }
+    }
     const org = await store.createOrganizacao(input);
     runtime.registerOrganization(org.id);
     return c.json(toOrganizacao(org), 201);

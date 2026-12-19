@@ -8,6 +8,7 @@ import {
   lerNumero,
   montarParametrosMetodologia,
   montarPatchOrganizacao,
+  novaOrganizacaoCliente,
   podeApagarOrganizacao,
   podeDesativarOrganizacao,
   resumoRemocaoOrganizacao,
@@ -99,6 +100,33 @@ describe("AdminApiClient · Organizações e Unidades (migration 0004)", () => {
       offline: false,
       mensagem: "A Organização interna não pode ser desativada.",
     });
+  });
+
+  it("Organização nova é sempre cliente: o pedido de criação não oferece 'interna'", async () => {
+    expect(novaOrganizacaoCliente("Grupo Silva", "grupo-silva")).toEqual({ nome: "Grupo Silva", slug: "grupo-silva", tipo: "cliente" });
+    const { client, mock } = cliente(() => json({ ...ORG_CLIENTE, id: "org-silva", slug: "grupo-silva", nome: "Grupo Silva" }, 201));
+    await client.createOrganizacao(novaOrganizacaoCliente("Grupo Silva", "grupo-silva"));
+    expect(chamada(mock)).toMatchObject({
+      url: `${BASE}/api/admin/organizacoes`,
+      method: "POST",
+      body: { nome: "Grupo Silva", slug: "grupo-silva", tipo: "cliente" },
+    });
+  });
+
+  it("createOrganizacao propaga 422 ORGANIZACAO_INTERNA_UNICA; sem mensagem, usa o texto padrão", async () => {
+    const mensagem = "A Máxima já é a Organização interna da plataforma: toda Organização nova é cliente.";
+    const comMensagem = await cliente(() => json({ error: "ORGANIZACAO_INTERNA_UNICA", mensagem }, 422)).client.createOrganizacao({
+      nome: "Máxima 2",
+      slug: "maxima-2",
+      tipo: "interna",
+    });
+    expect(!comMensagem.ok && comMensagem.error).toMatchObject({ status: 422, code: "ORGANIZACAO_INTERNA_UNICA", mensagem });
+    const semMensagem = await cliente(() => json({ error: "ORGANIZACAO_INTERNA_UNICA" }, 422)).client.createOrganizacao({
+      nome: "Máxima 2",
+      slug: "maxima-2",
+      tipo: "interna",
+    });
+    expect(!semMensagem.ok && semMensagem.error.mensagem).toBe(mensagem);
   });
 
   it("excluirOrganizacao faz DELETE e normaliza as contagens da cascata", async () => {
