@@ -15,7 +15,7 @@
  * ativação de sandbox) são implementadas UMA vez e compartilhadas pelos dois stores.
  */
 import { randomUUID } from "node:crypto";
-import { and, asc, desc, eq, ilike, isNull, lt, lte, ne, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, gte, ilike, inArray, isNull, lt, lte, ne, or, sql, type SQL } from "drizzle-orm";
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
 import type { PgTable } from "drizzle-orm/pg-core";
 import pg from "pg";
@@ -28,6 +28,8 @@ import {
   CANONICAL_AGENT_IDS,
   ConcessaoFerramentaSchema,
   EscopoRegistroSchema,
+  KitItemSchema,
+  KitStatusSchema,
   LLM_PROVIDERS,
   PedidoAgenteStatusSchema,
   PedidoAvisoStatusSchema,
@@ -49,6 +51,7 @@ import {
   type AgentTrainingConfig,
   type CarteiraEntry,
   type EscopoRegistro,
+  type KitItem,
   type NivelPermissao,
   type PapelAtribuicao,
   type PlaygroundTurnoSalvo,
@@ -95,7 +98,9 @@ import {
   usuarios,
   whatsappConversas,
   whatsappInboundDedup,
+  whatsappKits,
   whatsappMensagens,
+  whatsappParticipantes,
   type AgendamentoOrgRow,
   type AgenteDinamicoRow,
   type AuditLogRow,
@@ -115,7 +120,9 @@ import {
   type UnidadeRow,
   type UsuarioRow,
   type WhatsappConversaRow,
+  type WhatsappKitRow,
   type WhatsappMensagemRow,
+  type WhatsappParticipanteRow,
 } from "./schema.js";
 import type {
   AbrirTelaVermelhaInput,
@@ -200,6 +207,14 @@ import type {
   WhatsappConversaDetalheRecord,
   WhatsappConversaRecord,
   WhatsappMensagemRecord,
+  AcaoParticipantesWhatsapp,
+  AtividadeGrupoWhatsapp,
+  AtualizarKitWhatsappPatch,
+  CriarKitWhatsappInput,
+  KitWhatsappRecord,
+  PapelParticipanteWhatsapp,
+  ParticipanteWhatsappInput,
+  ParticipanteWhatsappRecord,
 } from "./types.js";
 import { decryptSecret, encryptSecret, parseVaultKey, type VaultKeyInput } from "./vault.js";
 
@@ -246,6 +261,44 @@ export interface GovernanceStore {
   registrarGrupoWhatsapp(organizationId: string, input: RegistrarGrupoWhatsappInput): Promise<GrupoWhatsappRecord>;
   findGrupoByWahaGroupId(wahaGroupId: string): Promise<GrupoWhatsappRecord | null>;
   listGruposWhatsapp(organizationId: string): Promise<GrupoWhatsappRecord[]>;
+
+  // Grupos de Área (migration 0011, ADR-0015)
+  /** Grupos de todas as Organizações atendidos pela sessão (lookup pelo nome da sessão). */
+  listGruposDaSessaoWhatsapp(sessionName: string): Promise<GrupoWhatsappRecord[]>;
+  /** Troca a lista de participantes do grupo pela lida do WhatsApp e marca a hora da leitura. */
+  substituirParticipantesGrupo(
+    organizationId: string,
+    grupoId: string,
+    participantes: readonly ParticipanteWhatsappInput[],
+  ): Promise<ParticipanteWhatsappRecord[]>;
+  /** Aplica um evento de participantes (entrou, saiu, virou ou deixou de ser administrador). */
+  aplicarParticipantesGrupo(
+    organizationId: string,
+    grupoId: string,
+    acao: AcaoParticipantesWhatsapp,
+    participantes: readonly ParticipanteWhatsappInput[],
+  ): Promise<void>;
+  listParticipantesGrupo(organizationId: string, grupoId: string): Promise<ParticipanteWhatsappRecord[]>;
+  /** Em quais grupos da Organização o telefone (dígitos E.164) está. */
+  listParticipacoesPorTelefone(organizationId: string, telefone: string): Promise<ParticipanteWhatsappRecord[]>;
+  /** Últimas mensagens da conversa (ordem cronológica), opcionalmente só as enviadas desde `desde`. */
+  listMensagensRecentesWhatsapp(
+    organizationId: string,
+    sessionName: string,
+    chatId: string,
+    opcoes?: { limit?: number; desde?: string },
+  ): Promise<WhatsappMensagemRecord[]>;
+  /** Última mensagem e respostas do Max desde `desde`, por conversa de grupo. */
+  listAtividadeGruposWhatsapp(organizationId: string, desde: string): Promise<AtividadeGrupoWhatsapp[]>;
+  criarKitWhatsapp(organizationId: string, input: CriarKitWhatsappInput): Promise<KitWhatsappRecord>;
+  getKitWhatsapp(organizationId: string, kitId: string): Promise<KitWhatsappRecord | null>;
+  listKitsWhatsapp(organizationId: string, limit?: number): Promise<KitWhatsappRecord[]>;
+  /**
+   * Reserva o kit para processamento até `ate` (ISO). Devolve `null` se ele já terminou ou se
+   * outra execução o reservou e a reserva ainda vale.
+   */
+  reivindicarKitWhatsapp(organizationId: string, kitId: string, ate: string): Promise<KitWhatsappRecord | null>;
+  atualizarKitWhatsapp(organizationId: string, kitId: string, patch: AtualizarKitWhatsappPatch): Promise<KitWhatsappRecord>;
 
   // Identidade
   resolveRequestContext(input: ResolveRequestContextInput): Promise<ResolveRequestContextResult>;
@@ -1775,7 +1828,205 @@ function validarPatchGrupo(patch: UpdateGrupoWhatsappPatch): { dados: UpdateGrup
     assertBooleano(patch.ativo, "ativo");
     dados.ativo = patch.ativo;
   }
+  Object.assign(dados, validarConfiguracaoGrupo(patch));
+  if (patch.numeroEAdmin !== undefined) {
+    assertBooleano(patch.numeroEAdmin, "numeroEAdmin");
+    dados.numeroEAdmin = patch.numeroEAdmin;
+  }
+  if (patch.configuradoPor !== undefined) {
+    dados.configuradoPor = textoOpcional(patch.configuradoPor, "configuradoPor", 200);
+  }
+  if (patch.apresentacaoEnviadaEm !== undefined) {
+    if (patch.apresentacaoEnviadaEm !== null && Number.isNaN(Date.parse(patch.apresentacaoEnviadaEm))) {
+      throw new GovernanceError("ENTRADA_INVALIDA", "apresentacaoEnviadaEm deve ser uma data ISO-8601.");
+    }
+    dados.apresentacaoEnviadaEm = patch.apresentacaoEnviadaEm;
+  }
   return { dados, campos: exigirCampos(dados) };
+}
+
+// ---- Grupos de Área (migration 0011, ADR-0015) --------------------------------
+const AREA_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/;
+const PARTICIPANTE_RE = /^[^@\s]{3,64}@(s\.whatsapp\.net|lid|c\.us)$/;
+const PAPEIS_PARTICIPANTE: readonly PapelParticipanteWhatsapp[] = ["membro", "admin", "superadmin"];
+
+/** Áreas (ids de Diretores), "todas" e o Nível de quem não está cadastrado (0 a 2). */
+function validarConfiguracaoGrupo(input: {
+  areas?: unknown;
+  todasAreas?: unknown;
+  nivelNaoCadastrado?: unknown;
+}): { areas?: string[]; todasAreas?: boolean; nivelNaoCadastrado?: number } {
+  const out: { areas?: string[]; todasAreas?: boolean; nivelNaoCadastrado?: number } = {};
+  if (input.areas !== undefined) {
+    if (!Array.isArray(input.areas)) throw new GovernanceError("ENTRADA_INVALIDA", "areas deve ser uma lista.");
+    const areas: string[] = [];
+    for (const a of input.areas) {
+      const id = typeof a === "string" ? a.trim() : "";
+      if (!AREA_ID_RE.test(id)) throw new GovernanceError("ENTRADA_INVALIDA", "Área inválida.");
+      if (!areas.includes(id)) areas.push(id);
+    }
+    if (areas.length > 50) throw new GovernanceError("ENTRADA_INVALIDA", "Um grupo atende no máximo 50 Áreas.");
+    out.areas = areas;
+  }
+  if (input.todasAreas !== undefined) {
+    assertBooleano(input.todasAreas, "todasAreas");
+    out.todasAreas = input.todasAreas;
+  }
+  if (input.nivelNaoCadastrado !== undefined) {
+    const n = input.nivelNaoCadastrado;
+    if (typeof n !== "number" || !Number.isInteger(n) || n < 0 || n > 2) {
+      throw new GovernanceError("ENTRADA_INVALIDA", "O Nível de quem não está cadastrado vai de 0 a 2.");
+    }
+    out.nivelNaoCadastrado = n;
+  }
+  return out;
+}
+
+/** Configurado = ao menos uma Área, ou todas (espelha `grupos_whatsapp_configuracao_check`). */
+function assertGrupoConfiguravel(areas: readonly string[], todasAreas: boolean): void {
+  if (!todasAreas && areas.length === 0) {
+    throw new GovernanceError("ENTRADA_INVALIDA", "Escolha ao menos uma Área ou marque Todas.");
+  }
+}
+
+function normalizarParticipante(
+  input: ParticipanteWhatsappInput,
+): Pick<ParticipanteWhatsappRecord, "participante" | "telefone" | "nome" | "papel"> {
+  assertObjeto(input as unknown, "participante");
+  const participante = typeof input.participante === "string" ? input.participante.trim() : "";
+  if (!PARTICIPANTE_RE.test(participante)) {
+    throw new GovernanceError("ENTRADA_INVALIDA", "Participante inválido (use o JID ou o LID do WhatsApp).");
+  }
+  const bruto =
+    typeof input.telefone === "string" && input.telefone.trim()
+      ? input.telefone
+      : participante.endsWith("@s.whatsapp.net") || participante.endsWith("@c.us")
+        ? participante.split("@")[0]!
+        : "";
+  const digitos = bruto.replace(/\D/g, "");
+  const telefone = /^[0-9]{8,15}$/.test(digitos) ? digitos : null;
+  const nome = typeof input.nome === "string" && input.nome.trim() ? input.nome.trim().slice(0, 120) : null;
+  const papel = input.papel ?? "membro";
+  if (!PAPEIS_PARTICIPANTE.includes(papel)) throw new GovernanceError("ENTRADA_INVALIDA", "Papel no grupo inválido.");
+  return { participante, telefone, nome, papel };
+}
+
+function normalizarParticipantes(
+  lista: readonly ParticipanteWhatsappInput[],
+): Pick<ParticipanteWhatsappRecord, "participante" | "telefone" | "nome" | "papel">[] {
+  if (!Array.isArray(lista)) throw new GovernanceError("ENTRADA_INVALIDA", "participantes deve ser uma lista.");
+  if (lista.length > 1100) throw new GovernanceError("ENTRADA_INVALIDA", "Grupo com participantes demais.");
+  const porId = new Map<string, Pick<ParticipanteWhatsappRecord, "participante" | "telefone" | "nome" | "papel">>();
+  for (const item of lista) {
+    const p = normalizarParticipante(item);
+    porId.set(p.participante, p);
+  }
+  return [...porId.values()];
+}
+
+function validarKitItens(itens: unknown): KitItem[] {
+  const r = KitItemSchema.array().max(12).safeParse(itens);
+  if (!r.success) throw new GovernanceError("ENTRADA_INVALIDA", "Itens do kit inválidos.");
+  return r.data;
+}
+
+function validarKitPatch(patch: AtualizarKitWhatsappPatch): AtualizarKitWhatsappPatch {
+  assertObjeto(patch as unknown, "patch");
+  const dados: AtualizarKitWhatsappPatch = {};
+  if (patch.status !== undefined) {
+    if (!KitStatusSchema.safeParse(patch.status).success) throw new GovernanceError("ENTRADA_INVALIDA", "Status do kit inválido.");
+    dados.status = patch.status;
+  }
+  if (patch.itens !== undefined) dados.itens = validarKitItens(patch.itens);
+  for (const campo of ["proximoEm", "processandoAte"] as const) {
+    const v = patch[campo];
+    if (v === undefined) continue;
+    if (v !== null && Number.isNaN(Date.parse(v))) throw new GovernanceError("ENTRADA_INVALIDA", `${campo} deve ser uma data ISO-8601.`);
+    dados[campo] = v;
+  }
+  return dados;
+}
+
+function prepararConfiguracaoNovoGrupo(input: RegistrarGrupoWhatsappInput): {
+  campos: Pick<GrupoWhatsappRecord, "areas" | "todasAreas" | "nivelNaoCadastrado" | "numeroEAdmin" | "configuradoPor">;
+  configurado: boolean;
+} {
+  const cfg = validarConfiguracaoGrupo(input);
+  const areas = cfg.areas ?? [];
+  const todasAreas = cfg.todasAreas ?? false;
+  const configurado = todasAreas || areas.length > 0;
+  if (input.numeroEAdmin !== undefined) assertBooleano(input.numeroEAdmin, "numeroEAdmin");
+  return {
+    campos: {
+      areas,
+      todasAreas,
+      nivelNaoCadastrado: cfg.nivelNaoCadastrado ?? 0,
+      numeroEAdmin: input.numeroEAdmin ?? false,
+      configuradoPor: configurado ? textoOpcional(input.configuradoPor ?? null, "configuradoPor", 200) : null,
+    },
+    configurado,
+  };
+}
+
+/** `123456789012345@lid` (sem o sufixo de aparelho `:12`), ou `null`. */
+function normalizarLid(value: string | null): string | null {
+  if (value === null) return null;
+  const lid = String(value).trim().replace(/:\d+(?=@)/, "");
+  if (!/^[0-9]{5,25}@lid$/.test(lid)) throw new GovernanceError("ENTRADA_INVALIDA", "LID inválido.");
+  return lid;
+}
+
+function digitosTelefone(value: unknown): string {
+  const digitos = typeof value === "string" ? value.replace(/\D/g, "") : "";
+  if (!/^[0-9]{8,15}$/.test(digitos)) throw new GovernanceError("ENTRADA_INVALIDA", "Telefone inválido.");
+  return digitos;
+}
+
+const PESO_PAPEL_PARTICIPANTE: Record<PapelParticipanteWhatsapp, number> = { superadmin: 0, admin: 1, membro: 2 };
+
+function ordemParticipantes(a: ParticipanteWhatsappRecord, b: ParticipanteWhatsappRecord): number {
+  const nome = (p: ParticipanteWhatsappRecord) => p.nome ?? p.telefone ?? p.participante;
+  return PESO_PAPEL_PARTICIPANTE[a.papel] - PESO_PAPEL_PARTICIPANTE[b.papel] || nome(a).localeCompare(nome(b), "pt-BR");
+}
+
+function assertAcaoParticipantes(acao: unknown): asserts acao is AcaoParticipantesWhatsapp {
+  if (acao !== "add" && acao !== "remove" && acao !== "promote" && acao !== "demote") {
+    throw new GovernanceError("ENTRADA_INVALIDA", "Ação de participantes inválida.");
+  }
+}
+
+function prepararNovoKit(
+  input: CriarKitWhatsappInput,
+): Pick<KitWhatsappRecord, "unidadeId" | "nivelNaoCadastrado" | "administradores" | "solicitadoPor" | "itens"> {
+  assertObjeto(input as unknown, "kit");
+  const unidadeId = input.unidadeId ?? null;
+  if (unidadeId !== null) assertUuid(unidadeId, "unidadeId");
+  const nivelNaoCadastrado = validarConfiguracaoGrupo({ nivelNaoCadastrado: input.nivelNaoCadastrado ?? 0 }).nivelNaoCadastrado ?? 0;
+  const administradores = [...new Set((input.administradores ?? []).map(digitosTelefone))];
+  if (administradores.length > 10) throw new GovernanceError("ENTRADA_INVALIDA", "No máximo 10 administradores.");
+  const itens = validarKitItens(input.itens);
+  if (itens.length === 0) throw new GovernanceError("ENTRADA_INVALIDA", "O kit precisa de ao menos um grupo.");
+  return {
+    unidadeId,
+    nivelNaoCadastrado,
+    administradores,
+    solicitadoPor: textoOpcional(input.solicitadoPor ?? null, "solicitadoPor", 200),
+    itens,
+  };
+}
+
+function erroGrupoNaoEncontrado(): GovernanceError {
+  return new GovernanceError("NAO_ENCONTRADO", "Grupo WhatsApp não encontrado.");
+}
+
+function erroKitNaoEncontrado(): GovernanceError {
+  return new GovernanceError("NAO_ENCONTRADO", "Kit de grupos não encontrado.");
+}
+
+function limiteMensagensRecentes(limit: number | undefined): number {
+  if (limit === undefined) return 20;
+  if (!Number.isInteger(limit) || limit < 1) throw new GovernanceError("ENTRADA_INVALIDA", "limit inválido.");
+  return Math.min(limit, 200);
 }
 
 function erroUnidadeNaoEncontrada(): GovernanceError {
@@ -2285,6 +2536,10 @@ interface TenantBucket {
   provedores: Map<string, ProvedorInterno>;
   /** Funções de IA (migration 0010). */
   iaFuncoes: Map<IaFuncaoId, IaFuncaoRecord>;
+  /** Participantes por grupo (migration 0011): grupoId → participante → registro. */
+  participantes: Map<string, Map<string, ParticipanteWhatsappRecord>>;
+  /** Kits sugeridos de Grupos de Área (migration 0011). */
+  kits: Map<string, KitWhatsappRecord>;
   /** Append-only: nenhuma API remove ou altera entradas. */
   audit: AuditLogRecord[];
 }
@@ -2308,6 +2563,8 @@ function novoBucket(): TenantBucket {
     whatsappConversas: new Map(),
     provedores: new Map(),
     iaFuncoes: new Map(),
+    participantes: new Map(),
+    kits: new Map(),
     audit: [],
   };
 }
@@ -2551,6 +2808,7 @@ export class InMemoryGovernanceStore implements GovernanceStore {
       pushName: null,
       driver: input.driver ?? "evolution",
       lastError: null,
+      lid: null,
     };
     bucket.sessoes.set(record.id, clone(record));
     this.sessionIndex.set(record.sessionName, { organizationId, id: record.id });
@@ -2583,6 +2841,7 @@ export class InMemoryGovernanceStore implements GovernanceStore {
       ...(extra?.pushName !== undefined ? { pushName: extra.pushName } : {}),
       ...(extra?.driver !== undefined ? { driver: extra.driver } : {}),
       ...(extra?.lastError !== undefined ? { lastError: extra.lastError ? extra.lastError.slice(0, 500) : null } : {}),
+      ...(extra?.lid !== undefined ? { lid: normalizarLid(extra.lid) } : {}),
     };
     bucket.sessoes.set(ref.id, clone(record));
     return record;
@@ -2621,6 +2880,8 @@ export class InMemoryGovernanceStore implements GovernanceStore {
     if (this.wahaGroupIndex.has(input.wahaGroupId)) {
       throw new GovernanceError("CONFLITO", "Grupo WhatsApp já vinculado a uma Organização.");
     }
+    const { campos, configurado } = prepararConfiguracaoNovoGrupo(input);
+    const agora = this.iso();
     const record: GrupoWhatsappRecord = {
       id: randomUUID(),
       organizationId,
@@ -2629,10 +2890,191 @@ export class InMemoryGovernanceStore implements GovernanceStore {
       nome: input.nome.trim(),
       sessionId: input.sessionId,
       ativo: input.ativo ?? true,
+      ...campos,
+      configuradoEm: configurado ? agora : null,
+      apresentacaoEnviadaEm: null,
+      participantesAtualizadosEm: null,
+      criadoEm: agora,
     };
     bucket.grupos.set(record.id, clone(record));
     this.wahaGroupIndex.set(record.wahaGroupId, { organizationId, id: record.id });
-    return record;
+    return clone(record);
+  }
+
+  async listGruposDaSessaoWhatsapp(sessionName: string): Promise<GrupoWhatsappRecord[]> {
+    assertTexto(sessionName, "sessionName");
+    const out: GrupoWhatsappRecord[] = [];
+    for (const b of this.buckets.values()) for (const g of b.grupos.values()) if (g.sessionId === sessionName) out.push(clone(g));
+    return out.sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR"));
+  }
+
+  async substituirParticipantesGrupo(
+    organizationId: string,
+    grupoId: string,
+    participantes: readonly ParticipanteWhatsappInput[],
+  ): Promise<ParticipanteWhatsappRecord[]> {
+    assertUuid(grupoId, "grupoId");
+    const lista = normalizarParticipantes(participantes);
+    const bucket = this.escrever(organizationId);
+    const grupo = bucket.grupos.get(grupoId);
+    if (!grupo) throw erroGrupoNaoEncontrado();
+    const agora = this.iso();
+    const mapa = new Map<string, ParticipanteWhatsappRecord>();
+    for (const p of lista) mapa.set(p.participante, { organizationId, grupoId, ...p, atualizadoEm: agora });
+    bucket.participantes.set(grupoId, mapa);
+    bucket.grupos.set(grupoId, { ...grupo, participantesAtualizadosEm: agora });
+    return [...mapa.values()].sort(ordemParticipantes).map(clone);
+  }
+
+  async aplicarParticipantesGrupo(
+    organizationId: string,
+    grupoId: string,
+    acao: AcaoParticipantesWhatsapp,
+    participantes: readonly ParticipanteWhatsappInput[],
+  ): Promise<void> {
+    assertUuid(grupoId, "grupoId");
+    assertAcaoParticipantes(acao);
+    const lista = normalizarParticipantes(participantes);
+    const bucket = this.escrever(organizationId);
+    if (!bucket.grupos.has(grupoId)) throw erroGrupoNaoEncontrado();
+    const mapa = bucket.participantes.get(grupoId) ?? new Map<string, ParticipanteWhatsappRecord>();
+    const agora = this.iso();
+    for (const p of lista) {
+      const atual = mapa.get(p.participante);
+      if (acao === "remove") {
+        mapa.delete(p.participante);
+        continue;
+      }
+      const papel: PapelParticipanteWhatsapp =
+        acao === "promote" ? "admin" : acao === "demote" ? "membro" : (atual?.papel ?? p.papel);
+      mapa.set(p.participante, {
+        organizationId,
+        grupoId,
+        participante: p.participante,
+        telefone: p.telefone ?? atual?.telefone ?? null,
+        nome: p.nome ?? atual?.nome ?? null,
+        papel,
+        atualizadoEm: agora,
+      });
+    }
+    bucket.participantes.set(grupoId, mapa);
+  }
+
+  async listParticipantesGrupo(organizationId: string, grupoId: string): Promise<ParticipanteWhatsappRecord[]> {
+    assertUuid(grupoId, "grupoId");
+    return [...(this.ler(organizationId).participantes.get(grupoId)?.values() ?? [])].sort(ordemParticipantes).map(clone);
+  }
+
+  async listParticipacoesPorTelefone(organizationId: string, telefone: string): Promise<ParticipanteWhatsappRecord[]> {
+    const digitos = digitosTelefone(telefone);
+    const out: ParticipanteWhatsappRecord[] = [];
+    for (const mapa of this.ler(organizationId).participantes.values()) {
+      for (const p of mapa.values()) if (p.telefone === digitos) out.push(clone(p));
+    }
+    return out;
+  }
+
+  async listMensagensRecentesWhatsapp(
+    organizationId: string,
+    sessionName: string,
+    chatId: string,
+    opcoes: { limit?: number; desde?: string } = {},
+  ): Promise<WhatsappMensagemRecord[]> {
+    const limit = limiteMensagensRecentes(opcoes.limit);
+    const desde = opcoes.desde !== undefined ? Date.parse(opcoes.desde) : null;
+    if (desde !== null && Number.isNaN(desde)) throw new GovernanceError("ENTRADA_INVALIDA", "desde deve ser uma data ISO-8601.");
+    const entrada = [...this.ler(organizationId).whatsappConversas.values()].find(
+      (e) => e.record.sessionName === sessionName && e.record.chatId === chatId,
+    );
+    if (!entrada) return [];
+    const filtradas = entrada.mensagens.filter((m) => desde === null || Date.parse(m.enviadoEm) >= desde);
+    return filtradas.slice(-limit).map(clone);
+  }
+
+  async listAtividadeGruposWhatsapp(organizationId: string, desde: string): Promise<AtividadeGrupoWhatsapp[]> {
+    const desdeMs = Date.parse(desde);
+    if (Number.isNaN(desdeMs)) throw new GovernanceError("ENTRADA_INVALIDA", "desde deve ser uma data ISO-8601.");
+    return [...this.ler(organizationId).whatsappConversas.values()]
+      .filter((e) => e.record.canal === "whatsapp_group")
+      .map((e) => ({
+        chatId: e.record.chatId,
+        conversaId: e.record.id,
+        ultimaMensagemEm: e.mensagens.at(-1)?.enviadoEm ?? null,
+        chamadas: e.mensagens.filter((m) => m.direcao === "outbound_agente" && Date.parse(m.enviadoEm) >= desdeMs).length,
+      }));
+  }
+
+  async criarKitWhatsapp(organizationId: string, input: CriarKitWhatsappInput): Promise<KitWhatsappRecord> {
+    const bucket = this.escrever(organizationId);
+    const dados = prepararNovoKit(input);
+    if (dados.unidadeId !== null && !bucket.unidades.has(dados.unidadeId)) throw erroUnidadeNaoEncontrada();
+    const agora = this.iso();
+    const record: KitWhatsappRecord = {
+      id: randomUUID(),
+      organizationId,
+      ...dados,
+      status: "em_andamento",
+      proximoEm: null,
+      processandoAte: null,
+      criadoEm: agora,
+      atualizadoEm: agora,
+    };
+    bucket.kits.set(record.id, clone(record));
+    this.registrarAudit(organizationId, {
+      correlationId: `whatsapp:kit:${record.id}`,
+      eventType: "whatsapp.kit_solicitado",
+      payload: { kitId: record.id, grupos: record.itens.map((i) => i.nome), solicitadoPor: record.solicitadoPor },
+    });
+    return clone(record);
+  }
+
+  async getKitWhatsapp(organizationId: string, kitId: string): Promise<KitWhatsappRecord | null> {
+    assertUuid(kitId, "kitId");
+    const k = this.ler(organizationId).kits.get(kitId);
+    return k ? clone(k) : null;
+  }
+
+  async listKitsWhatsapp(organizationId: string, limit = 10): Promise<KitWhatsappRecord[]> {
+    return [...this.ler(organizationId).kits.values()]
+      .sort((a, b) => b.criadoEm.localeCompare(a.criadoEm))
+      .slice(0, Math.max(1, Math.min(limit, 50)))
+      .map(clone);
+  }
+
+  async reivindicarKitWhatsapp(organizationId: string, kitId: string, ate: string): Promise<KitWhatsappRecord | null> {
+    assertUuid(kitId, "kitId");
+    if (Number.isNaN(Date.parse(ate))) throw new GovernanceError("ENTRADA_INVALIDA", "ate deve ser uma data ISO-8601.");
+    const bucket = this.escrever(organizationId);
+    const atual = bucket.kits.get(kitId);
+    if (!atual) throw erroKitNaoEncontrado();
+    const agora = this.now().getTime();
+    if (atual.status !== "em_andamento") return null;
+    if (atual.processandoAte && Date.parse(atual.processandoAte) > agora) return null;
+    const record: KitWhatsappRecord = { ...atual, processandoAte: ate, atualizadoEm: this.iso() };
+    bucket.kits.set(kitId, clone(record));
+    return clone(record);
+  }
+
+  async atualizarKitWhatsapp(
+    organizationId: string,
+    kitId: string,
+    patch: AtualizarKitWhatsappPatch,
+  ): Promise<KitWhatsappRecord> {
+    assertUuid(kitId, "kitId");
+    const dados = validarKitPatch(patch);
+    const bucket = this.escrever(organizationId);
+    const atual = bucket.kits.get(kitId);
+    if (!atual) throw erroKitNaoEncontrado();
+    const record: KitWhatsappRecord = { ...atual, ...dados, atualizadoEm: this.iso() };
+    bucket.kits.set(kitId, clone(record));
+    if (dados.status && dados.status !== atual.status) {
+      this.registrarAudit(organizationId, {
+        correlationId: `whatsapp:kit:${kitId}`,
+        eventType: "whatsapp.kit_concluido",
+        payload: { kitId, status: dados.status, itens: record.itens.map((i) => ({ nome: i.nome, status: i.status })) },
+      });
+    }
+    return clone(record);
   }
 
   async findGrupoByWahaGroupId(wahaGroupId: string): Promise<GrupoWhatsappRecord | null> {
@@ -3881,6 +4323,7 @@ export class InMemoryGovernanceStore implements GovernanceStore {
     const atual = bucket.grupos.get(grupoId);
     if (!atual) throw new GovernanceError("NAO_ENCONTRADO", "Grupo WhatsApp não encontrado.");
     bucket.grupos.delete(grupoId);
+    bucket.participantes.delete(grupoId);
     this.wahaGroupIndex.delete(atual.wahaGroupId);
     this.registrarAudit(organizationId, {
       correlationId: `governance:${grupoId}`,
@@ -4365,6 +4808,10 @@ export class InMemoryGovernanceStore implements GovernanceStore {
     // FK composta (organization_id, unidade_id): a Unidade precisa ser DESTA Organização.
     if (dados.unidadeId != null && !bucket.unidades.has(dados.unidadeId)) throw erroUnidadeNaoEncontrada();
     const record: GrupoWhatsappRecord = { ...atual, ...dados };
+    if (dados.areas !== undefined || dados.todasAreas !== undefined) {
+      assertGrupoConfiguravel(record.areas, record.todasAreas);
+      record.configuradoEm = this.iso();
+    }
     bucket.grupos.set(grupoId, clone(record));
     this.registrarAudit(organizationId, {
       correlationId: `governance:${grupoId}`,
@@ -4404,7 +4851,8 @@ export class InMemoryGovernanceStore implements GovernanceStore {
     const bucket = this.escrever(organizationId);
     const atual = this.sessaoDaOrg(bucket, sessionName);
     if (!atual) throw erroSessaoNaoEncontrada();
-    const grupos = [...bucket.grupos.values()].filter((g) => g.sessionId === sessionName).length;
+    // O Número da Máxima atende grupos de todas as Organizações (ADR-0015).
+    const grupos = (await this.listGruposDaSessaoWhatsapp(sessionName)).length;
     if (grupos > 0) throw erroSessaoEmUso(grupos);
     bucket.sessoes.delete(atual.id);
     this.sessionIndex.delete(sessionName);
@@ -4466,8 +4914,35 @@ const toSessao = (r: SessaoWahaRow): SessaoWahaRecord => ({
   pushName: r.pushName ?? null,
   driver: r.driver === "waha" ? "waha" : "evolution",
   lastError: r.lastError ?? null,
+  lid: r.lid ?? null,
 });
-const toGrupo = (r: GrupoWhatsappRow): GrupoWhatsappRecord => ({ ...r });
+const toGrupo = (r: GrupoWhatsappRow): GrupoWhatsappRecord => ({
+  ...r,
+  areas: [...r.areas],
+  configuradoEm: isoOrNull(r.configuradoEm),
+  apresentacaoEnviadaEm: isoOrNull(r.apresentacaoEnviadaEm),
+  participantesAtualizadosEm: isoOrNull(r.participantesAtualizadosEm),
+  criadoEm: iso(r.criadoEm),
+});
+const toParticipante = (r: WhatsappParticipanteRow): ParticipanteWhatsappRecord => ({
+  ...r,
+  papel: r.papel as PapelParticipanteWhatsapp,
+  atualizadoEm: iso(r.atualizadoEm),
+});
+const toKit = (r: WhatsappKitRow): KitWhatsappRecord => ({
+  id: r.id,
+  organizationId: r.organizationId,
+  unidadeId: r.unidadeId,
+  nivelNaoCadastrado: r.nivelNaoCadastrado,
+  administradores: [...r.administradores],
+  status: r.status,
+  solicitadoPor: r.solicitadoPor,
+  itens: r.itens,
+  proximoEm: isoOrNull(r.proximoEm),
+  processandoAte: isoOrNull(r.processandoAte),
+  criadoEm: iso(r.criadoEm),
+  atualizadoEm: iso(r.atualizadoEm),
+});
 const toConcessao = (r: ConcessaoFerramentaRow): ConcessaoFerramentaRecord => ({
   id: r.id,
   organizationId: r.organizationId,
@@ -4927,6 +5402,7 @@ export class PostgresGovernanceStore implements GovernanceStore {
       ...(extra?.pushName !== undefined ? { pushName: extra.pushName } : {}),
       ...(extra?.driver !== undefined ? { driver: extra.driver } : {}),
       ...(extra?.lastError !== undefined ? { lastError: extra.lastError ? extra.lastError.slice(0, 500) : null } : {}),
+      ...(extra?.lid !== undefined ? { lid: normalizarLid(extra.lid) } : {}),
     };
     return this.withTenant(sessao.organizationId, async (tx) => {
       const [row] = await tx
@@ -4964,6 +5440,7 @@ export class PostgresGovernanceStore implements GovernanceStore {
     assertTexto(input.nome, "nome", 2);
     assertTexto(input.sessionId, "sessionId", 2);
     if (input.unidadeId != null) assertUuid(input.unidadeId, "unidadeId");
+    const { campos, configurado } = prepararConfiguracaoNovoGrupo(input);
     return this.withTenant(organizationId, async (tx) => {
       const [row] = await tx
         .insert(gruposWhatsapp)
@@ -4974,9 +5451,285 @@ export class PostgresGovernanceStore implements GovernanceStore {
           nome: input.nome.trim(),
           sessionId: input.sessionId,
           ativo: input.ativo ?? true,
+          ...campos,
+          configuradoEm: configurado ? this.now() : null,
+          criadoEm: this.now(),
         })
         .returning();
       return toGrupo(row!);
+    });
+  }
+
+  async listGruposDaSessaoWhatsapp(sessionName: string): Promise<GrupoWhatsappRecord[]> {
+    assertTexto(sessionName, "sessionName");
+    return this.withLookup("app.lookup_session_name", sessionName, async (tx) =>
+      (await tx.select().from(gruposWhatsapp).where(eq(gruposWhatsapp.sessionId, sessionName)))
+        .map(toGrupo)
+        .sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR")),
+    );
+  }
+
+  async substituirParticipantesGrupo(
+    organizationId: string,
+    grupoId: string,
+    participantes: readonly ParticipanteWhatsappInput[],
+  ): Promise<ParticipanteWhatsappRecord[]> {
+    assertUuid(grupoId, "grupoId");
+    const lista = normalizarParticipantes(participantes);
+    return this.withTenant(organizationId, async (tx) => {
+      const whereGrupo = and(eq(gruposWhatsapp.organizationId, organizationId), eq(gruposWhatsapp.id, grupoId));
+      const [grupo] = await tx.select({ id: gruposWhatsapp.id }).from(gruposWhatsapp).where(whereGrupo).for("update");
+      if (!grupo) throw erroGrupoNaoEncontrado();
+      const agora = this.now();
+      await tx
+        .delete(whatsappParticipantes)
+        .where(and(eq(whatsappParticipantes.organizationId, organizationId), eq(whatsappParticipantes.grupoId, grupoId)));
+      const rows =
+        lista.length > 0
+          ? await tx
+              .insert(whatsappParticipantes)
+              .values(lista.map((p) => ({ organizationId, grupoId, ...p, atualizadoEm: agora })))
+              .returning()
+          : [];
+      await tx.update(gruposWhatsapp).set({ participantesAtualizadosEm: agora }).where(whereGrupo);
+      return rows.map(toParticipante).sort(ordemParticipantes);
+    });
+  }
+
+  async aplicarParticipantesGrupo(
+    organizationId: string,
+    grupoId: string,
+    acao: AcaoParticipantesWhatsapp,
+    participantes: readonly ParticipanteWhatsappInput[],
+  ): Promise<void> {
+    assertUuid(grupoId, "grupoId");
+    assertAcaoParticipantes(acao);
+    const lista = normalizarParticipantes(participantes);
+    if (lista.length === 0) return;
+    await this.withTenant(organizationId, async (tx) => {
+      const [grupo] = await tx
+        .select({ id: gruposWhatsapp.id })
+        .from(gruposWhatsapp)
+        .where(and(eq(gruposWhatsapp.organizationId, organizationId), eq(gruposWhatsapp.id, grupoId)));
+      if (!grupo) throw erroGrupoNaoEncontrado();
+      const doGrupo = and(eq(whatsappParticipantes.organizationId, organizationId), eq(whatsappParticipantes.grupoId, grupoId));
+      if (acao === "remove") {
+        await tx.delete(whatsappParticipantes).where(and(doGrupo, inArray(whatsappParticipantes.participante, lista.map((p) => p.participante))));
+        return;
+      }
+      const agora = this.now();
+      for (const p of lista) {
+        const papelForcado: PapelParticipanteWhatsapp | null = acao === "promote" ? "admin" : acao === "demote" ? "membro" : null;
+        await tx
+          .insert(whatsappParticipantes)
+          .values({ organizationId, grupoId, ...p, papel: papelForcado ?? p.papel, atualizadoEm: agora })
+          .onConflictDoUpdate({
+            target: [whatsappParticipantes.organizationId, whatsappParticipantes.grupoId, whatsappParticipantes.participante],
+            set: {
+              telefone: sql`coalesce(excluded.telefone, ${whatsappParticipantes.telefone})`,
+              nome: sql`coalesce(excluded.nome, ${whatsappParticipantes.nome})`,
+              ...(papelForcado ? { papel: papelForcado } : {}),
+              atualizadoEm: agora,
+            },
+          });
+      }
+    });
+  }
+
+  async listParticipantesGrupo(organizationId: string, grupoId: string): Promise<ParticipanteWhatsappRecord[]> {
+    assertUuid(grupoId, "grupoId");
+    return this.withTenant(organizationId, async (tx) =>
+      (
+        await tx
+          .select()
+          .from(whatsappParticipantes)
+          .where(and(eq(whatsappParticipantes.organizationId, organizationId), eq(whatsappParticipantes.grupoId, grupoId)))
+      )
+        .map(toParticipante)
+        .sort(ordemParticipantes),
+    );
+  }
+
+  async listParticipacoesPorTelefone(organizationId: string, telefone: string): Promise<ParticipanteWhatsappRecord[]> {
+    const digitos = digitosTelefone(telefone);
+    return this.withTenant(organizationId, async (tx) =>
+      (
+        await tx
+          .select()
+          .from(whatsappParticipantes)
+          .where(and(eq(whatsappParticipantes.organizationId, organizationId), eq(whatsappParticipantes.telefone, digitos)))
+      ).map(toParticipante),
+    );
+  }
+
+  async listMensagensRecentesWhatsapp(
+    organizationId: string,
+    sessionName: string,
+    chatId: string,
+    opcoes: { limit?: number; desde?: string } = {},
+  ): Promise<WhatsappMensagemRecord[]> {
+    const limit = limiteMensagensRecentes(opcoes.limit);
+    if (opcoes.desde !== undefined && Number.isNaN(Date.parse(opcoes.desde))) {
+      throw new GovernanceError("ENTRADA_INVALIDA", "desde deve ser uma data ISO-8601.");
+    }
+    return this.withTenant(organizationId, async (tx) => {
+      const [conversa] = await tx
+        .select({ id: whatsappConversas.id })
+        .from(whatsappConversas)
+        .where(
+          and(
+            eq(whatsappConversas.organizationId, organizationId),
+            eq(whatsappConversas.sessionName, sessionName),
+            eq(whatsappConversas.chatId, chatId),
+          ),
+        );
+      if (!conversa) return [];
+      const rows = await tx
+        .select()
+        .from(whatsappMensagens)
+        .where(
+          and(
+            eq(whatsappMensagens.organizationId, organizationId),
+            eq(whatsappMensagens.conversaId, conversa.id),
+            opcoes.desde !== undefined ? gte(whatsappMensagens.enviadoEm, new Date(opcoes.desde)) : undefined,
+          ),
+        )
+        .orderBy(desc(whatsappMensagens.ordem))
+        .limit(limit);
+      return rows.reverse().map(toWhatsappMensagem);
+    });
+  }
+
+  async listAtividadeGruposWhatsapp(organizationId: string, desde: string): Promise<AtividadeGrupoWhatsapp[]> {
+    const desdeData = new Date(desde);
+    if (Number.isNaN(desdeData.getTime())) throw new GovernanceError("ENTRADA_INVALIDA", "desde deve ser uma data ISO-8601.");
+    return this.withTenant(organizationId, async (tx) => {
+      const rows = await tx
+        .select({
+          chatId: whatsappConversas.chatId,
+          conversaId: whatsappConversas.id,
+          ultima: sql<Date | string | null>`max(${whatsappMensagens.enviadoEm})`,
+          chamadas: sql<number>`count(${whatsappMensagens.id}) filter (where ${whatsappMensagens.direcao} = 'outbound_agente' and ${whatsappMensagens.enviadoEm} >= ${desdeData.toISOString()}::timestamptz)`.mapWith(Number),
+        })
+        .from(whatsappConversas)
+        .leftJoin(
+          whatsappMensagens,
+          and(eq(whatsappMensagens.organizationId, whatsappConversas.organizationId), eq(whatsappMensagens.conversaId, whatsappConversas.id)),
+        )
+        .where(and(eq(whatsappConversas.organizationId, organizationId), eq(whatsappConversas.canal, "whatsapp_group")))
+        .groupBy(whatsappConversas.chatId, whatsappConversas.id);
+      return rows.map((r) => ({
+        chatId: r.chatId,
+        conversaId: r.conversaId,
+        ultimaMensagemEm: r.ultima ? new Date(r.ultima).toISOString() : null,
+        chamadas: r.chamadas,
+      }));
+    });
+  }
+
+  async criarKitWhatsapp(organizationId: string, input: CriarKitWhatsappInput): Promise<KitWhatsappRecord> {
+    const dados = prepararNovoKit(input);
+    return this.withTenant(organizationId, async (tx) => {
+      if (dados.unidadeId !== null) {
+        const existe = await contar(tx, unidades, and(eq(unidades.organizationId, organizationId), eq(unidades.id, dados.unidadeId)));
+        if (existe === 0) throw erroUnidadeNaoEncontrada();
+      }
+      const agora = this.now();
+      const [row] = await tx
+        .insert(whatsappKits)
+        .values({ organizationId, ...dados, status: "em_andamento", criadoEm: agora, atualizadoEm: agora })
+        .returning();
+      const kit = toKit(row!);
+      await this.audit(tx, organizationId, {
+        correlationId: `whatsapp:kit:${kit.id}`,
+        eventType: "whatsapp.kit_solicitado",
+        payload: { kitId: kit.id, grupos: kit.itens.map((i) => i.nome), solicitadoPor: kit.solicitadoPor },
+      });
+      return kit;
+    });
+  }
+
+  async getKitWhatsapp(organizationId: string, kitId: string): Promise<KitWhatsappRecord | null> {
+    assertUuid(kitId, "kitId");
+    return this.withTenant(organizationId, async (tx) => {
+      const [row] = await tx
+        .select()
+        .from(whatsappKits)
+        .where(and(eq(whatsappKits.organizationId, organizationId), eq(whatsappKits.id, kitId)));
+      return row ? toKit(row) : null;
+    });
+  }
+
+  async listKitsWhatsapp(organizationId: string, limit = 10): Promise<KitWhatsappRecord[]> {
+    return this.withTenant(organizationId, async (tx) =>
+      (
+        await tx
+          .select()
+          .from(whatsappKits)
+          .where(eq(whatsappKits.organizationId, organizationId))
+          .orderBy(desc(whatsappKits.criadoEm))
+          .limit(Math.max(1, Math.min(limit, 50)))
+      ).map(toKit),
+    );
+  }
+
+  async reivindicarKitWhatsapp(organizationId: string, kitId: string, ate: string): Promise<KitWhatsappRecord | null> {
+    assertUuid(kitId, "kitId");
+    const ateData = new Date(ate);
+    if (Number.isNaN(ateData.getTime())) throw new GovernanceError("ENTRADA_INVALIDA", "ate deve ser uma data ISO-8601.");
+    return this.withTenant(organizationId, async (tx) => {
+      const doKit = and(eq(whatsappKits.organizationId, organizationId), eq(whatsappKits.id, kitId));
+      const [row] = await tx
+        .update(whatsappKits)
+        .set({ processandoAte: ateData, atualizadoEm: this.now() })
+        .where(
+          and(
+            doKit,
+            eq(whatsappKits.status, "em_andamento"),
+            or(isNull(whatsappKits.processandoAte), lte(whatsappKits.processandoAte, this.now())),
+          ),
+        )
+        .returning();
+      if (row) return toKit(row);
+      const existe = await contar(tx, whatsappKits, doKit);
+      if (existe === 0) throw erroKitNaoEncontrado();
+      return null;
+    });
+  }
+
+  async atualizarKitWhatsapp(
+    organizationId: string,
+    kitId: string,
+    patch: AtualizarKitWhatsappPatch,
+  ): Promise<KitWhatsappRecord> {
+    assertUuid(kitId, "kitId");
+    const dados = validarKitPatch(patch);
+    return this.withTenant(organizationId, async (tx) => {
+      const doKit = and(eq(whatsappKits.organizationId, organizationId), eq(whatsappKits.id, kitId));
+      const [atual] = await tx.select({ status: whatsappKits.status }).from(whatsappKits).where(doKit).for("update");
+      if (!atual) throw erroKitNaoEncontrado();
+      const [row] = await tx
+        .update(whatsappKits)
+        .set({
+          ...(dados.status !== undefined ? { status: dados.status } : {}),
+          ...(dados.itens !== undefined ? { itens: dados.itens } : {}),
+          ...(dados.proximoEm !== undefined ? { proximoEm: dados.proximoEm ? new Date(dados.proximoEm) : null } : {}),
+          ...(dados.processandoAte !== undefined
+            ? { processandoAte: dados.processandoAte ? new Date(dados.processandoAte) : null }
+            : {}),
+          atualizadoEm: this.now(),
+        })
+        .where(doKit)
+        .returning();
+      const kit = toKit(row!);
+      if (dados.status && dados.status !== atual.status) {
+        await this.audit(tx, organizationId, {
+          correlationId: `whatsapp:kit:${kitId}`,
+          eventType: "whatsapp.kit_concluido",
+          payload: { kitId, status: dados.status, itens: kit.itens.map((i) => ({ nome: i.nome, status: i.status })) },
+        });
+      }
+      return kit;
     });
   }
 
@@ -6892,8 +7645,14 @@ export class PostgresGovernanceStore implements GovernanceStore {
     const { dados, campos } = validarPatchGrupo(patch);
     return this.withTenant(organizationId, async (tx) => {
       const where = and(eq(gruposWhatsapp.organizationId, organizationId), eq(gruposWhatsapp.id, grupoId));
-      const [atual] = await tx.select({ id: gruposWhatsapp.id }).from(gruposWhatsapp).where(where).for("update");
+      const [atual] = await tx
+        .select({ id: gruposWhatsapp.id, areas: gruposWhatsapp.areas, todasAreas: gruposWhatsapp.todasAreas })
+        .from(gruposWhatsapp)
+        .where(where)
+        .for("update");
       if (!atual) throw new GovernanceError("NAO_ENCONTRADO", "Grupo WhatsApp não encontrado.");
+      const reconfigura = dados.areas !== undefined || dados.todasAreas !== undefined;
+      if (reconfigura) assertGrupoConfiguravel(dados.areas ?? atual.areas, dados.todasAreas ?? atual.todasAreas);
       if (dados.unidadeId != null) {
         // O FK composto (organization_id, unidade_id) também barra Unidade de outra Organização.
         const existe = await contar(
@@ -6903,7 +7662,18 @@ export class PostgresGovernanceStore implements GovernanceStore {
         );
         if (existe === 0) throw erroUnidadeNaoEncontrada();
       }
-      const [row] = await tx.update(gruposWhatsapp).set(dados).where(where).returning();
+      const { apresentacaoEnviadaEm, ...resto } = dados;
+      const [row] = await tx
+        .update(gruposWhatsapp)
+        .set({
+          ...resto,
+          ...(apresentacaoEnviadaEm !== undefined
+            ? { apresentacaoEnviadaEm: apresentacaoEnviadaEm ? new Date(apresentacaoEnviadaEm) : null }
+            : {}),
+          ...(reconfigura ? { configuradoEm: this.now() } : {}),
+        })
+        .where(where)
+        .returning();
       if (!row) throw erroCorrida();
       await this.audit(tx, organizationId, {
         correlationId: `governance:${grupoId}`,
@@ -6948,11 +7718,10 @@ export class PostgresGovernanceStore implements GovernanceStore {
         .where(where)
         .for("update");
       if (!atual) throw erroSessaoNaoEncontrada();
-      const grupos = await contar(
-        tx,
-        gruposWhatsapp,
-        and(eq(gruposWhatsapp.organizationId, organizationId), eq(gruposWhatsapp.sessionId, sessionName)),
-      );
+      // O Número da Máxima atende grupos de todas as Organizações (ADR-0015): o lookup pelo nome
+      // da sessão (policy `grupos_whatsapp_session_lookup`) deixa esta transação contar todos.
+      await tx.execute(sql`select set_config('app.lookup_session_name', ${sessionName}, true)`);
+      const grupos = await contar(tx, gruposWhatsapp, eq(gruposWhatsapp.sessionId, sessionName));
       if (grupos > 0) throw erroSessaoEmUso(grupos);
       await tx.delete(sessoesWaha).where(where);
       await this.audit(tx, organizationId, {

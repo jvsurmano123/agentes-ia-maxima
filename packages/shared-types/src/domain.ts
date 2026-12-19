@@ -100,5 +100,10 @@ export const RequestContextDataSchema = z.object({
   carteira: z.array(CarteiraEntrySchema).default([]),
   activeAgentId: z.string().optional(),
   activeSopId: z.string().optional(),
+  /**
+   * Pessoa sem cadastro falando num Grupo de Área (ADR-0015): atendida no Nível definido no
+   * grupo, sem Papéis, e nunca executa Ação Irreversível nem aprovação. `userId` é sintético.
+   */
+  naoCadastrado: z.boolean().optional(),
 });
 export type RequestContextData = z.infer<typeof RequestContextDataSchema>;

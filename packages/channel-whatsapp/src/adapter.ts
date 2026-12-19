@@ -14,6 +14,7 @@ import {
   normalizeSessionsConfig,
   type ChannelDriver,
   type ChannelSendResult,
+  type ChannelWebhookEvent,
   type EnsureSessionOptions,
   type MessageQueue,
   type PairingCodeResult,
@@ -26,6 +27,12 @@ import {
   type WhatsAppSessionsConfig,
   type WhatsAppSessionDefinition,
 } from "./types.js";
+
+/** Evento de grupo vindo do provedor (participantes ou metadados). */
+export type WhatsAppGroupWebhookEvent = Extract<
+  ChannelWebhookEvent,
+  { type: "group.participants" } | { type: "group.metadata" }
+>;
 
 export interface WhatsAppChannelAdapterOptions {
   driver: ChannelDriver;
@@ -55,6 +62,18 @@ export interface WhatsAppChannelAdapterOptions {
   ) => Promise<SessionRiskProfile | null> | SessionRiskProfile | null;
   /** Optional hook marking a message as an explicit POP event. */
   isExplicitPopEvent?: (message: InboundChannelMessage) => boolean;
+  /**
+   * Mensagem de grupo que não chamou o Max (ADR-0015): vira contexto para quando ele for
+   * chamado, sem resposta e sem LLM.
+   */
+  onGroupContext?: (message: InboundChannelMessage) => Promise<void> | void;
+  /** Participantes que entraram, saíram ou mudaram de papel, e metadados de grupos. */
+  onGroupEvent?: (event: WhatsAppGroupWebhookEvent) => Promise<void> | void;
+  /**
+   * Para uma mensagem de grupo que cita outra: diz se a citada foi enviada pelo número (resposta
+   * ao Max). Cobre grupos em que o número aparece por um LID ainda não aprendido.
+   */
+  isReplyToOwnMessage?: (message: InboundChannelMessage) => Promise<boolean> | boolean;
 }
 
 export interface OutboundEnqueueResult {
@@ -69,6 +88,7 @@ export interface WebhookProcessResult {
     | "queued"
     | "ignored"
     | "status"
+    | "group_event"
     | "invalid_signature"
     | "invalid_payload";
   reason?: string;
@@ -76,6 +96,7 @@ export interface WebhookProcessResult {
   jobId?: string | null;
   status?: SessionStatusSnapshot;
   alert?: SessionDisconnectAlert;
+  groupEvent?: WhatsAppGroupWebhookEvent;
 }
 
 export interface RawWebhookAuthOptions {
@@ -120,6 +141,15 @@ export class WhatsAppChannelAdapter {
   private readonly isExplicitPopEvent:
     | ((message: InboundChannelMessage) => boolean)
     | undefined;
+  private readonly onGroupContext:
+    | ((message: InboundChannelMessage) => Promise<void> | void)
+    | undefined;
+  private readonly onGroupEvent:
+    | ((event: WhatsAppGroupWebhookEvent) => Promise<void> | void)
+    | undefined;
+  private readonly isReplyToOwnMessage:
+    | ((message: InboundChannelMessage) => Promise<boolean> | boolean)
+    | undefined;
   private readonly scheduledBySession = new Map<string, number[]>();
   private readonly processedInbound: InboundChannelMessage[] = [];
   private readonly alerts: SessionDisconnectAlert[] = [];
@@ -141,6 +171,9 @@ export class WhatsAppChannelAdapter {
     this.onDisconnectAlert = options.onDisconnectAlert;
     this.onEnsureSession = options.onEnsureSession;
     this.isExplicitPopEvent = options.isExplicitPopEvent;
+    this.onGroupContext = options.onGroupContext;
+    this.onGroupEvent = options.onGroupEvent;
+    this.isReplyToOwnMessage = options.isReplyToOwnMessage;
   }
 
   registerSession(sessionId: string, riskProfile: SessionRiskProfile): void {
@@ -151,6 +184,11 @@ export class WhatsAppChannelAdapter {
   unregisterSession(sessionId: string): void {
     this.sessions.delete(sessionId);
     this.driver.unregisterSession?.(sessionId);
+  }
+
+  /** Identidades extras do número (ex.: LID aprendido) para reconhecer menções e respostas. */
+  setBotIdentities(sessionId: string, ids: readonly string[]): void {
+    this.driver.setBotIdentities?.(sessionId, ids);
   }
 
   getSessionDefinition(sessionId: string): WhatsAppSessionDefinition | undefined {
@@ -241,12 +279,46 @@ export class WhatsAppChannelAdapter {
         return this.ingestInboundMessage(event.message);
       case "session.status":
         return this.handleSessionStatus(event.status);
+      case "group.participants":
+      case "group.metadata":
+        return this.handleGroupEvent(event);
       case "ignored":
         return {
           outcome: "ignored",
           reason: event.reason,
         };
     }
+  }
+
+  /** Entrega o evento de grupo ao servidor, só para sessões configuradas. */
+  async handleGroupEvent(event: WhatsAppGroupWebhookEvent): Promise<WebhookProcessResult> {
+    if (!this.sessions.has(event.event.sessionId)) {
+      return { outcome: "ignored", reason: "unknown_session" };
+    }
+    if (this.onGroupEvent) {
+      await this.onGroupEvent(event);
+    }
+    return { outcome: "group_event", groupEvent: event };
+  }
+
+  /**
+   * Decide se uma mensagem de grupo chama o Max: menção, resposta a ele (inclusive pela citação
+   * de uma mensagem enviada pelo número), nome no começo ou `/pop`. Quando a resposta foi
+   * reconhecida pela citação, a mensagem volta marcada com `isReplyToBot`.
+   */
+  async resolveGroupTrigger(
+    message: InboundChannelMessage,
+  ): Promise<{ triggered: boolean; message: InboundChannelMessage }> {
+    const explicitPopEvent =
+      (this.isExplicitPopEvent?.(message) ?? false) ||
+      EXPLICIT_POP_COMMAND_PATTERN.test(message.text);
+    if (this.pacingPolicy.shouldProcessGroupMessage(message, { explicitPopEvent })) {
+      return { triggered: true, message };
+    }
+    if (message.quoted && this.isReplyToOwnMessage && (await this.isReplyToOwnMessage(message))) {
+      return { triggered: true, message: { ...message, isReplyToBot: true } };
+    }
+    return { triggered: false, message };
   }
 
   /** Normalizes a message with the configured session profile and queues it. */
@@ -262,20 +334,23 @@ export class WhatsAppChannelAdapter {
     }
 
     // Session configuration is authoritative for risk-profile isolation.
-    const normalized: InboundChannelMessage =
+    let normalized: InboundChannelMessage =
       message.riskProfile === configuredRiskProfile
         ? message
         : { ...message, riskProfile: configuredRiskProfile };
 
     if (normalized.isGroup) {
-      const explicitPopEvent =
-        (this.isExplicitPopEvent?.(normalized) ?? false) ||
-        EXPLICIT_POP_COMMAND_PATTERN.test(normalized.text);
-      if (
-        !this.pacingPolicy.shouldProcessGroupMessage(normalized, {
-          explicitPopEvent,
-        })
-      ) {
+      const trigger = await this.resolveGroupTrigger(normalized);
+      normalized = trigger.message;
+      if (!trigger.triggered) {
+        // Conversa do grupo sem chamar o Max: vira contexto (ADR-0015).
+        if (this.onGroupContext) {
+          try {
+            await this.onGroupContext(normalized);
+          } catch {
+            return { outcome: "ignored", reason: "group_context_failed", message: normalized };
+          }
+        }
         return {
           outcome: "ignored",
           reason: "group_chatter_ignored",

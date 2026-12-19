@@ -10,6 +10,8 @@ import {
   type ChannelDriver,
   type ChannelSendResult,
   type ChannelWebhookEvent,
+  type CreateWhatsAppGroupInput,
+  type DownloadedMedia,
   type EnsureSessionOptions,
   type PairingCodeResult,
   type QrCodeResult,
@@ -17,7 +19,14 @@ import {
   type SessionStatusSnapshot,
   type StartSessionResult,
   type WebhookSignatureVerificationInput,
+  type UpdateGroupParticipantsOptions,
   type WhatsAppGroupInfo,
+  type WhatsAppGroupMetadata,
+  type WhatsAppGroupParticipant,
+  type WhatsAppGroupParticipantAction,
+  type WhatsAppGroupParticipantResult,
+  type WhatsAppGroupSetting,
+  type WhatsAppMessageRef,
   type WhatsAppPresence,
   type WhatsAppSessionsConfig,
 } from "../types.js";
@@ -31,6 +40,26 @@ export interface InMemoryChannelDriverOptions {
   webhookSecret?: string;
   signatureAlgorithm?: "sha256" | "sha512";
   now?: () => number;
+  /** Telefone simulado do número conectado (dono dos grupos criados). */
+  botPhone?: string;
+}
+
+/** Operação de grupo registrada pelo driver em memória (para os testes). */
+export interface InMemoryGroupOperation {
+  op:
+    | "create"
+    | "participants"
+    | "subject"
+    | "description"
+    | "picture"
+    | "setting"
+    | "invite"
+    | "profile_name"
+    | "profile_picture"
+    | "reaction";
+  sessionId: string;
+  groupId?: string;
+  detail?: unknown;
 }
 
 export interface SimulatedInboundInput {
@@ -43,6 +72,8 @@ export interface SimulatedInboundInput {
   media?: InboundMedia;
   mentionsBot?: boolean;
   isReplyToBot?: boolean;
+  mentionedIds?: string[];
+  quoted?: InboundChannelMessage["quoted"];
   messageId?: string;
   timestamp?: string;
   riskProfile?: SessionRiskProfile;
@@ -84,12 +115,25 @@ export class InMemoryChannelDriver implements ChannelDriver {
   private readonly timestampsBySession = new Map<string, number[]>();
   private sequence = 0;
   private nextSendError: Error | null = null;
+  private readonly botPhone: string;
+  private readonly botIdsBySession = new Map<string, string[]>();
+  /** Grupos com metadados completos, por sessão. */
+  private readonly groupMeta = new Map<string, Map<string, WhatsAppGroupMetadata>>();
+  /** Telefones cuja privacidade impede adicionar a grupos (precisam de convite). */
+  private readonly privacyBlocked = new Set<string>();
+  /** Telefones sem WhatsApp (ficam de fora ao criar grupo). */
+  private readonly withoutWhatsapp = new Set<string>();
+  private readonly mediaByMessageId = new Map<string, DownloadedMedia>();
+  private readonly groupOperations: InMemoryGroupOperation[] = [];
+  private readonly profileBySession = new Map<string, { name?: string; picture?: string }>();
+  private nextGroupError: Error | null = null;
 
   constructor(options: InMemoryChannelDriverOptions) {
     this.sessions = normalizeSessionsConfig(options.sessions);
     this.webhookSecret = options.webhookSecret;
     this.signatureAlgorithm = options.signatureAlgorithm ?? "sha512";
     this.now = options.now ?? (() => Date.now());
+    this.botPhone = (options.botPhone ?? "5562900000000").replace(/\D/g, "");
     for (const sessionId of this.sessions.keys()) {
       this.sessionStates.set(sessionId, {
         status: "WORKING",
@@ -114,6 +158,8 @@ export class InMemoryChannelDriver implements ChannelDriver {
     this.sessions.delete(sessionId);
     this.sessionStates.delete(sessionId);
     this.groupsBySession.delete(sessionId);
+    this.groupMeta.delete(sessionId);
+    this.botIdsBySession.delete(sessionId);
   }
 
   setSessionGroups(sessionId: string, groups: WhatsAppGroupInfo[]): void {
@@ -208,6 +254,44 @@ export class InMemoryChannelDriver implements ChannelDriver {
       };
     }
 
+    if (eventName === "group.participants" || eventName === "group.metadata") {
+      const sessionId = typeof record.sessionId === "string" ? record.sessionId : undefined;
+      if (!sessionId) return { type: "ignored", reason: "missing_session" };
+      if (!this.resolveRiskProfile(sessionId)) {
+        return { type: "ignored", reason: "unknown_session", sessionId };
+      }
+      const occurredAt = new Date(this.now()).toISOString();
+      if (eventName === "group.participants") {
+        const groupId = typeof record.groupId === "string" ? record.groupId : undefined;
+        const action = typeof record.action === "string" ? record.action : undefined;
+        const participants = Array.isArray(record.participants)
+          ? (record.participants as WhatsAppGroupParticipant[])
+          : [];
+        if (!groupId || !action || participants.length === 0) {
+          return { type: "ignored", reason: "invalid_group_participants_event", sessionId };
+        }
+        return {
+          type: "group.participants",
+          event: {
+            sessionId,
+            groupId,
+            action: (["add", "remove", "promote", "demote"].includes(action) ? action : "modify") as
+              | WhatsAppGroupParticipantAction
+              | "modify",
+            participants,
+            author: typeof record.author === "string" ? record.author : null,
+            occurredAt,
+          },
+        };
+      }
+      const groups = Array.isArray(record.groups) ? (record.groups as WhatsAppGroupMetadata[]) : [];
+      if (groups.length === 0) return { type: "ignored", reason: "empty_group_event", sessionId };
+      return {
+        type: "group.metadata",
+        event: { sessionId, kind: record.kind === "update" ? "update" : "upsert", groups, occurredAt },
+      };
+    }
+
     if (typeof record.messageId === "string" && typeof record.chatId === "string") {
       const parsed = InboundChannelMessageSchema.safeParse(record);
       if (!parsed.success) {
@@ -258,9 +342,31 @@ export class InMemoryChannelDriver implements ChannelDriver {
       ...(input.media !== undefined ? { media: input.media } : {}),
       mentionsBot: input.mentionsBot ?? false,
       isReplyToBot: input.isReplyToBot ?? false,
+      ...(input.mentionedIds !== undefined ? { mentionedIds: input.mentionedIds } : {}),
+      ...(input.quoted !== undefined ? { quoted: input.quoted } : {}),
       timestamp: input.timestamp ?? new Date(this.now()).toISOString(),
     });
     return parsed;
+  }
+
+  /** Payload (formato do driver em memória) de entrada/saída de participantes. */
+  simulateGroupParticipants(input: {
+    sessionId: string;
+    groupId: string;
+    action: WhatsAppGroupParticipantAction | "modify";
+    participants: WhatsAppGroupParticipant[];
+    author?: string;
+  }): Record<string, unknown> {
+    return { event: "group.participants", ...input };
+  }
+
+  /** Payload (formato do driver em memória) de metadados de grupos. */
+  simulateGroupMetadata(input: {
+    sessionId: string;
+    kind?: "upsert" | "update";
+    groups: WhatsAppGroupMetadata[];
+  }): Record<string, unknown> {
+    return { event: "group.metadata", kind: input.kind ?? "upsert", sessionId: input.sessionId, groups: input.groups };
   }
 
   /** Produces a WAHA-shaped `session.status` payload and updates local state. */
@@ -390,10 +496,207 @@ export class InMemoryChannelDriver implements ChannelDriver {
   async deleteSession(sessionId: string): Promise<void> {
     this.sessionStates.delete(sessionId);
     this.groupsBySession.delete(sessionId);
+    this.groupMeta.delete(sessionId);
   }
 
   async listGroups(sessionId: string): Promise<WhatsAppGroupInfo[]> {
-    return [...(this.groupsBySession.get(sessionId) ?? [])];
+    const listed = [...(this.groupsBySession.get(sessionId) ?? [])];
+    for (const meta of this.groupMeta.get(sessionId)?.values() ?? []) {
+      if (!listed.some((g) => g.id === meta.id)) listed.push({ id: meta.id, subject: meta.subject, size: meta.size });
+    }
+    return listed.sort((a, b) => a.subject.localeCompare(b.subject, "pt-BR"));
+  }
+
+  // ---- Grupos de Área e perfil do número (ADR-0015) -------------------------
+
+  setBotIdentities(sessionId: string, ids: readonly string[]): void {
+    this.botIdsBySession.set(sessionId, [...ids]);
+  }
+
+  getBotIdentities(sessionId: string): string[] {
+    return [...(this.botIdsBySession.get(sessionId) ?? [])];
+  }
+
+  /** Simula pessoas cuja privacidade impede adicionar a grupos (recebem convite). */
+  setPrivacyBlocked(phones: readonly string[]): void {
+    this.privacyBlocked.clear();
+    for (const p of phones) this.privacyBlocked.add(p.replace(/\D/g, ""));
+  }
+
+  /** Simula números sem WhatsApp (ficam de fora ao criar o grupo). */
+  setWithoutWhatsapp(phones: readonly string[]): void {
+    this.withoutWhatsapp.clear();
+    for (const p of phones) this.withoutWhatsapp.add(p.replace(/\D/g, ""));
+  }
+
+  /** Grupo já existente em que o número está (ex.: criado fora do Admin). */
+  setGroupMetadata(sessionId: string, meta: WhatsAppGroupMetadata): void {
+    const groups = this.groupMeta.get(sessionId) ?? new Map<string, WhatsAppGroupMetadata>();
+    groups.set(meta.id, structuredClone(meta));
+    this.groupMeta.set(sessionId, groups);
+  }
+
+  /** Mídia disponível para download sob demanda (`downloadMediaByRef`). */
+  setMedia(messageId: string, media: DownloadedMedia): void {
+    this.mediaByMessageId.set(messageId, media);
+  }
+
+  failNextGroupOperation(error: Error = new Error("Simulated group failure")): void {
+    this.nextGroupError = error;
+  }
+
+  getGroupOperations(): InMemoryGroupOperation[] {
+    return this.groupOperations.map((op) => ({ ...op }));
+  }
+
+  getProfile(sessionId: string): { name?: string; picture?: string } {
+    return { ...(this.profileBySession.get(sessionId) ?? {}) };
+  }
+
+  private takeGroupError(): void {
+    if (this.nextGroupError) {
+      const error = this.nextGroupError;
+      this.nextGroupError = null;
+      throw error;
+    }
+  }
+
+  private requireGroup(sessionId: string, groupId: string): WhatsAppGroupMetadata {
+    const group = this.groupMeta.get(sessionId)?.get(groupId);
+    if (!group) throw new Error(`Grupo ${groupId} não encontrado na sessão ${sessionId}.`);
+    return group;
+  }
+
+  private botJid(): string {
+    return `${this.botPhone}@s.whatsapp.net`;
+  }
+
+  async createGroup(sessionId: string, input: CreateWhatsAppGroupInput): Promise<WhatsAppGroupMetadata> {
+    if (!this.resolveRiskProfile(sessionId)) throw new Error(`Unknown in-memory session: ${sessionId}`);
+    this.takeGroupError();
+    const subject = input.subject.trim();
+    if (!subject) throw new Error("O nome do grupo é obrigatório.");
+    const phones = [...new Set(input.participants.map((p) => p.replace(/\D/g, "")).filter((p) => p.length >= 8))];
+    const withWhatsapp = phones.filter((p) => !this.withoutWhatsapp.has(p));
+    if (withWhatsapp.length === 0) throw new Error("O grupo precisa de pelo menos um participante com WhatsApp.");
+    const id = `1203630${String(++this.sequence).padStart(11, "0")}@g.us`;
+    const participants: WhatsAppGroupParticipant[] = [
+      { id: this.botJid(), phone: this.botPhone, name: null, admin: "superadmin" },
+      ...withWhatsapp
+        .filter((p) => !this.privacyBlocked.has(p))
+        .map((p) => ({ id: `${p}@s.whatsapp.net`, phone: p, name: null, admin: null })),
+    ];
+    const meta: WhatsAppGroupMetadata = {
+      id,
+      subject,
+      size: participants.length,
+      description: input.description?.trim() || null,
+      owner: this.botJid(),
+      announce: false,
+      restrict: false,
+      participants,
+    };
+    this.setGroupMetadata(sessionId, meta);
+    this.groupOperations.push({ op: "create", sessionId, groupId: id, detail: { subject, participants: phones } });
+    return structuredClone(meta);
+  }
+
+  async getGroupInfo(sessionId: string, groupId: string): Promise<WhatsAppGroupMetadata | null> {
+    const group = this.groupMeta.get(sessionId)?.get(groupId);
+    return group ? structuredClone(group) : null;
+  }
+
+  async getGroupParticipants(sessionId: string, groupId: string): Promise<WhatsAppGroupParticipant[]> {
+    return structuredClone(this.requireGroup(sessionId, groupId).participants ?? []);
+  }
+
+  async updateGroupParticipants(
+    sessionId: string,
+    groupId: string,
+    action: WhatsAppGroupParticipantAction,
+    participants: readonly string[],
+    options: UpdateGroupParticipantsOptions = {},
+  ): Promise<WhatsAppGroupParticipantResult[]> {
+    this.takeGroupError();
+    const group = this.requireGroup(sessionId, groupId);
+    const list = group.participants ?? [];
+    const results: WhatsAppGroupParticipantResult[] = [];
+    for (const raw of participants) {
+      const phone = raw.includes("@") ? raw.split("@")[0]!.replace(/\D/g, "") : raw.replace(/\D/g, "");
+      const jid = `${phone}@s.whatsapp.net`;
+      const index = list.findIndex((p) => p.phone === phone || p.id === jid);
+      const result = (outcome: WhatsAppGroupParticipantResult["outcome"], status: string, extra = {}) =>
+        results.push({ participant: raw, jid, outcome, status, ...extra });
+      if (action === "add") {
+        if (index >= 0) result("already", "409");
+        else if (this.withoutWhatsapp.has(phone)) result("not_found", "404");
+        else if (this.privacyBlocked.has(phone)) {
+          result("privacy", "403", options.inviteOnAddFailure ? { inviteSent: true } : {});
+        } else {
+          list.push({ id: jid, phone, name: null, admin: null });
+          result("ok", "200");
+        }
+      } else if (index < 0) {
+        result("not_found", "404");
+      } else if (action === "remove") {
+        list.splice(index, 1);
+        result("ok", "200");
+      } else {
+        list[index] = { ...list[index]!, admin: action === "promote" ? "admin" : null };
+        result("ok", "200");
+      }
+    }
+    group.participants = list;
+    group.size = list.length;
+    this.groupOperations.push({ op: "participants", sessionId, groupId, detail: { action, participants: [...participants] } });
+    return results;
+  }
+
+  async getGroupInviteLink(sessionId: string, groupId: string): Promise<string> {
+    this.requireGroup(sessionId, groupId);
+    this.groupOperations.push({ op: "invite", sessionId, groupId });
+    return `https://chat.whatsapp.com/INMEM${groupId.replace(/\D/g, "").slice(-10)}`;
+  }
+
+  async updateGroupSubject(sessionId: string, groupId: string, subject: string): Promise<void> {
+    this.requireGroup(sessionId, groupId).subject = subject.trim();
+    this.groupOperations.push({ op: "subject", sessionId, groupId, detail: subject });
+  }
+
+  async updateGroupDescription(sessionId: string, groupId: string, description: string): Promise<void> {
+    this.requireGroup(sessionId, groupId).description = description;
+    this.groupOperations.push({ op: "description", sessionId, groupId, detail: description });
+  }
+
+  async updateGroupPicture(sessionId: string, groupId: string, image: string): Promise<void> {
+    this.requireGroup(sessionId, groupId);
+    this.groupOperations.push({ op: "picture", sessionId, groupId, detail: image.slice(0, 80) });
+  }
+
+  async updateGroupSetting(sessionId: string, groupId: string, setting: WhatsAppGroupSetting): Promise<void> {
+    const group = this.requireGroup(sessionId, groupId);
+    if (setting === "locked" || setting === "unlocked") group.restrict = setting === "locked";
+    else group.announce = setting === "announcement";
+    this.groupOperations.push({ op: "setting", sessionId, groupId, detail: setting });
+  }
+
+  async updateProfileName(sessionId: string, name: string): Promise<void> {
+    this.profileBySession.set(sessionId, { ...this.profileBySession.get(sessionId), name: name.trim() });
+    this.groupOperations.push({ op: "profile_name", sessionId, detail: name });
+  }
+
+  async updateProfilePicture(sessionId: string, picture: string): Promise<void> {
+    this.profileBySession.set(sessionId, { ...this.profileBySession.get(sessionId), picture });
+    this.groupOperations.push({ op: "profile_picture", sessionId, detail: picture.slice(0, 80) });
+  }
+
+  async sendReaction(sessionId: string, ref: WhatsAppMessageRef, emoji: string): Promise<void> {
+    this.groupOperations.push({ op: "reaction", sessionId, groupId: ref.chatId, detail: { ...ref, emoji } });
+  }
+
+  async downloadMediaByRef(_sessionId: string, ref: WhatsAppMessageRef): Promise<DownloadedMedia | null> {
+    const media = this.mediaByMessageId.get(ref.messageId);
+    return media ? { ...media, buffer: Buffer.from(media.buffer) } : null;
   }
 
   async sendPresence(

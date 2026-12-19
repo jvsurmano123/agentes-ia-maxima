@@ -65,8 +65,21 @@ export interface GroupTriggerContext {
 export const EXPLICIT_POP_COMMAND_PATTERN = /^\s*[!/]pop(?:\s|$)/i;
 
 /**
- * Selective group trigger filter: answer @mentions, replies to the bot, and
- * explicit POP events; ignore idle group chatter.
+ * Chamada pelo nome (ADR-0015): a mensagem começa com "Max" (ou "@Max"), opcionalmente depois de
+ * uma saudação ("Oi, Max", "Bom dia Max"). Aplicada ao texto sem acentos; "Máxima…" não chama.
+ */
+export const MAX_NAME_TRIGGER_PATTERN =
+  /^\s*(?:(?:oi|ola|ei|e ai|fala|bom dia|boa tarde|boa noite)[\s,!.]*)?@?max\b/i;
+
+/** Verdadeiro quando a mensagem chama o Max pelo nome. */
+export function callsMaxByName(text: string): boolean {
+  const semAcentos = text.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  return MAX_NAME_TRIGGER_PATTERN.test(semAcentos);
+}
+
+/**
+ * Selective group trigger filter: answer @mentions, replies to the bot, calls
+ * by name ("Max, …") and explicit POP events; the rest is group context.
  */
 export function shouldProcessGroupMessage(
   message: Pick<
@@ -85,6 +98,9 @@ export function shouldProcessGroupMessage(
     return true;
   }
   if (EXPLICIT_POP_COMMAND_PATTERN.test(message.text)) {
+    return true;
+  }
+  if (callsMaxByName(message.text)) {
     return true;
   }
   if (context.botMentionIds && context.botMentionIds.length > 0) {

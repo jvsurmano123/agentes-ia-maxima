@@ -19,6 +19,8 @@ import type {
   ConcessaoModo,
   ConcessaoTipo,
   EscopoRegistro,
+  KitItem,
+  KitStatus,
   NivelPermissao,
   OrganizacaoTipo,
   PedidoAgente,
@@ -119,6 +121,8 @@ export interface SessaoWahaRecord {
   pushName: string | null;
   driver: SessaoWahaDriver;
   lastError: string | null;
+  /** Identidade `@lid` do número pareado (migration 0011). */
+  lid: string | null;
 }
 
 export interface AtualizarStatusSessaoExtra {
@@ -126,8 +130,10 @@ export interface AtualizarStatusSessaoExtra {
   pushName?: string | null;
   driver?: SessaoWahaDriver;
   lastError?: string | null;
+  lid?: string | null;
 }
 
+/** Grupo de Área (ADR-0015): grupo de WhatsApp de uma Organização e das Áreas que atende. */
 export interface GrupoWhatsappRecord {
   id: string;
   organizationId: string;
@@ -135,7 +141,82 @@ export interface GrupoWhatsappRecord {
   wahaGroupId: string;
   nome: string;
   sessionId: string;
+  /** `false` = Max pausado no grupo. */
   ativo: boolean;
+  /** Ids dos Diretores (Áreas) da Equipe da Organização. */
+  areas: string[];
+  todasAreas: boolean;
+  /** Nível (0 a 2) de quem fala no grupo sem cadastro. */
+  nivelNaoCadastrado: number;
+  numeroEAdmin: boolean;
+  configuradoPor: string | null;
+  /** `null` = sem configuração: o Max fica em silêncio. */
+  configuradoEm: string | null;
+  apresentacaoEnviadaEm: string | null;
+  participantesAtualizadosEm: string | null;
+  criadoEm: string;
+}
+
+export type PapelParticipanteWhatsapp = "membro" | "admin" | "superadmin";
+
+export interface ParticipanteWhatsappRecord {
+  organizationId: string;
+  grupoId: string;
+  /** JID (`@s.whatsapp.net`) ou LID (`@lid`). */
+  participante: string;
+  telefone: string | null;
+  nome: string | null;
+  papel: PapelParticipanteWhatsapp;
+  atualizadoEm: string;
+}
+
+export interface ParticipanteWhatsappInput {
+  participante: string;
+  telefone?: string | null;
+  nome?: string | null;
+  papel?: PapelParticipanteWhatsapp;
+}
+
+export type AcaoParticipantesWhatsapp = "add" | "remove" | "promote" | "demote";
+
+/** Kit sugerido de Grupos de Área (migration 0011). */
+export interface KitWhatsappRecord {
+  id: string;
+  organizationId: string;
+  unidadeId: string | null;
+  nivelNaoCadastrado: number;
+  administradores: string[];
+  status: KitStatus;
+  solicitadoPor: string | null;
+  itens: KitItem[];
+  proximoEm: string | null;
+  processandoAte: string | null;
+  criadoEm: string;
+  atualizadoEm: string;
+}
+
+export interface CriarKitWhatsappInput {
+  unidadeId?: string | null;
+  nivelNaoCadastrado?: number;
+  administradores?: string[];
+  solicitadoPor?: string | null;
+  itens: KitItem[];
+}
+
+export interface AtualizarKitWhatsappPatch {
+  status?: KitStatus;
+  itens?: KitItem[];
+  proximoEm?: string | null;
+  processandoAte?: string | null;
+}
+
+/** Atividade recente de uma conversa de grupo (lista de Grupos de Área no Admin). */
+export interface AtividadeGrupoWhatsapp {
+  chatId: string;
+  conversaId: string;
+  ultimaMensagemEm: string | null;
+  /** Respostas do Max (`outbound_agente`) desde o instante pedido. */
+  chamadas: number;
 }
 
 /** Concessão sem o envelope cifrado (o segredo só sai via `getConcessaoSecret`). */
@@ -410,12 +491,21 @@ export interface UpdatePapelPatch {
   centroCustoIds?: string[];
 }
 
-/** `wahaGroupId` é imutável (identidade do grupo no WhatsApp). */
+/**
+ * `wahaGroupId` é imutável (identidade do grupo no WhatsApp). Mudar `areas`/`todasAreas`
+ * (re)configura o grupo: grava `configuradoEm` e exige `configuradoPor`.
+ */
 export interface UpdateGrupoWhatsappPatch {
   nome?: string;
   unidadeId?: string | null;
   sessionId?: string;
   ativo?: boolean;
+  areas?: string[];
+  todasAreas?: boolean;
+  nivelNaoCadastrado?: number;
+  numeroEAdmin?: boolean;
+  configuradoPor?: string | null;
+  apresentacaoEnviadaEm?: string | null;
 }
 
 /** `sessionName` é imutável (chave do lookup cross-tenant do webhook). */
@@ -490,6 +580,15 @@ export interface RegistrarGrupoWhatsappInput {
   sessionId: string;
   unidadeId?: string | null;
   ativo?: boolean;
+  /**
+   * Configuração do Grupo de Área. Sem `areas` nem `todasAreas`, o grupo fica registrado sem
+   * configuração (o Max em silêncio). Com eles, grava `configuradoEm`.
+   */
+  areas?: string[];
+  todasAreas?: boolean;
+  nivelNaoCadastrado?: number;
+  numeroEAdmin?: boolean;
+  configuradoPor?: string | null;
 }
 
 export interface CreateConcessaoInput {

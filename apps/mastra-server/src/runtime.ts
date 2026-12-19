@@ -1813,7 +1813,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
         return { result: { outcome: "ignored", reason: event.reason } };
       }
 
-      if (event.type === "session.status") {
+      if (event.type === "session.status" || event.type === "group.participants" || event.type === "group.metadata") {
         const result = await channel.processWebhookPayload(payload);
         return { result };
       }

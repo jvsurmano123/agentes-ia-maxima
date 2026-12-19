@@ -10,6 +10,7 @@ import {
   type ChannelDriver,
   type ChannelSendResult,
   type ChannelWebhookEvent,
+  type CreateWhatsAppGroupInput,
   type DownloadedMedia,
   type EnsureSessionOptions,
   type PairingCodeResult,
@@ -17,8 +18,15 @@ import {
   type SessionStatus,
   type SessionStatusSnapshot,
   type StartSessionResult,
+  type UpdateGroupParticipantsOptions,
   type WebhookSignatureVerificationInput,
   type WhatsAppGroupInfo,
+  type WhatsAppGroupMetadata,
+  type WhatsAppGroupParticipant,
+  type WhatsAppGroupParticipantAction,
+  type WhatsAppGroupParticipantResult,
+  type WhatsAppGroupSetting,
+  type WhatsAppMessageRef,
   type WhatsAppPresence,
   type WhatsAppSessionsConfig,
 } from "../types.js";
@@ -242,6 +250,146 @@ function inferEvolutionMediaType(url: string): { mediatype: "image" | "document"
   return { mediatype: "image", mimetype: "image/jpeg", fileName: fileName.includes(".") ? fileName : "image.jpg" };
 }
 
+const PHONE_DIGITS_RE = /^\d{8,15}$/;
+
+/**
+ * Telefone de um participante. A Evolution manda `phoneNumber` como JID (`<dígitos>@s.whatsapp.net`)
+ * ou, quando não resolve o LID, repete o próprio LID sem o domínio: esse caso não é telefone.
+ */
+function participantPhone(id: string, rawPhone: string | undefined): string | null {
+  if (rawPhone) {
+    if (rawPhone.includes("@")) {
+      if (!isPhoneJid(rawPhone)) return null;
+      const digits = jidToDigits(rawPhone);
+      return PHONE_DIGITS_RE.test(digits) ? digits : null;
+    }
+    const digits = rawPhone.replace(/\D/g, "");
+    if (isLidJid(id) && digits === jidToDigits(id)) return null;
+    if (PHONE_DIGITS_RE.test(digits)) return digits;
+  }
+  if (isPhoneJid(id)) {
+    const digits = jidToDigits(id);
+    return PHONE_DIGITS_RE.test(digits) ? digits : null;
+  }
+  return null;
+}
+
+/** Participante como a Evolution informa: texto (JID/LID) ou objeto `{ id, phoneNumber?, admin?, name? }`. */
+export function parseEvolutionParticipant(raw: unknown): WhatsAppGroupParticipant | null {
+  if (typeof raw === "string") {
+    const id = stripDeviceSuffix(raw);
+    if (!id.includes("@")) return null;
+    return { id, phone: participantPhone(id, undefined), name: null, admin: null };
+  }
+  const rec = asRecord(raw);
+  if (!rec) return null;
+  const rawId = firstString(rec.id, rec.jid, rec.lid);
+  if (!rawId || !rawId.includes("@")) return null;
+  const id = stripDeviceSuffix(rawId);
+  const alt = firstString(rec.phoneNumber, rec.pn, firstString(rec.jid) !== rawId ? rec.jid : undefined);
+  const adminRaw = firstString(rec.admin)?.toLowerCase();
+  const admin =
+    adminRaw === "superadmin" || rec.isSuperAdmin === true
+      ? "superadmin"
+      : adminRaw === "admin" || rec.isAdmin === true
+        ? "admin"
+        : null;
+  const name = firstString(rec.name, rec.notify, rec.pushName, rec.verifiedName) ?? null;
+  return { id, phone: participantPhone(id, alt), name, admin };
+}
+
+function parseParticipantList(raw: unknown): WhatsAppGroupParticipant[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: WhatsAppGroupParticipant[] = [];
+  for (const item of raw) {
+    const p = parseEvolutionParticipant(item);
+    if (!p || seen.has(p.id)) continue;
+    seen.add(p.id);
+    out.push(p);
+  }
+  return out;
+}
+
+/** Metadados completos de um grupo (`groupMetadata` do Baileys, `findGroupInfos`, `groups.upsert`). */
+export function parseEvolutionGroupMetadata(raw: unknown): WhatsAppGroupMetadata | null {
+  const rec = asRecord(raw);
+  const id = firstString(rec?.id);
+  if (!rec || !id || !id.toLowerCase().endsWith("@g.us")) return null;
+  const participants = Array.isArray(rec.participants) ? parseParticipantList(rec.participants) : undefined;
+  const description = firstString(rec.desc, rec.description);
+  const owner = firstString(rec.owner);
+  return {
+    id,
+    subject: firstString(rec.subject, rec.name) ?? id,
+    size: typeof rec.size === "number" ? rec.size : (participants?.length ?? 0),
+    description: description ?? null,
+    owner: owner ?? null,
+    ...(typeof rec.announce === "boolean" ? { announce: rec.announce } : {}),
+    ...(typeof rec.restrict === "boolean" ? { restrict: rec.restrict } : {}),
+    ...(participants ? { participants } : {}),
+  };
+}
+
+/** Atualização parcial de grupo (`groups.update`): só os campos presentes no evento. */
+function parseEvolutionGroupUpdate(raw: unknown): (Partial<WhatsAppGroupMetadata> & { id: string }) | null {
+  const rec = asRecord(raw);
+  const id = firstString(rec?.id);
+  if (!rec || !id || !id.toLowerCase().endsWith("@g.us")) return null;
+  const subject = firstString(rec.subject);
+  const description = rec.desc !== undefined || rec.description !== undefined ? (firstString(rec.desc, rec.description) ?? null) : undefined;
+  const participants = Array.isArray(rec.participants) ? parseParticipantList(rec.participants) : undefined;
+  return {
+    id,
+    ...(subject ? { subject } : {}),
+    ...(description !== undefined ? { description } : {}),
+    ...(typeof rec.announce === "boolean" ? { announce: rec.announce } : {}),
+    ...(typeof rec.restrict === "boolean" ? { restrict: rec.restrict } : {}),
+    ...(participants ? { participants, size: participants.length } : {}),
+  };
+}
+
+const PARTICIPANT_STATUS_OUTCOME: Record<string, WhatsAppGroupParticipantResult["outcome"]> = {
+  "200": "ok",
+  "403": "privacy",
+  "408": "left_recently",
+  "409": "already",
+  "404": "not_found",
+};
+
+/** Normaliza o pedido de participantes: dígitos E.164 (ou JID/LID mantidos), sem repetição. */
+function normalizeParticipantInputs(participants: readonly string[]): string[] {
+  const out: string[] = [];
+  for (const raw of participants) {
+    const value = raw.trim();
+    const normalized = value.includes("@") ? stripDeviceSuffix(value) : value.replace(/\D/g, "");
+    if (normalized.length < 8 || out.includes(normalized)) continue;
+    out.push(normalized);
+  }
+  return out;
+}
+
+function quotedKind(quotedMessage: Record<string, unknown> | undefined): {
+  kind: "text" | "audio" | "image" | "document" | "other";
+  text?: string;
+} {
+  const msg = unwrapMessageContent(quotedMessage);
+  const conversation = firstString(msg.conversation, asRecord(msg.extendedTextMessage)?.text);
+  if (conversation) return { kind: "text", text: conversation };
+  if (msg.audioMessage) return { kind: "audio" };
+  const image = asRecord(msg.imageMessage);
+  if (image) {
+    const caption = firstString(image.caption);
+    return { kind: "image", ...(caption ? { text: caption } : {}) };
+  }
+  const doc = asRecord(msg.documentMessage);
+  if (doc) {
+    const caption = firstString(doc.caption, doc.fileName);
+    return { kind: "document", ...(caption ? { text: caption } : {}) };
+  }
+  return { kind: "other" };
+}
+
 /**
  * Driver oficial para **Evolution API v2.3+** (multi-sessão open-source via Baileys).
  * Suporta QR Code, Pairing Code (8 dígitos), auto-descoberta de grupos, resolução de LIDs,
@@ -259,6 +407,8 @@ export class EvolutionApiDriver implements ChannelDriver {
   private readonly botIds: readonly string[];
   private readonly fetchImpl: FetchLike;
   private readonly now: () => number;
+  /** Identidades aprendidas de cada número (LID), além do JID do dono da instância. */
+  private readonly sessionBotIds = new Map<string, string[]>();
 
   constructor(options: EvolutionApiDriverOptions) {
     this.baseUrl = options.baseUrl.replace(/\/+$/, "");
@@ -278,6 +428,21 @@ export class EvolutionApiDriver implements ChannelDriver {
 
   unregisterSession(sessionId: string): void {
     this.sessions.delete(sessionId);
+    this.sessionBotIds.delete(sessionId);
+  }
+
+  setBotIdentities(sessionId: string, ids: readonly string[]): void {
+    const clean = [...new Set(ids.map((id) => id.trim()).filter((id) => id.length > 0))];
+    if (clean.length === 0) this.sessionBotIds.delete(sessionId);
+    else this.sessionBotIds.set(sessionId, clean);
+  }
+
+  private botIdentities(sessionId: string, instanceOwner: string | undefined): string[] {
+    return [
+      ...this.botIds,
+      ...(this.sessionBotIds.get(sessionId) ?? []),
+      ...(instanceOwner ? [instanceOwner] : []),
+    ];
   }
 
   private headers(extra: Record<string, string> = {}): Record<string, string> {
@@ -345,6 +510,56 @@ export class EvolutionApiDriver implements ChannelDriver {
 
     const riskProfile = this.resolveRiskProfile(sessionId);
     if (!riskProfile) return { type: "ignored", reason: "unknown_session", sessionId };
+
+    const occurredAt = toIsoTimestamp(root.date_time ?? root.timestamp, this.now);
+
+    // Grupos (ADR-0015): o número entrou ou criou um grupo, ou o grupo mudou.
+    if (rawEvent === "groups.upsert" || rawEvent === "groups.update") {
+      const items = Array.isArray(root.data) ? root.data : root.data !== undefined ? [root.data] : [];
+      const kind = rawEvent === "groups.upsert" ? "upsert" : "update";
+      const groups =
+        kind === "upsert"
+          ? items.map(parseEvolutionGroupMetadata).filter((g): g is WhatsAppGroupMetadata => g !== null)
+          : items
+              .map(parseEvolutionGroupUpdate)
+              .filter((g): g is Partial<WhatsAppGroupMetadata> & { id: string } => g !== null);
+      if (groups.length === 0) return { type: "ignored", reason: "empty_group_event", sessionId };
+      return {
+        type: "group.metadata",
+        event: { sessionId, kind, groups: groups as WhatsAppGroupMetadata[], occurredAt },
+      };
+    }
+
+    if (rawEvent === "group-participants.update" || rawEvent === "group.participants.update") {
+      const update = asRecord(root.data);
+      const groupId = firstString(update?.id);
+      const action = firstString(update?.action)?.toLowerCase();
+      if (!update || !groupId || !groupId.toLowerCase().endsWith("@g.us") || !action) {
+        return { type: "ignored", reason: "invalid_group_participants_event", sessionId };
+      }
+      const resolved = Array.isArray(update.participantsData) ? parseParticipantList(update.participantsData) : [];
+      const base = parseParticipantList(update.participants);
+      // `participantsData` traz o telefone resolvido; `participants` é a lista original.
+      const participants = base.map((p) => {
+        const r = resolved.find((x) => x.id === p.id);
+        return r ? { ...p, phone: p.phone ?? r.phone, name: p.name ?? r.name } : p;
+      });
+      for (const r of resolved) if (!participants.some((p) => p.id === r.id)) participants.push(r);
+      if (participants.length === 0) return { type: "ignored", reason: "invalid_group_participants_event", sessionId };
+      const normalizedAction =
+        action === "add" || action === "remove" || action === "promote" || action === "demote" ? action : "modify";
+      return {
+        type: "group.participants",
+        event: {
+          sessionId,
+          groupId,
+          action: normalizedAction,
+          participants,
+          author: firstString(update.author) ?? null,
+          occurredAt,
+        },
+      };
+    }
 
     const data = asRecord(root.data) ?? {};
 
@@ -491,13 +706,13 @@ export class EvolutionApiDriver implements ChannelDriver {
       return { type: "ignored", reason: "unsupported_message_type", sessionId };
     }
 
-    // Identidades do próprio bot (instância conectada) para detecção de menção e reply em grupos.
+    // Identidades do próprio bot (instância conectada + LID aprendido) para menção e reply em grupos.
     const instanceOwner = firstString(root.sender, data.owner);
-    const botIds = instanceOwner ? [...this.botIds, instanceOwner] : this.botIds;
+    const botIds = this.botIdentities(sessionId, instanceOwner);
 
     const contextInfo = extractEvolutionContextInfo(rawMessage);
     const mentionedJids = Array.isArray(contextInfo?.mentionedJid)
-      ? contextInfo.mentionedJid.filter((x): x is string => typeof x === "string")
+      ? [...new Set(contextInfo.mentionedJid.filter((x): x is string => typeof x === "string" && x.length > 0))]
       : [];
     const mentionsBot =
       mentionedJids.some((m) => matchesBotIdentity(m, botIds)) ||
@@ -508,6 +723,14 @@ export class EvolutionApiDriver implements ChannelDriver {
 
     const quotedParticipant = firstString(contextInfo?.participant);
     const isReplyToBot = Boolean(quotedParticipant && matchesBotIdentity(quotedParticipant, botIds));
+    const quotedId = firstString(contextInfo?.stanzaId);
+    const quoted = quotedId
+      ? {
+          messageId: quotedId,
+          ...(quotedParticipant ? { participant: stripDeviceSuffix(quotedParticipant) } : {}),
+          ...quotedKind(asRecord(contextInfo?.quotedMessage)),
+        }
+      : undefined;
 
     const senderName = firstString(data.pushName);
     const timestamp = toIsoTimestamp(data.messageTimestamp ?? root.date_time, this.now);
@@ -526,6 +749,8 @@ export class EvolutionApiDriver implements ChannelDriver {
       ...(media ? { media } : {}),
       mentionsBot,
       isReplyToBot,
+      ...(mentionedJids.length > 0 ? { mentionedIds: mentionedJids } : {}),
+      ...(quoted ? { quoted } : {}),
       timestamp,
       rawPayload: data,
     });
@@ -543,7 +768,14 @@ export class EvolutionApiDriver implements ChannelDriver {
       byEvents: false,
       base64: false,
       ...(secret ? { headers: { "x-webhook-secret": secret } } : {}),
-      events: ["MESSAGES_UPSERT", "CONNECTION_UPDATE", "QRCODE_UPDATED"],
+      // Eventos de grupo (ADR-0015). `GROUPS_UPDATE` fica de fora: a Evolution 2.3.x recusa o nome.
+      events: [
+        "MESSAGES_UPSERT",
+        "CONNECTION_UPDATE",
+        "QRCODE_UPDATED",
+        "GROUPS_UPSERT",
+        "GROUP_PARTICIPANTS_UPDATE",
+      ],
     };
   }
 
@@ -922,9 +1154,27 @@ export class EvolutionApiDriver implements ChannelDriver {
 
   async sendMessage(message: OutboundChannelMessage): Promise<ChannelSendResult> {
     const isMedia = typeof message.mediaUrl === "string" && message.mediaUrl.length > 0;
+    // Num grupo, a citação só aparece com o autor (`participant`). Sem o texto, a Evolution
+    // procura a mensagem no próprio banco e, se não achar, envia sem citar.
     const quoted = message.replyToMessageId
-      ? { key: { id: message.replyToMessageId, remoteJid: message.chatId, fromMe: false } }
+      ? {
+          key: {
+            id: message.replyToMessageId,
+            remoteJid: message.chatId,
+            fromMe: false,
+            ...(message.replyToParticipant ? { participant: message.replyToParticipant } : {}),
+          },
+          ...(message.replyToText ? { message: { conversation: message.replyToText } } : {}),
+        }
       : undefined;
+    // A Evolution aceita dígitos ou JID/LID começando por dígitos, sem repetição.
+    const mentioned = [
+      ...new Set(
+        (message.mentions ?? [])
+          .map((m) => (m.includes("@") ? stripDeviceSuffix(m) : m.replace(/\D/g, "")))
+          .filter((m) => /^\d{5,}/.test(m)),
+      ),
+    ];
 
     if (isMedia && message.mediaUrl) {
       const info = inferEvolutionMediaType(message.mediaUrl);
@@ -937,6 +1187,7 @@ export class EvolutionApiDriver implements ChannelDriver {
         media: message.mediaUrl,
         fileName: info.fileName,
         ...(quoted ? { quoted } : {}),
+        ...(mentioned.length > 0 ? { mentioned } : {}),
       };
       return this.postSend(path, body, message);
     }
@@ -947,8 +1198,234 @@ export class EvolutionApiDriver implements ChannelDriver {
       text: message.text,
       delay: 600,
       ...(quoted ? { quoted } : {}),
+      ...(mentioned.length > 0 ? { mentioned } : {}),
     };
     return this.postSend(path, body, message);
+  }
+
+  // ---- Grupos de Área e perfil do número (ADR-0015) -------------------------
+
+  private async callJson(
+    path: string,
+    init: { method: "GET" | "POST"; body?: Record<string, unknown> },
+    timeoutMs = 30_000,
+  ): Promise<unknown> {
+    const response = await this.request(
+      path,
+      {
+        method: init.method,
+        headers: this.headers(init.body ? { "Content-Type": "application/json" } : {}),
+        ...(init.body ? { body: JSON.stringify(init.body) } : {}),
+      },
+      timeoutMs,
+    );
+    if (!response.ok) {
+      const errBody = await this.readErrorBody(response);
+      throw new EvolutionApiError(
+        `Evolution request to ${path.split("?")[0]} failed with status ${response.status}`,
+        response.status,
+        `${this.baseUrl}${path.split("?")[0]}`,
+        errBody,
+      );
+    }
+    return response.json().catch(() => null);
+  }
+
+  /** Rotas `/group/*`: o `groupJid` vai na query (GET) e também no corpo (POST). */
+  private groupPath(op: string, sessionId: string, groupId?: string): string {
+    const query = groupId ? `?groupJid=${encodeURIComponent(groupId)}` : "";
+    return `/group/${op}/${encodeURIComponent(sessionId)}${query}`;
+  }
+
+  async createGroup(sessionId: string, input: CreateWhatsAppGroupInput): Promise<WhatsAppGroupMetadata> {
+    const subject = input.subject.trim();
+    if (!subject) throw new Error("O nome do grupo é obrigatório.");
+    const participants = normalizeParticipantInputs(input.participants);
+    if (participants.length === 0) throw new Error("O grupo precisa de pelo menos um participante com WhatsApp.");
+    const description = input.description?.trim();
+    const raw = await this.callJson(
+      this.groupPath("create", sessionId),
+      { method: "POST", body: { subject, participants, ...(description ? { description } : {}) } },
+      45_000,
+    );
+    const group = parseEvolutionGroupMetadata(raw);
+    if (!group) {
+      throw new EvolutionApiError("Evolution não devolveu o grupo criado.", 502, `${this.baseUrl}/group/create`, "");
+    }
+    return group;
+  }
+
+  async getGroupInfo(sessionId: string, groupId: string): Promise<WhatsAppGroupMetadata | null> {
+    try {
+      return parseEvolutionGroupMetadata(
+        await this.callJson(this.groupPath("findGroupInfos", sessionId, groupId), { method: "GET" }),
+      );
+    } catch (error) {
+      if (error instanceof EvolutionApiError && (error.status === 404 || error.status === 400)) return null;
+      throw error;
+    }
+  }
+
+  async getGroupParticipants(sessionId: string, groupId: string): Promise<WhatsAppGroupParticipant[]> {
+    const raw = asRecord(
+      await this.callJson(this.groupPath("participants", sessionId, groupId), { method: "GET" }),
+    );
+    return parseParticipantList(raw?.participants);
+  }
+
+  async updateGroupParticipants(
+    sessionId: string,
+    groupId: string,
+    action: WhatsAppGroupParticipantAction,
+    participants: readonly string[],
+    options: UpdateGroupParticipantsOptions = {},
+  ): Promise<WhatsAppGroupParticipantResult[]> {
+    const requested = normalizeParticipantInputs(participants);
+    if (requested.length === 0) return [];
+    const raw = asRecord(
+      await this.callJson(this.groupPath("updateParticipant", sessionId, groupId), {
+        method: "POST",
+        body: {
+          groupJid: groupId,
+          action,
+          participants: requested,
+          ...(action === "add" && options.inviteOnAddFailure ? { inviteOnAddFailure: true } : {}),
+          ...(action === "add" && options.inviteOnAddFailure && options.inviteCaption
+            ? { inviteCaption: options.inviteCaption }
+            : {}),
+        },
+      }),
+    );
+    const items = Array.isArray(raw?.updateParticipants) ? raw.updateParticipants : [];
+    const pending = new Set(requested);
+    const results: WhatsAppGroupParticipantResult[] = [];
+    items.forEach((item, index) => {
+      const rec = asRecord(item);
+      const jid = firstString(rec?.jid) ?? null;
+      const status = firstString(rec?.status) ?? null;
+      // Casa a resposta com o pedido pelo telefone; em grupos por LID, pela ordem.
+      const byPhone = jid
+        ? [...pending].find((p) => matchesBotIdentity(jid, [p.includes("@") ? p : `${p}@s.whatsapp.net`]))
+        : undefined;
+      const sameIndex = requested[index];
+      const participant =
+        byPhone ?? (sameIndex !== undefined && pending.has(sameIndex) ? sameIndex : [...pending][0]) ?? jid ?? "";
+      pending.delete(participant);
+      const invite = asRecord(rec?.invite);
+      results.push({
+        participant,
+        jid,
+        status,
+        outcome: status ? (PARTICIPANT_STATUS_OUTCOME[status] ?? "error") : "error",
+        ...(typeof invite?.sent === "boolean" ? { inviteSent: invite.sent } : {}),
+      });
+    });
+    for (const participant of pending) {
+      results.push({ participant, jid: null, status: null, outcome: "error" });
+    }
+    return results;
+  }
+
+  async getGroupInviteLink(sessionId: string, groupId: string): Promise<string> {
+    const raw = asRecord(await this.callJson(this.groupPath("inviteCode", sessionId, groupId), { method: "GET" }));
+    const url = firstString(raw?.inviteUrl);
+    if (url) return url;
+    const code = firstString(raw?.inviteCode);
+    if (code) return `https://chat.whatsapp.com/${code}`;
+    throw new EvolutionApiError("Evolution não devolveu o link de convite.", 502, `${this.baseUrl}/group/inviteCode`, "");
+  }
+
+  async updateGroupSubject(sessionId: string, groupId: string, subject: string): Promise<void> {
+    await this.callJson(this.groupPath("updateGroupSubject", sessionId, groupId), {
+      method: "POST",
+      body: { groupJid: groupId, subject: subject.trim() },
+    });
+  }
+
+  async updateGroupDescription(sessionId: string, groupId: string, description: string): Promise<void> {
+    await this.callJson(this.groupPath("updateGroupDescription", sessionId, groupId), {
+      method: "POST",
+      body: { groupJid: groupId, description },
+    });
+  }
+
+  async updateGroupPicture(sessionId: string, groupId: string, image: string): Promise<void> {
+    await this.callJson(
+      this.groupPath("updateGroupPicture", sessionId, groupId),
+      { method: "POST", body: { groupJid: groupId, image } },
+      45_000,
+    );
+  }
+
+  async updateGroupSetting(sessionId: string, groupId: string, setting: WhatsAppGroupSetting): Promise<void> {
+    await this.callJson(this.groupPath("updateSetting", sessionId, groupId), {
+      method: "POST",
+      body: { groupJid: groupId, action: setting },
+    });
+  }
+
+  async updateProfileName(sessionId: string, name: string): Promise<void> {
+    await this.callJson(`/chat/updateProfileName/${encodeURIComponent(sessionId)}`, {
+      method: "POST",
+      body: { name: name.trim() },
+    });
+  }
+
+  async updateProfilePicture(sessionId: string, picture: string): Promise<void> {
+    await this.callJson(
+      `/chat/updateProfilePicture/${encodeURIComponent(sessionId)}`,
+      { method: "POST", body: { picture } },
+      45_000,
+    );
+  }
+
+  async sendReaction(sessionId: string, ref: WhatsAppMessageRef, emoji: string): Promise<void> {
+    await this.callJson(
+      `/message/sendReaction/${encodeURIComponent(sessionId)}`,
+      {
+        method: "POST",
+        body: {
+          key: {
+            remoteJid: ref.chatId,
+            fromMe: ref.fromMe ?? false,
+            id: ref.messageId,
+            ...(ref.participant ? { participant: ref.participant } : {}),
+          },
+          reaction: emoji,
+        },
+      },
+      10_000,
+    );
+  }
+
+  async downloadMediaByRef(sessionId: string, ref: WhatsAppMessageRef): Promise<DownloadedMedia | null> {
+    const path = `/chat/getBase64FromMediaMessage/${encodeURIComponent(sessionId)}`;
+    const response = await this.request(path, {
+      method: "POST",
+      headers: this.headers({ "Content-Type": "application/json" }),
+      body: JSON.stringify({
+        message: {
+          key: {
+            id: ref.messageId,
+            remoteJid: ref.chatId,
+            fromMe: ref.fromMe ?? false,
+            ...(ref.participant ? { participant: ref.participant } : {}),
+          },
+        },
+        convertToMp4: false,
+      }),
+    });
+    if (!response.ok) return null;
+    const json = asRecord(await response.json().catch(() => null));
+    const b64 = firstString(json?.base64);
+    if (!b64) return null;
+    const mimeType = firstString(json?.mimetype) ?? "application/octet-stream";
+    const filename = firstString(json?.fileName);
+    return {
+      buffer: Buffer.from(b64.replace(/^data:[^;]+;base64,/i, ""), "base64"),
+      mimeType,
+      ...(filename ? { filename } : {}),
+    };
   }
 
   private async postSend(

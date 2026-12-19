@@ -42,6 +42,7 @@ import type {
   AgentDefinition,
   AgentOrigin,
   AgentTrainingConfig,
+  KitItem,
   PlaygroundEventoGravado,
   PlaygroundSimulateResponse,
   SkillPopFrontmatter,
@@ -242,6 +243,8 @@ export const sessoesWaha = pgTable(
     driver: text("driver", { enum: ["evolution", "waha"] }).notNull().default("evolution"),
     /** Último erro operacional da sessão, truncado a 500 caracteres (migration 0007). */
     lastError: text("last_error"),
+    /** Identidade `@lid` do número pareado, para reconhecer menções em grupos (migration 0011). */
+    lid: text("lid"),
   },
   (t) => [
     unique("sessoes_waha_session_name_key").on(t.sessionName),
@@ -284,10 +287,26 @@ export const gruposWhatsapp = pgTable(
     nome: text("nome").notNull(),
     /** Nome da sessão WAHA (`sessoes_waha.session_name`) que atende o grupo. */
     sessionId: text("session_id").notNull(),
+    /** `false` = Max pausado no grupo. */
     ativo: boolean("ativo").notNull().default(true),
+    // Grupo de Área (migration 0011, ADR-0015) --------------------------------------
+    /** Ids dos Diretores (Áreas) da Equipe da Organização que o grupo atende. */
+    areas: text("areas").array().notNull().default(sql`'{}'::text[]`),
+    todasAreas: boolean("todas_areas").notNull().default(false),
+    /** Nível (0 a 2) de quem fala no grupo sem cadastro. */
+    nivelNaoCadastrado: smallint("nivel_nao_cadastrado").notNull().default(0),
+    /** O Número da Máxima é administrador do grupo (pode adicionar/remover membros). */
+    numeroEAdmin: boolean("numero_e_admin").notNull().default(false),
+    configuradoPor: text("configurado_por"),
+    /** `null` = grupo sem configuração: o Max fica em silêncio. */
+    configuradoEm: tstz("configurado_em"),
+    apresentacaoEnviadaEm: tstz("apresentacao_enviada_em"),
+    participantesAtualizadosEm: tstz("participantes_atualizados_em"),
+    criadoEm: tstz("criado_em").notNull().defaultNow(),
   },
   (t) => [
     unique("grupos_whatsapp_waha_group_id_key").on(t.wahaGroupId),
+    unique("grupos_whatsapp_org_id_key").on(t.organizationId, t.id),
     index("grupos_whatsapp_org_ativo_idx").on(t.organizationId, t.ativo),
     index("grupos_whatsapp_org_session_idx").on(t.organizationId, t.sessionId),
     foreignKey({
@@ -296,6 +315,83 @@ export const gruposWhatsapp = pgTable(
       foreignColumns: [unidades.organizationId, unidades.id],
     }).onDelete("cascade"),
     check("grupos_whatsapp_waha_group_id_format_check", sql`${t.wahaGroupId} like '%@g.us'`),
+    check("grupos_whatsapp_nivel_nao_cadastrado_check", sql`${t.nivelNaoCadastrado} between 0 and 2`),
+    check("grupos_whatsapp_areas_len_check", sql`cardinality(${t.areas}) <= 50`),
+    check(
+      "grupos_whatsapp_configurado_por_len_check",
+      sql`${t.configuradoPor} is null or char_length(${t.configuradoPor}) <= 200`,
+    ),
+    check(
+      "grupos_whatsapp_configuracao_check",
+      sql`${t.configuradoEm} is null or ${t.todasAreas} or cardinality(${t.areas}) > 0`,
+    ),
+  ],
+);
+
+/** Quem está em cada Grupo de Área (migration 0011): o cruzamento com o cadastro é na leitura. */
+export const whatsappParticipantes = pgTable(
+  "whatsapp_participantes",
+  {
+    organizationId: uuid("organization_id").notNull(),
+    grupoId: uuid("grupo_id").notNull(),
+    /** Identidade no WhatsApp: JID (`@s.whatsapp.net`) ou LID (`@lid`). */
+    participante: text("participante").notNull(),
+    /** Dígitos E.164 quando conhecidos. */
+    telefone: text("telefone"),
+    nome: text("nome"),
+    papel: text("papel", { enum: ["membro", "admin", "superadmin"] }).notNull().default("membro"),
+    atualizadoEm: tstz("atualizado_em").notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ name: "whatsapp_participantes_pkey", columns: [t.organizationId, t.grupoId, t.participante] }),
+    foreignKey({
+      name: "whatsapp_participantes_grupo_fk",
+      columns: [t.organizationId, t.grupoId],
+      foreignColumns: [gruposWhatsapp.organizationId, gruposWhatsapp.id],
+    }).onDelete("cascade"),
+    index("whatsapp_participantes_org_telefone_idx").on(t.organizationId, t.telefone),
+    check("whatsapp_participantes_papel_check", sql`${t.papel} in ('membro', 'admin', 'superadmin')`),
+    check("whatsapp_participantes_telefone_check", sql`${t.telefone} is null or ${t.telefone} ~ '^[0-9]{8,15}$'`),
+    check("whatsapp_participantes_nome_len_check", sql`${t.nome} is null or char_length(${t.nome}) <= 120`),
+  ],
+);
+
+/** Kit sugerido de Grupos de Área, criado pelo Número da Máxima em segundo plano (migration 0011). */
+export const whatsappKits = pgTable(
+  "whatsapp_kits",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizacoes.id, { onDelete: "cascade" }),
+    unidadeId: uuid("unidade_id"),
+    nivelNaoCadastrado: smallint("nivel_nao_cadastrado").notNull().default(0),
+    administradores: text("administradores").array().notNull().default(sql`'{}'::text[]`),
+    status: text("status", { enum: ["em_andamento", "concluido", "concluido_com_falhas", "falhou"] })
+      .notNull()
+      .default("em_andamento"),
+    itens: jsonb("itens").$type<KitItem[]>().notNull().default(sql`'[]'::jsonb`),
+    solicitadoPor: text("solicitado_por"),
+    /** Quando o próximo grupo pode ser criado (intervalo contra banimento). */
+    proximoEm: tstz("proximo_em"),
+    /** Trava de processamento: ninguém mais processa o kit até este instante. */
+    processandoAte: tstz("processando_ate"),
+    criadoEm: tstz("criado_em").notNull().defaultNow(),
+    atualizadoEm: tstz("atualizado_em").notNull().defaultNow(),
+  },
+  (t) => [
+    index("whatsapp_kits_org_criado_idx").on(t.organizationId, t.criadoEm),
+    check(
+      "whatsapp_kits_status_check",
+      sql`${t.status} in ('em_andamento', 'concluido', 'concluido_com_falhas', 'falhou')`,
+    ),
+    check("whatsapp_kits_itens_check", sql`jsonb_typeof(${t.itens}) = 'array'`),
+    check("whatsapp_kits_nivel_check", sql`${t.nivelNaoCadastrado} between 0 and 2`),
+    check("whatsapp_kits_administradores_len_check", sql`cardinality(${t.administradores}) <= 10`),
+    check(
+      "whatsapp_kits_solicitado_por_len_check",
+      sql`${t.solicitadoPor} is null or char_length(${t.solicitadoPor}) <= 200`,
+    ),
   ],
 );
 
@@ -934,6 +1030,8 @@ export const TENANT_TABLE_NAMES = [
   "whatsapp_conversas",
   "whatsapp_mensagens",
   "ia_funcoes",
+  "whatsapp_participantes",
+  "whatsapp_kits",
 ] as const;
 
 export const GOVERNANCE_TABLE_NAMES = ["organizacoes", ...TENANT_TABLE_NAMES] as const;
@@ -962,6 +1060,8 @@ export const governanceSchema = {
   whatsappConversas,
   whatsappMensagens,
   iaFuncoes,
+  whatsappParticipantes,
+  whatsappKits,
 };
 
 export type OrganizacaoRow = typeof organizacoes.$inferSelect;
@@ -985,3 +1085,5 @@ export type PlaygroundTurnoRow = typeof playgroundTurnos.$inferSelect;
 export type SolicitacaoAgenteRow = typeof solicitacoesAgente.$inferSelect;
 export type WhatsappConversaRow = typeof whatsappConversas.$inferSelect;
 export type WhatsappMensagemRow = typeof whatsappMensagens.$inferSelect;
+export type WhatsappParticipanteRow = typeof whatsappParticipantes.$inferSelect;
+export type WhatsappKitRow = typeof whatsappKits.$inferSelect;
