@@ -15,6 +15,7 @@ export function ConfirmDialog<T>({
   titulo,
   descricao,
   rotuloConfirmar = "Remover",
+  icone,
   bloqueado = false,
   motivoBloqueio,
   onConfirmar,
@@ -26,6 +27,8 @@ export function ConfirmDialog<T>({
   titulo: ReactNode;
   descricao?: ReactNode;
   rotuloConfirmar?: string;
+  /** Ícone do botão de confirmar (padrão: lixeira). */
+  icone?: ReactNode;
   bloqueado?: boolean;
   motivoBloqueio?: string;
   onConfirmar: () => Promise<StudioResult<T>>;
@@ -73,7 +76,7 @@ export function ConfirmDialog<T>({
             title={bloqueado ? motivoBloqueio : undefined}
             data-autofocus
           >
-            {enviando ? <Loader2 size={14} className="spin" /> : <Trash2 size={14} />}
+            {enviando ? <Loader2 size={14} className="spin" /> : (icone ?? <Trash2 size={14} />)}
             {rotuloConfirmar}
           </button>
         </>

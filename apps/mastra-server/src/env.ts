@@ -52,5 +52,5 @@ export function redactSecrets(message: string): string {
   return message
     .replace(/(postgres(?:ql)?:\/\/)[^\s'"]+/gi, "$1***")
     .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, "$1***")
-    .replace(/\b(sk-[A-Za-z0-9_-]{6,}|AIza[0-9A-Za-z_-]{10,})\b/g, "***");
+    .replace(/\b(sk-[A-Za-z0-9_-]{6,}|gsk_[A-Za-z0-9]{10,}|AIza[0-9A-Za-z_-]{10,})\b/g, "***");
 }

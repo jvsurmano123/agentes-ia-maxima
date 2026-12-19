@@ -632,10 +632,11 @@ export const auditLogs = pgTable(
 );
 
 // ---------------------------------------------------------------------------
-// Provedores de IA (cofre Cross-Model por Organização — migration 0003)
+// Conexões de IA (cofre por Organização — migrations 0003 e 0010, ADR-0014)
 // `encrypted_api_key` = envelope AES-256-GCM 'v1:<iv>:<tag>:<ct>' (AAD `llm:<org>:<provider>`).
+// Várias conexões do mesmo tipo, únicas por nome dentro da Organização.
 // ---------------------------------------------------------------------------
-export const LLM_PROVIDER_IDS = ["anthropic", "google", "openai", "deepseek"] as const;
+export const LLM_PROVIDER_IDS = ["anthropic", "google", "openai", "deepseek", "groq", "openai_compativel"] as const;
 
 export const provedoresLlm = pgTable(
   "provedores_llm",
@@ -652,14 +653,28 @@ export const provedoresLlm = pgTable(
     ativo: boolean("ativo").notNull().default(true),
     ultimoTesteEm: tstz("ultimo_teste_em"),
     ultimoTesteStatus: text("ultimo_teste_status"),
+    /** Resumo legível do último teste (nunca a chave). Migration 0010. */
+    ultimoTesteMensagem: text("ultimo_teste_mensagem"),
+    /** Modelos listados pelo provedor no último teste. Migration 0010. */
+    modelos: text("modelos").array().notNull().default(sql`'{}'::text[]`),
     criadoEm: tstz("criado_em").notNull().defaultNow(),
     atualizadoEm: tstz("atualizado_em").notNull().defaultNow(),
   },
   (t) => [
-    unique("provedores_llm_org_provider_key").on(t.organizationId, t.provider),
+    unique("provedores_llm_org_nome_key").on(t.organizationId, t.nome),
     unique("provedores_llm_org_id_key").on(t.organizationId, t.id),
     index("provedores_llm_org_ativo_idx").on(t.organizationId, t.ativo),
-    check("provedores_llm_provider_check", sql`${t.provider} in ('anthropic', 'google', 'openai', 'deepseek')`),
+    index("provedores_llm_org_provider_idx").on(t.organizationId, t.provider, t.criadoEm),
+    check(
+      "provedores_llm_provider_check",
+      sql`${t.provider} in ('anthropic', 'google', 'openai', 'deepseek', 'groq', 'openai_compativel')`,
+    ),
+    check("provedores_llm_compativel_base_url_check", sql`${t.provider} <> 'openai_compativel' or ${t.baseUrl} is not null`),
+    check("provedores_llm_modelos_len_check", sql`cardinality(${t.modelos}) <= 500`),
+    check(
+      "provedores_llm_ultimo_teste_mensagem_len_check",
+      sql`${t.ultimoTesteMensagem} is null or char_length(${t.ultimoTesteMensagem}) <= 300`,
+    ),
     check("provedores_llm_nome_check", sql`char_length(btrim(${t.nome})) between 2 and 120`),
     check("provedores_llm_api_key_envelope_check", sql`${t.encryptedApiKey} like 'v1:%'`),
     check("provedores_llm_key_hint_len_check", sql`${t.keyHint} is null or char_length(${t.keyHint}) <= 11`),
@@ -668,6 +683,56 @@ export const provedoresLlm = pgTable(
       "provedores_llm_ultimo_teste_status_len_check",
       sql`${t.ultimoTesteStatus} is null or char_length(${t.ultimoTesteStatus}) <= 500`,
     ),
+  ],
+);
+
+// ---------------------------------------------------------------------------
+// Funções de IA (migration 0010, ADR-0014): principal e reserva = conexão + modelo.
+// ---------------------------------------------------------------------------
+export const IA_FUNCAO_IDS = ["roteador", "executor", "auditor", "transcricao", "fala"] as const;
+
+export const iaFuncoes = pgTable(
+  "ia_funcoes",
+  {
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizacoes.id, { onDelete: "cascade" }),
+    funcao: text("funcao", { enum: IA_FUNCAO_IDS }).notNull(),
+    principalConexaoId: uuid("principal_conexao_id"),
+    principalModelo: text("principal_modelo"),
+    reservaConexaoId: uuid("reserva_conexao_id"),
+    reservaModelo: text("reserva_modelo"),
+    parametros: jsonb("parametros").$type<Record<string, unknown>>().notNull().default({}),
+    atualizadoPor: text("atualizado_por"),
+    atualizadoEm: tstz("atualizado_em").notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ name: "ia_funcoes_pkey", columns: [t.organizationId, t.funcao] }),
+    foreignKey({
+      name: "ia_funcoes_principal_conexao_fk",
+      columns: [t.organizationId, t.principalConexaoId],
+      foreignColumns: [provedoresLlm.organizationId, provedoresLlm.id],
+    }),
+    foreignKey({
+      name: "ia_funcoes_reserva_conexao_fk",
+      columns: [t.organizationId, t.reservaConexaoId],
+      foreignColumns: [provedoresLlm.organizationId, provedoresLlm.id],
+    }),
+    index("ia_funcoes_principal_conexao_idx").on(t.organizationId, t.principalConexaoId),
+    index("ia_funcoes_reserva_conexao_idx").on(t.organizationId, t.reservaConexaoId),
+    check("ia_funcoes_funcao_check", sql`${t.funcao} in ('roteador', 'executor', 'auditor', 'transcricao', 'fala')`),
+    check("ia_funcoes_principal_par_check", sql`(${t.principalConexaoId} is null) = (${t.principalModelo} is null)`),
+    check("ia_funcoes_reserva_par_check", sql`(${t.reservaConexaoId} is null) = (${t.reservaModelo} is null)`),
+    check(
+      "ia_funcoes_principal_modelo_check",
+      sql`${t.principalModelo} is null or char_length(btrim(${t.principalModelo})) between 1 and 200`,
+    ),
+    check(
+      "ia_funcoes_reserva_modelo_check",
+      sql`${t.reservaModelo} is null or char_length(btrim(${t.reservaModelo})) between 1 and 200`,
+    ),
+    check("ia_funcoes_parametros_objeto_check", sql`jsonb_typeof(${t.parametros}) = 'object'`),
+    check("ia_funcoes_atualizado_por_len_check", sql`${t.atualizadoPor} is null or char_length(${t.atualizadoPor}) <= 200`),
   ],
 );
 
@@ -868,6 +933,7 @@ export const TENANT_TABLE_NAMES = [
   "solicitacoes_agente",
   "whatsapp_conversas",
   "whatsapp_mensagens",
+  "ia_funcoes",
 ] as const;
 
 export const GOVERNANCE_TABLE_NAMES = ["organizacoes", ...TENANT_TABLE_NAMES] as const;
@@ -895,6 +961,7 @@ export const governanceSchema = {
   solicitacoesAgente,
   whatsappConversas,
   whatsappMensagens,
+  iaFuncoes,
 };
 
 export type OrganizacaoRow = typeof organizacoes.$inferSelect;
@@ -912,6 +979,7 @@ export type TelaVermelhaRow = typeof telasVermelhas.$inferSelect;
 export type AgendamentoOrgRow = typeof agendamentosOrg.$inferSelect;
 export type AuditLogRow = typeof auditLogs.$inferSelect;
 export type ProvedorLlmRow = typeof provedoresLlm.$inferSelect;
+export type IaFuncaoRow = typeof iaFuncoes.$inferSelect;
 export type PlaygroundConversaRow = typeof playgroundConversas.$inferSelect;
 export type PlaygroundTurnoRow = typeof playgroundTurnos.$inferSelect;
 export type SolicitacaoAgenteRow = typeof solicitacoesAgente.$inferSelect;

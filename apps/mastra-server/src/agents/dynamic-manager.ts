@@ -101,7 +101,7 @@ import { resolverDiretorias } from "../hierarchy/diretoria.js";
 import { catalogoCanonicoDaEquipe } from "../hierarchy/equipes.js";
 import { IDENTIDADES } from "../hierarchy/identidades.js";
 import { requiresClientOrganization } from "../hierarchy/router.js";
-import { roleForAgent, type ModelDescription } from "../models/model-resolver.js";
+import { funcaoDoPapel, roleForAgent, type ModelDescription, type ModelRole } from "../models/model-resolver.js";
 import {
   createHierarchyAgents,
   selectActiveOrgSkills,
@@ -239,11 +239,17 @@ export function toAgentDefinition(def: AgentDefinition): AgentDefinition {
   return AgentDefinitionSchema.parse(Object.fromEntries(AGENT_DEF_KEYS.filter((k) => k in def).map((k) => [k, def[k]])));
 }
 
-/** Modelo explícito: `defaultModel` diferente do modelo canônico do agente (ou do executor padrão). */
+/**
+ * Valor de `defaultModel` que significa "Padrão da plataforma": o modelo canônico do agente
+ * (ou o do executor, para agentes criados no Studio). Com ele, a Função de IA decide o modelo.
+ */
+export function modeloPadraoDoAgente(id: string): string {
+  return getAgentDefinition(id)?.defaultModel ?? DEFAULT_EXECUTOR_MODEL;
+}
+
+/** Modelo explícito: `defaultModel` diferente do "Padrão da plataforma" do agente. */
 export function explicitModelOf(def: Pick<AgentDefinition, "id" | "defaultModel">): string | null {
-  const canonical = getAgentDefinition(def.id);
-  const base = canonical?.defaultModel ?? DEFAULT_EXECUTOR_MODEL;
-  return def.defaultModel && def.defaultModel !== base ? def.defaultModel : null;
+  return def.defaultModel && def.defaultModel !== modeloPadraoDoAgente(def.id) ? def.defaultModel : null;
 }
 
 function normalizeKeyword(text: string): string {
@@ -762,6 +768,8 @@ export class DynamicAgentManager {
       atualizadoEm,
       diretoria,
       heranca,
+      modeloPadrao: modeloPadraoDoAgente(def.id),
+      funcaoIa: funcaoDoPapel(roleForAgent(def)),
     });
   }
 
@@ -1012,13 +1020,26 @@ export class DynamicAgentManager {
     }
   }
 
-  private executorModelOf(def: Pick<AgentDefinition, "id" | "defaultModel">): string {
-    return explicitModelOf(def) ?? this.deps.config.models.executor;
+  /** Modelo que a plataforma usa para o papel quando o agente não escolhe um (Central de IA). */
+  private modeloDaPlataforma(role: ModelRole, def: Pick<AgentDefinition, "id">): ModelDescription {
+    return this.deps.factoryDeps.modelResolver.describe({ role, agent: def as MaximaAgentDefinition });
   }
 
-  private auditorModelOf(catalog: EffectiveCatalog, override?: Pick<AgentDefinition, "id" | "defaultModel">): string {
+  /** Executor do agente: o modelo escolhido para ele ou o da função Executor. */
+  private executorOf(def: Pick<AgentDefinition, "id" | "defaultModel">): { modelo: string; familia: string } {
+    const explicito = explicitModelOf(def);
+    if (explicito) return { modelo: explicito, familia: modelFamilyOf(explicito) };
+    const d = this.modeloDaPlataforma("especialista", def);
+    return { modelo: d.modelId, familia: d.family };
+  }
+
+  /** Auditor efetivo: o modelo escolhido para o `auditor-cross-model` ou o da função Auditor. */
+  private auditorOf(catalog: EffectiveCatalog, override?: Pick<AgentDefinition, "id" | "defaultModel">): { modelo: string; familia: string } {
     const auditor = override ?? catalog.byId.get("auditor-cross-model");
-    return (auditor ? explicitModelOf(auditor) : null) ?? this.deps.config.models.auditor;
+    const explicito = auditor ? explicitModelOf(auditor) : null;
+    if (explicito) return { modelo: explicito, familia: modelFamilyOf(explicito) };
+    const d = this.modeloDaPlataforma("auditor", auditor ?? { id: "auditor-cross-model" });
+    return { modelo: d.modelId, familia: d.family };
   }
 
   /**
@@ -1030,29 +1051,29 @@ export class DynamicAgentManager {
       throw new GovernanceError("INDEPENDENCIA_CROSS_MODEL", msg);
     };
     if (next.id === "auditor-cross-model") {
-      const auditorModel = this.auditorModelOf(catalog, next);
-      const fam = modelFamilyOf(auditorModel);
-      if (fam === modelFamilyOf(this.deps.config.models.executor)) {
-        violar(`O auditor-cross-model (${auditorModel}) não pode usar a mesma família do executor configurado (${this.deps.config.models.executor}).`);
+      const auditor = this.auditorOf(catalog, next);
+      const plataforma = this.modeloDaPlataforma("especialista", next);
+      if (auditor.familia === plataforma.family) {
+        violar(`O auditor-cross-model (${auditor.modelo}) não pode usar a mesma família do Executor da plataforma (${plataforma.modelId}).`);
       }
       for (const d of catalog.definitions) {
         if (!d.requiresCrossModelAudit) continue;
-        const exec = this.executorModelOf(d);
-        if (modelFamilyOf(exec) === fam) {
-          violar(`O auditor-cross-model (${auditorModel}) teria a mesma família do executor de '${d.id}' (${exec}).`);
+        const exec = this.executorOf(d);
+        if (exec.familia === auditor.familia) {
+          violar(`O auditor-cross-model (${auditor.modelo}) teria a mesma família do executor de '${d.id}' (${exec.modelo}).`);
         }
       }
       return;
     }
     if (!next.requiresCrossModelAudit) return;
-    const exec = this.executorModelOf(next);
-    const auditorModel = this.auditorModelOf(catalog);
-    if (modelFamilyOf(exec) === modelFamilyOf(auditorModel)) {
-      violar(`'${next.id}' exige auditoria cross-model: o executor (${exec}) não pode ser da mesma família do auditor-cross-model (${auditorModel}).`);
+    const exec = this.executorOf(next);
+    const auditor = this.auditorOf(catalog);
+    if (exec.familia === auditor.familia) {
+      violar(`'${next.id}' exige auditoria cross-model: o executor (${exec.modelo}) não pode ser da mesma família do auditor-cross-model (${auditor.modelo}).`);
     }
     const canonicalAuditor = getAgentDefinition(next.id)?.auditorModel;
-    if (next.auditorModel && next.auditorModel !== canonicalAuditor && modelFamilyOf(next.auditorModel) === modelFamilyOf(exec)) {
-      violar(`'${next.id}': auditorModel (${next.auditorModel}) e executor (${exec}) não podem ser da mesma família.`);
+    if (next.auditorModel && next.auditorModel !== canonicalAuditor && modelFamilyOf(next.auditorModel) === exec.familia) {
+      violar(`'${next.id}': auditorModel (${next.auditorModel}) e executor (${exec.modelo}) não podem ser da mesma família.`);
     }
   }
 

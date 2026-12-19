@@ -43,6 +43,7 @@ import {
   UpsertSkillRequestSchema,
 } from "@maxima/shared-types";
 import { z, ZodError } from "zod";
+import { registerCentralIaRoutes } from "./admin/central-ia-routes.js";
 import { registerProductAdminRoutes, type ProductAdminOptions } from "./admin/product-routes.js";
 import { SkillValidationError } from "./agents/dynamic-manager.js";
 import { atualizarPedido, listarPedidosDaFazenda, listarPedidosDasFazendas, reenviarAviso } from "./agents/pedidos-agente.js";
@@ -66,6 +67,7 @@ const ERROR_STATUS: Record<GovernanceErrorCode, number> = {
   INDEPENDENCIA_CROSS_MODEL: 422,
   ORGANIZACAO_INTERNA_PROTEGIDA: 422,
   ORGANIZACAO_INTERNA_UNICA: 422,
+  COFRE_SEM_CHAVE_MESTRA: 503,
 };
 
 /** Intervalo do keep-alive (`ping`) do Playground ao vivo. */
@@ -688,9 +690,11 @@ export function createApp(runtime: MaximaRuntime, options: CreateAppOptions = {}
   );
 
   // Organizações & Unidades (CRUD completo), Usuários & Papéis, Carteiras, Grupos,
-  // Sessões WAHA, Concessões (edição/teste), Provedores de IA, Rotinas, Auditoria e
+  // Sessões WAHA, Concessões (edição/teste), Rotinas, Auditoria e
   // perfil do operador (migrations 0003 e 0004).
   registerProductAdminRoutes(admin, runtime, body, options);
+  // Central de IA: Conexões e Funções de IA da plataforma (ADR-0014), só para o Nível 4.
+  registerCentralIaRoutes(admin, runtime, body, { ...options, operadorDe });
 
   app.route("/api/admin", admin);
   return app;

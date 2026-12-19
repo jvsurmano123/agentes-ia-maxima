@@ -8,7 +8,7 @@
  *   memória e a chave do cofre é gerada de forma efêmera (nunca em produção).
  */
 import { randomBytes } from "node:crypto";
-import type { SessionRiskProfile } from "@maxima/shared-types";
+import { familiaDoValorDeModelo, type SessionRiskProfile } from "@maxima/shared-types";
 import { z } from "zod";
 
 export const DEFAULT_EXECUTOR_MODEL = "anthropic/claude-sonnet-5-5";
@@ -21,17 +21,12 @@ export const DEFAULT_ROUTER_MODEL = "anthropic/claude-haiku-5-5";
 export type ModelFamily = "anthropic" | "google" | "openai" | "xai" | "deepseek" | "mistral" | "meta" | "scripted" | string;
 
 /**
- * Extrai a família de um ID do Mastra Model Router (`provider/model`).
- * Gateways (`mastra/anthropic/...`, `openrouter/google/...`) são desembrulhados.
+ * Família de um modelo: id do Mastra Model Router (`provider/model`, com gateways como
+ * `openrouter/google/...` desembrulhados) ou referência da Central de IA
+ * (`conexao:<id>/<modelo>`). O nome do modelo manda (`groq/llama-3.3-70b` → `meta`).
  */
 export function modelFamily(modelId: string): ModelFamily {
-  const parts = modelId.trim().toLowerCase().split("/").filter(Boolean);
-  if (parts.length === 0) return "desconhecida";
-  const gateways = new Set(["mastra", "openrouter", "vercel", "netlify", "azure-openai"]);
-  const provider = parts.length > 2 && gateways.has(parts[0]!) ? parts[1]! : parts[0]!;
-  if (provider === "google" || provider === "vertex" || provider === "gemini") return "google";
-  if (provider === "anthropic" || provider === "bedrock-anthropic") return "anthropic";
-  return provider;
+  return familiaDoValorDeModelo(modelId) || "desconhecida";
 }
 
 const SessionsSchema = z

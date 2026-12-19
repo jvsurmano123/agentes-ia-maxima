@@ -267,34 +267,86 @@ export interface AuditLogRecord {
 }
 
 // ---------------------------------------------------------------------------
-// Migration 0003 — Provedores de IA, Carteira detalhada
+// Migrations 0003 e 0010 — Conexões de IA (cofre), Funções de IA, Carteira detalhada
 // ---------------------------------------------------------------------------
-export type LlmProviderId = "anthropic" | "google" | "openai" | "deepseek";
+export type LlmProviderId = "anthropic" | "google" | "openai" | "deepseek" | "groq" | "openai_compativel";
 
-/** Provedor de IA da Organização (cofre). NUNCA carrega a chave em texto puro. */
+/** Conexão de IA da Organização (cofre). NUNCA carrega a chave em texto puro. */
 export interface ProvedorLlmRecord {
   id: string;
   organizationId: string;
   provider: LlmProviderId;
   nome: string;
+  /** Endpoint próprio; `null` = endpoint oficial do tipo. */
   baseUrl: string | null;
   ativo: boolean;
   hasKey: boolean;
-  /** Dica mascarada (ex.: `sk-ant-…a1b2`), calculada no momento do upsert. */
+  /** Dica mascarada (ex.: `sk-ant-…a1b2`), calculada quando a chave é gravada. */
   keyHint: string | null;
   ultimoTesteEm: string | null;
   ultimoTesteStatus: string | null;
+  /** Resumo legível do último teste (ex.: "42 modelos disponíveis"). */
+  ultimoTesteMensagem: string | null;
+  /** Modelos listados pelo provedor no último teste (ordem alfabética). */
+  modelos: string[];
   criadoEm: string;
   atualizadoEm: string;
 }
 
-export interface UpsertProvedorLlmInput {
+export interface CreateConexaoIaInput {
   provider: LlmProviderId;
+  nome: string;
+  /** Texto puro — cifrado (AES-256-GCM) antes de persistir. */
+  apiKey: string;
+  baseUrl?: string | null;
+  ativo?: boolean;
+}
+
+/** Edição de conexão: o tipo não muda. `apiKey` presente = troca a chave. */
+export interface UpdateConexaoIaPatch {
   nome?: string;
-  /** Texto puro — cifrado (AES-256-GCM) antes de persistir. Obrigatório na criação. */
   apiKey?: string;
   baseUrl?: string | null;
   ativo?: boolean;
+}
+
+export interface ResultadoTesteConexaoInput {
+  status: "ok" | "falha";
+  mensagem: string;
+  /** Quando presente, substitui a lista de modelos guardada. */
+  modelos?: string[];
+  em?: Date;
+}
+
+export type IaFuncaoId = "roteador" | "executor" | "auditor" | "transcricao" | "fala";
+
+/** Referência de modelo de uma Função de IA: conexão + modelo. */
+export interface ModeloRefRecord {
+  conexaoId: string;
+  modelo: string;
+}
+
+export interface IaFuncaoRecord {
+  organizationId: string;
+  funcao: IaFuncaoId;
+  principal: ModeloRefRecord | null;
+  reserva: ModeloRefRecord | null;
+  parametros: Record<string, unknown>;
+  /** Quem salvou por último (nome do operador), quando conhecido. */
+  atualizadoPor: string | null;
+  atualizadoEm: string;
+}
+
+export interface UpsertIaFuncaoInput {
+  principal: ModeloRefRecord | null;
+  reserva: ModeloRefRecord | null;
+  parametros?: Record<string, unknown>;
+}
+
+/** Quem fez a alteração (gravado na auditoria e em `atualizado_por`). */
+export interface AtorAlteracao {
+  nome: string;
+  usuarioId?: string | null;
 }
 
 export type CarteiraDetalhadaRecord = CarteiraRecord & {

@@ -4,6 +4,7 @@ export * from "./channel.js";
 export * from "./tools.js";
 export * from "./governance.js";
 export * from "./studio.js";
+export * from "./modelos.js";
 export * from "./admin.js";
 export * from "./metodologia.js";
 export * from "./equipes.js";

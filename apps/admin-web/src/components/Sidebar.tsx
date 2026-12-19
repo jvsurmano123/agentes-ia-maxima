@@ -52,7 +52,7 @@ const NAV_GROUPS: ReadonlyArray<{ label: string; items: readonly NavItem[] }> = 
     items: [
       { href: "/hierarquia", label: "Studio de Agentes", icon: Bot, match: ["/agentes"] },
       { href: "/pedidos", label: "Pedidos das fazendas", icon: Inbox },
-      { href: "/ferramentas", label: "Ferramentas & Provedores IA", icon: Wrench },
+      { href: "/ferramentas", label: "Ferramentas & Central de IA", icon: Wrench },
     ],
   },
   {

@@ -81,9 +81,16 @@ Regras:
 - `promover` (Nível 4, Agente Exclusivo de fazenda) move para o Modelo a definição, o
   treinamento e os POPs exclusivos do agente; um Diretor leva junto os especialistas exclusivos
   dele. Auditado `modelo_fazenda.agente_promovido`.
+- `EffectiveAgent.modeloPadrao` é o valor de `defaultModel` que significa **Padrão da
+  plataforma**: quem escolhe o modelo é a Função de IA do agente na Central de IA (ADR-0014).
+  `funcaoIa` diz qual: `roteador` (o Max e os Diretores), `executor` (especialistas e o
+  Arquiteto) ou `auditor`. Outro valor é o modelo do próprio agente: `conexao:<id>/<modelo>`
+  (um modelo de uma Conexão de IA) ou um id do Model Router (formato antigo). Ele vira o
+  primeiro degrau da cadeia; o principal e o reserva da função continuam atrás dele.
 - Editar `defaultModel`/`auditorModel` valida independência cross-model: o executor de qualquer
   agente com `requiresCrossModelAudit` e o `auditor-cross-model` efetivo não podem compartilhar
-  família (`modelFamilyOf`). Violação → `422 INDEPENDENCIA_CROSS_MODEL`.
+  família. No Padrão da plataforma, vale a família que a função Executor (ou Auditor) usa
+  agora. Violação → `422 INDEPENDENCIA_CROSS_MODEL`.
 - `DELETE` de agente herdado (Nível 1/2) → oculta só nesta camada (ocultar no Modelo some de
   todas as fazendas); agente nascido na camada → hard delete. Diretor com subordinados vigentes
   → `409 CONFLITO`.
@@ -211,3 +218,40 @@ relativo (`t`, em ms), sem `ping`, `text-delta` e `final`. Se a gravação falha
 `{ aprovador: { userId, organizationId }, decisao, justificativa? }` **ou**
 `{ decisao, justificativa?, aprovadorUserId? }` (conveniência: resolve o usuário Nível 4 da
 Organização quando `aprovador` é omitido).
+
+## Central de IA (ADR-0014)
+
+Conexões de IA (fornecedor, endpoint e chave) e o modelo de cada Função de IA. As conexões
+pertencem à Organização interna (a Máxima) e valem para todas as Organizações. Formatos em
+`packages/shared-types/src/admin.ts` (seção "Central de IA").
+
+| Método | Rota | Corpo | Resposta |
+| --- | --- | --- | --- |
+| GET | `/api/admin/ia` | — | `CentralIaResponse`: conexões, funções (cadeia e situação), alertas, variáveis do servidor, regra Cross-Model e `cofreEfemero` |
+| POST | `/api/admin/ia/conexoes` | `CreateConexaoIaRequest` | `201 SalvarConexaoIaResponse` (a conexão e o primeiro teste) |
+| PUT | `/api/admin/ia/conexoes/:id` | `UpdateConexaoIaRequest` | `SalvarConexaoIaResponse` (testa quando muda a chave ou o endpoint, ou quando reativa) |
+| DELETE | `/api/admin/ia/conexoes/:id` | — | `{ ok: true }` (`409 CONFLITO` se uma função ou um agente usa a conexão) |
+| POST | `/api/admin/ia/conexoes/:id/testar` | — | `TestarConexaoIaResponse` (lista os modelos) |
+| PUT | `/api/admin/ia/funcoes/:funcao` | `UpdateIaFuncaoRequest` | `IaFuncaoEstado` |
+| POST | `/api/admin/ia/funcoes/:funcao/testar` | — | `TestarIaFuncaoResponse` (uma chamada mínima pela cadeia) |
+| GET | `/api/admin/organizacoes/:orgId/studio/modelos` | — | `StudioModelosResponse` (modelos das conexões ativas e o que o Padrão da plataforma usa) |
+
+- As rotas `/api/admin/ia*` exigem operador da Máxima com **Nível 4** (`403 NIVEL_INSUFICIENTE`).
+  Toda escrita é auditada com o operador e o antes/depois de cada campo.
+- A chave é só de escrita: nenhuma resposta, log ou auditoria a traz (só `hasKey` e `keyHint`).
+  Com banco persistente e sem `CREDENTIALS_ENCRYPTION_KEY`, gravar chave → `503 COFRE_SEM_CHAVE_MESTRA`.
+- Tipos: `anthropic`, `google`, `openai`, `deepseek`, `groq` e `openai_compativel` (este exige
+  endpoint). O endpoint vale para todos os tipos; endereço interno (rede privada, metadados da
+  nuvem) é recusado no teste e na execução.
+- Funções: `roteador`, `executor`, `auditor`, `transcricao` (só `groq`, `openai` e
+  `openai_compativel`; `parametros.idioma`, padrão `pt`) e `fala` (desligada → `400`).
+  Reserva sem principal → `400`. Auditor (principal ou reserva) na família do principal do
+  Executor → `422 INDEPENDENCIA_CROSS_MODEL`.
+- Cada chamada monta a cadeia na hora: modelo do agente (se escolhido) → principal → reserva →
+  variável do servidor (só para completar até 2 degraus). Conexão desativada, sem chave ou com
+  chave ilegível é pulada. A falha passa na hora ao próximo degrau, sem repetir o mesmo modelo.
+- Alertas (`principal_falhou`, `conexao_desativada`, `chave_ilegivel`, `sem_modelo`,
+  `modelo_do_agente_indisponivel`) vão para a auditoria da Máxima como `ia.alerta`, no máximo
+  1 por função e tipo a cada 10 minutos.
+- O Raio-X do Playground mostra o modelo que de fato respondeu (`modelo (reserva)` quando foi o
+  reserva).

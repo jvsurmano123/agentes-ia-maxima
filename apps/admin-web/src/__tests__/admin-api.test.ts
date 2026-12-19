@@ -1,9 +1,18 @@
 import { describe, expect, it, vi } from "vitest";
 import { createApiClient } from "../lib/api";
 import { descreverCron, normalizarCron, presetDaExpressao, validarCron, PRESETS_ROTINA, fusoValido } from "../lib/cron";
-import { exibirDicaChave, familiaDoModelo, mascararChave, prontidaoCrossModel } from "../lib/provedores";
+import type { ConexaoIa, IaFuncaoEstado } from "@maxima/shared-types";
+import {
+  conexoesParaFuncao,
+  exibirDicaChave,
+  mascararChave,
+  modeloSugerido,
+  modelosParaFuncao,
+  revisarEscolha,
+  rotuloModeloRef,
+} from "../lib/central-ia";
 import { agruparPorDia, categoriaEvento, diaLocal, resumoPayload, rotuloDia } from "../lib/auditoria";
-import { normalizarAuthMe, normalizarListaProvedores } from "../lib/normalizadores-admin";
+import { normalizarAuthMe } from "../lib/normalizadores-admin";
 import type { AuditLogView, FetchLike } from "../lib/types";
 
 const BASE = "http://mastra.local:4111";
@@ -197,51 +206,155 @@ describe("AdminApiClient · Concessões e Provedores de IA", () => {
     });
   });
 
-  it("lista sempre os 4 provedores e calcula a prontidão Cross-Model", async () => {
-    const { client } = cliente(() =>
-      json({
-        provedores: [
-          {
-            provider: "anthropic",
-            label: "Anthropic (Claude)",
-            origem: "cofre",
-            configurado: true,
-            ativo: true,
-            registro: { id: "r-1", provider: "anthropic", hasKey: true, keyHint: "sk-a…b2c3", ativo: true, apiKey: "VAZOU" },
-          },
-          { provider: "google", origem: "ambiente", configurado: true, ativo: true, registro: null },
-        ],
-        executorModel: "anthropic/claude-sonnet-4-6",
-        auditorModel: "google/gemini-2.5-pro",
-      }),
-    );
-    const resposta = await client.listProvedoresLlm(ORG);
+});
+
+// ---------------------------------------------------------------------------
+// Central de IA (ADR-0014)
+// ---------------------------------------------------------------------------
+const ORG_UUID = "00000000-0000-4000-8000-000000000001";
+const ID_GROQ = "00000000-0000-4000-8000-0000000000a1";
+const ID_GOOGLE = "00000000-0000-4000-8000-0000000000a2";
+const ID_GROQ_2 = "00000000-0000-4000-8000-0000000000a3";
+
+function conexao(parcial: Partial<ConexaoIa> & Pick<ConexaoIa, "id" | "provider" | "nome">): ConexaoIa {
+  return {
+    organizationId: ORG_UUID,
+    baseUrl: null,
+    endpoint: "https://api.example.com/v1",
+    ativo: true,
+    hasKey: true,
+    keyHint: "abcd…wxyz",
+    modelos: [],
+    ultimoTesteEm: null,
+    ultimoTesteStatus: null,
+    ultimoTesteMensagem: null,
+    emUso: [],
+    criadoEm: "2026-12-17T12:00:00.000Z",
+    atualizadoEm: "2026-12-17T12:00:00.000Z",
+    ...parcial,
+  };
+}
+
+const GROQ = conexao({
+  id: ID_GROQ,
+  provider: "groq",
+  nome: "Groq",
+  endpoint: "https://api.groq.com/openai/v1",
+  keyHint: "gsk_…a1b2",
+  modelos: ["llama-3.3-70b-versatile", "whisper-large-v3-turbo", "openai/gpt-oss-120b", "llama-guard-4-12b"],
+  emUso: ["Transcrição (principal)"],
+});
+const GOOGLE = conexao({
+  id: ID_GOOGLE,
+  provider: "google",
+  nome: "Google",
+  modelos: ["gemini-3-pro", "gemini-3-flash", "text-embedding-004"],
+});
+
+function estado(funcao: IaFuncaoEstado["funcao"], parcial: Partial<IaFuncaoEstado> = {}): IaFuncaoEstado {
+  return {
+    funcao,
+    principal: null,
+    reserva: null,
+    parametros: {},
+    cadeia: [],
+    situacao: "sem_modelo",
+    mensagem: "",
+    atualizadoPor: null,
+    atualizadoEm: null,
+    ...parcial,
+  };
+}
+
+describe("AdminApiClient · Central de IA", () => {
+  const CENTRAL = {
+    organizationId: ORG_UUID,
+    conexoes: [{ ...GROQ, apiKey: "VAZOU" }],
+    funcoes: [estado("transcricao", { principal: { conexaoId: ID_GROQ, modelo: "whisper-large-v3-turbo" }, situacao: "ok" })],
+    alertas: [],
+    ambiente: [{ provider: "anthropic", variavel: "ANTHROPIC_API_KEY", configurada: true }],
+    crossModel: { ok: false, mensagem: "O Auditor está sem modelo utilizável." },
+    cofreEfemero: false,
+  };
+
+  it("lê a Central pelo schema: descarta campos estranhos e recusa formato inesperado", async () => {
+    const { client, mock } = cliente(() => json(CENTRAL));
+    const resposta = await client.getCentralIa();
+    expect(chamada(mock)).toMatchObject({ url: `${BASE}/api/admin/ia`, method: "GET" });
     expect(resposta.ok).toBe(true);
     if (!resposta.ok) return;
-    expect(resposta.data.provedores.map((item) => item.provider)).toEqual(["anthropic", "google", "openai", "deepseek"]);
-    expect(resposta.data.provedores[2]).toMatchObject({ origem: "ausente", configurado: false });
-    expect(resposta.data.familiasAtivas).toEqual(["anthropic", "google"]);
-    expect(resposta.data.auditoriaCrossModelPronta).toBe(true);
+    expect(resposta.data.conexoes[0]).toMatchObject({ nome: "Groq", keyHint: "gsk_…a1b2" });
     expect(JSON.stringify(resposta.data)).not.toContain("VAZOU");
+
+    const { client: quebrado } = cliente(() => json({ provedores: [] }));
+    const invalida = await quebrado.getCentralIa();
+    expect(invalida.ok).toBe(false);
+    if (!invalida.ok) expect(invalida.error.code).toBe("RESPOSTA_INVALIDA");
   });
 
-  it("salvar provedor omite apiKey vazia (mantém a chave do cofre) e testa pela rota do provedor", async () => {
-    const { client, mock } = cliente((url) =>
-      url.endsWith("/testar")
-        ? json({ ok: true, provider: "openai", origem: "cofre", latencyMs: 120, statusCode: 200, mensagem: "OK", modelsSample: ["gpt-4o"] })
-        : json({ id: "r-2", provider: "openai", hasKey: true }),
-    );
-    await client.salvarProvedorLlm(ORG, { provider: "openai", apiKey: "  ", ativo: false, baseUrl: "" });
-    expect(chamada(mock, 0)).toEqual({
-      url: `${ORG_PATH}/provedores-llm`,
-      method: "POST",
-      body: { provider: "openai", baseUrl: null, ativo: false },
+  it("chama as rotas de conexões e funções com o corpo certo", async () => {
+    const teste = {
+      ok: true,
+      conexaoId: ID_GROQ,
+      provider: "groq",
+      latencyMs: 90,
+      statusCode: 200,
+      modelos: ["llama-3.3-70b-versatile"],
+      mensagem: "ok",
+      testadoEm: AGORA.toISOString(),
+    };
+    const { client, mock } = cliente((url, init) => {
+      if (url.includes("/funcoes/") && url.endsWith("/testar")) {
+        return json({ ok: true, funcao: "executor", respondeu: "reserva", modelo: "groq/llama", latencyMs: 300, amostra: "ok", tentativas: [], mensagem: "ok", testadoEm: AGORA.toISOString() });
+      }
+      if (url.includes("/funcoes/")) return json(estado("executor", { principal: { conexaoId: ID_GROQ, modelo: "llama-3.3-70b-versatile" }, situacao: "ok" }));
+      if (url.endsWith("/testar")) return json(teste);
+      if (init?.method === "DELETE") return json({ ok: true });
+      return json({ conexao: GROQ, teste });
     });
-    const teste = await client.testarProvedorLlm(ORG, "openai");
-    expect(chamada(mock, 1).url).toBe(`${ORG_PATH}/provedores-llm/openai/testar`);
-    expect(teste.ok && teste.data.modelsSample).toEqual(["gpt-4o"]);
-    await client.removerProvedorLlm(ORG, "openai");
-    expect(chamada(mock, 2)).toMatchObject({ url: `${ORG_PATH}/provedores-llm/openai`, method: "DELETE" });
+    const criada = await client.criarConexaoIa({ provider: "groq", nome: "Groq", apiKey: "gsk_chave-secreta", baseUrl: null });
+    expect(chamada(mock, 0)).toEqual({
+      url: `${BASE}/api/admin/ia/conexoes`,
+      method: "POST",
+      body: { provider: "groq", nome: "Groq", apiKey: "gsk_chave-secreta", baseUrl: null },
+    });
+    expect(criada.ok && criada.data.teste?.ok).toBe(true);
+    await client.atualizarConexaoIa(ID_GROQ, { ativo: false });
+    expect(chamada(mock, 1)).toEqual({ url: `${BASE}/api/admin/ia/conexoes/${ID_GROQ}`, method: "PUT", body: { ativo: false } });
+    await client.testarConexaoIa(ID_GROQ);
+    expect(chamada(mock, 2)).toMatchObject({ url: `${BASE}/api/admin/ia/conexoes/${ID_GROQ}/testar`, method: "POST" });
+    await client.removerConexaoIa(ID_GROQ);
+    expect(chamada(mock, 3)).toMatchObject({ url: `${BASE}/api/admin/ia/conexoes/${ID_GROQ}`, method: "DELETE" });
+    const funcao = await client.atualizarIaFuncao("executor", {
+      principal: { conexaoId: ID_GROQ, modelo: "llama-3.3-70b-versatile" },
+      reserva: null,
+    });
+    expect(chamada(mock, 4)).toEqual({
+      url: `${BASE}/api/admin/ia/funcoes/executor`,
+      method: "PUT",
+      body: { principal: { conexaoId: ID_GROQ, modelo: "llama-3.3-70b-versatile" }, reserva: null },
+    });
+    expect(funcao.ok && funcao.data.situacao).toBe("ok");
+    const testeFuncao = await client.testarIaFuncao("executor");
+    expect(chamada(mock, 5)).toMatchObject({ url: `${BASE}/api/admin/ia/funcoes/executor/testar`, method: "POST" });
+    expect(testeFuncao.ok && testeFuncao.data.respondeu).toBe("reserva");
+  });
+
+  it("lê os modelos do Studio pela Organização", async () => {
+    const { client, mock } = cliente(() =>
+      json({
+        padrao: {
+          roteador: { rotulo: "anthropic/claude-haiku-5-5 · variável do servidor", familia: "anthropic" },
+          executor: { rotulo: "llama-3.3-70b-versatile · Groq", familia: "meta" },
+          auditor: { rotulo: "gemini-3-pro · Google", familia: "google" },
+        },
+        padraoAgenteNovo: "anthropic/claude-sonnet-5-5",
+        opcoes: [],
+      }),
+    );
+    const resposta = await client.getStudioModelos(ORG);
+    expect(chamada(mock)).toMatchObject({ url: `${ORG_PATH}/studio/modelos`, method: "GET" });
+    expect(resposta.ok && resposta.data.padrao.executor.familia).toBe("meta");
   });
 });
 
@@ -361,38 +474,86 @@ describe("helpers de cron (Rotinas)", () => {
   });
 });
 
-describe("helpers de Provedores de IA", () => {
+describe("helpers da Central de IA", () => {
   it("mascara chaves sem nunca expor mais que 8 caracteres", () => {
     expect(mascararChave("sk-ant-api03-abcdefghijklmnop-a1b2")).toBe("sk-a…a1b2");
     expect(mascararChave("curta")).toBe("•••••");
-    expect(exibirDicaChave("sk-a…b2c3", "cofre")).toBe("sk-a…b2c3");
-    expect(exibirDicaChave("sk-ant-api03-chave-completa-que-vazou-1234", "cofre")).toBe("sk-a…1234");
-    expect(exibirDicaChave(null, "ambiente")).toBe("Definida no servidor");
-    expect(exibirDicaChave("qualquer", "ausente")).toBe("Sem chave");
+    expect(exibirDicaChave({ hasKey: true, keyHint: "sk-a…b2c3" })).toBe("sk-a…b2c3");
+    expect(exibirDicaChave({ hasKey: true, keyHint: "sk-ant-api03-chave-completa-que-vazou-1234" })).toBe("sk-a…1234");
+    expect(exibirDicaChave({ hasKey: true, keyHint: null })).toBe("Chave cifrada");
+    expect(exibirDicaChave({ hasKey: false, keyHint: "qualquer" })).toBe("Sem chave");
   });
 
-  it("prontidão Cross-Model exige ≥ 2 famílias independentes", () => {
-    expect(prontidaoCrossModel(["anthropic"])).toMatchObject({ pronta: false, rotulo: "1 família independente ativa" });
-    expect(prontidaoCrossModel(["anthropic", "google", "anthropic"])).toMatchObject({
-      pronta: true,
-      total: 2,
-      rotulo: "2 famílias independentes ativas",
-    });
-    expect(prontidaoCrossModel([]).rotulo).toBe("Nenhuma família ativa");
+  it("oferece só as conexões e os modelos que servem para cada função", () => {
+    const desligada = conexao({ id: ID_GROQ_2, provider: "groq", nome: "Groq reserva", ativo: false });
+    expect(conexoesParaFuncao([desligada, GOOGLE, GROQ], "transcricao").map((c) => c.nome)).toEqual(["Groq", "Groq reserva"]);
+    expect(conexoesParaFuncao([GROQ, GOOGLE], "auditor").map((c) => c.nome)).toEqual(["Google", "Groq"]);
+    expect(modelosParaFuncao(GROQ, "transcricao")).toEqual(["whisper-large-v3-turbo"]);
+    expect(modelosParaFuncao(GROQ, "executor")).toEqual(["llama-3.3-70b-versatile", "openai/gpt-oss-120b"]);
+    expect(modelosParaFuncao(GOOGLE, "executor", "gemini-legado")).toEqual(["gemini-legado", "gemini-3-pro", "gemini-3-flash"]);
+    expect(rotuloModeloRef({ conexaoId: ID_GROQ, modelo: "llama-3.3-70b-versatile" }, [GROQ])).toBe("llama-3.3-70b-versatile · Groq");
+    expect(rotuloModeloRef({ conexaoId: ID_GOOGLE, modelo: "gemini-3-pro" }, [GROQ])).toBe("gemini-3-pro · conexão removida");
   });
 
-  it("identifica a família pelo id do modelo", () => {
-    expect(familiaDoModelo("anthropic/claude-sonnet-4-6")).toBe("anthropic");
-    expect(familiaDoModelo("google/gemini-2.5-pro")).toBe("google");
-    expect(familiaDoModelo("deepseek/deepseek-chat")).toBe("deepseek");
-    expect(familiaDoModelo("mistral/large")).toBeNull();
+  it("sugere o modelo ao escolher a conexão: o atual, o Whisper turbo da lista ou o padrão do tipo", () => {
+    const groqSemLista = conexao({ id: ID_GROQ_2, provider: "groq", nome: "Groq nova", modelos: [] });
+    expect(modeloSugerido(GROQ, "transcricao", "")).toBe("whisper-large-v3-turbo");
+    expect(modeloSugerido(groqSemLista, "transcricao", "")).toBe("whisper-large-v3-turbo");
+    expect(modeloSugerido(GROQ, "executor", "llama-3.3-70b-versatile")).toBe("llama-3.3-70b-versatile");
+    expect(modeloSugerido(GROQ, "executor", "gemini-3-pro")).toBe("");
+    expect(modeloSugerido(GOOGLE, "executor", "")).toBe("");
+    expect(modeloSugerido(undefined, "transcricao", "")).toBe("");
   });
 
-  it("normalizador de provedores tolera envelope sem familiasAtivas", () => {
-    const dados = normalizarListaProvedores({ provedores: [{ provider: "openai", origem: "cofre", ativo: false }] });
-    expect(dados?.familiasAtivas).toEqual([]);
-    expect(dados?.auditoriaCrossModelPronta).toBe(false);
-    expect(normalizarListaProvedores({ outro: 1 })).toBeNull();
+  it("revisa a escolha antes de salvar: Cross-Model, reserva e mesmo fornecedor", () => {
+    const conexoes = [GROQ, GOOGLE, conexao({ id: ID_GROQ_2, provider: "groq", nome: "Groq reserva", ativo: false })];
+    const funcoes = [
+      estado("executor", { principal: { conexaoId: ID_GOOGLE, modelo: "gemini-3-pro" }, situacao: "ok" }),
+      estado("auditor", {
+        cadeia: [
+          {
+            origem: "ambiente",
+            provider: "google",
+            conexaoId: null,
+            conexaoNome: null,
+            modelo: "google/gemini-3.1-pro-preview",
+            familia: "google",
+            utilizavel: false,
+            motivo: "sem chave",
+          },
+        ],
+      }),
+    ];
+    // O Auditor não pode ser da família do Executor (Gemini → google).
+    const auditor = revisarEscolha("auditor", { principal: { conexaoId: ID_GOOGLE, modelo: "gemini-3-flash" }, reserva: null }, conexoes, funcoes);
+    expect(auditor.erros.join(" ")).toContain("mesma família");
+    // Llama (meta) no Auditor passa; reserva no mesmo fornecedor (e desativada) só avisa.
+    const ok = revisarEscolha(
+      "auditor",
+      {
+        principal: { conexaoId: ID_GROQ, modelo: "llama-3.3-70b-versatile" },
+        reserva: { conexaoId: ID_GROQ_2, modelo: "openai/gpt-oss-120b" },
+      },
+      conexoes,
+      funcoes,
+    );
+    expect(ok.erros).toEqual([]);
+    expect(ok.avisos.join(" ")).toContain("mesmo fornecedor");
+    expect(ok.avisos.join(" ")).toContain("desativada");
+    // Executor na família do Auditor da variável do servidor (google) é recusado.
+    const executor = revisarEscolha("executor", { principal: { conexaoId: ID_GOOGLE, modelo: "gemini-3-flash" }, reserva: null }, conexoes, funcoes);
+    expect(executor.erros.join(" ")).toContain("troque antes o Auditor");
+    // Reserva sozinho e reserva igual ao principal.
+    expect(
+      revisarEscolha("transcricao", { principal: null, reserva: { conexaoId: ID_GROQ, modelo: "whisper-large-v3" } }, conexoes, funcoes).erros,
+    ).toContain("Escolha o modelo principal antes do reserva.");
+    const repetido = { conexaoId: ID_GROQ, modelo: "whisper-large-v3-turbo" };
+    expect(revisarEscolha("transcricao", { principal: repetido, reserva: repetido }, conexoes, funcoes).erros).toContain(
+      "O reserva é o mesmo modelo do principal: escolha outro.",
+    );
+    expect(revisarEscolha("transcricao", { principal: repetido, reserva: null }, conexoes, funcoes).avisos.join(" ")).toContain(
+      "Sem reserva",
+    );
   });
 });
 

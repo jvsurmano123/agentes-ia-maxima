@@ -20,7 +20,6 @@ import {
   PgBossMessageQueue,
   WahaGowsDriver,
   WhatsAppChannelAdapter,
-  WhisperTranscriber,
   formatMarkdownForWhatsApp,
   processInboundMedia,
   splitWhatsAppMessage,
@@ -87,8 +86,8 @@ import { getAgentDefinition, requireAgentDefinition, type MaximaAgentDefinition 
 import { detectIrreversibleAction, requiresCriticalWorkflow, routeDemand } from "./hierarchy/router.js";
 import { createMaximaMemory, hardenMastraStorageFunctions, type MaximaMemory } from "./memory/memory.js";
 import { executarCobrancaPlanos, resumoCobranca } from "./metodologia/index.js";
-import { createRouterModelResolver, type ModelResolver } from "./models/model-resolver.js";
-import { ProviderCredentialResolver, providerForModelId } from "./models/provider-credentials.js";
+import { CentralIa, rotuloChamada } from "./models/central-ia.js";
+import { createCentralIaModelResolver, type ModelResolver } from "./models/model-resolver.js";
 import {
   checkCarteiraDisambiguation,
   checkRbac,
@@ -134,11 +133,11 @@ export interface MaximaRuntimeOptions {
   /** Organizações conhecidas (o GovernanceStore não lista tenants) — usadas pelo cron e pelo Admin. */
   knownOrganizationIds?: readonly string[];
   now?: () => Date;
-  /** Resolver de credenciais dos Provedores de IA (padrão: cofre `provedores_llm` + ambiente). */
-  credentials?: ProviderCredentialResolver;
-  /** Ambiente usado no fallback de chaves de provedores (padrão `process.env`). */
+  /** Central de IA (padrão: Conexões e Funções da Organização interna + variáveis do servidor). */
+  centralIa?: CentralIa;
+  /** Ambiente usado na reserva de emergência das chaves (padrão `process.env`). */
   env?: Record<string, string | undefined>;
-  /** Transcritor de áudio (padrão: Whisper/Speaches via WHISPER_BASE_URL). */
+  /** Transcritor de áudio fixo (testes). Padrão: montado a cada áudio pela função Transcrição. */
   transcriber?: AudioTranscriber | null;
   /**
    * Carrega as Sessões WAHA já registradas no GovernanceStore no canal (padrão `true`).
@@ -242,8 +241,8 @@ export interface MaximaRuntime {
   canonicalSkills: readonly SkillPopDocument[];
   memory: MaximaMemory | null;
   modelResolver: ModelResolver;
-  /** Credenciais dinâmicas dos Provedores de IA (cofre + ambiente, cache com invalidação). */
-  credentials: ProviderCredentialResolver;
+  /** Central de IA: Conexões e Funções de IA decididas a cada chamada (cache com invalidação). */
+  centralIa: CentralIa;
   cron: CronDispatcher;
   storageStatus: MastraStorageStatus;
   /** Inicializa o storage do Mastra (cria schema/tabelas). Nunca lança: registra o erro em `storageStatus`. */
@@ -262,7 +261,7 @@ export interface MaximaRuntime {
   /**
    * Esquece a Organização no runtime (após exclusão): sai do registro de Organizações
    * conhecidas (CronDispatcher, catálogo) e limpa os caches por Organização (grafo de
-   * agentes, credenciais dos Provedores de IA e desambiguações de Carteira pendentes).
+   * agentes, configuração da Central de IA e desambiguações de Carteira pendentes).
    */
   unregisterOrganization(organizationId: string): void;
   listOrganizationIds(): string[];
@@ -345,10 +344,16 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
       : new InMemoryGovernanceStore({ vaultKey: config.encryptionKey }));
 
   const toolRegistry = options.toolRegistry ?? new ToolRegistry();
-  const credentials =
-    options.credentials ??
-    new ProviderCredentialResolver({ store, ...(options.env ? { env: options.env } : {}), warn: (m) => console.warn(m) });
-  const modelResolver = options.modelResolver ?? createRouterModelResolver(config.models, { credentials });
+  const centralIa =
+    options.centralIa ??
+    new CentralIa({
+      store,
+      models: config.models,
+      whisper: config.whisper,
+      ...(options.env ? { env: options.env } : {}),
+      warn: (m) => console.warn(m),
+    });
+  const modelResolver = options.modelResolver ?? createCentralIaModelResolver(centralIa);
   const canonicalSkills = options.canonicalSkills ?? loadCanonicalSkills(options.sopsDir ? { sopsDir: options.sopsDir } : {});
 
   // Storage do Mastra (workflows suspensos, memória, traces) — Postgres quando há DATABASE_URL.
@@ -465,17 +470,9 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     config.whatsapp.queueMode === "direct" ||
     (config.whatsapp.queueMode === "auto" && config.whatsapp.isVercel);
 
-  const transcriber: AudioTranscriber | null =
-    options.transcriber !== undefined
-      ? options.transcriber
-      : config.whisper.baseUrl
-        ? new WhisperTranscriber({
-            baseUrl: config.whisper.baseUrl,
-            ...(config.whisper.apiKey ? { apiKey: config.whisper.apiKey } : {}),
-            model: config.whisper.model,
-            language: "pt",
-          })
-        : null;
+  /** Transcritor do áudio: fixo nos testes; senão montado na hora pela função Transcrição. */
+  const transcritorDoAudio = async (): Promise<AudioTranscriber | null> =>
+    options.transcriber !== undefined ? options.transcriber : centralIa.transcritor();
 
   const channelParts = options.channel ?? (() => {
     const resolvedDriverKind = (() => {
@@ -593,19 +590,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
       const def = (await definitionFor(id, ctx)) ?? requireAgentDefinition(id);
       return agentManager.describeModel(def);
     },
-    hasAuditorCredentials: options.modelResolver
-      ? undefined
-      : async (ctx, auditorModelId) => {
-          const orgs = [effectiveOrganizationId(ctx), ctx.organizationId];
-          const candidates = [auditorModelId, config.models.auditorFallback];
-          for (const modelId of candidates) {
-            const prov = providerForModelId(modelId);
-            if (!prov) return true;
-            const resolved = await credentials.resolve(orgs, prov);
-            if (resolved) return true;
-          }
-          return false;
-        },
+    hasAuditorCredentials: options.modelResolver ? undefined : async () => centralIa.temModelo("auditor"),
     memory,
     now,
     executeApprovedTool: async ({ contexto, specialistId, toolId, payload, approval }) => {
@@ -851,8 +836,11 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
       loadedSkills: [] as LoadedSkillRecord[],
       guardrailEvents: [] as RunState["guardrailEvents"],
       toolResolutions: [] as RunState["toolResolutions"],
+      modelCalls: [] as NonNullable<RunState["modelCalls"]>,
       modelUsed: null as string | null,
     };
+    /** Agente cujo modelo o Raio-X mostra (o roteado, ou o Max). */
+    let xrModelAgentId: string | null = null;
 
     // Histórico completo de conversas reais de WhatsApp (não inclui simulações `sim_*` do Playground).
     const shouldPersistHistory = !msg.messageId.startsWith("sim_");
@@ -941,11 +929,18 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
       loadedSkills?: readonly LoadedSkillRecord[];
       guardrailEvents?: RunState["guardrailEvents"];
       toolResolutions?: RunState["toolResolutions"];
+      modelCalls?: RunState["modelCalls"];
     }) => {
       xr.toolLog.push(...(src.toolLog ?? []));
       xr.loadedSkills.push(...(src.loadedSkills ?? []));
       xr.guardrailEvents.push(...(src.guardrailEvents ?? []));
       xr.toolResolutions.push(...(src.toolResolutions ?? []));
+      xr.modelCalls.push(...(src.modelCalls ?? []));
+      // Raio-X: o modelo que respondeu de fato (do agente roteado, se houver; senão o último).
+      const respondidas = xr.modelCalls.filter((c) => c.ok);
+      const doAgente = respondidas.filter((c) => c.agentId === xrModelAgentId);
+      const ultima = doAgente.at(-1) ?? respondidas.at(-1);
+      if (ultima) xr.modelUsed = rotuloChamada(ultima);
     };
 
     type Partial0 = Pick<InboundHandlingResult, "status" | "resposta" | "organizationId" | "effectiveOrganizationId" | "routing"> &
@@ -1125,7 +1120,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
         const processed = await processInboundMedia({
           driver: channelParts.driver,
           message: msg,
-          transcriber,
+          transcriber: msg.media.kind === "audio" ? await transcritorDoAudio() : null,
         });
         if (processed) {
           mediaAttachments = processed.attachments;
@@ -1420,6 +1415,8 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
 
     // Modelo efetivo e caminho (normal x Workflow Crítico) já são conhecidos aqui.
     const modelDef = routedDef ?? catalog.byId.get("orquestrador") ?? requireAgentDefinition("orquestrador");
+    if (!options.modelResolver) await centralIa.carregar().catch(() => undefined);
+    xrModelAgentId = modelDef.id;
     xr.modelUsed = agentManager.describeModel(modelDef).modelId;
     const criticalSpecialist = mode === "direto" ? (routedDef?.tier === 2 ? routedDef : null) : routedDef;
     const isCritical = !!criticalSpecialist && requiresCriticalWorkflow(criticalSpecialist.id, text, criticalSpecialist);
@@ -1736,7 +1733,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     canonicalSkills,
     memory,
     modelResolver,
-    credentials,
+    centralIa,
     cron,
     storageStatus,
     initStorage: async () => {
@@ -1768,7 +1765,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     unregisterOrganization: (id) => {
       knownOrgs.delete(id);
       agentManager.invalidate(id);
-      credentials.invalidate(id);
+      centralIa.invalidar();
       for (const key of [...pending.keys()]) if (key.startsWith(`${id}:`)) pending.delete(key);
     },
     listOrganizationIds: () => [...knownOrgs],

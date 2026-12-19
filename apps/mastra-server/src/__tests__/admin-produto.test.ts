@@ -1,5 +1,6 @@
 /**
- * API de Administração completa (migration 0003) + bootstrap + credenciais dinâmicas.
+ * API de Administração completa (migration 0003) + bootstrap.
+ * (A Central de IA — conexões, funções e modelos — tem a sua suíte: central-ia.test.ts.)
  *
  * Sem rede: InMemoryGovernanceStore, `fetch`/DNS injetados nos testes de conexão e
  * modelos roteirizados. Toda resposta HTTP é inspecionada para garantir que NENHUMA
@@ -17,38 +18,30 @@ import {
   AuthMeResponseSchema,
   CarteiraDetalhadaSchema,
   ExecutarAgendamentoResponseSchema,
-  ListProvedoresLlmResponseSchema,
   MetricasAuditoriaResponseSchema,
   PapelResponseSchema,
-  ProvedorLlmResponseSchema,
   SessaoWahaResponseSchema,
   TestarConexaoResponseSchema,
-  TestarProvedorLlmResponseSchema,
   UsuarioComPapeisSchema,
   UsuarioResponseSchema,
-  type RequestContextData,
 } from "@maxima/shared-types";
 import { ToolRegistry } from "@maxima/tool-registry";
-import { isBlockedAddress, probeConcessao, probeProvedorLlm, type FetchLike, type LookupLike } from "../admin/probes.js";
+import { isBlockedAddress, probeConcessao, probeConexaoIa, type FetchLike, type LookupLike } from "../admin/probes.js";
 import { createApp } from "../app.js";
 import { createTestConfig, type MaximaServerConfig } from "../config.js";
-import { MAXIMA_CTX_KEY } from "../context.js";
 import { bootstrapOrganizations, sessionNameForProfile } from "../dev-seed.js";
 import { loadEnvFiles, redactSecrets } from "../env.js";
 import { buildPgConnectionOptions } from "../memory/memory.js";
-import { createRouterModelResolver, dynamicModelFor, type ModelResolver } from "../models/model-resolver.js";
-import { ProviderCredentialResolver, providerForModelId } from "../models/provider-credentials.js";
+import type { ModelResolver } from "../models/model-resolver.js";
 import { createScriptedModel, type ScriptedReply } from "../models/scripted-model.js";
 import { createMaximaRuntime, type MaximaRuntime } from "../runtime.js";
 
 const TOKEN = "test-admin-token";
 const AUTH = { authorization: `Bearer ${TOKEN}` };
 const ENV_ANTHROPIC_KEY = "sk-ant-env-0123456789abcdefSEGREDO";
-const GOOGLE_KEY = "AIzaSyVAULT-google-0123456789-SEGREDO";
-const OPENAI_KEY = "sk-proj-vault-openai-0123456789-SEGREDO";
 const NOVA_SENHA_CONCESSAO = "rotacionado-segredo-concessao-XYZ987";
 const SEED_SECRETS = ["dev-erp-ob-token", "dev-central-maxima-token", "dev-maxsync-token", "dev-farmtell-token", "dev-pluggy-secret"];
-const ALL_SECRETS = [ENV_ANTHROPIC_KEY, GOOGLE_KEY, OPENAI_KEY, NOVA_SENHA_CONCESSAO, ...SEED_SECRETS];
+const ALL_SECRETS = [ENV_ANTHROPIC_KEY, NOVA_SENHA_CONCESSAO, ...SEED_SECRETS];
 
 // ---------------------------------------------------------------------------
 // Harness
@@ -369,65 +362,6 @@ describe("API de Administração completa", () => {
     expect((await call(h, "DELETE", org(h.orgs.agua, `/concessoes/${maxsync.id}`))).status).toBe(404);
   });
 
-  it("Provedores de IA: cofre vs ambiente, upsert sem vazar chave, teste real (fetch injetado) e exclusão", async () => {
-    const inicial = ListProvedoresLlmResponseSchema.parse((await call(h, "GET", org(h.orgs.luzia, "/provedores-llm"))).body);
-    expect(inicial.provedores.map((p) => [p.provider, p.origem])).toEqual([
-      ["anthropic", "ambiente"],
-      ["google", "ausente"],
-      ["openai", "ausente"],
-      ["deepseek", "ausente"],
-    ]);
-    expect(inicial.auditoriaCrossModelPronta).toBe(false);
-    expect(inicial.executorModel).toBe(h.config.models.executor);
-
-    expect((await call(h, "POST", org(h.orgs.luzia, "/provedores-llm"), { provider: "google" })).status).toBe(400);
-    expect((await call(h, "POST", org(h.orgs.luzia, "/provedores-llm"), { provider: "xai", apiKey: GOOGLE_KEY })).status).toBe(400);
-    const salvo = await call(h, "POST", org(h.orgs.luzia, "/provedores-llm"), { provider: "google", apiKey: GOOGLE_KEY });
-    expect(salvo.status).toBe(201);
-    expect(ProvedorLlmResponseSchema.parse(salvo.body)).toMatchObject({ provider: "google", hasKey: true, ativo: true });
-
-    const depois = ListProvedoresLlmResponseSchema.parse((await call(h, "GET", org(h.orgs.luzia, "/provedores-llm"))).body);
-    expect(depois.provedores.find((p) => p.provider === "google")).toMatchObject({ origem: "cofre", configurado: true });
-    expect(depois.familiasAtivas).toEqual(["anthropic", "google"]);
-    expect(depois.auditoriaCrossModelPronta).toBe(true);
-
-    // Teste: chama o endpoint REAL de modelos do Google com o header correto (fetch injetado).
-    h.setFetch(async () =>
-      Response.json({ models: Array.from({ length: 8 }, (_, i) => ({ name: `models/gemini-teste-${i}` })) }, { status: 200 }),
-    );
-    const teste = TestarProvedorLlmResponseSchema.parse((await call(h, "POST", org(h.orgs.luzia, "/provedores-llm/google/testar"))).body);
-    expect(teste).toMatchObject({ ok: true, origem: "cofre", statusCode: 200 });
-    expect(teste.modelsSample).toEqual(["gemini-teste-0", "gemini-teste-1", "gemini-teste-2", "gemini-teste-3", "gemini-teste-4"]);
-    const req = h.fetchCalls.at(-1)!;
-    expect(req.url).toMatch(/^https:\/\/generativelanguage\.googleapis\.com\/v1beta\/models/);
-    expect(req.headers["x-goog-api-key"]).toBe(GOOGLE_KEY);
-    expect((await h.store.listProvedoresLlm(h.orgs.luzia))[0]).toMatchObject({ ultimoTesteStatus: "ok" });
-
-    // Anthropic via ambiente: headers x-api-key + anthropic-version; 401 → ok=false.
-    h.setFetch(async () => new Response('{"error":"invalid x-api-key"}', { status: 401 }));
-    const anth = TestarProvedorLlmResponseSchema.parse((await call(h, "POST", org(h.orgs.luzia, "/provedores-llm/anthropic/testar"))).body);
-    expect(anth).toMatchObject({ ok: false, origem: "ambiente", statusCode: 401 });
-    expect(h.fetchCalls.at(-1)!.headers).toMatchObject({ "x-api-key": ENV_ANTHROPIC_KEY, "anthropic-version": "2023-06-01" });
-
-    // OpenAI com baseUrl customizada (Bearer) e DeepSeek ausente.
-    await call(h, "POST", org(h.orgs.luzia, "/provedores-llm"), { provider: "openai", apiKey: OPENAI_KEY, baseUrl: "https://gateway.example.com/v1" });
-    h.setFetch(async () => Response.json({ data: [{ id: "gpt-x" }] }));
-    const oa = TestarProvedorLlmResponseSchema.parse((await call(h, "POST", org(h.orgs.luzia, "/provedores-llm/openai/testar"))).body);
-    expect(oa).toMatchObject({ ok: true, modelsSample: ["gpt-x"] });
-    expect(h.fetchCalls.at(-1)).toMatchObject({ url: "https://gateway.example.com/v1/models", headers: { authorization: `Bearer ${OPENAI_KEY}` } });
-    const ds = TestarProvedorLlmResponseSchema.parse((await call(h, "POST", org(h.orgs.luzia, "/provedores-llm/deepseek/testar"))).body);
-    expect(ds).toMatchObject({ ok: false, origem: "ausente", statusCode: null });
-
-    expect((await call(h, "POST", org(h.orgs.luzia, "/provedores-llm/xai/testar"))).status).toBe(404);
-    expect(await call(h, "DELETE", org(h.orgs.luzia, "/provedores-llm/google"))).toEqual({ status: 200, body: { ok: true } });
-    expect((await call(h, "DELETE", org(h.orgs.luzia, "/provedores-llm/google"))).status).toBe(404);
-    const fim = ListProvedoresLlmResponseSchema.parse((await call(h, "GET", org(h.orgs.luzia, "/provedores-llm"))).body);
-    expect(fim.provedores.find((p) => p.provider === "google")!.origem).toBe("ausente");
-
-    // Nenhum audit log carrega a chave.
-    expect(JSON.stringify(await h.store.listAuditLogs(h.orgs.luzia, { limit: 1000 }))).not.toMatch(/SEGREDO/);
-  });
-
   it("Rotinas: valida agente/cron, cria com fuso padrão, edita, executa agora e o cron enxerga as mudanças", async () => {
     expect((await call(h, "POST", org(h.orgs.agua, "/agendamentos"), { agentId: "agente-inexistente", cronExpr: "0 7 * * *" })).status).toBe(400);
     expect((await call(h, "POST", org(h.orgs.agua, "/agendamentos"), { agentId: "fazenda-campo-rotina", cronExpr: "99 7 * * *" })).status).toBe(400);
@@ -607,97 +541,6 @@ describe("Rotina com falha de LLM", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Credenciais dinâmicas dos Provedores de IA
-// ---------------------------------------------------------------------------
-describe("ProviderCredentialResolver", () => {
-  async function setup() {
-    let clock = 1_000;
-    const store = new InMemoryGovernanceStore({ vaultKey: randomBytes(32).toString("hex") });
-    const interna = await store.createOrganizacao({ slug: "maxima", nome: "Máxima", tipo: "interna" });
-    const fazenda = await store.createOrganizacao({ slug: "fazenda", nome: "Fazenda", tipo: "cliente" });
-    const resolver = new ProviderCredentialResolver({
-      store,
-      env: { ANTHROPIC_API_KEY: ENV_ANTHROPIC_KEY, GOOGLE_GENERATIVE_AI_API_KEY: "env-google-key-123456" },
-      ttlMs: 10_000,
-      now: () => clock,
-    });
-    return { store, interna, fazenda, resolver, tick: (ms: number) => (clock += ms) };
-  }
-
-  it("prefere o cofre ao ambiente e segue a cadeia efetiva → própria → interna → ambiente", async () => {
-    const { store, interna, fazenda, resolver } = await setup();
-    expect(await resolver.resolve([fazenda.id], "anthropic")).toMatchObject({ origem: "ambiente", apiKey: ENV_ANTHROPIC_KEY });
-    expect(await resolver.resolve([fazenda.id], "deepseek")).toBeNull();
-
-    await store.upsertProvedorLlm(interna.id, { provider: "anthropic", apiKey: "sk-ant-interna-0123456789" });
-    resolver.invalidate(interna.id, "anthropic");
-    expect(await resolver.resolve([fazenda.id], "anthropic")).toMatchObject({ origem: "cofre", organizationId: interna.id, apiKey: "sk-ant-interna-0123456789" });
-
-    await store.upsertProvedorLlm(fazenda.id, { provider: "anthropic", apiKey: "sk-ant-fazenda-0123456789" });
-    resolver.invalidate(fazenda.id);
-    expect(await resolver.resolve([fazenda.id], "anthropic")).toMatchObject({ origem: "cofre", organizationId: fazenda.id, apiKey: "sk-ant-fazenda-0123456789" });
-
-    // Provedor inativo no cofre não vale: volta para a interna.
-    await store.upsertProvedorLlm(fazenda.id, { provider: "anthropic", ativo: false });
-    resolver.invalidate(fazenda.id, "anthropic");
-    expect((await resolver.resolve([fazenda.id], "anthropic"))!.organizationId).toBe(interna.id);
-  });
-
-  it("cache por TTL com invalidação explícita (upsert/exclusão pelo Painel)", async () => {
-    const { store, fazenda, resolver, tick } = await setup();
-    await store.upsertProvedorLlm(fazenda.id, { provider: "openai", apiKey: "sk-openai-primeira-0123" });
-    expect((await resolver.resolve([fazenda.id], "openai"))!.apiKey).toBe("sk-openai-primeira-0123");
-    await store.upsertProvedorLlm(fazenda.id, { provider: "openai", apiKey: "sk-openai-segunda-4567" });
-    expect((await resolver.resolve([fazenda.id], "openai"))!.apiKey).toBe("sk-openai-primeira-0123"); // ainda em cache
-    resolver.invalidate(fazenda.id, "openai");
-    expect((await resolver.resolve([fazenda.id], "openai"))!.apiKey).toBe("sk-openai-segunda-4567");
-    await store.deleteProvedorLlm(fazenda.id, "openai");
-    tick(10_001); // TTL expirado também renova
-    expect(await resolver.resolve([fazenda.id], "openai")).toBeNull();
-  });
-
-  it("modelo dinâmico injeta a chave do cofre da Organização da requisição (sem restart)", async () => {
-    const { store, fazenda, resolver } = await setup();
-    const ctx = { organizationId: fazenda.id, targetOrganizationId: null } as unknown as RequestContextData;
-    const rc = { get: (k: string) => (k === MAXIMA_CTX_KEY ? ctx : undefined) };
-
-    const anth = dynamicModelFor("anthropic/claude-sonnet-5-5", resolver);
-    expect(await anth({ requestContext: rc })).toBe("anthropic/claude-sonnet-5-5"); // ambiente: o Mastra lê a env
-
-    await store.upsertProvedorLlm(fazenda.id, { provider: "anthropic", apiKey: "sk-ant-cofre-0123456789", baseUrl: "https://proxy.example.com/v1" });
-    resolver.invalidate(fazenda.id);
-    // Anthropic: a baseUrl NÃO é repassada (o `url` do Mastra força cliente OpenAI-compatível).
-    expect(await anth({ requestContext: rc })).toEqual({ id: "anthropic/claude-sonnet-5-5", apiKey: "sk-ant-cofre-0123456789" });
-
-    await store.upsertProvedorLlm(fazenda.id, { provider: "deepseek", apiKey: "sk-deepseek-cofre-0123", baseUrl: "https://ds.example.com/v1" });
-    resolver.invalidate(fazenda.id);
-    expect(await dynamicModelFor("deepseek/deepseek-chat", resolver)({ requestContext: rc })).toEqual({
-      id: "deepseek/deepseek-chat",
-      apiKey: "sk-deepseek-cofre-0123",
-      url: "https://ds.example.com/v1",
-    });
-    // Gateways usam a credencial do próprio gateway.
-    expect(await dynamicModelFor("openrouter/anthropic/claude-x", resolver)({ requestContext: rc })).toBe("openrouter/anthropic/claude-x");
-    expect(providerForModelId("google/gemini-3.1-pro-preview")).toBe("google");
-    expect(providerForModelId("mastra/openai/gpt-5")).toBeNull();
-  });
-
-  it("resolver de produção mantém fallbacks e entrega funções dinâmicas com independência cross-model", async () => {
-    const { resolver } = await setup();
-    const config = createTestConfig();
-    const router = createRouterModelResolver(config.models, { credentials: resolver });
-    const def = { id: "auditor-cross-model", tier: 0 } as never;
-    const chain = router.resolve({ role: "auditor", agent: def }) as Array<{ model: unknown; maxRetries: number }>;
-    expect(chain).toHaveLength(2);
-    expect(typeof chain[0]!.model).toBe("function");
-    expect(router.describe({ role: "auditor", agent: def }).family).not.toBe(router.describe({ role: "especialista", agent: def }).family);
-    // Sem resolver de credenciais: strings estáticas (comportamento anterior).
-    const estatico = createRouterModelResolver(config.models).resolve({ role: "especialista", agent: def }) as Array<{ model: unknown }>;
-    expect(typeof estatico[0]!.model).toBe("string");
-  });
-});
-
-// ---------------------------------------------------------------------------
 // Probes (unitários), anti-SSRF, conexão Postgres e .env
 // ---------------------------------------------------------------------------
 describe("Probes e utilitários de boot", () => {
@@ -726,7 +569,7 @@ describe("Probes e utilitários de boot", () => {
     );
     expect(meta.ok).toBe(false);
     expect(chamadas).toBe(0);
-    const prov = await probeProvedorLlm({ provider: "google", apiKey: "k", baseUrl: "http://169.254.169.254/v1", origem: "cofre" }, { fetch });
+    const prov = await probeConexaoIa({ provider: "google", apiKey: "k", endpoint: "http://169.254.169.254/v1" }, { fetch });
     expect(prov.ok).toBe(false);
     expect(chamadas).toBe(0);
   });

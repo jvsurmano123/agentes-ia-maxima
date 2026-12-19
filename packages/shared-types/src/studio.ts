@@ -9,6 +9,7 @@ import { z } from "zod";
 import { CarteiraEntrySchema, NivelPermissaoSchema } from "./domain.js";
 import { AgentDefinitionSchema, AgentFrontSchema, CANONICAL_AGENT_IDS } from "./hierarchy.js";
 import { SkillPopFrontmatterSchema } from "./governance.js";
+import { familiaDoValorDeModelo } from "./modelos.js";
 
 // ---------------------------------------------------------------------------
 // Agentes estruturais (Nível 0) — nunca podem ser apagados (ADR-0010)
@@ -39,16 +40,12 @@ export const AgentIdSlugSchema = z
 // ---------------------------------------------------------------------------
 // Família de modelo (independência cross-model do Auditor)
 // ---------------------------------------------------------------------------
-/** Família do modelo a partir do id do Model Router (`anthropic/claude-sonnet-5-5` → `anthropic`). */
+/**
+ * Família do modelo do agente: id do Model Router (`anthropic/claude-sonnet-5-5` → `anthropic`)
+ * ou referência da Central de IA (`conexao:<id>/llama-3.3-70b` → `meta`). Ver `modelos.ts`.
+ */
 export function modelFamilyOf(modelId: string): string {
-  const id = modelId.trim().toLowerCase();
-  const slash = id.indexOf("/");
-  if (slash > 0) return id.slice(0, slash);
-  if (id.startsWith("claude")) return "anthropic";
-  if (id.startsWith("gemini")) return "google";
-  if (id.startsWith("gpt") || id.startsWith("o1") || id.startsWith("o3") || id.startsWith("o4")) return "openai";
-  if (id.startsWith("grok")) return "xai";
-  return id;
+  return familiaDoValorDeModelo(modelId);
 }
 
 /** `true` quando executor e auditor pertencem a famílias DIFERENTES (exigência do ADR-0007). */
@@ -186,6 +183,13 @@ export const EffectiveAgentSchema = AgentDefinitionSchema.extend({
   diretoria: DiretoriaAgenteSchema.optional(),
   /** Herança por camada (ADR-0012): de onde vem e o que foi ajustado nesta camada. */
   heranca: HerancaAgenteSchema.optional(),
+  /**
+   * Central de IA (ADR-0014): valor de `defaultModel` que significa "Padrão da plataforma".
+   * Com ele, quem escolhe o modelo é a Função de IA do agente (`funcaoIa`).
+   */
+  modeloPadrao: z.string().optional(),
+  /** Função de IA que atende o agente quando ele segue o padrão da plataforma. */
+  funcaoIa: z.enum(["roteador", "executor", "auditor"]).optional(),
 });
 export type EffectiveAgent = z.infer<typeof EffectiveAgentSchema>;
 

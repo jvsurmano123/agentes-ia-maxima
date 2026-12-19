@@ -60,6 +60,11 @@ export interface RunState {
   /** Definição efetiva (front/Diretor) do especialista roteado — usada pelos guards de Carteira. */
   routedSpecialist?: { front: AgentFront; parentDirectorId: string | null } | null;
   /**
+   * Chamadas de modelo concluídas (Central de IA): quem respondeu e quem falhou, por agente.
+   * O Raio-X mostra o modelo que respondeu de fato. Nunca contém chave.
+   */
+  modelCalls?: ModelCallRecord[];
+  /**
    * Ouvinte ao vivo (Playground em streaming). Definido via `attachRunEmitter` como
    * propriedade NÃO enumerável: não entra em snapshots/serializações do RequestContext.
    */
@@ -67,6 +72,19 @@ export interface RunState {
 }
 
 export type RunEventListener = (event: PlaygroundRunEvent) => void;
+
+/** Uma chamada de modelo concluída (Raio-X). */
+export interface ModelCallRecord {
+  agentId: string;
+  funcao: "roteador" | "executor" | "auditor" | "transcricao" | "fala";
+  /** De onde veio o modelo: escolhido para o agente, principal, reserva ou variável do servidor. */
+  origem: "agente" | "principal" | "reserva" | "ambiente";
+  routerId: string;
+  conexaoNome: string | null;
+  ok: boolean;
+  erro: string | null;
+  em: string;
+}
 
 /** Anexa o ouvinte ao vivo ao `RunState` (não enumerável; compartilhado com subagentes). */
 export function attachRunEmitter(run: RunState, listener: RunEventListener | undefined): RunState {

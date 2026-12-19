@@ -16,22 +16,29 @@ import {
   CreateSessaoWahaRequestSchema,
   CreateUsuarioRequestSchema,
   ExecutarAgendamentoResponseSchema,
+  CentralIaResponseSchema,
+  ConexaoIaSchema,
+  CreateConexaoIaRequestSchema,
+  IA_FUNCAO_LABELS,
+  IA_FUNCOES,
+  IA_FUNCOES_DESLIGADAS,
   LLM_PROVIDERS,
+  LLM_PROVIDER_ENDPOINT_PADRAO,
   LLM_PROVIDER_ENV_KEYS,
   LLM_PROVIDER_LABELS,
-  ListProvedoresLlmResponseSchema,
   LlmProviderSchema,
   MetricasAuditoriaResponseSchema,
-  ProvedorLlmResponseSchema,
-  ProvedorLlmTesteStatusSchema,
   SessaoWahaResponseSchema,
   TestarConexaoResponseSchema,
-  TestarProvedorLlmResponseSchema,
+  TestarIaFuncaoResponseSchema,
   UpdateAgendamentoRequestSchema,
   UpdateConcessaoRequestSchema,
+  UpdateConexaoIaRequestSchema,
+  UpdateIaFuncaoRequestSchema,
   UpdateUsuarioRequestSchema,
-  UpsertProvedorLlmRequestSchema,
   UsuarioComPapeisSchema,
+  endpointDaConexao,
+  tiposDeConexaoDaFuncao,
 } from "../index.js";
 
 const ORG = "6f1c2a0e-4b8d-4f3a-9c1e-2d7b5a8e9f10";
@@ -40,17 +47,21 @@ const USER = "3a2b1c0d-9e8f-4a7b-b6c5-d4e3f2a1b0c9";
 const AUTH = "9d8c7b6a-5f4e-4d3c-a2b1-0f9e8d7c6b5a";
 const ISO = "2026-12-17T12:00:00.000Z";
 
-const provedor = {
+const conexao = {
   id: "1e2d3c4b-5a69-4788-9a6b-5c4d3e2f1a0b",
   organizationId: ORG,
   provider: "anthropic" as const,
-  nome: "Anthropic (Claude)",
+  nome: "Anthropic da Máxima",
   baseUrl: null,
+  endpoint: "https://api.anthropic.com/v1",
   ativo: true,
   hasKey: true,
   keyHint: "sk-ant…a1b2",
-  ultimoTesteEm: null,
-  ultimoTesteStatus: null,
+  modelos: ["claude-sonnet-5-5", "claude-haiku-5-5"],
+  ultimoTesteEm: ISO,
+  ultimoTesteStatus: "ok" as const,
+  ultimoTesteMensagem: "Chave válida: 2 modelos.",
+  emUso: ["Executor (principal)"],
   criadoEm: ISO,
   atualizadoEm: ISO,
 };
@@ -173,72 +184,137 @@ describe("Admin — Concessões de Ferramenta", () => {
   });
 });
 
-describe("Admin — Provedores de IA (cofre Cross-Model)", () => {
-  it("os 4 provedores têm rótulo e variável de ambiente de fallback", () => {
-    expect([...LLM_PROVIDERS]).toEqual(["anthropic", "google", "openai", "deepseek"]);
+describe("Admin — Central de IA (Conexões e Funções de IA)", () => {
+  it("os 6 tipos de conexão têm rótulo, variável do servidor (quando existe) e endpoint padrão", () => {
+    expect([...LLM_PROVIDERS]).toEqual(["anthropic", "google", "openai", "deepseek", "groq", "openai_compativel"]);
     expect(Object.keys(LLM_PROVIDER_LABELS).sort()).toEqual([...LLM_PROVIDERS].sort());
     expect(Object.keys(LLM_PROVIDER_ENV_KEYS).sort()).toEqual([...LLM_PROVIDERS].sort());
-    expect(LLM_PROVIDER_LABELS.anthropic).toBe("Anthropic (Claude)");
+    expect(Object.keys(LLM_PROVIDER_ENDPOINT_PADRAO).sort()).toEqual([...LLM_PROVIDERS].sort());
+    expect(LLM_PROVIDER_LABELS.openai_compativel).toBe("Compatível com OpenAI");
     expect(LLM_PROVIDER_ENV_KEYS.google).toBe("GOOGLE_GENERATIVE_AI_API_KEY");
+    expect(LLM_PROVIDER_ENV_KEYS.groq).toBe("GROQ_API_KEY");
+    expect(LLM_PROVIDER_ENV_KEYS.openai_compativel).toBeNull();
+    expect(LLM_PROVIDER_ENDPOINT_PADRAO.groq).toBe("https://api.groq.com/openai/v1");
+    expect(LLM_PROVIDER_ENDPOINT_PADRAO.openai_compativel).toBeNull();
+    expect(endpointDaConexao("groq", null)).toBe("https://api.groq.com/openai/v1");
+    expect(endpointDaConexao("anthropic", " https://proxy.exemplo.com/v1 ")).toBe("https://proxy.exemplo.com/v1");
     expect(LlmProviderSchema.safeParse("mistral").success).toBe(false);
-    expect(ProvedorLlmTesteStatusSchema.options).toEqual(["ok", "falha"]);
   });
 
-  it("UpsertProvedorLlmRequestSchema: apiKey opcional (edição), aparada, sem espaços; baseUrl só http(s)", () => {
-    expect(UpsertProvedorLlmRequestSchema.parse({ provider: "google", ativo: false })).toEqual({ provider: "google", ativo: false });
-    expect(UpsertProvedorLlmRequestSchema.parse({ provider: "anthropic", apiKey: "  sk-ant-api03-abcdef  " }).apiKey).toBe(
-      "sk-ant-api03-abcdef",
-    );
-    expect(UpsertProvedorLlmRequestSchema.safeParse({ provider: "anthropic", apiKey: "curta" }).success).toBe(false);
-    expect(UpsertProvedorLlmRequestSchema.safeParse({ provider: "anthropic", apiKey: "sk ant 123456" }).success).toBe(false);
-    expect(UpsertProvedorLlmRequestSchema.safeParse({ provider: "anthropic", apiKey: "x".repeat(513) }).success).toBe(false);
-    expect(UpsertProvedorLlmRequestSchema.safeParse({ provider: "mistral", apiKey: "sk-12345678" }).success).toBe(false);
+  it("funções: 5, com a Fala desligada; a Transcrição só aceita tipos com API de áudio", () => {
+    expect([...IA_FUNCOES]).toEqual(["roteador", "executor", "auditor", "transcricao", "fala"]);
+    expect(IA_FUNCAO_LABELS.transcricao).toBe("Transcrição");
+    expect(IA_FUNCOES_DESLIGADAS).toEqual(["fala"]);
+    expect(tiposDeConexaoDaFuncao("executor")).toEqual(LLM_PROVIDERS);
+    expect(tiposDeConexaoDaFuncao("transcricao")).toEqual(["groq", "openai", "openai_compativel"]);
+    expect(tiposDeConexaoDaFuncao("fala")).toEqual([]);
+  });
+
+  it("CreateConexaoIaRequestSchema: chave obrigatória, aparada e sem espaços; endpoint http(s); compatível exige endpoint", () => {
+    const ok = CreateConexaoIaRequestSchema.parse({ provider: "groq", nome: " Groq da Máxima ", apiKey: "  gsk_abcdef123  " });
+    expect(ok).toEqual({ provider: "groq", nome: "Groq da Máxima", apiKey: "gsk_abcdef123" });
+    expect(CreateConexaoIaRequestSchema.safeParse({ provider: "groq", nome: "Groq" }).success).toBe(false);
+    expect(CreateConexaoIaRequestSchema.safeParse({ provider: "groq", nome: "Groq", apiKey: "curta" }).success).toBe(false);
+    expect(CreateConexaoIaRequestSchema.safeParse({ provider: "groq", nome: "Groq", apiKey: "gsk abc 123456" }).success).toBe(false);
+    expect(CreateConexaoIaRequestSchema.safeParse({ provider: "groq", nome: "Groq", apiKey: "x".repeat(513) }).success).toBe(false);
+    expect(CreateConexaoIaRequestSchema.safeParse({ provider: "mistral", nome: "M", apiKey: "sk-12345678" }).success).toBe(false);
     expect(
-      UpsertProvedorLlmRequestSchema.parse({ provider: "openai", baseUrl: "https://gateway.example.com/v1" }).baseUrl,
-    ).toBe("https://gateway.example.com/v1");
-    expect(UpsertProvedorLlmRequestSchema.parse({ provider: "openai", baseUrl: null }).baseUrl).toBeNull();
-    expect(UpsertProvedorLlmRequestSchema.safeParse({ provider: "openai", baseUrl: "ftp://gateway" }).success).toBe(false);
-    expect(UpsertProvedorLlmRequestSchema.safeParse({ provider: "openai", baseUrl: "javascript:alert(1)" }).success).toBe(false);
-  });
-
-  it("ProvedorLlmResponseSchema descarta qualquer material de chave que vaze do servidor", () => {
-    const vazado = { ...provedor, apiKey: "sk-ant-api03-SEGREDO", encryptedApiKey: "v1:a:b:c" };
-    const saida = ProvedorLlmResponseSchema.parse(vazado);
-    expect(saida).toEqual(provedor);
-    expect(JSON.stringify(saida)).not.toMatch(/SEGREDO|v1:/);
-  });
-
-  it("ListProvedoresLlmResponseSchema consolida cofre, ambiente e prontidão cross-model", () => {
-    const resp = ListProvedoresLlmResponseSchema.parse({
-      provedores: [
-        { provider: "anthropic", label: "Anthropic (Claude)", origem: "cofre", configurado: true, ativo: true, registro: provedor },
-        { provider: "google", label: "Google Gemini", origem: "ambiente", configurado: true, ativo: true, registro: null },
-        { provider: "openai", label: "OpenAI", origem: "ausente", configurado: false, ativo: false, registro: null },
-      ],
-      familiasAtivas: ["anthropic", "google"],
-      auditoriaCrossModelPronta: true,
-      executorModel: "anthropic/claude-sonnet-5-5",
-      auditorModel: "google/gemini-3.1-pro-preview",
-    });
-    expect(resp.provedores[0]?.registro?.keyHint).toBe("sk-ant…a1b2");
+      CreateConexaoIaRequestSchema.safeParse({ provider: "openai_compativel", nome: "vLLM", apiKey: "sk-12345678" }).success,
+    ).toBe(false);
     expect(
-      ListProvedoresLlmResponseSchema.safeParse({ ...resp, provedores: [{ ...resp.provedores[0], origem: "planilha" }] }).success,
+      CreateConexaoIaRequestSchema.parse({
+        provider: "openai_compativel",
+        nome: "vLLM",
+        apiKey: "sk-12345678",
+        baseUrl: "https://llm.exemplo.com/v1",
+      }).baseUrl,
+    ).toBe("https://llm.exemplo.com/v1");
+    expect(
+      CreateConexaoIaRequestSchema.safeParse({ provider: "openai", nome: "OpenAI", apiKey: "sk-12345678", baseUrl: "ftp://x" }).success,
+    ).toBe(false);
+    expect(
+      CreateConexaoIaRequestSchema.safeParse({ provider: "openai", nome: "OpenAI", apiKey: "sk-12345678", baseUrl: "javascript:alert(1)" })
+        .success,
     ).toBe(false);
   });
 
-  it("TestarProvedorLlmResponseSchema", () => {
-    const ok = {
+  it("UpdateConexaoIaRequestSchema exige ao menos um campo; baseUrl null volta ao padrão", () => {
+    expect(UpdateConexaoIaRequestSchema.safeParse({}).success).toBe(false);
+    expect(UpdateConexaoIaRequestSchema.parse({ baseUrl: null })).toEqual({ baseUrl: null });
+    expect(UpdateConexaoIaRequestSchema.parse({ ativo: false })).toEqual({ ativo: false });
+    expect(UpdateConexaoIaRequestSchema.safeParse({ provider: "google" }).success).toBe(false);
+  });
+
+  it("UpdateIaFuncaoRequestSchema: conexão + modelo; reserva só com principal", () => {
+    const principal = { conexaoId: conexao.id, modelo: " claude-sonnet-5-5 " };
+    expect(UpdateIaFuncaoRequestSchema.parse({ principal }).principal).toEqual({ conexaoId: conexao.id, modelo: "claude-sonnet-5-5" });
+    expect(UpdateIaFuncaoRequestSchema.parse({ principal: null, reserva: null })).toEqual({ principal: null, reserva: null });
+    expect(UpdateIaFuncaoRequestSchema.safeParse({ principal: null, reserva: principal }).success).toBe(false);
+    expect(UpdateIaFuncaoRequestSchema.safeParse({ principal: { conexaoId: "x", modelo: "m" } }).success).toBe(false);
+    expect(UpdateIaFuncaoRequestSchema.safeParse({ principal: { conexaoId: conexao.id, modelo: "" } }).success).toBe(false);
+  });
+
+  it("ConexaoIaSchema descarta qualquer material de chave que vaze do servidor", () => {
+    const vazado = { ...conexao, apiKey: "sk-ant-api03-SEGREDO", encryptedApiKey: "v1:a:b:c" };
+    const saida = ConexaoIaSchema.parse(vazado);
+    expect(saida).toEqual(conexao);
+    expect(JSON.stringify(saida)).not.toMatch(/SEGREDO|v1:/);
+  });
+
+  it("CentralIaResponseSchema consolida conexões, funções com a cadeia efetiva, alertas e variáveis do servidor", () => {
+    const resp = CentralIaResponseSchema.parse({
+      organizationId: ORG,
+      conexoes: [conexao],
+      funcoes: [
+        {
+          funcao: "executor",
+          principal: { conexaoId: conexao.id, modelo: "claude-sonnet-5-5" },
+          reserva: null,
+          parametros: {},
+          cadeia: [
+            {
+              origem: "principal",
+              provider: "anthropic",
+              conexaoId: conexao.id,
+              conexaoNome: conexao.nome,
+              modelo: "claude-sonnet-5-5",
+              familia: "anthropic",
+              utilizavel: true,
+              motivo: null,
+            },
+          ],
+          situacao: "ok",
+          mensagem: "Usa Claude Sonnet 5.5 (Anthropic da Máxima).",
+          atualizadoPor: "Operador",
+          atualizadoEm: ISO,
+        },
+      ],
+      alertas: [{ funcao: "executor", tipo: "principal_falhou", mensagem: "O principal falhou; o reserva respondeu.", em: ISO }],
+      ambiente: [{ provider: "anthropic", variavel: "ANTHROPIC_API_KEY", configurada: true }],
+      crossModel: { ok: true, mensagem: "Executor (anthropic) e Auditor (google) são de famílias diferentes." },
+      cofreEfemero: false,
+    });
+    expect(resp.conexoes[0]?.keyHint).toBe("sk-ant…a1b2");
+    expect(CentralIaResponseSchema.safeParse({ ...resp, funcoes: [{ ...resp.funcoes[0], situacao: "quebrada" }] }).success).toBe(false);
+  });
+
+  it("TestarIaFuncaoResponseSchema registra quem respondeu e cada tentativa", () => {
+    const r = {
       ok: true,
-      provider: "deepseek",
-      origem: "cofre",
-      latencyMs: 300,
-      statusCode: 200,
-      modelsSample: ["deepseek-chat"],
-      mensagem: "Chave válida.",
+      funcao: "auditor",
+      respondeu: "reserva",
+      modelo: "gpt-5.2",
+      latencyMs: 820,
+      amostra: "ok",
+      tentativas: [
+        { origem: "principal", modelo: "gemini-3.1-pro-preview", ok: false, mensagem: "HTTP 401", latencyMs: 300 },
+        { origem: "reserva", modelo: "gpt-5.2", ok: true, mensagem: "Respondeu.", latencyMs: 520 },
+      ],
+      mensagem: "O principal falhou; o reserva respondeu.",
       testadoEm: ISO,
     };
-    expect(TestarProvedorLlmResponseSchema.parse(ok)).toEqual(ok);
-    expect(TestarProvedorLlmResponseSchema.safeParse({ ...ok, latencyMs: 1.5 }).success).toBe(false);
+    expect(TestarIaFuncaoResponseSchema.parse(r)).toEqual(r);
+    expect(TestarIaFuncaoResponseSchema.safeParse({ ...r, latencyMs: 1.5 }).success).toBe(false);
   });
 });
 

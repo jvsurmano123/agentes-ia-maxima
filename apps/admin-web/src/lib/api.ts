@@ -77,12 +77,9 @@ import {
   normalizarCarteiraDetalhada,
   normalizarExecucao,
   normalizarGrupoWhatsapp,
-  normalizarListaProvedores,
   normalizarMetricasAuditoria,
   normalizarPapel,
-  normalizarProvedorLlm,
   normalizarTesteConexao,
-  normalizarTesteProvedor,
   normalizarUsuario,
   normalizarUsuarioComPapeis,
   registroDe,
@@ -97,15 +94,11 @@ import type {
   CreateSessaoWahaRequest,
   CreateUsuarioRequest,
   ExecutarAgendamentoResponse,
-  ListProvedoresLlmResponse,
-  LlmProvider,
   McpOAuthStartRequest,
   McpOAuthStartResponse,
   MetricasAuditoriaResponse,
   PapelResponse,
-  ProvedorLlmResponse,
   TestarConexaoResponse,
-  TestarProvedorLlmResponse,
   UpdateAgendamentoRequest,
   UpdateCarteiraRequest,
   UpdateConcessaoRequest,
@@ -115,16 +108,31 @@ import type {
   UpdateSessaoWahaRequest,
   UpdateUnidadeRequest,
   UpdateUsuarioRequest,
-  UpsertProvedorLlmRequest,
   UsuarioComPapeis,
   UsuarioResponse,
 } from "@maxima/shared-types";
 import {
   AgenteOcultoSchema,
   AtualizarPedidoAgenteResponseSchema,
+  CentralIaResponseSchema,
   EquipeSchema,
+  IaFuncaoEstadoSchema,
   ImpactoModeloSchema,
   PedidoAgenteSchema,
+  SalvarConexaoIaResponseSchema,
+  StudioModelosResponseSchema,
+  TestarConexaoIaResponseSchema,
+  TestarIaFuncaoResponseSchema,
+  type CentralIaResponse,
+  type CreateConexaoIaRequest,
+  type IaFuncao,
+  type IaFuncaoEstado,
+  type SalvarConexaoIaResponse,
+  type StudioModelosResponse,
+  type TestarConexaoIaResponse,
+  type TestarIaFuncaoResponse,
+  type UpdateConexaoIaRequest,
+  type UpdateIaFuncaoRequest,
   type AgenteOculto,
   type AtualizarPedidoAgenteRequest,
   type AtualizarPedidoAgenteResponse,
@@ -893,6 +901,8 @@ const MENSAGENS_ERRO_PADRAO: Record<string, string> = {
   SESSAO_EXPIRADA: "Sessão ausente ou expirada. Entre novamente.",
   ORGANIZACAO_INTERNA_PROTEGIDA: "A Organização interna Máxima é protegida: não pode ser apagada nem desativada.",
   ORGANIZACAO_INTERNA_UNICA: "A Máxima já é a Organização interna da plataforma: toda Organização nova é cliente.",
+  COFRE_SEM_CHAVE_MESTRA:
+    "O servidor está sem a chave-mestra do cofre (CREDENTIALS_ENCRYPTION_KEY): uma chave salva agora ficaria ilegível depois de reiniciar.",
 };
 
 const CHAVES_REMOCAO_ORGANIZACAO = [
@@ -2362,36 +2372,70 @@ export class AdminApiClient {
     );
   }
 
-  // Provedores de IA (cofre Cross-Model) ---------------------------------------------
+  // Central de IA (ADR-0014) -----------------------------------------------------------
+  // Só Nível 4 da Máxima. As respostas passam pelos schemas de `@maxima/shared-types`;
+  // nenhuma traz chave (só `hasKey`/`keyHint`).
 
-  listProvedoresLlm(orgId: string): Promise<StudioResult<ListProvedoresLlmResponse>> {
-    return this.leitura(`${this.orgPath(orgId)}/provedores-llm`, (data) => normalizarListaProvedores(data));
+  private iaConexaoPath(conexaoId: string): string {
+    return `/api/admin/ia/conexoes/${encodeURIComponent(conexaoId)}`;
   }
 
-  /** Cria/atualiza o provedor. `apiKey` é write-only: só segue quando preenchida. */
-  salvarProvedorLlm(orgId: string, input: UpsertProvedorLlmRequest): Promise<StudioResult<ProvedorLlmResponse | null>> {
-    const body: Record<string, unknown> = { provider: input.provider };
-    if (input.nome && input.nome.trim()) body.nome = input.nome.trim();
-    if (input.apiKey && input.apiKey.trim()) body.apiKey = input.apiKey.trim();
-    if (input.baseUrl !== undefined) body.baseUrl = input.baseUrl && input.baseUrl.trim() ? input.baseUrl.trim() : null;
-    if (input.ativo !== undefined) body.ativo = input.ativo;
-    return this.mutacao(`${this.orgPath(orgId)}/provedores-llm`, "POST", body, (data) =>
-      normalizarProvedorLlm(registroDe(data, ["provedor", "provider"])),
-    );
+  getCentralIa(): Promise<StudioResult<CentralIaResponse>> {
+    return this.leitura("/api/admin/ia", (data) => {
+      const parsed = CentralIaResponseSchema.safeParse(data);
+      return parsed.success ? parsed.data : null;
+    });
   }
 
-  removerProvedorLlm(orgId: string, provider: LlmProvider): Promise<StudioResult<null>> {
-    return this.mutacao(`${this.orgPath(orgId)}/provedores-llm/${encodeURIComponent(provider)}`, "DELETE", undefined, () => null);
+  /** Cria a conexão e já devolve o primeiro teste. A chave é só de escrita. */
+  criarConexaoIa(input: CreateConexaoIaRequest): Promise<StudioResult<SalvarConexaoIaResponse>> {
+    return this.escrita("/api/admin/ia/conexoes", "POST", input, (data) => {
+      const parsed = SalvarConexaoIaResponseSchema.safeParse(data);
+      return parsed.success ? parsed.data : null;
+    });
   }
 
-  testarProvedorLlm(orgId: string, provider: LlmProvider): Promise<StudioResult<TestarProvedorLlmResponse>> {
-    const agoraIso = this.now().toISOString();
-    return this.escrita(
-      `${this.orgPath(orgId)}/provedores-llm/${encodeURIComponent(provider)}/testar`,
-      "POST",
-      undefined,
-      (data) => normalizarTesteProvedor(data, provider, agoraIso),
-    );
+  /** Muda nome, endpoint, situação ou chave (só quando enviada). Chave ou endpoint novos são testados na hora. */
+  atualizarConexaoIa(conexaoId: string, patch: UpdateConexaoIaRequest): Promise<StudioResult<SalvarConexaoIaResponse>> {
+    return this.escrita(this.iaConexaoPath(conexaoId), "PUT", patch, (data) => {
+      const parsed = SalvarConexaoIaResponseSchema.safeParse(data);
+      return parsed.success ? parsed.data : null;
+    });
+  }
+
+  removerConexaoIa(conexaoId: string): Promise<StudioResult<null>> {
+    return this.mutacao(this.iaConexaoPath(conexaoId), "DELETE", undefined, () => null);
+  }
+
+  testarConexaoIa(conexaoId: string): Promise<StudioResult<TestarConexaoIaResponse>> {
+    return this.escrita(`${this.iaConexaoPath(conexaoId)}/testar`, "POST", undefined, (data) => {
+      const parsed = TestarConexaoIaResponseSchema.safeParse(data);
+      return parsed.success ? parsed.data : null;
+    });
+  }
+
+  /** Principal e reserva de uma Função de IA. O servidor recusa Executor e Auditor da mesma família. */
+  atualizarIaFuncao(funcao: IaFuncao, input: UpdateIaFuncaoRequest): Promise<StudioResult<IaFuncaoEstado>> {
+    return this.escrita(`/api/admin/ia/funcoes/${encodeURIComponent(funcao)}`, "PUT", input, (data) => {
+      const parsed = IaFuncaoEstadoSchema.safeParse(data);
+      return parsed.success ? parsed.data : null;
+    });
+  }
+
+  /** Uma chamada mínima pela cadeia da função (principal → reserva → variável do servidor). */
+  testarIaFuncao(funcao: IaFuncao): Promise<StudioResult<TestarIaFuncaoResponse>> {
+    return this.escrita(`/api/admin/ia/funcoes/${encodeURIComponent(funcao)}/testar`, "POST", undefined, (data) => {
+      const parsed = TestarIaFuncaoResponseSchema.safeParse(data);
+      return parsed.success ? parsed.data : null;
+    });
+  }
+
+  /** Modelos das conexões ativas para o seletor do Studio e o que o "Padrão da plataforma" usa agora. */
+  getStudioModelos(orgId: string): Promise<StudioResult<StudioModelosResponse>> {
+    return this.leitura(`${this.orgPath(orgId)}/studio/modelos`, (data) => {
+      const parsed = StudioModelosResponseSchema.safeParse(data);
+      return parsed.success ? parsed.data : null;
+    });
   }
 
   // Rotinas (agendamentos) ------------------------------------------------------

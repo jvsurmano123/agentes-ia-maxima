@@ -295,6 +295,24 @@ describe("Media pipeline (Whisper + image + PDF)", () => {
     expect(fetchMock).toHaveBeenCalledOnce();
   });
 
+  it("reports the provider's error message, not the raw JSON body", async () => {
+    const corpo = { error: { message: "Invalid API Key", type: "invalid_request_error", code: "invalid_api_key" } };
+    const transcriber = new WhisperTranscriber({
+      baseUrl: "https://api.groq.com/openai/v1",
+      apiKey: "gsk_invalida",
+      model: "whisper-large-v3-turbo",
+      fetch: vi.fn(async () => jsonResp(corpo, 401)),
+    });
+    const audio = { buffer: Buffer.from("fake-ogg-bytes"), mimeType: "audio/ogg" };
+    await expect(transcriber.transcribe(audio)).rejects.toThrow("Whisper respondeu HTTP 401: Invalid API Key");
+
+    const textual = new WhisperTranscriber({
+      baseUrl: "https://whisper.example.com/v1",
+      fetch: vi.fn(async () => new Response("upstream timeout", { status: 504 })),
+    });
+    await expect(textual.transcribe(audio)).rejects.toThrow("Whisper respondeu HTTP 504: upstream timeout");
+  });
+
   it("converts inbound image and PDF into multimodal attachments", async () => {
     const driver = new InMemoryChannelDriver({ sessions: { s1: "farm" } });
     const imgMsg = driver.simulateInboundMessage({

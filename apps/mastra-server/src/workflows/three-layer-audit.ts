@@ -94,6 +94,21 @@ const ExecutorXRaySchema = z.object({
     z.object({ agentId: z.string(), organizationId: z.string(), toolIds: z.array(z.string()), missing: z.array(z.string()) }),
   ),
   guardrailEvents: z.array(z.object({ guard: z.string(), agentId: z.string(), motivo: z.string() })),
+  /** Chamadas de modelo da execução (Central de IA): quem respondeu e quem falhou. */
+  modelCalls: z
+    .array(
+      z.object({
+        agentId: z.string(),
+        funcao: z.enum(["roteador", "executor", "auditor", "transcricao", "fala"]),
+        origem: z.enum(["agente", "principal", "reserva", "ambiente"]),
+        routerId: z.string(),
+        conexaoNome: z.string().nullable(),
+        ok: z.boolean(),
+        erro: z.string().nullable(),
+        em: z.string(),
+      }),
+    )
+    .optional(),
 });
 export type ExecutorXRay = z.infer<typeof ExecutorXRaySchema>;
 
@@ -340,6 +355,7 @@ export function createThreeLayerAuditWorkflow(deps: ThreeLayerAuditDeps) {
         xray: {
           loadedSkills: [...runState.loadedSkills],
           toolResolutions: [...runState.toolResolutions],
+          modelCalls: [...(runState.modelCalls ?? [])],
           guardrailEvents: [
             ...runState.guardrailEvents,
             ...(result.tripwire ? [{ guard: result.tripwire.processorId ?? "tripwire", agentId: inputData.executorAgentId, motivo: result.tripwire.reason }] : []),
@@ -427,7 +443,7 @@ export function createThreeLayerAuditWorkflow(deps: ThreeLayerAuditDeps) {
             veredito: "NAO_APLICAVEL" as const,
             divergencias: [],
             parecer:
-              "Auditoria Cross-Model pendente de chave do 2º provedor (Google Gemini ou OpenAI) em Ferramentas → Provedores de IA; resposta conceitual sem cálculos ou ações irreversíveis.",
+              "Auditoria Cross-Model pendente: a função Auditor está sem modelo utilizável (Central de IA → Uso da IA); resposta conceitual sem cálculos ou ações irreversíveis.",
             auditorModel,
             familiasDistintas,
             historicoExecutorCompartilhado: false as const,
@@ -441,7 +457,7 @@ export function createThreeLayerAuditWorkflow(deps: ThreeLayerAuditDeps) {
           veredito: "DIVERGENTE" as const,
           divergencias: [
             semCredencial
-              ? "Auditor Cross-Model indisponível: cadastre uma chave de API do 2º provedor (Google Gemini ou OpenAI) em Ferramentas → Provedores de IA."
+              ? "Auditor Cross-Model indisponível: escolha um modelo de outra família para a função Auditor na Central de IA."
               : `Falha ao acionar o Auditor Cross-Model: ${msg.slice(0, 200)}`,
           ],
           parecer: "Falha segura (ADR-0007): demanda crítica retida para revisão humana porque o auditor independente não pôde validar a saída.",

@@ -1,17 +1,18 @@
 /**
- * Resolução de modelos injetável (ADR-0009).
+ * Resolução de modelos injetável (ADR-0009, ADR-0014).
  *
- * - Produção: strings do Mastra Model Router com fallbacks (`ModelWithRetries[]`),
- *   Executor e Auditor Cross-Model em FAMÍLIAS distintas.
+ * - Produção: a Central de IA decide, a cada chamada, a cadeia principal → reserva → variável
+ *   do servidor de cada Função de IA (Roteador, Executor, Auditor), com Executor e Auditor em
+ *   FAMÍLIAS distintas.
+ * - Sem Central (scripts e testes): strings do Mastra Model Router das variáveis do servidor.
  * - Testes: qualquer `MastraModelConfig` (ex.: `createScriptedModel`) sem chamadas reais.
  */
 import type { ModelWithRetries } from "@mastra/core/agent";
-import type { MastraModelConfig, WidenedMastraModelConfig } from "@mastra/core/llm";
-import type { RequestContextData } from "@maxima/shared-types";
+import type { MastraModelConfig } from "@mastra/core/llm";
 import { assertCrossModelIndependence, modelFamily, type ModelConfig } from "../config.js";
-import { effectiveOrganizationId, MAXIMA_CTX_KEY } from "../context.js";
+import { MAXIMA_RUN_STATE_KEY, type RunState } from "../context.js";
 import type { MaximaAgentDefinition } from "../hierarchy/catalog.js";
-import { providerForModelId, type ProviderCredentialResolver } from "./provider-credentials.js";
+import type { CentralIa, FuncaoLlm } from "./central-ia.js";
 
 export type ModelRole = "orquestrador" | "diretor" | "especialista" | "auditor" | "arquiteto";
 
@@ -19,9 +20,9 @@ export interface ModelRequest {
   role: ModelRole;
   agent: MaximaAgentDefinition;
   /**
-   * Modelo EXPLÍCITO do agente (override do Studio ou agente customizado com
-   * `defaultModel` diferente do canônico). O resolver de produção o usa como primário,
-   * mantendo os fallbacks; resolvers roteirizados de teste podem ignorá-lo.
+   * Modelo EXPLÍCITO do agente (escolhido no Studio, ou `defaultModel` diferente do canônico).
+   * Vira o primeiro degrau; o principal e o reserva da função continuam atrás dele. Resolvers
+   * roteirizados de teste podem ignorá-lo.
    */
   modelId?: string;
 }
@@ -31,10 +32,15 @@ export interface ModelDescription {
   family: string;
 }
 
+type RequestContextLike = { get(key: string): unknown };
+
+/** Cadeia decidida na hora da chamada (o `Agent` do Mastra aceita função que devolve a cadeia). */
+export type DynamicModelChain = (args: { requestContext?: RequestContextLike }) => Promise<ModelWithRetries[]>;
+
 export interface ModelResolver {
-  /** Modelo (ou cadeia de fallbacks) entregue ao `new Agent({ model })`. */
-  resolve(request: ModelRequest): MastraModelConfig | ModelWithRetries[];
-  /** Identidade do modelo primário — usada para provar a independência do Auditor. */
+  /** Modelo, cadeia de fallbacks ou cadeia dinâmica entregue ao `new Agent({ model })`. */
+  resolve(request: ModelRequest): MastraModelConfig | ModelWithRetries[] | DynamicModelChain;
+  /** Identidade do modelo que responde primeiro — usada para provar a independência do Auditor. */
   describe(request: ModelRequest): ModelDescription;
 }
 
@@ -45,50 +51,21 @@ export function roleForAgent(agent: Pick<MaximaAgentDefinition, "id" | "tier">):
   return agent.tier === 1 ? "diretor" : "especialista";
 }
 
-/** Provedores com API compatível com OpenAI — os únicos em que `baseUrl` customizada é repassada ao Mastra. */
-const OPENAI_COMPATIBLE = new Set(["openai", "deepseek"]);
-
-export interface RouterModelResolverOptions {
-  /**
-   * Resolver de credenciais do cofre `provedores_llm`. Quando presente, cada modelo vira
-   * uma função dinâmica do Mastra (`({ requestContext }) => config`) que injeta a chave da
-   * Organização da requisição — cadastrar/rotacionar uma chave no Painel vale sem restart.
-   */
-  credentials?: ProviderCredentialResolver;
+/** Função de IA de cada papel: o Max e os Diretores roteiam; especialistas e Arquiteto executam. */
+export function funcaoDoPapel(role: ModelRole): FuncaoLlm {
+  if (role === "auditor") return "auditor";
+  if (role === "orquestrador" || role === "diretor") return "roteador";
+  return "executor";
 }
 
-type RequestContextLike = { get(key: string): unknown };
-
-/**
- * Modelo dinâmico: resolve a credencial da Organização no momento da chamada.
- * Sem credencial do cofre, devolve o ID puro (o Mastra lê a variável de ambiente do provedor).
- */
-export function dynamicModelFor(modelId: string, credentials: ProviderCredentialResolver) {
-  const provider = providerForModelId(modelId);
-  return async ({ requestContext }: { requestContext?: RequestContextLike }): Promise<MastraModelConfig> => {
-    if (!provider) return modelId as MastraModelConfig;
-    const ctx = requestContext?.get(MAXIMA_CTX_KEY) as RequestContextData | undefined;
-    const orgs = ctx ? [effectiveOrganizationId(ctx), ctx.organizationId] : [];
-    const creds = await credentials.resolve(orgs, provider);
-    if (!creds || creds.origem === "ambiente") return modelId as MastraModelConfig;
-    return {
-      id: modelId as `${string}/${string}`,
-      apiKey: creds.apiKey,
-      // `url` faz o Mastra usar um cliente OpenAI-compatível: só vale para OpenAI/DeepSeek.
-      ...(creds.baseUrl && OPENAI_COMPATIBLE.has(provider) ? { url: creds.baseUrl } : {}),
-    };
-  };
-}
-
-/** Resolver de produção baseado em strings do Mastra Model Router com fallbacks. */
-export function createRouterModelResolver(models: ModelConfig, options: RouterModelResolverOptions = {}): ModelResolver {
+/** Resolver estático pelas variáveis do servidor (scripts e testes sem Central de IA). */
+export function createRouterModelResolver(models: ModelConfig): ModelResolver {
   assertCrossModelIndependence(models);
   const chain = (role: ModelRole): string[] => {
-    switch (role) {
+    switch (funcaoDoPapel(role)) {
       case "auditor":
         return [models.auditor, models.auditorFallback];
-      case "orquestrador":
-      case "diretor":
+      case "roteador":
         return [models.router, models.executor];
       default:
         return [models.executor, models.executorFallback];
@@ -96,21 +73,33 @@ export function createRouterModelResolver(models: ModelConfig, options: RouterMo
   };
   const chainFor = ({ role, modelId }: Pick<ModelRequest, "role" | "modelId">): string[] => {
     const base = chain(role);
-    if (!modelId) return base;
-    // Modelo explícito do agente vira o primário; fallbacks do papel continuam valendo.
-    return [modelId, ...base.slice(1)];
+    return modelId ? [modelId, ...base.slice(1)] : base;
   };
   return {
     resolve: (req) =>
-      [...new Set(chainFor(req))].map((model): ModelWithRetries => {
-        const entry: WidenedMastraModelConfig | ReturnType<typeof dynamicModelFor> = options.credentials
-          ? dynamicModelFor(model, options.credentials)
-          : model;
-        return { model: entry as ModelWithRetries["model"], maxRetries: 1 };
-      }),
+      [...new Set(chainFor(req))].map((model): ModelWithRetries => ({ model: model as ModelWithRetries["model"], maxRetries: 1 })),
     describe: (req) => {
       const modelId = chainFor(req)[0]!;
       return { modelId, family: modelFamily(modelId) };
+    },
+  };
+}
+
+/**
+ * Resolver de produção: a cada chamada, a Central de IA monta a cadeia da função do agente e
+ * registra no `RunState` (Raio-X) cada chamada concluída — inclusive quem falhou.
+ */
+export function createCentralIaModelResolver(central: CentralIa): ModelResolver {
+  return {
+    resolve: (req): DynamicModelChain => async ({ requestContext }) => {
+      const run = requestContext?.get(MAXIMA_RUN_STATE_KEY) as RunState | undefined;
+      return central.modelosPara(funcaoDoPapel(req.role), req.modelId, (chamada) => {
+        if (run) (run.modelCalls ??= []).push({ ...chamada, agentId: req.agent.id });
+      });
+    },
+    describe: (req) => {
+      const degrau = central.primeiroDegrau(funcaoDoPapel(req.role), req.modelId);
+      return { modelId: degrau.routerId, family: degrau.familia };
     },
   };
 }

@@ -105,7 +105,7 @@ export class WhisperTranscriber implements AudioTranscriber {
       });
       if (!response.ok) {
         const errText = await response.text().catch(() => "");
-        throw new Error(`Whisper respondeu HTTP ${response.status}: ${errText.slice(0, 200)}`);
+        throw new Error(`Whisper respondeu HTTP ${response.status}: ${mensagemDoErro(errText)}`);
       }
       const contentType = response.headers.get("content-type") ?? "";
       if (contentType.includes("application/json")) {
@@ -117,6 +117,27 @@ export class WhisperTranscriber implements AudioTranscriber {
       clearTimeout(timer);
     }
   }
+}
+
+/**
+ * Mensagem legível de um corpo de erro: OpenAI e Groq respondem `{"error":{"message":…}}`;
+ * outros servidores, `{"error":"…"}`, `{"message":"…"}` ou texto. Corta em 200 caracteres.
+ */
+function mensagemDoErro(corpo: string): string {
+  try {
+    const json = JSON.parse(corpo) as { error?: unknown; message?: unknown };
+    const erro = json.error;
+    const msg =
+      typeof erro === "string"
+        ? erro
+        : erro && typeof erro === "object" && typeof (erro as { message?: unknown }).message === "string"
+          ? (erro as { message: string }).message
+          : json.message;
+    if (typeof msg === "string" && msg.trim()) return msg.trim().slice(0, 200);
+  } catch {
+    // O corpo não é JSON: usa o texto.
+  }
+  return corpo.trim().slice(0, 200) || "sem detalhe";
 }
 
 export type InboundMediaAttachment =

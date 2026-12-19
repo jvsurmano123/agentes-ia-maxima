@@ -8,6 +8,7 @@ import {
   STUDIO_MODEL_OPTIONS,
   isCrossModelIndependent,
   isStructuralAgentId,
+  lerModeloDeConexao,
   modelFamilyOf,
   type AgentFront,
   type AgentSource,
@@ -21,6 +22,7 @@ import {
   type NivelPermissao,
   type SkillCatalogEntry,
   type SkillPopFrontmatter,
+  type StudioModelosResponse,
   type UpdateAgentRequest,
 } from "@maxima/shared-types";
 
@@ -63,9 +65,96 @@ export function tomOrigemAgente(source: AgentSource): "forest" | "amber" | "emer
   return "amber";
 }
 
-export function rotuloModelo(modelId: string | undefined | null): string {
+/**
+ * Rótulo de um valor de modelo: `conexao:<id>/<modelo>` vira "modelo · conexão" (ou só o modelo,
+ * sem a lista da Central de IA); ids conhecidos do Model Router viram o nome comercial.
+ */
+export function rotuloModelo(modelId: string | undefined | null, modelos?: StudioModelosResponse | null): string {
   if (!modelId) return "—";
+  const ref = lerModeloDeConexao(modelId);
+  if (ref) {
+    const opcao = modelos?.opcoes.find((item) => item.valor === modelId);
+    return opcao ? `${opcao.modelo} · ${opcao.conexaoNome}` : ref.modelo;
+  }
   return STUDIO_MODEL_OPTIONS.find((opcao) => opcao.id === modelId)?.label ?? modelId;
+}
+
+/** O agente segue o "Padrão da plataforma" (a Função de IA escolhe o modelo)? */
+export function segueModeloPadrao(agente: Pick<EffectiveAgent, "defaultModel" | "modeloPadrao">): boolean {
+  return Boolean(agente.modeloPadrao) && agente.defaultModel === agente.modeloPadrao;
+}
+
+/** Rótulo curto do modelo de um agente nas listas: "Padrão" quando a função decide. */
+export function rotuloModeloDoAgente(
+  agente: Pick<EffectiveAgent, "defaultModel" | "modeloPadrao">,
+  modelos?: StudioModelosResponse | null,
+): string {
+  return segueModeloPadrao(agente) ? "Padrão" : rotuloModelo(agente.defaultModel, modelos);
+}
+
+export type FuncaoIaAgente = NonNullable<EffectiveAgent["funcaoIa"]>;
+
+export const ROTULO_FAMILIA: Record<string, string> = { anthropic: "Anthropic", google: "Google", openai: "OpenAI" };
+
+export interface OpcaoModelo {
+  valor: string;
+  rotulo: string;
+}
+
+export interface OpcoesModeloAgente {
+  /** "Padrão da plataforma (…)": o valor que deixa a Função de IA escolher o modelo. */
+  padrao: OpcaoModelo | null;
+  /** Modelos das conexões ativas da Central de IA, por conexão. */
+  grupos: Array<{ rotulo: string; opcoes: OpcaoModelo[] }>;
+  /** O valor atual quando ele não está nas opções (modelo antigo, conexão desativada…). */
+  atual: OpcaoModelo | null;
+  /** A Central de IA respondeu e nenhuma conexão ativa listou modelos (sem conexão ou sem teste aprovado). */
+  semConexoes: boolean;
+}
+
+/**
+ * Opções do seletor de modelo de um agente. Sem a lista da Central de IA (servidor antigo ou
+ * fora do ar), cai no catálogo fixo do Model Router.
+ */
+export function opcoesModeloAgente(params: {
+  valor: string;
+  modelos: StudioModelosResponse | null;
+  padrao?: { valor: string; funcao: FuncaoIaAgente } | null;
+}): OpcoesModeloAgente {
+  const { valor, modelos, padrao } = params;
+  const opcaoPadrao: OpcaoModelo | null = padrao
+    ? {
+        valor: padrao.valor,
+        rotulo: modelos ? `Padrão da plataforma (${modelos.padrao[padrao.funcao].rotulo})` : "Padrão da plataforma",
+      }
+    : null;
+  const grupos = new Map<string, OpcaoModelo[]>();
+  const incluir = (grupo: string, opcao: OpcaoModelo) => {
+    if (opcaoPadrao && opcao.valor === opcaoPadrao.valor) return;
+    grupos.set(grupo, [...(grupos.get(grupo) ?? []), opcao]);
+  };
+  if (modelos) {
+    for (const opcao of modelos.opcoes) incluir(opcao.conexaoNome, { valor: opcao.valor, rotulo: opcao.modelo });
+  } else {
+    for (const opcao of STUDIO_MODEL_OPTIONS) incluir(ROTULO_FAMILIA[opcao.family] ?? opcao.family, { valor: opcao.id, rotulo: opcao.label });
+  }
+  const lista = [...grupos].map(([rotulo, opcoes]) => ({ rotulo, opcoes }));
+  const conhecido = (opcaoPadrao?.valor === valor) || lista.some((g) => g.opcoes.some((o) => o.valor === valor));
+  return {
+    padrao: opcaoPadrao,
+    grupos: lista,
+    atual: valor && !conhecido ? { valor, rotulo: `${rotuloModelo(valor, modelos)} (atual)` } : null,
+    semConexoes: Boolean(modelos) && lista.length === 0,
+  };
+}
+
+/** Famílias que as funções usam agora (Central de IA), para a regra Cross-Model na tela. */
+export type FamiliasDaPlataforma = Record<FuncaoIaAgente, string>;
+
+export function familiasDaPlataforma(modelos: StudioModelosResponse | null | undefined): FamiliasDaPlataforma | null {
+  return modelos
+    ? { roteador: modelos.padrao.roteador.familia, executor: modelos.padrao.executor.familia, auditor: modelos.padrao.auditor.familia }
+    : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -319,7 +408,7 @@ export const ROTULOS_CAMPOS_AGENTE: Record<string, string> = {
   front: "Frente",
   parentDirectorId: "Diretor Pai",
   minNivelPermissao: "Nível de Permissão mínimo",
-  defaultModel: "Modelo executor",
+  defaultModel: "Modelo de IA",
   auditorModel: "Modelo auditor",
   deterministicToolIds: "Ferramentas Determinísticas",
   requiredExternalCapabilities: "Capacidades Externas",
@@ -451,6 +540,9 @@ export function familiaModelo(modelId: string): string {
 /**
  * Aviso inline quando executor e auditor compartilham família de modelo. Para o próprio
  * `auditor-cross-model`, verifica todos os agentes efetivos com auditoria obrigatória.
+ *
+ * Agente no "Padrão da plataforma" usa a família da função na Central de IA (`plataforma`):
+ * o Executor para quem executa, o Auditor para o `auditor-cross-model`. Espelha o servidor.
  */
 export function avisoCrossModel(params: {
   agentId: string;
@@ -458,29 +550,51 @@ export function avisoCrossModel(params: {
   auditorModel?: string | null;
   requiresCrossModelAudit: boolean;
   agentes: readonly EffectiveAgent[];
+  /** Valor de "Padrão da plataforma" deste agente. */
+  modeloPadrao?: string;
+  /** Famílias das funções agora; sem elas, vale a família do próprio valor. */
+  plataforma?: FamiliasDaPlataforma | null;
 }): string | null {
-  const { agentId, defaultModel, auditorModel, requiresCrossModelAudit, agentes } = params;
+  const { agentId, defaultModel, auditorModel, requiresCrossModelAudit, agentes, modeloPadrao, plataforma } = params;
   if (!defaultModel.trim()) return null;
+  const noPadrao = (valor: string, padrao: string | undefined) => Boolean(padrao) && valor === padrao;
+  const familiaDe = (valor: string, padrao: string | undefined, funcao: "executor" | "auditor") =>
+    plataforma && noPadrao(valor, padrao) ? plataforma[funcao] : familiaModelo(valor);
+  const rotuloDe = (valor: string, padrao: string | undefined) =>
+    noPadrao(valor, padrao) ? "padrão da plataforma" : rotuloModelo(valor);
+
   if (agentId === CANONICAL_AGENT_IDS.AUDITOR_CROSS_MODEL) {
+    const familiaAuditor = familiaDe(defaultModel, modeloPadrao, "auditor");
     const conflitos = agentes.filter(
       (agente) =>
         agente.id !== agentId &&
         agente.requiresCrossModelAudit &&
-        !isCrossModelIndependent(agente.defaultModel, defaultModel),
+        familiaDe(agente.defaultModel, agente.modeloPadrao, "executor") === familiaAuditor,
     );
     if (conflitos.length === 0) return null;
     const nomes = conflitos.slice(0, 3).map((agente) => agente.id).join(", ");
     const extra = conflitos.length > 3 ? ` e mais ${conflitos.length - 3}` : "";
-    return `Independência cross-model violada: ${nomes}${extra} usa(m) a mesma família (${familiaModelo(defaultModel)}) do Auditor Cross-Model. O servidor recusará com INDEPENDENCIA_CROSS_MODEL.`;
+    return `Independência cross-model violada: ${nomes}${extra} usa(m) a mesma família (${familiaAuditor}) do Auditor Cross-Model. O servidor recusará com INDEPENDENCIA_CROSS_MODEL.`;
   }
   if (!requiresCrossModelAudit) return null;
+  const familiaExecutor = familiaDe(defaultModel, modeloPadrao, "executor");
   const auditorEfetivo = agentes.find((agente) => agente.id === CANONICAL_AGENT_IDS.AUDITOR_CROSS_MODEL);
-  const candidatos = [auditorModel ?? "", auditorEfetivo?.defaultModel ?? ""].filter(
-    (modelo) => modelo.trim().length > 0,
-  );
-  for (const modelo of candidatos) {
-    if (!isCrossModelIndependent(defaultModel, modelo)) {
-      return `Executor (${rotuloModelo(defaultModel)}) e auditor (${rotuloModelo(modelo)}) pertencem à mesma família "${familiaModelo(modelo)}". A Auditoria Cross-Model exige famílias diferentes — o servidor recusará com INDEPENDENCIA_CROSS_MODEL.`;
+  const candidatos: Array<{ rotulo: string; familia: string }> = [];
+  if (auditorModel?.trim()) {
+    candidatos.push({
+      rotulo: rotuloDe(auditorModel, auditorEfetivo?.modeloPadrao),
+      familia: familiaDe(auditorModel, auditorEfetivo?.modeloPadrao, "auditor"),
+    });
+  }
+  if (auditorEfetivo?.defaultModel.trim()) {
+    candidatos.push({
+      rotulo: rotuloDe(auditorEfetivo.defaultModel, auditorEfetivo.modeloPadrao),
+      familia: familiaDe(auditorEfetivo.defaultModel, auditorEfetivo.modeloPadrao, "auditor"),
+    });
+  }
+  for (const candidato of candidatos) {
+    if (candidato.familia === familiaExecutor) {
+      return `Executor (${rotuloDe(defaultModel, modeloPadrao)}) e auditor (${candidato.rotulo}) pertencem à mesma família "${candidato.familia}". A Auditoria Cross-Model exige famílias diferentes — o servidor recusará com INDEPENDENCIA_CROSS_MODEL.`;
     }
   }
   return null;

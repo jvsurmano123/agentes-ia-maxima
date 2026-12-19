@@ -52,7 +52,8 @@ import {
   FILTRO_AGENTES_PADRAO,
   construirOrganograma,
   filtrarOrganograma,
-  rotuloModelo,
+  rotuloModeloDoAgente,
+  segueModeloPadrao,
   type FiltroAgentes,
 } from "@/lib/studio";
 
@@ -135,8 +136,11 @@ function LinhaAgente({
             <ShieldCheck size={12} /> Auditoria
           </span>
         ) : null}
-        <span className="chip is-mono" title={agente.defaultModel}>
-          {rotuloModelo(agente.defaultModel)}
+        <span
+          className="chip is-mono"
+          title={segueModeloPadrao(agente) ? "Padrão da plataforma: a Central de IA escolhe o modelo" : agente.defaultModel}
+        >
+          {rotuloModeloDoAgente(agente)}
         </span>
         <span className="chip" title="Ferramentas Determinísticas">
           <Wrench size={12} /> {agente.deterministicToolIds.length}

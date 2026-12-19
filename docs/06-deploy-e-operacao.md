@@ -23,6 +23,21 @@ Vercel, time `jvsurmanos-projects`:
 - A função da API leva a pasta `sops/**` junto (`apps/mastra-server/vercel.json`): os POPs são lidos do disco em produção.
 - Variáveis de ambiente ficam nos projetos da Vercel (modelo em `.env.example`), nunca no repositório.
 
+## Chaves e modelos de IA (Central de IA)
+
+Chaves, endpoints e modelos de IA são configurados no Admin, em **Ferramentas & Central de IA**
+(só Nível 4 da Máxima), não em variáveis de ambiente ([ADR-0014](adr/0014-central-de-ia-conexoes-e-funcoes.md)).
+
+- `CREDENTIALS_ENCRYPTION_KEY` é obrigatória no projeto da API: ela cifra as chaves no banco.
+  Sem ela, o Admin recusa salvar chaves. Se ela mudar, as chaves salvas ficam ilegíveis: o Admin
+  avisa e é preciso cadastrá-las de novo.
+- `ANTHROPIC_API_KEY`, `GOOGLE_GENERATIVE_AI_API_KEY`, `OPENAI_API_KEY`, `DEEPSEEK_API_KEY`,
+  `GROQ_API_KEY` e `WHISPER_BASE_URL` são só reserva de emergência: entram quando a função fica
+  sem principal e sem reserva utilizáveis. A Central de IA mostra quais estão configuradas.
+- Depois de um deploy que mexe com IA, abra a Central de IA e use **Testar** em cada conexão e
+  em cada função. Os alertas (função no reserva, conexão desativada, chave ilegível) aparecem
+  no topo da tela.
+
 ## Antes de publicar
 
 1. O commit a publicar está em `main`/`master` e o worktree está limpo (`git status` vazio).
@@ -79,5 +94,5 @@ A Evolution API v2 roda isolada na VPS em `/opt/evolution-api` (Postgres 16 + Re
 - Subir/atualizar: `cd /opt/evolution-api && docker compose up -d`
 - Logs: `docker logs -f evolution-api --tail 100`
 - Saúde: `curl -s -H "apikey: $EVOLUTION_API_KEY" https://evolution.187-127-1-42.sslip.io/instance/fetchInstances`
-- Transcrição de áudio: usa o container Whisper/Speaches (`https://whisper.187-127-1-42.sslip.io/v1`, modelo `Systran/faster-whisper-small`).
+- Transcrição de áudio: pela função Transcrição da Central de IA (Groq, `whisper-large-v3-turbo`). O container Whisper/Speaches da VPS (`https://whisper.187-127-1-42.sslip.io/v1`, modelo `Systran/faster-whisper-small`, em `WHISPER_BASE_URL`) fica só como reserva de emergência.
 - Webhooks: cada instância criada pelo painel `/whatsapp` aponta automaticamente para `https://agentes-ia-maxima-api.vercel.app/webhooks/whatsapp` com header `x-webhook-secret`.

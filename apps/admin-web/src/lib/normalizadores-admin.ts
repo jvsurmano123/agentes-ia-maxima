@@ -4,23 +4,17 @@
  * Seguem o mesmo princípio de `api.ts`: aceitam variações de envelope (`{ usuarios }`,
  * `{ data: [...] }`, array puro) e descartam registros sem os campos essenciais, sem
  * exigir UUIDs estritos (seeds locais usam IDs determinísticos). Nenhum normalizador
- * repassa segredo: chaves de provedores chegam apenas como `hasKey`/`keyHint`.
+ * repassa segredo (as chaves da Central de IA chegam apenas como `hasKey`/`keyHint`).
  */
-import { LLM_PROVIDERS, LLM_PROVIDER_LABELS } from "@maxima/shared-types";
 import type {
   AgendamentoResponse,
   AuthMeResponse,
   CarteiraDetalhada,
   ExecutarAgendamentoResponse,
-  ListProvedoresLlmResponse,
-  LlmProvider,
   MetricasAuditoriaResponse,
   NivelPermissao,
   PapelResponse,
-  ProvedorLlmResponse,
-  ProvedorLlmStatus,
   TestarConexaoResponse,
-  TestarProvedorLlmResponse,
   UsuarioComPapeis,
   UsuarioResponse,
 } from "@maxima/shared-types";
@@ -53,16 +47,6 @@ function inteiroNaoNegativo(value: unknown, padrao = 0): number {
 
 export function nivel(value: unknown): NivelPermissao | null {
   return value === 0 || value === 1 || value === 2 || value === 3 || value === 4 ? value : null;
-}
-
-function provider(value: unknown): LlmProvider | null {
-  return typeof value === "string" && (LLM_PROVIDERS as readonly string[]).includes(value)
-    ? (value as LlmProvider)
-    : null;
-}
-
-function origem(value: unknown): ProvedorLlmStatus["origem"] {
-  return value === "cofre" || value === "ambiente" ? value : "ausente";
 }
 
 /** Extrai a lista de um envelope `{ chave: [...] }`, `{ data: { chave } }`, `{ data: [...] }` ou array. */
@@ -189,99 +173,6 @@ export function normalizarTesteConexao(raw: unknown, agoraIso: string): TestarCo
     mensagem: str(registro.mensagem) ?? str(registro.message) ?? (registro.ok ? "Conexão OK." : "Falha na conexão."),
     testadoEm: str(registro.testadoEm) ?? agoraIso,
     ...(typeof registro.requiresOAuth === "boolean" ? { requiresOAuth: registro.requiresOAuth } : {}),
-  };
-}
-
-// ---------------------------------------------------------------------------
-// Provedores de IA (cofre Cross-Model)
-// ---------------------------------------------------------------------------
-export function normalizarProvedorLlm(raw: unknown): ProvedorLlmResponse | null {
-  if (!isRecord(raw)) return null;
-  const id = str(raw.id);
-  const prov = provider(raw.provider);
-  if (!id || !prov) return null;
-  return {
-    id,
-    organizationId: str(raw.organizationId) ?? "",
-    provider: prov,
-    nome: str(raw.nome) ?? LLM_PROVIDER_LABELS[prov],
-    baseUrl: strOuNull(raw.baseUrl),
-    ativo: bool(raw.ativo) ?? true,
-    hasKey: bool(raw.hasKey) ?? false,
-    keyHint: strOuNull(raw.keyHint),
-    ultimoTesteEm: strOuNull(raw.ultimoTesteEm),
-    ultimoTesteStatus: strOuNull(raw.ultimoTesteStatus),
-    criadoEm: str(raw.criadoEm) ?? new Date(0).toISOString(),
-    atualizadoEm: str(raw.atualizadoEm) ?? str(raw.criadoEm) ?? new Date(0).toISOString(),
-  };
-}
-
-function normalizarProvedorStatus(raw: unknown): ProvedorLlmStatus | null {
-  if (!isRecord(raw)) return null;
-  const prov = provider(raw.provider);
-  if (!prov) return null;
-  const registro = normalizarProvedorLlm(raw.registro);
-  const origemValor = origem(raw.origem);
-  return {
-    provider: prov,
-    label: str(raw.label) ?? LLM_PROVIDER_LABELS[prov],
-    origem: origemValor,
-    configurado: bool(raw.configurado) ?? origemValor !== "ausente",
-    ativo: bool(raw.ativo) ?? (registro ? registro.ativo : origemValor !== "ausente"),
-    registro,
-  };
-}
-
-/** Sempre devolve os 4 provedores (na ordem canônica), mesmo que o servidor omita algum. */
-export function normalizarListaProvedores(raw: unknown): ListProvedoresLlmResponse | null {
-  if (!isRecord(raw)) return null;
-  const lista = listaDe(raw, ["provedores", "providers"]);
-  if (!lista) return null;
-  const porProvider = new Map(mapearLista(lista, normalizarProvedorStatus).map((item) => [item.provider, item]));
-  const provedores = LLM_PROVIDERS.map(
-    (prov): ProvedorLlmStatus =>
-      porProvider.get(prov) ?? {
-        provider: prov,
-        label: LLM_PROVIDER_LABELS[prov],
-        origem: "ausente",
-        configurado: false,
-        ativo: false,
-        registro: null,
-      },
-  );
-  const familiasInformadas = Array.isArray(raw.familiasAtivas)
-    ? raw.familiasAtivas.map(provider).filter((item): item is LlmProvider => item !== null)
-    : null;
-  const familiasAtivas =
-    familiasInformadas ?? provedores.filter((item) => item.configurado && item.ativo).map((item) => item.provider);
-  return {
-    provedores,
-    familiasAtivas,
-    auditoriaCrossModelPronta: bool(raw.auditoriaCrossModelPronta) ?? familiasAtivas.length >= 2,
-    executorModel: str(raw.executorModel) ?? "—",
-    auditorModel: str(raw.auditorModel) ?? "—",
-  };
-}
-
-export function normalizarTesteProvedor(
-  raw: unknown,
-  prov: LlmProvider,
-  agoraIso: string,
-): TestarProvedorLlmResponse | null {
-  const registro = registroDe(raw, ["teste", "resultado"]);
-  if (!registro || typeof registro.ok !== "boolean") return null;
-  const amostra = Array.isArray(registro.modelsSample)
-    ? registro.modelsSample.filter((item): item is string => typeof item === "string")
-    : undefined;
-  return {
-    ok: registro.ok,
-    provider: provider(registro.provider) ?? prov,
-    origem: origem(registro.origem),
-    latencyMs: inteiroNaoNegativo(registro.latencyMs),
-    statusCode: num(registro.statusCode) ?? null,
-    ...(amostra ? { modelsSample: amostra } : {}),
-    mensagem: str(registro.mensagem) ?? (registro.ok ? "Provedor respondeu." : "Provedor não respondeu."),
-    testadoEm: str(registro.testadoEm) ?? agoraIso,
   };
 }
 

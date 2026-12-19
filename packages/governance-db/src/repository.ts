@@ -29,7 +29,6 @@ import {
   ConcessaoFerramentaSchema,
   EscopoRegistroSchema,
   LLM_PROVIDERS,
-  LLM_PROVIDER_LABELS,
   PedidoAgenteStatusSchema,
   PedidoAvisoStatusSchema,
   RequestContextDataSchema,
@@ -85,6 +84,7 @@ import {
   papeis,
   playgroundConversas,
   playgroundTurnos,
+  iaFuncoes,
   provedoresLlm,
   sessoesWaha,
   skillsDinamicas,
@@ -102,6 +102,7 @@ import {
   type CarteiraRow,
   type ConcessaoFerramentaRow,
   type GrupoWhatsappRow,
+  type IaFuncaoRow,
   type OrganizacaoRow,
   type PapelRow,
   type PlaygroundConversaRow,
@@ -126,8 +127,16 @@ import type {
   AuditLogRecord,
   CarteiraRecord,
   CarteiraDetalhadaRecord,
+  AtorAlteracao,
+  CreateConexaoIaInput,
+  IaFuncaoId,
+  IaFuncaoRecord,
   LlmProviderId,
+  ModeloRefRecord,
   ProvedorLlmRecord,
+  ResultadoTesteConexaoInput,
+  UpdateConexaoIaPatch,
+  UpsertIaFuncaoInput,
   UpdateAgendamentoPatch,
   UpdateConcessaoPatch,
   UpdateUsuarioPatch,
@@ -137,7 +146,6 @@ import type {
   UpdateGrupoWhatsappPatch,
   UpdateSessaoWahaPatch,
   DeleteOrganizacaoResult,
-  UpsertProvedorLlmInput,
   ConcessaoFerramentaRecord,
   CreateAgendamentoInput,
   CreateAgenteDinamicoInput,
@@ -368,14 +376,41 @@ export interface GovernanceStore {
   updateAgendamento(organizationId: string, agendamentoId: string, patch: UpdateAgendamentoPatch): Promise<AgendamentoOrgRecord>;
   deleteAgendamento(organizationId: string, agendamentoId: string): Promise<void>;
   getAgendamento(organizationId: string, agendamentoId: string): Promise<AgendamentoOrgRecord | null>;
-  /** Cria ou atualiza (por `(organization_id, provider)`). `apiKey` obrigatória na criação. */
-  upsertProvedorLlm(organizationId: string, input: UpsertProvedorLlmInput): Promise<ProvedorLlmRecord>;
-  /** Nunca retorna a chave — apenas `hasKey` + `keyHint` mascarado. */
+  // Conexões e Funções de IA (migrations 0003 e 0010, ADR-0014) -------------
+  /** Conexões de IA da Organização. Nunca retorna a chave — apenas `hasKey` + `keyHint` mascarado. */
   listProvedoresLlm(organizationId: string): Promise<ProvedorLlmRecord[]>;
-  /** Chave decifrada (uso EXCLUSIVO server-side: resolução de modelo e teste). `null` se ausente/inativo. */
+  /** Nome único na Organização; `openai_compativel` exige endpoint. Audita sem a chave. */
+  createConexaoIa(organizationId: string, input: CreateConexaoIaInput, ator?: AtorAlteracao): Promise<ProvedorLlmRecord>;
+  /** O tipo não muda. `apiKey` presente troca a chave. Audita antes/depois (sem a chave). */
+  updateConexaoIa(
+    organizationId: string,
+    conexaoId: string,
+    patch: UpdateConexaoIaPatch,
+    ator?: AtorAlteracao,
+  ): Promise<ProvedorLlmRecord>;
+  /** Recusa (CONFLITO) enquanto alguma Função de IA usar a conexão. */
+  deleteConexaoIa(organizationId: string, conexaoId: string, ator?: AtorAlteracao): Promise<void>;
+  /**
+   * Chave decifrada da conexão (uso EXCLUSIVO server-side). `null` se a conexão não existe.
+   * Conexão desativada também é devolvida (`ativo: false`): quem chama decide e alerta.
+   * Lança se o envelope não decifra (chave-mestra trocada).
+   */
+  getConexaoIaSecret(
+    organizationId: string,
+    conexaoId: string,
+  ): Promise<{ provider: LlmProviderId; nome: string; apiKey: string; baseUrl: string | null; ativo: boolean } | null>;
+  /** Chave da conexão ATIVA mais antiga do tipo (modelos `tipo/modelo` sem conexão escolhida). */
   getProvedorLlmSecret(organizationId: string, provider: LlmProviderId): Promise<{ apiKey: string; baseUrl: string | null } | null>;
-  registrarTesteProvedorLlm(organizationId: string, provider: LlmProviderId, status: string, em?: Date): Promise<void>;
-  deleteProvedorLlm(organizationId: string, provider: LlmProviderId): Promise<void>;
+  /** Grava o último teste (status, mensagem e, quando listados, os modelos). */
+  registrarTesteConexaoIa(organizationId: string, conexaoId: string, resultado: ResultadoTesteConexaoInput): Promise<ProvedorLlmRecord>;
+  listIaFuncoes(organizationId: string): Promise<IaFuncaoRecord[]>;
+  /** Principal e reserva precisam ser conexões ATIVAS da mesma Organização. Audita antes/depois. */
+  upsertIaFuncao(
+    organizationId: string,
+    funcao: IaFuncaoId,
+    input: UpsertIaFuncaoInput,
+    ator?: AtorAlteracao,
+  ): Promise<IaFuncaoRecord>;
 
   // -------------------------------------------------------------------------
   // Migration 0004 — CRUD completo (edição/exclusão de estrutura e canal)
@@ -1779,7 +1814,6 @@ function erroSessaoEmUso(grupos: number): GovernanceError {
 const LLM_PROVIDER_SET = new Set<string>(LLM_PROVIDERS);
 const API_KEY_MIN = 8;
 const API_KEY_MAX = 512;
-const TESTE_STATUS_MAX = 500;
 
 function assertProvider(value: unknown): asserts value is LlmProviderId {
   if (typeof value !== "string" || !LLM_PROVIDER_SET.has(value)) {
@@ -1805,70 +1839,243 @@ export function mascararChaveApi(apiKey: string): string {
   return `${k.slice(0, inicio)}…${fim > 0 ? k.slice(-fim) : ""}`;
 }
 
-interface ProvedorPreparado {
+const NOME_CONEXAO_MIN = 2;
+const NOME_CONEXAO_MAX = 120;
+const TESTE_MENSAGEM_MAX = 300;
+const MODELOS_MAX = 500;
+const MODELO_ID_MAX = 200;
+const PARAMETROS_FUNCAO_MAX_BYTES = 4_096;
+const ATOR_MAX = 200;
+const IA_FUNCAO_SET = new Set<string>(["roteador", "executor", "auditor", "transcricao", "fala"]);
+
+/** Rótulos das Funções de IA nas mensagens de conflito. */
+const ROTULO_FUNCAO_IA: Record<IaFuncaoId, string> = {
+  roteador: "Roteador",
+  executor: "Executor",
+  auditor: "Auditor",
+  transcricao: "Transcrição",
+  fala: "Fala",
+};
+
+function validarNomeConexao(nome: unknown): string {
+  const n = typeof nome === "string" ? nome.trim() : "";
+  if (n.length < NOME_CONEXAO_MIN || n.length > NOME_CONEXAO_MAX) {
+    throw new GovernanceError(
+      "ENTRADA_INVALIDA",
+      `O nome da conexão deve ter de ${NOME_CONEXAO_MIN} a ${NOME_CONEXAO_MAX} caracteres.`,
+    );
+  }
+  return n;
+}
+
+function validarApiKey(apiKey: unknown): string {
+  const k = typeof apiKey === "string" ? apiKey.trim() : "";
+  if (k.length < API_KEY_MIN || k.length > API_KEY_MAX || /\s/.test(k)) {
+    throw new GovernanceError("ENTRADA_INVALIDA", `A chave deve ter de ${API_KEY_MIN} a ${API_KEY_MAX} caracteres, sem espaços.`);
+  }
+  return k;
+}
+
+/** Endpoint http(s) sem barra final; vazio/`null` = endpoint oficial do tipo. */
+function validarBaseUrl(valor: unknown): string | null {
+  if (valor === null || valor === undefined || (typeof valor === "string" && valor.trim() === "")) return null;
+  let ok = false;
+  let normalizado = "";
+  try {
+    const u = new URL(String(valor).trim());
+    ok = (u.protocol === "https:" || u.protocol === "http:") && !u.username && !u.password;
+    normalizado = String(valor).trim().replace(/\/+$/, "");
+  } catch {
+    ok = false;
+  }
+  if (!ok || normalizado.length > 500) {
+    throw new GovernanceError("ENTRADA_INVALIDA", "O endpoint deve ser uma URL http(s) válida, sem usuário e senha na URL.");
+  }
+  return normalizado;
+}
+
+function erroEndpointObrigatorio(): GovernanceError {
+  return new GovernanceError("ENTRADA_INVALIDA", "Conexões \"Compatível com OpenAI\" precisam de endpoint.");
+}
+
+interface ConexaoPreparada {
   provider: LlmProviderId;
+  nome: string;
+  apiKey: string;
+  baseUrl: string | null;
+  ativo: boolean;
+}
+
+function validarCriacaoConexao(input: CreateConexaoIaInput): ConexaoPreparada {
+  assertObjeto(input as unknown, "input");
+  assertProvider(input.provider);
+  const baseUrl = validarBaseUrl(input.baseUrl);
+  if (input.provider === "openai_compativel" && !baseUrl) throw erroEndpointObrigatorio();
+  if (input.ativo !== undefined) assertBooleano(input.ativo, "ativo");
+  return {
+    provider: input.provider,
+    nome: validarNomeConexao(input.nome),
+    apiKey: validarApiKey(input.apiKey),
+    baseUrl,
+    ativo: input.ativo ?? true,
+  };
+}
+
+interface PatchConexaoPreparado {
   nome?: string;
   apiKey?: string;
   baseUrl?: string | null;
   ativo?: boolean;
 }
 
-function validarUpsertProvedor(input: UpsertProvedorLlmInput): ProvedorPreparado {
-  assertObjeto(input as unknown, "input");
-  assertProvider(input.provider);
-  const out: ProvedorPreparado = { provider: input.provider };
-  if (input.nome !== undefined) {
-    if (typeof input.nome !== "string" || input.nome.trim().length < 2 || input.nome.trim().length > 120) {
-      throw new GovernanceError("ENTRADA_INVALIDA", "nome do provedor deve ter de 2 a 120 caracteres.");
-    }
-    out.nome = input.nome.trim();
+function validarPatchConexao(patch: UpdateConexaoIaPatch, provider: LlmProviderId): PatchConexaoPreparado {
+  assertObjeto(patch as unknown, "patch");
+  const out: PatchConexaoPreparado = {};
+  if (patch.nome !== undefined) out.nome = validarNomeConexao(patch.nome);
+  if (patch.apiKey !== undefined) out.apiKey = validarApiKey(patch.apiKey);
+  if (patch.baseUrl !== undefined) {
+    out.baseUrl = validarBaseUrl(patch.baseUrl);
+    if (provider === "openai_compativel" && !out.baseUrl) throw erroEndpointObrigatorio();
   }
-  if (input.apiKey !== undefined) {
-    const k = typeof input.apiKey === "string" ? input.apiKey.trim() : "";
-    if (k.length < API_KEY_MIN || k.length > API_KEY_MAX || /\s/.test(k)) {
-      throw new GovernanceError(
-        "ENTRADA_INVALIDA",
-        `apiKey deve ter de ${API_KEY_MIN} a ${API_KEY_MAX} caracteres, sem espaços.`,
-      );
-    }
-    out.apiKey = k;
+  if (patch.ativo !== undefined) {
+    assertBooleano(patch.ativo, "ativo");
+    out.ativo = patch.ativo;
   }
-  if (input.baseUrl !== undefined) {
-    if (input.baseUrl === null || input.baseUrl === "") {
-      out.baseUrl = null;
-    } else {
-      let ok = false;
-      try {
-        const u = new URL(String(input.baseUrl));
-        ok = u.protocol === "https:" || u.protocol === "http:";
-      } catch {
-        ok = false;
-      }
-      if (!ok) throw new GovernanceError("ENTRADA_INVALIDA", "baseUrl deve ser uma URL http(s) válida.");
-      out.baseUrl = String(input.baseUrl).trim();
-    }
-  }
-  if (input.ativo !== undefined) {
-    assertBooleano(input.ativo, "ativo");
-    out.ativo = input.ativo;
-  }
+  if (Object.keys(out).length === 0) throw new GovernanceError("ENTRADA_INVALIDA", "Nada para alterar na conexão.");
   return out;
 }
 
-function erroChaveObrigatoria(): GovernanceError {
-  return new GovernanceError("ENTRADA_INVALIDA", "Informe a chave de API (apiKey) para cadastrar o provedor.");
-}
-
-function validarStatusTeste(status: unknown): string {
-  if (typeof status !== "string" || status.trim().length === 0 || status.trim().length > TESTE_STATUS_MAX) {
-    throw new GovernanceError("ENTRADA_INVALIDA", `status do teste deve ter de 1 a ${TESTE_STATUS_MAX} caracteres.`);
+function validarResultadoTeste(input: ResultadoTesteConexaoInput): {
+  status: "ok" | "falha";
+  mensagem: string;
+  modelos?: string[];
+} {
+  assertObjeto(input as unknown, "resultado");
+  if (input.status !== "ok" && input.status !== "falha") {
+    throw new GovernanceError("ENTRADA_INVALIDA", "status do teste deve ser 'ok' ou 'falha'.");
   }
-  return status.trim();
+  const mensagem = typeof input.mensagem === "string" ? input.mensagem.trim().slice(0, TESTE_MENSAGEM_MAX) : "";
+  if (!mensagem) throw new GovernanceError("ENTRADA_INVALIDA", "Informe a mensagem do teste.");
+  if (input.modelos === undefined) return { status: input.status, mensagem };
+  if (!Array.isArray(input.modelos)) throw new GovernanceError("ENTRADA_INVALIDA", "modelos deve ser uma lista.");
+  const modelos = [
+    ...new Set(
+      input.modelos
+        .filter((m): m is string => typeof m === "string")
+        .map((m) => m.trim())
+        .filter((m) => m.length > 0 && m.length <= MODELO_ID_MAX),
+    ),
+  ]
+    .sort((a, b) => a.localeCompare(b))
+    .slice(0, MODELOS_MAX);
+  return { status: input.status, mensagem, modelos };
 }
 
-/** Payload de auditoria de provedor: NUNCA inclui chave, envelope ou dica. */
-function auditProvedor(r: ProvedorLlmRecord, extra: Record<string, unknown> = {}): Record<string, unknown> {
-  return { provedorId: r.id, provider: r.provider, nome: r.nome, ativo: r.ativo, baseUrl: r.baseUrl, ...extra };
+function validarAtor(ator: AtorAlteracao | undefined): { nome: string | null; usuarioId: string | null } {
+  if (!ator) return { nome: null, usuarioId: null };
+  const nome = typeof ator.nome === "string" ? ator.nome.trim().slice(0, ATOR_MAX) : "";
+  const usuarioId = ator.usuarioId && isUuid(ator.usuarioId) ? ator.usuarioId : null;
+  return { nome: nome || null, usuarioId };
+}
+
+function assertIaFuncao(value: unknown): asserts value is IaFuncaoId {
+  if (typeof value !== "string" || !IA_FUNCAO_SET.has(value)) {
+    throw new GovernanceError("ENTRADA_INVALIDA", "Função de IA desconhecida.");
+  }
+}
+
+function validarModeloRef(ref: unknown, campo: string): ModeloRefRecord | null {
+  if (ref === null || ref === undefined) return null;
+  assertObjeto(ref, campo);
+  const r = ref as Record<string, unknown>;
+  assertUuid(r.conexaoId, `${campo}.conexaoId`);
+  const modelo = typeof r.modelo === "string" ? r.modelo.trim() : "";
+  if (!modelo || modelo.length > MODELO_ID_MAX) {
+    throw new GovernanceError("ENTRADA_INVALIDA", `Informe o modelo (${campo}) com até ${MODELO_ID_MAX} caracteres.`);
+  }
+  return { conexaoId: r.conexaoId as string, modelo };
+}
+
+function validarUpsertIaFuncao(input: UpsertIaFuncaoInput): Required<UpsertIaFuncaoInput> {
+  assertObjeto(input as unknown, "input");
+  const principal = validarModeloRef(input.principal, "principal");
+  const reserva = validarModeloRef(input.reserva, "reserva");
+  if (!principal && reserva) throw new GovernanceError("ENTRADA_INVALIDA", "Escolha o principal antes do reserva.");
+  if (principal && reserva && principal.conexaoId === reserva.conexaoId && principal.modelo === reserva.modelo) {
+    throw new GovernanceError("ENTRADA_INVALIDA", "O reserva precisa ser diferente do principal.");
+  }
+  const parametros = input.parametros ?? {};
+  assertObjetoPlano(parametros as unknown, "parametros");
+  if (Buffer.byteLength(JSON.stringify(parametros), "utf8") > PARAMETROS_FUNCAO_MAX_BYTES) {
+    throw new GovernanceError("ENTRADA_INVALIDA", `parametros excede ${PARAMETROS_FUNCAO_MAX_BYTES} bytes.`);
+  }
+  return { principal, reserva, parametros: clone(parametros) };
+}
+
+function erroConexaoNaoEncontrada(): GovernanceError {
+  return new GovernanceError("NAO_ENCONTRADO", "Conexão de IA não encontrada nesta Organização.");
+}
+
+function erroNomeConexaoDuplicado(nome: string): GovernanceError {
+  return new GovernanceError("CONFLITO", `Já existe uma conexão com o nome '${nome}'.`);
+}
+
+/** Usos de uma conexão pelas Funções de IA (ex.: "Executor (principal)"). */
+function usosDaConexao(conexaoId: string, funcoes: readonly IaFuncaoRecord[]): string[] {
+  const usos: string[] = [];
+  for (const f of funcoes) {
+    if (f.principal?.conexaoId === conexaoId) usos.push(`${ROTULO_FUNCAO_IA[f.funcao]} (principal)`);
+    if (f.reserva?.conexaoId === conexaoId) usos.push(`${ROTULO_FUNCAO_IA[f.funcao]} (reserva)`);
+  }
+  return usos;
+}
+
+function erroConexaoEmUso(nome: string, usos: readonly string[]): GovernanceError {
+  return new GovernanceError(
+    "CONFLITO",
+    `A conexão '${nome}' está em uso por: ${usos.join(", ")}. Troque essas funções antes de remover.`,
+  );
+}
+
+function erroConexaoDesativada(nome: string): GovernanceError {
+  return new GovernanceError("ENTRADA_INVALIDA", `A conexão '${nome}' está desativada: reative-a ou escolha outra.`);
+}
+
+/** Payload de auditoria de conexão: NUNCA inclui chave, envelope ou dica. */
+function auditConexao(
+  r: Pick<ProvedorLlmRecord, "id" | "provider" | "nome" | "ativo" | "baseUrl">,
+  extra: Record<string, unknown> = {},
+): Record<string, unknown> {
+  return { conexaoId: r.id, provider: r.provider, nome: r.nome, ativo: r.ativo, baseUrl: r.baseUrl, ...extra };
+}
+
+/** Antes/depois dos campos alterados de uma conexão (a chave aparece só como "trocada"). */
+function mudancasConexao(antes: ProvedorLlmRecord, depois: ProvedorLlmRecord, chaveTrocada: boolean): Record<string, unknown> {
+  const mudancas: Record<string, unknown> = {};
+  for (const campo of ["nome", "baseUrl", "ativo"] as const) {
+    if (antes[campo] !== depois[campo]) mudancas[campo] = { antes: antes[campo], depois: depois[campo] };
+  }
+  if (chaveTrocada) mudancas.chave = "trocada";
+  return mudancas;
+}
+
+function descreverRef(ref: ModeloRefRecord | null): Record<string, unknown> | null {
+  return ref ? { conexaoId: ref.conexaoId, modelo: ref.modelo } : null;
+}
+
+function auditFuncao(
+  antes: IaFuncaoRecord | null,
+  depois: IaFuncaoRecord,
+  ator: { nome: string | null },
+): Record<string, unknown> {
+  return {
+    funcao: depois.funcao,
+    ator: ator.nome,
+    antes: antes
+      ? { principal: descreverRef(antes.principal), reserva: descreverRef(antes.reserva), parametros: antes.parametros }
+      : null,
+    depois: { principal: descreverRef(depois.principal), reserva: descreverRef(depois.reserva), parametros: depois.parametros },
+  };
 }
 
 function ordenarOrganizacoes(a: OrganizacaoRecord, b: OrganizacaoRecord): number {
@@ -2074,8 +2281,10 @@ interface TenantBucket {
   conversas: Map<string, { record: PlaygroundConversaRecord; turnos: PlaygroundTurnoSalvo[] }>;
   /** Conversas reais de WhatsApp (migration 0009, com mensagens em ordem). */
   whatsappConversas: Map<string, { record: WhatsappConversaRecord; mensagens: WhatsappMensagemRecord[] }>;
-  /** Provedores de IA: a chave fica SOMENTE cifrada (envelope do cofre), nunca em texto puro. */
-  provedores: Map<LlmProviderId, ProvedorInterno>;
+  /** Conexões de IA (por id): a chave fica SOMENTE cifrada (envelope do cofre), nunca em texto puro. */
+  provedores: Map<string, ProvedorInterno>;
+  /** Funções de IA (migration 0010). */
+  iaFuncoes: Map<IaFuncaoId, IaFuncaoRecord>;
   /** Append-only: nenhuma API remove ou altera entradas. */
   audit: AuditLogRecord[];
 }
@@ -2098,6 +2307,7 @@ function novoBucket(): TenantBucket {
     conversas: new Map(),
     whatsappConversas: new Map(),
     provedores: new Map(),
+    iaFuncoes: new Map(),
     audit: [],
   };
 }
@@ -3772,54 +3982,118 @@ export class InMemoryGovernanceStore implements GovernanceStore {
     return a ? clone(a) : null;
   }
 
-  async upsertProvedorLlm(organizationId: string, input: UpsertProvedorLlmInput): Promise<ProvedorLlmRecord> {
-    const prep = validarUpsertProvedor(input);
+  // ---- Conexões e Funções de IA (migration 0010) ------------------------------
+  private conexaoInterna(organizationId: string, conexaoId: string): ProvedorInterno {
+    assertUuid(conexaoId, "conexaoId");
+    const p = this.ler(organizationId).provedores.get(conexaoId);
+    if (!p) throw erroConexaoNaoEncontrada();
+    return p;
+  }
+
+  private assertNomeConexaoLivre(organizationId: string, nome: string, exceto?: string): void {
+    for (const p of this.ler(organizationId).provedores.values()) {
+      if (p.record.nome === nome && p.record.id !== exceto) throw erroNomeConexaoDuplicado(nome);
+    }
+  }
+
+  async createConexaoIa(organizationId: string, input: CreateConexaoIaInput, ator?: AtorAlteracao): Promise<ProvedorLlmRecord> {
+    const prep = validarCriacaoConexao(input);
+    const quem = validarAtor(ator);
     const bucket = this.escrever(organizationId);
-    const atual = bucket.provedores.get(prep.provider);
-    if (!atual && prep.apiKey === undefined) throw erroChaveObrigatoria();
+    this.assertNomeConexaoLivre(organizationId, prep.nome);
     const agora = this.iso();
-    const encryptedApiKey =
-      prep.apiKey !== undefined
-        ? encryptSecret(prep.apiKey, this.vaultKey, { aad: llmAad(organizationId, prep.provider) })
-        : atual!.encryptedApiKey;
-    const base: ProvedorLlmRecord = atual
-      ? atual.record
-      : {
-          id: randomUUID(),
-          organizationId,
-          provider: prep.provider,
-          nome: LLM_PROVIDER_LABELS[prep.provider],
-          baseUrl: null,
-          ativo: true,
-          hasKey: true,
-          keyHint: null,
-          ultimoTesteEm: null,
-          ultimoTesteStatus: null,
-          criadoEm: agora,
-          atualizadoEm: agora,
-        };
     const record: ProvedorLlmRecord = {
-      ...base,
-      nome: prep.nome ?? base.nome,
-      baseUrl: prep.baseUrl !== undefined ? prep.baseUrl : base.baseUrl,
-      ativo: prep.ativo ?? base.ativo,
+      id: randomUUID(),
+      organizationId,
+      provider: prep.provider,
+      nome: prep.nome,
+      baseUrl: prep.baseUrl,
+      ativo: prep.ativo,
       hasKey: true,
-      keyHint: prep.apiKey !== undefined ? mascararChaveApi(prep.apiKey) : base.keyHint,
+      keyHint: mascararChaveApi(prep.apiKey),
+      ultimoTesteEm: null,
+      ultimoTesteStatus: null,
+      ultimoTesteMensagem: null,
+      modelos: [],
+      criadoEm: agora,
       atualizadoEm: agora,
     };
-    bucket.provedores.set(prep.provider, { record: clone(record), encryptedApiKey });
+    const encryptedApiKey = encryptSecret(prep.apiKey, this.vaultKey, { aad: llmAad(organizationId, prep.provider) });
+    bucket.provedores.set(record.id, { record: clone(record), encryptedApiKey });
     this.registrarAudit(organizationId, {
       correlationId: `governance:${record.id}`,
-      eventType: atual ? "provedor_llm.atualizado" : "provedor_llm.criado",
-      payload: auditProvedor(record, { chaveAlterada: prep.apiKey !== undefined }),
+      userId: quem.usuarioId,
+      eventType: "conexao_ia.criada",
+      payload: auditConexao(record, { ator: quem.nome }),
     });
     return clone(record);
+  }
+
+  async updateConexaoIa(
+    organizationId: string,
+    conexaoId: string,
+    patch: UpdateConexaoIaPatch,
+    ator?: AtorAlteracao,
+  ): Promise<ProvedorLlmRecord> {
+    const atual = this.conexaoInterna(organizationId, conexaoId);
+    const prep = validarPatchConexao(patch, atual.record.provider);
+    const quem = validarAtor(ator);
+    this.escrever(organizationId);
+    if (prep.nome !== undefined) this.assertNomeConexaoLivre(organizationId, prep.nome, conexaoId);
+    const record: ProvedorLlmRecord = {
+      ...atual.record,
+      ...(prep.nome !== undefined ? { nome: prep.nome } : {}),
+      ...(prep.baseUrl !== undefined ? { baseUrl: prep.baseUrl } : {}),
+      ...(prep.ativo !== undefined ? { ativo: prep.ativo } : {}),
+      ...(prep.apiKey !== undefined ? { keyHint: mascararChaveApi(prep.apiKey) } : {}),
+      atualizadoEm: this.iso(),
+    };
+    const encryptedApiKey =
+      prep.apiKey !== undefined
+        ? encryptSecret(prep.apiKey, this.vaultKey, { aad: llmAad(organizationId, record.provider) })
+        : atual.encryptedApiKey;
+    const antes = clone(atual.record);
+    atual.record = clone(record);
+    atual.encryptedApiKey = encryptedApiKey;
+    this.registrarAudit(organizationId, {
+      correlationId: `governance:${record.id}`,
+      userId: quem.usuarioId,
+      eventType: "conexao_ia.atualizada",
+      payload: auditConexao(record, { ator: quem.nome, mudancas: mudancasConexao(antes, record, prep.apiKey !== undefined) }),
+    });
+    return clone(record);
+  }
+
+  async deleteConexaoIa(organizationId: string, conexaoId: string, ator?: AtorAlteracao): Promise<void> {
+    const atual = this.conexaoInterna(organizationId, conexaoId);
+    const quem = validarAtor(ator);
+    const bucket = this.escrever(organizationId);
+    const usos = usosDaConexao(conexaoId, [...bucket.iaFuncoes.values()]);
+    if (usos.length > 0) throw erroConexaoEmUso(atual.record.nome, usos);
+    bucket.provedores.delete(conexaoId);
+    this.registrarAudit(organizationId, {
+      correlationId: `governance:${conexaoId}`,
+      userId: quem.usuarioId,
+      eventType: "conexao_ia.excluida",
+      payload: auditConexao(atual.record, { ator: quem.nome }),
+    });
   }
 
   async listProvedoresLlm(organizationId: string): Promise<ProvedorLlmRecord[]> {
     return [...this.ler(organizationId).provedores.values()]
       .map((p) => clone(p.record))
-      .sort((a, b) => a.provider.localeCompare(b.provider));
+      .sort((a, b) => a.provider.localeCompare(b.provider) || a.criadoEm.localeCompare(b.criadoEm) || a.nome.localeCompare(b.nome));
+  }
+
+  async getConexaoIaSecret(
+    organizationId: string,
+    conexaoId: string,
+  ): Promise<{ provider: LlmProviderId; nome: string; apiKey: string; baseUrl: string | null; ativo: boolean } | null> {
+    assertUuid(conexaoId, "conexaoId");
+    const p = this.ler(organizationId).provedores.get(conexaoId);
+    if (!p) return null;
+    const apiKey = decryptSecret(p.encryptedApiKey, this.vaultKey, { aad: llmAad(organizationId, p.record.provider) });
+    return { provider: p.record.provider, nome: p.record.nome, apiKey, baseUrl: p.record.baseUrl, ativo: p.record.ativo };
   }
 
   async getProvedorLlmSecret(
@@ -3827,47 +4101,81 @@ export class InMemoryGovernanceStore implements GovernanceStore {
     provider: LlmProviderId,
   ): Promise<{ apiKey: string; baseUrl: string | null } | null> {
     assertProvider(provider);
-    const p = this.ler(organizationId).provedores.get(provider);
-    if (!p || !p.record.ativo) return null;
+    const p = [...this.ler(organizationId).provedores.values()]
+      .filter((x) => x.record.provider === provider && x.record.ativo)
+      .sort((a, b) => a.record.criadoEm.localeCompare(b.record.criadoEm))[0];
+    if (!p) return null;
     const apiKey = decryptSecret(p.encryptedApiKey, this.vaultKey, { aad: llmAad(organizationId, provider) });
     return { apiKey, baseUrl: p.record.baseUrl };
   }
 
-  async registrarTesteProvedorLlm(organizationId: string, provider: LlmProviderId, status: string, em?: Date): Promise<void> {
-    assertProvider(provider);
-    const statusTeste = validarStatusTeste(status);
-    const bucket = this.escrever(organizationId);
-    const p = bucket.provedores.get(provider);
-    if (!p) throw new GovernanceError("NAO_ENCONTRADO", "Provedor de IA não cadastrado nesta Organização.");
+  async registrarTesteConexaoIa(
+    organizationId: string,
+    conexaoId: string,
+    resultado: ResultadoTesteConexaoInput,
+  ): Promise<ProvedorLlmRecord> {
+    const p = this.conexaoInterna(organizationId, conexaoId);
+    const teste = validarResultadoTeste(resultado);
+    this.escrever(organizationId);
     p.record = {
       ...p.record,
-      ultimoTesteEm: (em ?? this.now()).toISOString(),
-      ultimoTesteStatus: statusTeste,
+      ultimoTesteEm: (resultado.em ?? this.now()).toISOString(),
+      ultimoTesteStatus: teste.status,
+      ultimoTesteMensagem: teste.mensagem,
+      ...(teste.modelos ? { modelos: teste.modelos } : {}),
       atualizadoEm: this.iso(),
     };
     this.registrarAudit(organizationId, {
       correlationId: `governance:${p.record.id}`,
-      eventType: "provedor_llm.testado",
-      payload: auditProvedor(p.record, { status: statusTeste }),
+      eventType: "conexao_ia.testada",
+      payload: auditConexao(p.record, { status: teste.status, mensagem: teste.mensagem }),
     });
+    return clone(p.record);
   }
 
-  async deleteProvedorLlm(organizationId: string, provider: LlmProviderId): Promise<void> {
-    assertProvider(provider);
+  async listIaFuncoes(organizationId: string): Promise<IaFuncaoRecord[]> {
+    return [...this.ler(organizationId).iaFuncoes.values()].map((f) => clone(f)).sort((a, b) => a.funcao.localeCompare(b.funcao));
+  }
+
+  async upsertIaFuncao(
+    organizationId: string,
+    funcao: IaFuncaoId,
+    input: UpsertIaFuncaoInput,
+    ator?: AtorAlteracao,
+  ): Promise<IaFuncaoRecord> {
+    assertIaFuncao(funcao);
+    const dados = validarUpsertIaFuncao(input);
+    const quem = validarAtor(ator);
     const bucket = this.escrever(organizationId);
-    const p = bucket.provedores.get(provider);
-    if (!p) throw new GovernanceError("NAO_ENCONTRADO", "Provedor de IA não cadastrado nesta Organização.");
-    bucket.provedores.delete(provider);
+    for (const ref of [dados.principal, dados.reserva]) {
+      if (!ref) continue;
+      const conexao = bucket.provedores.get(ref.conexaoId);
+      if (!conexao) throw erroConexaoNaoEncontrada();
+      if (!conexao.record.ativo) throw erroConexaoDesativada(conexao.record.nome);
+    }
+    const antes = bucket.iaFuncoes.get(funcao) ?? null;
+    const record: IaFuncaoRecord = {
+      organizationId,
+      funcao,
+      principal: dados.principal,
+      reserva: dados.reserva,
+      parametros: dados.parametros,
+      atualizadoPor: quem.nome,
+      atualizadoEm: this.iso(),
+    };
+    bucket.iaFuncoes.set(funcao, clone(record));
     this.registrarAudit(organizationId, {
-      correlationId: `governance:${p.record.id}`,
-      eventType: "provedor_llm.excluido",
-      payload: auditProvedor(p.record),
+      correlationId: `governance:ia-funcao:${funcao}`,
+      userId: quem.usuarioId,
+      eventType: "ia_funcao.atualizada",
+      payload: auditFuncao(antes, record, quem),
     });
+    return clone(record);
   }
 
-  /** Apenas para testes/diagnóstico: envelope cifrado bruto da chave do provedor (nunca texto puro). */
-  peekEncryptedApiKey(organizationId: string, provider: LlmProviderId): string | null {
-    return this.ler(organizationId).provedores.get(provider)?.encryptedApiKey ?? null;
+  /** Apenas para testes/diagnóstico: envelope cifrado bruto da chave da conexão (nunca texto puro). */
+  peekEncryptedApiKey(organizationId: string, conexaoId: string): string | null {
+    return this.ler(organizationId).provedores.get(conexaoId)?.encryptedApiKey ?? null;
   }
 
   // ---- Migration 0004 — CRUD completo ---------------------------------------
@@ -4295,7 +4603,19 @@ const toProvedorLlm = (r: ProvedorLlmRow): ProvedorLlmRecord => ({
   keyHint: r.keyHint,
   ultimoTesteEm: isoOrNull(r.ultimoTesteEm),
   ultimoTesteStatus: r.ultimoTesteStatus,
+  ultimoTesteMensagem: r.ultimoTesteMensagem ?? null,
+  modelos: [...(r.modelos ?? [])],
   criadoEm: iso(r.criadoEm),
+  atualizadoEm: iso(r.atualizadoEm),
+});
+
+const toIaFuncao = (r: IaFuncaoRow): IaFuncaoRecord => ({
+  organizationId: r.organizationId,
+  funcao: r.funcao,
+  principal: r.principalConexaoId && r.principalModelo ? { conexaoId: r.principalConexaoId, modelo: r.principalModelo } : null,
+  reserva: r.reservaConexaoId && r.reservaModelo ? { conexaoId: r.reservaConexaoId, modelo: r.reservaModelo } : null,
+  parametros: { ...(r.parametros ?? {}) },
+  atualizadoPor: r.atualizadoPor,
   atualizadoEm: iso(r.atualizadoEm),
 });
 
@@ -6097,65 +6417,151 @@ export class PostgresGovernanceStore implements GovernanceStore {
     });
   }
 
-  async upsertProvedorLlm(organizationId: string, input: UpsertProvedorLlmInput): Promise<ProvedorLlmRecord> {
+  // ---- Conexões e Funções de IA (migration 0010) ------------------------------
+  async createConexaoIa(organizationId: string, input: CreateConexaoIaInput, ator?: AtorAlteracao): Promise<ProvedorLlmRecord> {
     assertUuid(organizationId, "organizationId");
-    const prep = validarUpsertProvedor(input);
-    // Cifra fora da transação; a AAD vincula o envelope a (Organização, provedor).
-    const encryptedApiKey =
-      prep.apiKey !== undefined
-        ? encryptSecret(prep.apiKey, this.vaultKey, { aad: llmAad(organizationId, prep.provider) })
-        : undefined;
-    const keyHint = prep.apiKey !== undefined ? mascararChaveApi(prep.apiKey) : undefined;
+    const prep = validarCriacaoConexao(input);
+    const quem = validarAtor(ator);
+    // Cifra fora da transação; a AAD vincula o envelope a (Organização, tipo).
+    const encryptedApiKey = encryptSecret(prep.apiKey, this.vaultKey, { aad: llmAad(organizationId, prep.provider) });
     return this.withTenant(organizationId, async (tx) => {
-      const where = and(eq(provedoresLlm.organizationId, organizationId), eq(provedoresLlm.provider, prep.provider));
-      const [atual] = await tx.select({ id: provedoresLlm.id }).from(provedoresLlm).where(where).for("update");
-      let row: ProvedorLlmRow | undefined;
-      if (!atual) {
-        if (encryptedApiKey === undefined) throw erroChaveObrigatoria();
-        const agora = this.now();
-        [row] = await tx
-          .insert(provedoresLlm)
-          .values({
-            organizationId,
-            provider: prep.provider,
-            nome: prep.nome ?? LLM_PROVIDER_LABELS[prep.provider],
-            encryptedApiKey,
-            keyHint: keyHint ?? null,
-            baseUrl: prep.baseUrl ?? null,
-            ativo: prep.ativo ?? true,
-            criadoEm: agora,
-            atualizadoEm: agora,
-          })
-          .returning();
-      } else {
-        [row] = await tx
-          .update(provedoresLlm)
-          .set({
-            ...(prep.nome !== undefined ? { nome: prep.nome } : {}),
-            ...(encryptedApiKey !== undefined ? { encryptedApiKey, keyHint: keyHint ?? null } : {}),
-            ...(prep.baseUrl !== undefined ? { baseUrl: prep.baseUrl } : {}),
-            ...(prep.ativo !== undefined ? { ativo: prep.ativo } : {}),
-            atualizadoEm: this.now(),
-          })
-          .where(where)
-          .returning();
-      }
+      const [mesmoNome] = await tx
+        .select({ id: provedoresLlm.id })
+        .from(provedoresLlm)
+        .where(and(eq(provedoresLlm.organizationId, organizationId), eq(provedoresLlm.nome, prep.nome)));
+      if (mesmoNome) throw erroNomeConexaoDuplicado(prep.nome);
+      const agora = this.now();
+      const [row] = await tx
+        .insert(provedoresLlm)
+        .values({
+          organizationId,
+          provider: prep.provider,
+          nome: prep.nome,
+          encryptedApiKey,
+          keyHint: mascararChaveApi(prep.apiKey),
+          baseUrl: prep.baseUrl,
+          ativo: prep.ativo,
+          criadoEm: agora,
+          atualizadoEm: agora,
+        })
+        .returning();
       const record = toProvedorLlm(row!);
       await this.audit(tx, organizationId, {
         correlationId: `governance:${record.id}`,
-        eventType: atual ? "provedor_llm.atualizado" : "provedor_llm.criado",
-        payload: auditProvedor(record, { chaveAlterada: prep.apiKey !== undefined }),
+        userId: quem.usuarioId,
+        eventType: "conexao_ia.criada",
+        payload: auditConexao(record, { ator: quem.nome }),
       });
       return record;
+    });
+  }
+
+  async updateConexaoIa(
+    organizationId: string,
+    conexaoId: string,
+    patch: UpdateConexaoIaPatch,
+    ator?: AtorAlteracao,
+  ): Promise<ProvedorLlmRecord> {
+    assertUuid(organizationId, "organizationId");
+    assertUuid(conexaoId, "conexaoId");
+    const quem = validarAtor(ator);
+    return this.withTenant(organizationId, async (tx) => {
+      const where = and(eq(provedoresLlm.organizationId, organizationId), eq(provedoresLlm.id, conexaoId));
+      const [atualRow] = await tx.select().from(provedoresLlm).where(where).for("update");
+      if (!atualRow) throw erroConexaoNaoEncontrada();
+      const antes = toProvedorLlm(atualRow);
+      const prep = validarPatchConexao(patch, antes.provider);
+      if (prep.nome !== undefined && prep.nome !== antes.nome) {
+        const [mesmoNome] = await tx
+          .select({ id: provedoresLlm.id })
+          .from(provedoresLlm)
+          .where(and(eq(provedoresLlm.organizationId, organizationId), eq(provedoresLlm.nome, prep.nome), ne(provedoresLlm.id, conexaoId)));
+        if (mesmoNome) throw erroNomeConexaoDuplicado(prep.nome);
+      }
+      const chave =
+        prep.apiKey !== undefined
+          ? {
+              encryptedApiKey: encryptSecret(prep.apiKey, this.vaultKey, { aad: llmAad(organizationId, antes.provider) }),
+              keyHint: mascararChaveApi(prep.apiKey),
+            }
+          : {};
+      const [row] = await tx
+        .update(provedoresLlm)
+        .set({
+          ...(prep.nome !== undefined ? { nome: prep.nome } : {}),
+          ...(prep.baseUrl !== undefined ? { baseUrl: prep.baseUrl } : {}),
+          ...(prep.ativo !== undefined ? { ativo: prep.ativo } : {}),
+          ...chave,
+          atualizadoEm: this.now(),
+        })
+        .where(where)
+        .returning();
+      if (!row) throw erroCorrida();
+      const record = toProvedorLlm(row);
+      await this.audit(tx, organizationId, {
+        correlationId: `governance:${record.id}`,
+        userId: quem.usuarioId,
+        eventType: "conexao_ia.atualizada",
+        payload: auditConexao(record, { ator: quem.nome, mudancas: mudancasConexao(antes, record, prep.apiKey !== undefined) }),
+      });
+      return record;
+    });
+  }
+
+  async deleteConexaoIa(organizationId: string, conexaoId: string, ator?: AtorAlteracao): Promise<void> {
+    assertUuid(organizationId, "organizationId");
+    assertUuid(conexaoId, "conexaoId");
+    const quem = validarAtor(ator);
+    await this.withTenant(organizationId, async (tx) => {
+      const where = and(eq(provedoresLlm.organizationId, organizationId), eq(provedoresLlm.id, conexaoId));
+      const [atualRow] = await tx.select().from(provedoresLlm).where(where).for("update");
+      if (!atualRow) throw erroConexaoNaoEncontrada();
+      const funcoes = (await tx.select().from(iaFuncoes).where(eq(iaFuncoes.organizationId, organizationId))).map(toIaFuncao);
+      const usos = usosDaConexao(conexaoId, funcoes);
+      if (usos.length > 0) throw erroConexaoEmUso(atualRow.nome, usos);
+      await tx.delete(provedoresLlm).where(where);
+      await this.audit(tx, organizationId, {
+        correlationId: `governance:${conexaoId}`,
+        userId: quem.usuarioId,
+        eventType: "conexao_ia.excluida",
+        payload: auditConexao(toProvedorLlm(atualRow), { ator: quem.nome }),
+      });
     });
   }
 
   async listProvedoresLlm(organizationId: string): Promise<ProvedorLlmRecord[]> {
     return this.withTenant(organizationId, async (tx) =>
       (
-        await tx.select().from(provedoresLlm).where(eq(provedoresLlm.organizationId, organizationId)).orderBy(provedoresLlm.provider)
+        await tx
+          .select()
+          .from(provedoresLlm)
+          .where(eq(provedoresLlm.organizationId, organizationId))
+          .orderBy(provedoresLlm.provider, provedoresLlm.criadoEm, provedoresLlm.nome)
       ).map(toProvedorLlm),
     );
+  }
+
+  async getConexaoIaSecret(
+    organizationId: string,
+    conexaoId: string,
+  ): Promise<{ provider: LlmProviderId; nome: string; apiKey: string; baseUrl: string | null; ativo: boolean } | null> {
+    assertUuid(conexaoId, "conexaoId");
+    const row = await this.withTenant(organizationId, async (tx) => {
+      const [r] = await tx
+        .select({
+          provider: provedoresLlm.provider,
+          nome: provedoresLlm.nome,
+          encryptedApiKey: provedoresLlm.encryptedApiKey,
+          baseUrl: provedoresLlm.baseUrl,
+          ativo: provedoresLlm.ativo,
+        })
+        .from(provedoresLlm)
+        .where(and(eq(provedoresLlm.organizationId, organizationId), eq(provedoresLlm.id, conexaoId)));
+      return r ?? null;
+    });
+    if (!row) return null;
+    const apiKey = decryptSecret(row.encryptedApiKey, this.vaultKey, { aad: llmAad(organizationId, row.provider) });
+    return { provider: row.provider, nome: row.nome, apiKey, baseUrl: row.baseUrl, ativo: row.ativo };
   }
 
   async getProvedorLlmSecret(
@@ -6165,47 +6571,108 @@ export class PostgresGovernanceStore implements GovernanceStore {
     assertProvider(provider);
     const row = await this.withTenant(organizationId, async (tx) => {
       const [r] = await tx
-        .select({ encryptedApiKey: provedoresLlm.encryptedApiKey, baseUrl: provedoresLlm.baseUrl, ativo: provedoresLlm.ativo })
+        .select({ encryptedApiKey: provedoresLlm.encryptedApiKey, baseUrl: provedoresLlm.baseUrl })
         .from(provedoresLlm)
-        .where(and(eq(provedoresLlm.organizationId, organizationId), eq(provedoresLlm.provider, provider)));
+        .where(
+          and(
+            eq(provedoresLlm.organizationId, organizationId),
+            eq(provedoresLlm.provider, provider),
+            eq(provedoresLlm.ativo, true),
+          ),
+        )
+        .orderBy(asc(provedoresLlm.criadoEm), asc(provedoresLlm.id))
+        .limit(1);
       return r ?? null;
     });
-    if (!row || !row.ativo) return null;
+    if (!row) return null;
     const apiKey = decryptSecret(row.encryptedApiKey, this.vaultKey, { aad: llmAad(organizationId, provider) });
     return { apiKey, baseUrl: row.baseUrl };
   }
 
-  async registrarTesteProvedorLlm(organizationId: string, provider: LlmProviderId, status: string, em?: Date): Promise<void> {
-    assertProvider(provider);
-    const statusTeste = validarStatusTeste(status);
-    await this.withTenant(organizationId, async (tx) => {
+  async registrarTesteConexaoIa(
+    organizationId: string,
+    conexaoId: string,
+    resultado: ResultadoTesteConexaoInput,
+  ): Promise<ProvedorLlmRecord> {
+    assertUuid(conexaoId, "conexaoId");
+    const teste = validarResultadoTeste(resultado);
+    return this.withTenant(organizationId, async (tx) => {
       const [row] = await tx
         .update(provedoresLlm)
-        .set({ ultimoTesteEm: em ?? this.now(), ultimoTesteStatus: statusTeste })
-        .where(and(eq(provedoresLlm.organizationId, organizationId), eq(provedoresLlm.provider, provider)))
+        .set({
+          ultimoTesteEm: resultado.em ?? this.now(),
+          ultimoTesteStatus: teste.status,
+          ultimoTesteMensagem: teste.mensagem,
+          ...(teste.modelos ? { modelos: teste.modelos } : {}),
+          atualizadoEm: this.now(),
+        })
+        .where(and(eq(provedoresLlm.organizationId, organizationId), eq(provedoresLlm.id, conexaoId)))
         .returning();
-      if (!row) throw new GovernanceError("NAO_ENCONTRADO", "Provedor de IA não cadastrado nesta Organização.");
+      if (!row) throw erroConexaoNaoEncontrada();
+      const record = toProvedorLlm(row);
       await this.audit(tx, organizationId, {
-        correlationId: `governance:${row.id}`,
-        eventType: "provedor_llm.testado",
-        payload: auditProvedor(toProvedorLlm(row), { status: statusTeste }),
+        correlationId: `governance:${record.id}`,
+        eventType: "conexao_ia.testada",
+        payload: auditConexao(record, { status: teste.status, mensagem: teste.mensagem }),
       });
+      return record;
     });
   }
 
-  async deleteProvedorLlm(organizationId: string, provider: LlmProviderId): Promise<void> {
-    assertProvider(provider);
-    await this.withTenant(organizationId, async (tx) => {
-      const [row] = await tx
-        .delete(provedoresLlm)
-        .where(and(eq(provedoresLlm.organizationId, organizationId), eq(provedoresLlm.provider, provider)))
-        .returning();
-      if (!row) throw new GovernanceError("NAO_ENCONTRADO", "Provedor de IA não cadastrado nesta Organização.");
+  async listIaFuncoes(organizationId: string): Promise<IaFuncaoRecord[]> {
+    return this.withTenant(organizationId, async (tx) =>
+      (await tx.select().from(iaFuncoes).where(eq(iaFuncoes.organizationId, organizationId)).orderBy(iaFuncoes.funcao)).map(
+        toIaFuncao,
+      ),
+    );
+  }
+
+  async upsertIaFuncao(
+    organizationId: string,
+    funcao: IaFuncaoId,
+    input: UpsertIaFuncaoInput,
+    ator?: AtorAlteracao,
+  ): Promise<IaFuncaoRecord> {
+    assertUuid(organizationId, "organizationId");
+    assertIaFuncao(funcao);
+    const dados = validarUpsertIaFuncao(input);
+    const quem = validarAtor(ator);
+    return this.withTenant(organizationId, async (tx) => {
+      for (const ref of [dados.principal, dados.reserva]) {
+        if (!ref) continue;
+        const [conexao] = await tx
+          .select({ nome: provedoresLlm.nome, ativo: provedoresLlm.ativo })
+          .from(provedoresLlm)
+          .where(and(eq(provedoresLlm.organizationId, organizationId), eq(provedoresLlm.id, ref.conexaoId)))
+          .for("share");
+        if (!conexao) throw erroConexaoNaoEncontrada();
+        if (!conexao.ativo) throw erroConexaoDesativada(conexao.nome);
+      }
+      const where = and(eq(iaFuncoes.organizationId, organizationId), eq(iaFuncoes.funcao, funcao));
+      const [antesRow] = await tx.select().from(iaFuncoes).where(where).for("update");
+      const valores = {
+        principalConexaoId: dados.principal?.conexaoId ?? null,
+        principalModelo: dados.principal?.modelo ?? null,
+        reservaConexaoId: dados.reserva?.conexaoId ?? null,
+        reservaModelo: dados.reserva?.modelo ?? null,
+        parametros: dados.parametros,
+        atualizadoPor: quem.nome,
+        atualizadoEm: this.now(),
+      };
+      const [row] = antesRow
+        ? await tx.update(iaFuncoes).set(valores).where(where).returning()
+        : await tx
+            .insert(iaFuncoes)
+            .values({ organizationId, funcao, ...valores })
+            .returning();
+      const record = toIaFuncao(row!);
       await this.audit(tx, organizationId, {
-        correlationId: `governance:${row.id}`,
-        eventType: "provedor_llm.excluido",
-        payload: auditProvedor(toProvedorLlm(row)),
+        correlationId: `governance:ia-funcao:${funcao}`,
+        userId: quem.usuarioId,
+        eventType: "ia_funcao.atualizada",
+        payload: auditFuncao(antesRow ? toIaFuncao(antesRow) : null, record, quem),
       });
+      return record;
     });
   }
 

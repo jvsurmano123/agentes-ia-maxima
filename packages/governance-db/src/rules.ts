@@ -28,7 +28,9 @@ export type GovernanceErrorCode =
   /** Tentativa de apagar (ou desativar) a Organização `interna` raiz (migration 0004). */
   | "ORGANIZACAO_INTERNA_PROTEGIDA"
   /** Tentativa de criar uma segunda Organização `interna`: a Máxima é a única (ADR-0012). */
-  | "ORGANIZACAO_INTERNA_UNICA";
+  | "ORGANIZACAO_INTERNA_UNICA"
+  /** Gravar chave sem chave-mestra persistente no servidor: ficaria ilegível após reiniciar (ADR-0014). */
+  | "COFRE_SEM_CHAVE_MESTRA";
 
 export class GovernanceError extends Error {
   readonly code: GovernanceErrorCode;

@@ -1,8 +1,8 @@
 /**
- * Testes de conexão do Painel Administrativo — Concessões de Ferramenta e Provedores de IA.
+ * Testes de conexão do Painel Administrativo — Concessões de Ferramenta e Conexões de IA.
  *
  * - `fetch` e resolução DNS são INJETÁVEIS (testes nunca acessam a rede).
- * - Timeout por `AbortController` (5s para Concessões, 8s para Provedores de IA).
+ * - Timeout por `AbortController` (5s para Concessões, 8s para Conexões de IA).
  * - Guarda anti-SSRF: só `http(s)`, bloqueia endereços link-local (169.254.0.0/16,
  *   fe80::/10 — inclusive o serviço de metadados de nuvem 169.254.169.254), `0.0.0.0`
  *   e hostnames de metadados conhecidos, tanto no literal quanto após resolução DNS.
@@ -12,7 +12,7 @@
 import { lookup as dnsLookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import type { ConcessaoFerramentaRecord } from "@maxima/governance-db";
-import type { LlmProvider, TestarConexaoResponse, TestarProvedorLlmResponse } from "@maxima/shared-types";
+import { LLM_PROVIDER_ENDPOINT_PADRAO, type LlmProvider, type TestarConexaoResponse } from "@maxima/shared-types";
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 export type LookupLike = (hostname: string) => Promise<Array<{ address: string; family: number }>>;
@@ -29,12 +29,8 @@ export const CONCESSAO_PROBE_TIMEOUT_MS = 5_000;
 export const PROVEDOR_PROBE_TIMEOUT_MS = 8_000;
 export const PLUGGY_DEFAULT_ENDPOINT = "https://api.pluggy.ai";
 
-export const PROVIDER_DEFAULT_BASE_URL: Record<LlmProvider, string> = {
-  anthropic: "https://api.anthropic.com/v1",
-  google: "https://generativelanguage.googleapis.com/v1beta",
-  openai: "https://api.openai.com/v1",
-  deepseek: "https://api.deepseek.com",
-};
+/** Endpoint padrão de cada tipo de Conexão de IA (`null`: é obrigatório informar). */
+export const PROVIDER_DEFAULT_BASE_URL: Record<LlmProvider, string | null> = LLM_PROVIDER_ENDPOINT_PADRAO;
 
 const defaultLookup: LookupLike = (hostname) => dnsLookup(hostname, { all: true, verbatim: true });
 
@@ -275,76 +271,110 @@ export async function probeConcessao(input: ConcessaoProbeInput, deps: ProbeDeps
 }
 
 // ---------------------------------------------------------------------------
-// Provedores de IA
+// Conexões de IA (Central de IA)
 // ---------------------------------------------------------------------------
-export interface ProvedorProbeInput {
+export interface ConexaoIaProbeInput {
   provider: LlmProvider;
-  apiKey: string | null;
-  baseUrl: string | null;
-  origem: "cofre" | "ambiente" | "ausente";
+  apiKey: string;
+  /** Endpoint em uso (o informado ou o padrão do tipo). */
+  endpoint: string;
 }
 
-function modelsRequest(provider: LlmProvider, apiKey: string, baseUrl: string | null): { url: string; headers: Record<string, string> } {
-  const base = (baseUrl ?? PROVIDER_DEFAULT_BASE_URL[provider]).replace(/\/+$/, "");
+export interface ConexaoIaProbeResult {
+  ok: boolean;
+  latencyMs: number;
+  statusCode: number | null;
+  /** Modelos listados (ordem alfabética, sem repetição). */
+  modelos: string[];
+  mensagem: string;
+  testadoEm: string;
+}
+
+/** Limite de modelos guardados por conexão (o mesmo do banco). */
+export const MODELOS_POR_CONEXAO_MAX = 500;
+
+function modelsRequest(provider: LlmProvider, apiKey: string, endpoint: string): { url: string; headers: Record<string, string> } {
+  const base = endpoint.replace(/\/+$/, "");
   switch (provider) {
     case "anthropic":
-      return { url: `${base}/models?limit=20`, headers: { "x-api-key": apiKey, "anthropic-version": "2023-06-01" } };
+      return { url: `${base}/models?limit=1000`, headers: { "x-api-key": apiKey, "anthropic-version": "2023-06-01" } };
     case "google":
-      return { url: `${base}/models?pageSize=20`, headers: { "x-goog-api-key": apiKey } };
+      return { url: `${base}/models?pageSize=1000`, headers: { "x-goog-api-key": apiKey } };
     default:
       return { url: `${base}/models`, headers: { authorization: `Bearer ${apiKey}` } };
   }
 }
 
 function extractModelIds(provider: LlmProvider, json: unknown): string[] {
-  const rec = (json ?? {}) as { data?: Array<{ id?: unknown }>; models?: Array<{ name?: unknown }> };
+  const rec = (json ?? {}) as {
+    data?: Array<{ id?: unknown }>;
+    models?: Array<{ name?: unknown; supportedGenerationMethods?: unknown }>;
+  };
   const ids =
     provider === "google"
-      ? (rec.models ?? []).map((m) => (typeof m.name === "string" ? m.name.replace(/^models\//, "") : null))
+      ? (rec.models ?? []).map((m) => {
+          const metodos = Array.isArray(m.supportedGenerationMethods) ? m.supportedGenerationMethods : null;
+          if (metodos && !metodos.includes("generateContent")) return null;
+          return typeof m.name === "string" ? m.name.replace(/^models\//, "") : null;
+        })
       : (rec.data ?? []).map((m) => (typeof m.id === "string" ? m.id : null));
-  return ids.filter((x): x is string => typeof x === "string" && x.length > 0).slice(0, 5);
+  const limpos = ids.filter((x): x is string => typeof x === "string" && x.trim().length > 0 && x.length <= 200).map((x) => x.trim());
+  return [...new Set(limpos)].sort((a, b) => a.localeCompare(b)).slice(0, MODELOS_POR_CONEXAO_MAX);
 }
 
-export async function probeProvedorLlm(input: ProvedorProbeInput, deps: ProbeDeps = {}): Promise<TestarProvedorLlmResponse> {
+/**
+ * Testa uma Conexão de IA listando os modelos do endpoint (sem gastar tokens). A chave vai só
+ * no cabeçalho da requisição; nunca aparece na mensagem.
+ */
+export async function probeConexaoIa(input: ConexaoIaProbeInput, deps: ProbeDeps = {}): Promise<ConexaoIaProbeResult> {
   const testadoEm = (deps.now ?? (() => new Date()))().toISOString();
-  const base = { provider: input.provider, origem: input.origem, testadoEm };
-  if (!input.apiKey || input.origem === "ausente") {
-    return { ...base, ok: false, latencyMs: 0, statusCode: null, mensagem: "Nenhuma chave configurada para este provedor (cofre da Organização ou ambiente do servidor)." };
-  }
-  const req = modelsRequest(input.provider, input.apiKey, input.baseUrl);
+  const falha = (mensagem: string, latencyMs = 0, statusCode: number | null = null): ConexaoIaProbeResult => ({
+    ok: false,
+    latencyMs,
+    statusCode,
+    modelos: [],
+    mensagem,
+    testadoEm,
+  });
+  const req = modelsRequest(input.provider, input.apiKey, input.endpoint);
   try {
     await assertSafeProbeUrl(req.url, deps.lookup);
   } catch (error) {
-    const mensagem = error instanceof ProbeBlockedError ? error.message : "URL base do provedor inválida.";
-    return { ...base, ok: false, latencyMs: 0, statusCode: null, mensagem };
+    return falha(error instanceof ProbeBlockedError ? error.message : "Endpoint da conexão inválido.");
   }
   const raw = await timedFetch(req.url, { method: "GET", headers: { accept: "application/json", ...req.headers } }, PROVEDOR_PROBE_TIMEOUT_MS, deps);
-  if (!raw.response) return { ...base, ok: false, latencyMs: raw.latencyMs, statusCode: null, mensagem: raw.falha ?? "Falha de rede." };
+  if (!raw.response) return falha(raw.falha ?? "Falha de rede.", raw.latencyMs);
   const status = raw.response.status;
   if (status === 401 || status === 403 || (input.provider === "google" && status === 400)) {
     await discardBody(raw.response);
-    return { ...base, ok: false, latencyMs: raw.latencyMs, statusCode: status, mensagem: `A chave foi recusada pelo provedor (HTTP ${status}). Confira ou substitua a chave.` };
+    return falha(`A chave foi recusada pelo provedor (HTTP ${status}). Confira ou troque a chave.`, raw.latencyMs, status);
+  }
+  if (status === 404) {
+    await discardBody(raw.response);
+    return falha("O endpoint respondeu, mas não tem a lista de modelos (HTTP 404). Confira o endereço (ele costuma terminar em /v1).", raw.latencyMs, status);
   }
   if (status === 429) {
     await discardBody(raw.response);
-    return { ...base, ok: false, latencyMs: raw.latencyMs, statusCode: status, mensagem: "Chave aceita, mas o provedor limitou as requisições (HTTP 429). Tente novamente em instantes." };
+    return falha("Chave aceita, mas o provedor limitou as requisições (HTTP 429). Tente de novo em instantes.", raw.latencyMs, status);
   }
   if (status < 200 || status >= 300) {
     await discardBody(raw.response);
-    return { ...base, ok: false, latencyMs: raw.latencyMs, statusCode: status, mensagem: `O provedor respondeu com HTTP ${status} ao listar modelos.` };
+    return falha(`O provedor respondeu com HTTP ${status} ao listar os modelos.`, raw.latencyMs, status);
   }
-  let modelsSample: string[] = [];
+  let modelos: string[] = [];
   try {
-    modelsSample = extractModelIds(input.provider, await raw.response.json());
+    modelos = extractModelIds(input.provider, await raw.response.json());
   } catch {
-    modelsSample = [];
+    modelos = [];
   }
   return {
-    ...base,
     ok: true,
     latencyMs: raw.latencyMs,
     statusCode: status,
-    modelsSample,
-    mensagem: `Chave válida: o provedor respondeu (HTTP ${status})${modelsSample.length ? ` com ${modelsSample.length} modelo(s) de amostra` : ""}.`,
+    modelos,
+    mensagem: modelos.length
+      ? `Chave válida: ${modelos.length} modelo(s) disponível(is).`
+      : `Chave válida (HTTP ${status}), mas o provedor não listou modelos: informe o nome do modelo à mão.`,
+    testadoEm,
   };
 }

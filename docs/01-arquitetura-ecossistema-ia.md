@@ -31,6 +31,7 @@ Este repositório constrói um **Sistema Operacional Agêntico puro, independent
 | [0007](./adr/0007-governanca-rbac-pop-auditoria-3-camadas.md) | **POPs-as-Code** (Git + parâmetros no banco), **RBAC em 5 níveis**, trava **HITL** em ações irreversíveis e **Auditoria em 3 Camadas** (*Tela Vermelha*) usando Processors e Workflows nativos do Mastra. |
 | [0008](./adr/0008-zero-banco-de-dados-de-negocio-tool-first.md) | **Zero banco de dados de negócio (Tool-First):** dados vêm sempre das Ferramentas Externas em tempo real; **Ferramentas Determinísticas** são funções puras agnósticas à origem; memória em 2 escopos (*Pessoa* e *Contexto/Decisões*). |
 | [0009](./adr/0009-mastra-nativo-model-router-observabilidade.md) | **Mastra Nativo** para **Model Router** (multi-provedor + fallback + cross-model) e **Observabilidade** (`PostgresStoreVNext` + Studio + Scorers), reduzindo a infra para **3 blocos**. |
+| [0014](./adr/0014-central-de-ia-conexoes-e-funcoes.md) | **Central de IA** no Admin: **Conexões de IA** (fornecedor, endpoint e chave cifrada, da Máxima para todas as Organizações) e um modelo **principal** e um **reserva** por **Função de IA** (Roteador, Executor, Auditor, Transcrição). As variáveis do servidor viram só reserva de emergência. |
 
 ---
 
@@ -48,7 +49,7 @@ Este repositório constrói um **Sistema Operacional Agêntico puro, independent
 │  • Ponto Único / Orquestrador + 10 Agentes Especialistas                   │
 │  • RequestContext (Org · Unidade · Papel/Nível 0-4 · Carteira · Grants)    │
 │  • input/outputProcessors (RBAC · Carteira · Anti-Injection)               │
-│  • Mastra Model Router (Claude · Gemini · GPT · Fallbacks · Cross-Model)   │
+│  • Central de IA + Model Router (principal → reserva · Cross-Model)        │
 │  • Mastra Workflows (3 Camadas + suspend/resume HITL + sleepUntil + Cron)  │
 │  • Tool Registry + Pool MCPClient gerenciado por Organização               │
 │  • Ferramentas Determinísticas Puras (ex.: calcularGMD, calcularMargem)    │

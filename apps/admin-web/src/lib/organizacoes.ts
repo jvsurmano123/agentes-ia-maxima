@@ -210,7 +210,7 @@ const ROTULOS_REMOCAO: Record<keyof ContagemRemocaoOrganizacao, [string, string]
   unidades: ["Unidade", "Unidades"],
   papeis: ["Papel", "Papéis"],
   concessoes: ["Concessão", "Concessões"],
-  provedoresLlm: ["Provedor de IA", "Provedores de IA"],
+  provedoresLlm: ["Conexão de IA", "Conexões de IA"],
   agendamentos: ["Rotina", "Rotinas"],
   agentesDinamicos: ["agente dinâmico", "agentes dinâmicos"],
   skillsDinamicas: ["POP dinâmico", "POPs dinâmicos"],

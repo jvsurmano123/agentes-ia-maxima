@@ -31,6 +31,10 @@ async function getApp(): Promise<Hono> {
   if (!appPromise) {
     appPromise = (async () => {
       const config = loadConfig();
+      if (config.encryptionKeyEphemeral) {
+        // Sem a chave-mestra, a Central de IA recusa gravar chaves: elas ficariam ilegíveis no próximo cold start.
+        console.warn("[maxima] CREDENTIALS_ENCRYPTION_KEY ausente: chaves da Central de IA não podem ser gravadas.");
+      }
       const runtime = await createMaximaRuntime({
         config,
         sopsDir: resolveSopsDir(),

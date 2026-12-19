@@ -6,7 +6,9 @@ import {
   PlaygroundSimulateResponseSchema,
   SkillCatalogEntrySchema,
   SkillVersionRecordSchema,
+  formatarModeloDeConexao,
   type EffectiveAgent,
+  type StudioModelosResponse,
 } from "@maxima/shared-types";
 import { createApiClient, mapearErroApi, normalizarSimulacao } from "../lib/api";
 import { FERRAMENTAS_DETERMINISTICAS, FERRAMENTA_DETERMINISTICA_IDS } from "../lib/deterministic-tools";
@@ -37,11 +39,15 @@ import {
   listaReducer,
   montarCreateAgentRequest,
   montarSkillMarkdown,
+  familiasDaPlataforma,
   novoAgenteFormPadrao,
+  opcoesModeloAgente,
   parseParametrosCustomizados,
   proximaVersaoSemantica,
   rascunhoDoAgente,
   rascunhoSujo,
+  rotuloModelo,
+  rotuloModeloDoAgente,
   sugerirSlug,
   validarNovoAgente,
   validarSkillMarkdownBruto,
@@ -555,6 +561,60 @@ describe("studio — organograma, filtros e diff", () => {
         agentes: agentesMaxima,
       }),
     ).toContain("INDEPENDENCIA_CROSS_MODEL");
+  });
+
+  it("seletor de modelo: Padrão da plataforma + modelos das conexões ativas (Central de IA)", () => {
+    const groq = "00000000-0000-4000-8000-0000000000a1";
+    const llama = formatarModeloDeConexao({ conexaoId: groq, modelo: "llama-3.3-70b-versatile" });
+    const modelos: StudioModelosResponse = {
+      padrao: {
+        roteador: { rotulo: "anthropic/claude-haiku-5-5 · variável do servidor", familia: "anthropic" },
+        executor: { rotulo: "gemini-3-pro · Google", familia: "google" },
+        auditor: { rotulo: "llama-3.3-70b-versatile · Groq", familia: "meta" },
+      },
+      padraoAgenteNovo: "anthropic/claude-sonnet-5-5",
+      opcoes: [
+        { valor: llama, modelo: "llama-3.3-70b-versatile", conexaoId: groq, conexaoNome: "Groq", provider: "groq", familia: "meta" },
+      ],
+    };
+    const padrao = { valor: "anthropic/claude-sonnet-5-5", funcao: "executor" as const };
+    expect(opcoesModeloAgente({ valor: padrao.valor, modelos, padrao })).toEqual({
+      padrao: { valor: padrao.valor, rotulo: "Padrão da plataforma (gemini-3-pro · Google)" },
+      grupos: [{ rotulo: "Groq", opcoes: [{ valor: llama, rotulo: "llama-3.3-70b-versatile" }] }],
+      atual: null,
+      semConexoes: false,
+    });
+    // Modelo antigo do catálogo fixo continua visível como "atual".
+    expect(opcoesModeloAgente({ valor: "anthropic/claude-opus-5-5", modelos, padrao }).atual).toEqual({
+      valor: "anthropic/claude-opus-5-5",
+      rotulo: "Claude Opus 5.5 (atual)",
+    });
+    // Sem a Central (servidor antigo/offline): catálogo fixo, sem repetir o valor do padrão.
+    const offline = opcoesModeloAgente({ valor: padrao.valor, modelos: null, padrao });
+    expect(offline.padrao?.rotulo).toBe("Padrão da plataforma");
+    expect(offline.grupos.flatMap((g) => g.opcoes.map((o) => o.valor))).not.toContain(padrao.valor);
+    expect(opcoesModeloAgente({ valor: padrao.valor, modelos: { ...modelos, opcoes: [] }, padrao }).semConexoes).toBe(true);
+
+    expect(rotuloModelo(llama, modelos)).toBe("llama-3.3-70b-versatile · Groq");
+    expect(rotuloModelo(llama)).toBe("llama-3.3-70b-versatile");
+    expect(rotuloModeloDoAgente({ defaultModel: padrao.valor, modeloPadrao: padrao.valor })).toBe("Padrão");
+    expect(rotuloModeloDoAgente({ defaultModel: llama, modeloPadrao: padrao.valor }, modelos)).toBe("llama-3.3-70b-versatile · Groq");
+
+    // Cross-Model na tela usa a família que a função usa agora (Executor no Gemini → google).
+    const plataforma = familiasDaPlataforma(modelos);
+    const gemini = formatarModeloDeConexao({ conexaoId: groq, modelo: "gemini-3-flash" });
+    const agentes = agentesMaxima.map((agente) =>
+      agente.id === CANONICAL_AGENT_IDS.AUDITOR_CROSS_MODEL
+        ? { ...agente, defaultModel: "google/gemini-3.1-pro-preview", modeloPadrao: "google/gemini-3.1-pro-preview" }
+        : agente,
+    );
+    const base = { agentId: "x", agentes, requiresCrossModelAudit: true, auditorModel: "", plataforma };
+    // Agente no padrão (Gemini) com Auditor da plataforma no Llama: independente.
+    expect(avisoCrossModel({ ...base, defaultModel: padrao.valor, modeloPadrao: padrao.valor })).toBeNull();
+    // Agente escolhe Llama: mesma família do Auditor da plataforma.
+    expect(avisoCrossModel({ ...base, defaultModel: llama, modeloPadrao: padrao.valor })).toContain('família "meta"');
+    // Gemini explícito com Auditor da plataforma no Llama: sem falso alarme.
+    expect(avisoCrossModel({ ...base, defaultModel: gemini, modeloPadrao: padrao.valor })).toBeNull();
   });
 
   it("protege agentes estruturais e explica tombstone vs exclusão definitiva", () => {

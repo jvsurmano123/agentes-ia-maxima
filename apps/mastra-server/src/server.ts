@@ -19,7 +19,11 @@ async function main(): Promise<void> {
   }
   const config = loadConfig();
   if (config.encryptionKeyEphemeral) {
-    console.warn("[maxima] CREDENTIALS_ENCRYPTION_KEY ausente: usando chave efêmera (apenas desenvolvimento).");
+    console.warn(
+      config.databaseUrl
+        ? "[maxima] CREDENTIALS_ENCRYPTION_KEY ausente com banco persistente: a Central de IA recusa gravar chaves (ficariam ilegíveis ao reiniciar)."
+        : "[maxima] CREDENTIALS_ENCRYPTION_KEY ausente: usando chave efêmera (apenas desenvolvimento).",
+    );
   }
   const runtime = await createMaximaRuntime({ config });
 

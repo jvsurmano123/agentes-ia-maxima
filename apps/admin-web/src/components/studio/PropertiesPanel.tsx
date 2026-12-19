@@ -3,8 +3,8 @@
 import { useState, type ReactNode } from "react";
 import { AlertTriangle, ChevronDown, Copy, Lock, Trash2 } from "lucide-react";
 import {
+  CANONICAL_AGENT_IDS,
   NIVEL_PERMISSAO_LABELS,
-  STUDIO_MODEL_OPTIONS,
   type AgentFront,
   type AgentStatus,
   type CampoAjustavel,
@@ -19,14 +19,16 @@ import {
   ROTULOS_CAMPOS_AGENTE,
   ROTULOS_STATUS_AGENTE,
   avisoCrossModel,
-  familiaModelo,
+  familiasDaPlataforma,
   guardaExclusaoAgente,
   rotuloOcultar,
   type AgenteRascunho,
 } from "@/lib/studio";
 import { MarcaAjuste } from "./HerancaControles";
 import { HerancaBadge, OrigemAgenteBadge, StatusDot } from "./StudioBadges";
+import { SelectModeloAgente } from "./SelectModeloAgente";
 import { TagInput } from "./TagInput";
+import { useStudioModelos } from "./useStudioModelos";
 
 const NIVEIS: NivelPermissao[] = [0, 1, 2, 3, 4];
 const STATUS: AgentStatus[] = ["ativo", "sandbox", "inativo"];
@@ -50,53 +52,6 @@ const DESC_CLONAR: Record<Equipe, string> = {
   modelo_fazenda: "Cópia no Modelo Fazenda, em Sandbox.",
   fazenda: "Cópia exclusiva desta fazenda, em Sandbox.",
 };
-
-function opcoesModelo(atual: string) {
-  const lista: Array<{ id: string; label: string; family: string }> = STUDIO_MODEL_OPTIONS.map((opcao) => ({
-    id: opcao.id,
-    label: opcao.label,
-    family: opcao.family,
-  }));
-  if (atual && !lista.some((opcao) => opcao.id === atual)) {
-    lista.unshift({ id: atual, label: atual, family: familiaModelo(atual) });
-  }
-  return lista;
-}
-
-const ROTULO_FAMILIA: Record<string, string> = { anthropic: "Anthropic", google: "Google", openai: "OpenAI" };
-
-function SelectModelo({
-  id,
-  valor,
-  onChange,
-  disabled,
-  vazio,
-}: {
-  id: string;
-  valor: string;
-  onChange: (valor: string) => void;
-  disabled?: boolean;
-  vazio?: string;
-}) {
-  const opcoes = opcoesModelo(valor);
-  const familias = [...new Set(opcoes.map((opcao) => opcao.family))];
-  return (
-    <select id={id} className="prop-select" value={valor} onChange={(event) => onChange(event.target.value)} disabled={disabled}>
-      {vazio !== undefined ? <option value="">{vazio}</option> : null}
-      {familias.map((familia) => (
-        <optgroup key={familia} label={ROTULO_FAMILIA[familia] ?? familia}>
-          {opcoes
-            .filter((opcao) => opcao.family === familia)
-            .map((opcao) => (
-              <option key={opcao.id} value={opcao.id}>
-                {opcao.label}
-              </option>
-            ))}
-        </optgroup>
-      ))}
-    </select>
-  );
-}
 
 function Secao({
   titulo,
@@ -200,12 +155,18 @@ export function PropertiesPanel({
         voltando={voltando === "status"}
       />
     ) : null;
+  const modelos = useStudioModelos();
+  const padraoExecutor = agente.modeloPadrao ? { valor: agente.modeloPadrao, funcao: agente.funcaoIa ?? "executor" } : null;
+  // O modelo auditor do agente segue o Auditor da plataforma quando vazio ou no valor padrão do auditor.
+  const auditorDaPlataforma = agentes.find((item) => item.id === CANONICAL_AGENT_IDS.AUDITOR_CROSS_MODEL)?.modeloPadrao;
   const aviso = avisoCrossModel({
     agentId: agente.id,
     defaultModel: rascunho.defaultModel,
     auditorModel: rascunho.auditorModel,
     requiresCrossModelAudit: rascunho.requiresCrossModelAudit,
     agentes,
+    ...(agente.modeloPadrao ? { modeloPadrao: agente.modeloPadrao } : {}),
+    plataforma: familiasDaPlataforma(modelos),
   });
 
   function alternarFerramenta(toolId: string) {
@@ -328,13 +289,16 @@ export function PropertiesPanel({
       <Secao titulo="Modelos">
         <div className="prop-row">
           <span className="prop-label">
-            <label htmlFor="prop-modelo">Modelo executor</label>
+            <label htmlFor="prop-modelo">Modelo de IA</label>
             {marcaCampo("defaultModel")}
           </span>
-          <SelectModelo
+          <SelectModeloAgente
             id="prop-modelo"
+            className="prop-select"
             valor={rascunho.defaultModel}
             disabled={desabilitado}
+            modelos={modelos}
+            padrao={padraoExecutor}
             onChange={(defaultModel) => onChange({ defaultModel })}
           />
         </div>
@@ -361,11 +325,13 @@ export function PropertiesPanel({
               <label htmlFor="prop-auditor">Modelo auditor</label>
               {marcaCampo("auditorModel")}
             </span>
-            <SelectModelo
+            <SelectModeloAgente
               id="prop-auditor"
-              valor={rascunho.auditorModel}
-              vazio="Auditor efetivo"
+              className="prop-select"
+              valor={rascunho.auditorModel === auditorDaPlataforma ? "" : rascunho.auditorModel}
               disabled={travado}
+              modelos={modelos}
+              padrao={{ valor: "", funcao: "auditor" }}
               onChange={(auditorModel) => onChange({ auditorModel })}
             />
           </div>

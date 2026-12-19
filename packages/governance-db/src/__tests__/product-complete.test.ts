@@ -10,7 +10,6 @@ import { randomBytes, randomInt, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { LLM_PROVIDER_LABELS } from "@maxima/shared-types";
 import { GovernanceError } from "../rules.js";
 import {
   InMemoryGovernanceStore,
@@ -529,25 +528,24 @@ function contratoProdutoCompleto(nome: string, obterStore: () => GovernanceStore
     });
   });
 
-  describe(`${nome} — Provedores de IA (cofre)`, () => {
-    it("criação exige apiKey; registro devolve só hasKey + keyHint mascarado e nome padrão", async () => {
+  describe(`${nome} — Conexões de IA (cofre, migration 0010)`, () => {
+    it("cria conexão: devolve só hasKey + keyHint mascarado; a chave só sai pelo cofre", async () => {
       const store = obterStore();
       const m = await semear(store);
-      await expectGovErr(store.upsertProvedorLlm(m.fazA.id, { provider: "anthropic" }), "ENTRADA_INVALIDA");
-      expect(await store.listProvedoresLlm(m.fazA.id)).toEqual([]);
-
       const chave = chaveFake();
-      const rec = await store.upsertProvedorLlm(m.fazA.id, { provider: "anthropic", apiKey: `  ${chave}  ` });
+      const rec = await store.createConexaoIa(m.maxima.id, { provider: "anthropic", nome: "Anthropic principal", apiKey: `  ${chave}  ` });
       expect(rec).toMatchObject({
-        organizationId: m.fazA.id,
+        organizationId: m.maxima.id,
         provider: "anthropic",
-        nome: LLM_PROVIDER_LABELS.anthropic,
+        nome: "Anthropic principal",
         baseUrl: null,
         ativo: true,
         hasKey: true,
         keyHint: `sk-ant…${chave.slice(-4)}`,
         ultimoTesteEm: null,
         ultimoTesteStatus: null,
+        ultimoTesteMensagem: null,
+        modelos: [],
       });
       expect(Object.keys(rec).sort()).toEqual(
         [
@@ -561,148 +559,258 @@ function contratoProdutoCompleto(nome: string, obterStore: () => GovernanceStore
           "keyHint",
           "ultimoTesteEm",
           "ultimoTesteStatus",
+          "ultimoTesteMensagem",
+          "modelos",
           "criadoEm",
           "atualizadoEm",
         ].sort(),
       );
-      const lista = await store.listProvedoresLlm(m.fazA.id);
+      const lista = await store.listProvedoresLlm(m.maxima.id);
       expect(lista).toEqual([rec]);
       for (const texto of [JSON.stringify(rec), JSON.stringify(lista)]) {
         expect(texto).not.toContain(chave);
         expect(texto).not.toContain(chave.slice(6, 20));
         expect(texto).not.toMatch(/"v1:/);
       }
-      expect(await store.getProvedorLlmSecret(m.fazA.id, "anthropic")).toEqual({ apiKey: chave, baseUrl: null });
+      expect(await store.getConexaoIaSecret(m.maxima.id, rec.id)).toEqual({
+        provider: "anthropic",
+        nome: "Anthropic principal",
+        apiKey: chave,
+        baseUrl: null,
+        ativo: true,
+      });
+      expect(await store.getProvedorLlmSecret(m.maxima.id, "anthropic")).toEqual({ apiKey: chave, baseUrl: null });
+      expect(await store.getConexaoIaSecret(m.maxima.id, randomUUID())).toBeNull();
     });
 
-    it("upsert é idempotente por (Organização, provedor); edição sem apiKey mantém a chave", async () => {
+    it("várias conexões do mesmo tipo, únicas por nome; o tipo sem conexão escolhida usa a ativa mais antiga", async () => {
+      const store = obterStore();
+      const m = await semear(store);
+      const chave1 = chaveFake("gsk_");
+      const chave2 = chaveFake("gsk_");
+      const groq1 = await store.createConexaoIa(m.maxima.id, { provider: "groq", nome: "Groq", apiKey: chave1 });
+      const groq2 = await store.createConexaoIa(m.maxima.id, {
+        provider: "groq",
+        nome: "Groq reserva",
+        apiKey: chave2,
+        baseUrl: "https://proxy.example.com/openai/v1/",
+      });
+      expect(groq2.baseUrl).toBe("https://proxy.example.com/openai/v1");
+      await expectGovErr(store.createConexaoIa(m.maxima.id, { provider: "openai", nome: "Groq", apiKey: chaveFake("sk-") }), "CONFLITO");
+      expect((await store.listProvedoresLlm(m.maxima.id)).map((c) => c.nome)).toEqual(["Groq", "Groq reserva"]);
+      expect((await store.getProvedorLlmSecret(m.maxima.id, "groq"))?.apiKey).toBe(chave1);
+      await store.updateConexaoIa(m.maxima.id, groq1.id, { ativo: false });
+      expect(await store.getProvedorLlmSecret(m.maxima.id, "groq")).toEqual({
+        apiKey: chave2,
+        baseUrl: "https://proxy.example.com/openai/v1",
+      });
+      // Conexão desativada continua legível pelo cofre, marcada como inativa (quem chama decide e alerta).
+      expect(await store.getConexaoIaSecret(m.maxima.id, groq1.id)).toMatchObject({ apiKey: chave1, ativo: false });
+      await expectGovErr(store.updateConexaoIa(m.maxima.id, groq2.id, { nome: "Groq" }), "CONFLITO");
+    });
+
+    it("compatível com OpenAI exige endpoint; tipo, chave, endpoint e nome inválidos são recusados", async () => {
+      const store = obterStore();
+      const m = await semear(store);
+      const ok = chaveFake();
+      await expectGovErr(store.createConexaoIa(m.maxima.id, { provider: "openai_compativel", nome: "OpenRouter", apiKey: ok }), "ENTRADA_INVALIDA");
+      const compat = await store.createConexaoIa(m.maxima.id, {
+        provider: "openai_compativel",
+        nome: "OpenRouter",
+        apiKey: ok,
+        baseUrl: "https://openrouter.ai/api/v1",
+      });
+      await expectGovErr(store.updateConexaoIa(m.maxima.id, compat.id, { baseUrl: null }), "ENTRADA_INVALIDA");
+      await expectGovErr(store.updateConexaoIa(m.maxima.id, compat.id, {}), "ENTRADA_INVALIDA");
+      const base = { nome: "Teste", apiKey: ok };
+      await expectGovErr(store.createConexaoIa(m.maxima.id, { ...base, provider: "mistral" as never }), "ENTRADA_INVALIDA");
+      await expectGovErr(store.createConexaoIa(m.maxima.id, { ...base, provider: "anthropic", apiKey: "curta" }), "ENTRADA_INVALIDA");
+      await expectGovErr(store.createConexaoIa(m.maxima.id, { ...base, provider: "anthropic", apiKey: "sk ant espaço" }), "ENTRADA_INVALIDA");
+      await expectGovErr(store.createConexaoIa(m.maxima.id, { ...base, provider: "anthropic", apiKey: "x".repeat(513) }), "ENTRADA_INVALIDA");
+      await expectGovErr(store.createConexaoIa(m.maxima.id, { ...base, provider: "anthropic", baseUrl: "ftp://gateway" }), "ENTRADA_INVALIDA");
+      await expectGovErr(store.createConexaoIa(m.maxima.id, { ...base, provider: "anthropic", baseUrl: "não-é-url" }), "ENTRADA_INVALIDA");
+      await expectGovErr(
+        store.createConexaoIa(m.maxima.id, { ...base, provider: "anthropic", baseUrl: "https://user:senha@gateway.example.com" }),
+        "ENTRADA_INVALIDA",
+      );
+      await expectGovErr(store.createConexaoIa(m.maxima.id, { ...base, provider: "anthropic", nome: "x" }), "ENTRADA_INVALIDA");
+      await expectGovErr(store.getProvedorLlmSecret(m.maxima.id, "mistral" as never), "ENTRADA_INVALIDA");
+      expect((await store.listProvedoresLlm(m.maxima.id)).map((c) => c.nome)).toEqual(["OpenRouter"]);
+    });
+
+    it("editar troca nome, endpoint e chave; a auditoria registra o operador e o antes/depois, nunca a chave", async () => {
       const store = obterStore();
       const m = await semear(store);
       const chave = chaveFake("AIza");
-      const criado = await store.upsertProvedorLlm(m.fazA.id, { provider: "google", apiKey: chave, nome: "Gemini da Fazenda" });
-      const editado = await store.upsertProvedorLlm(m.fazA.id, {
-        provider: "google",
-        baseUrl: "https://gateway.example.com/v1",
-      });
-      expect(editado).toMatchObject({
-        id: criado.id,
-        nome: "Gemini da Fazenda",
-        baseUrl: "https://gateway.example.com/v1",
-        keyHint: criado.keyHint,
-        hasKey: true,
-        criadoEm: criado.criadoEm,
-      });
-      expect(await store.getProvedorLlmSecret(m.fazA.id, "google")).toEqual({
-        apiKey: chave,
-        baseUrl: "https://gateway.example.com/v1",
-      });
+      const criado = await store.createConexaoIa(
+        m.maxima.id,
+        { provider: "google", nome: "Gemini", apiKey: chave },
+        { nome: "Ana (Nível 4)", usuarioId: m.diretorMaxima.id },
+      );
+      const editado = await store.updateConexaoIa(
+        m.maxima.id,
+        criado.id,
+        { nome: "Gemini Auditor", baseUrl: "https://gateway.example.com/v1beta" },
+        { nome: "Ana (Nível 4)", usuarioId: m.diretorMaxima.id },
+      );
+      expect(editado).toMatchObject({ id: criado.id, nome: "Gemini Auditor", baseUrl: "https://gateway.example.com/v1beta", keyHint: criado.keyHint });
       const novaChave = chaveFake("AIza");
-      const rotacionado = await store.upsertProvedorLlm(m.fazA.id, { provider: "google", apiKey: novaChave, baseUrl: null });
-      expect(rotacionado.id).toBe(criado.id);
+      const rotacionado = await store.updateConexaoIa(m.maxima.id, criado.id, { apiKey: novaChave, baseUrl: null });
       expect(rotacionado.keyHint).toBe(`AIza${novaChave.slice(4, 6)}…${novaChave.slice(-4)}`);
-      expect(rotacionado.baseUrl).toBeNull();
-      expect((await store.getProvedorLlmSecret(m.fazA.id, "google"))?.apiKey).toBe(novaChave);
-      expect(await store.listProvedoresLlm(m.fazA.id)).toHaveLength(1);
+      expect((await store.getConexaoIaSecret(m.maxima.id, criado.id))?.apiKey).toBe(novaChave);
 
-      const logs = await store.listAuditLogs(m.fazA.id, { limit: 50 });
-      const eventos = logs.filter((l) => l.eventType.startsWith("provedor_llm.")).map((l) => l.eventType);
-      expect(eventos.sort()).toEqual(["provedor_llm.atualizado", "provedor_llm.atualizado", "provedor_llm.criado"]);
+      const logs = await store.listAuditLogs(m.maxima.id, { limit: 50 });
+      const conexaoLogs = logs.filter((l) => l.eventType.startsWith("conexao_ia."));
+      expect(conexaoLogs.map((l) => l.eventType).sort()).toEqual(["conexao_ia.atualizada", "conexao_ia.atualizada", "conexao_ia.criada"]);
       const textoLogs = JSON.stringify(logs);
       expect(textoLogs).not.toContain(chave);
       expect(textoLogs).not.toContain(novaChave);
       expect(textoLogs).not.toContain("v1:");
-      for (const l of logs) expect(Object.keys(l.payload)).not.toEqual(expect.arrayContaining(["keyHint"]));
-      expect(logs.find((l) => l.eventType === "provedor_llm.criado")?.payload).toMatchObject({
-        provider: "google",
-        chaveAlterada: true,
-      });
+      const criada = conexaoLogs.find((l) => l.eventType === "conexao_ia.criada")!;
+      expect(criada.userId).toBe(m.diretorMaxima.id);
+      expect(criada.payload).toMatchObject({ provider: "google", ator: "Ana (Nível 4)" });
+      const mudancas = conexaoLogs.filter((l) => l.eventType === "conexao_ia.atualizada").map((l) => l.payload.mudancas);
+      expect(mudancas).toEqual(
+        expect.arrayContaining([
+          {
+            nome: { antes: "Gemini", depois: "Gemini Auditor" },
+            baseUrl: { antes: null, depois: "https://gateway.example.com/v1beta" },
+          },
+          { baseUrl: { antes: "https://gateway.example.com/v1beta", depois: null }, chave: "trocada" },
+        ]),
+      );
     });
 
-    it("provedor inativo não entrega a chave; reativar volta a entregar", async () => {
+    it("teste grava status, mensagem e a lista de modelos (ordenada, sem repetição)", async () => {
       const store = obterStore();
       const m = await semear(store);
-      const chave = chaveFake("sk-");
-      await store.upsertProvedorLlm(m.fazA.id, { provider: "openai", apiKey: chave, ativo: false });
-      expect(await store.getProvedorLlmSecret(m.fazA.id, "openai")).toBeNull();
-      expect((await store.listProvedoresLlm(m.fazA.id))[0]).toMatchObject({ ativo: false, hasKey: true });
-      await store.upsertProvedorLlm(m.fazA.id, { provider: "openai", ativo: true });
-      expect(await store.getProvedorLlmSecret(m.fazA.id, "openai")).toEqual({ apiKey: chave, baseUrl: null });
-      expect(await store.getProvedorLlmSecret(m.fazA.id, "deepseek")).toBeNull();
+      const conexao = await store.createConexaoIa(m.maxima.id, { provider: "openai", nome: "OpenAI", apiKey: chaveFake("sk-") });
+      await expectGovErr(store.registrarTesteConexaoIa(m.maxima.id, randomUUID(), { status: "ok", mensagem: "ok" }), "NAO_ENCONTRADO");
+      await expectGovErr(store.registrarTesteConexaoIa(m.maxima.id, conexao.id, { status: "talvez" as never, mensagem: "x" }), "ENTRADA_INVALIDA");
+      const testado = await store.registrarTesteConexaoIa(m.maxima.id, conexao.id, {
+        status: "ok",
+        mensagem: "3 modelos disponíveis",
+        modelos: ["gpt-5.2", "gpt-4o-mini", "gpt-5.2", "  ", "whisper-1"],
+        em: new Date("2026-12-19T10:00:00Z"),
+      });
+      expect(testado).toMatchObject({
+        ultimoTesteEm: "2026-12-19T10:00:00.000Z",
+        ultimoTesteStatus: "ok",
+        ultimoTesteMensagem: "3 modelos disponíveis",
+        modelos: ["gpt-4o-mini", "gpt-5.2", "whisper-1"],
+      });
+      const falha = await store.registrarTesteConexaoIa(m.maxima.id, conexao.id, { status: "falha", mensagem: "401: chave recusada" });
+      // Sem `modelos`, a lista anterior é mantida.
+      expect(falha).toMatchObject({ ultimoTesteStatus: "falha", modelos: ["gpt-4o-mini", "gpt-5.2", "whisper-1"] });
+      expect((await store.listAuditLogs(m.maxima.id, { eventType: "conexao_ia.testada" })).length).toBe(2);
     });
 
-    it("isolamento entre Organizações: lista, segredo, teste e exclusão", async () => {
+    it("isolamento entre Organizações: lista, segredo, edição e exclusão", async () => {
       const store = obterStore();
       const m = await semear(store);
       const chaveA = chaveFake();
-      const chaveB = chaveFake();
-      await store.upsertProvedorLlm(m.fazA.id, { provider: "anthropic", apiKey: chaveA });
+      const a = await store.createConexaoIa(m.fazA.id, { provider: "anthropic", nome: "Anthropic", apiKey: chaveA });
       expect(await store.listProvedoresLlm(m.fazB.id)).toEqual([]);
+      expect(await store.getConexaoIaSecret(m.fazB.id, a.id)).toBeNull();
       expect(await store.getProvedorLlmSecret(m.fazB.id, "anthropic")).toBeNull();
-      await expectGovErr(store.registrarTesteProvedorLlm(m.fazB.id, "anthropic", "ok"), "NAO_ENCONTRADO");
-      await expectGovErr(store.deleteProvedorLlm(m.fazB.id, "anthropic"), "NAO_ENCONTRADO");
-      // Edição sem chave em outra Organização = criação sem chave => recusada (não vaza a de A).
-      await expectGovErr(store.upsertProvedorLlm(m.fazB.id, { provider: "anthropic", ativo: true }), "ENTRADA_INVALIDA");
-
-      await store.upsertProvedorLlm(m.fazB.id, { provider: "anthropic", apiKey: chaveB });
-      expect((await store.getProvedorLlmSecret(m.fazA.id, "anthropic"))?.apiKey).toBe(chaveA);
-      expect((await store.getProvedorLlmSecret(m.fazB.id, "anthropic"))?.apiKey).toBe(chaveB);
-      const [a] = await store.listProvedoresLlm(m.fazA.id);
-      const [b] = await store.listProvedoresLlm(m.fazB.id);
-      expect(a!.id).not.toBe(b!.id);
-      await expectGovErr(store.upsertProvedorLlm(randomUUID(), { provider: "anthropic", apiKey: chaveA }), "NAO_ENCONTRADO");
+      await expectGovErr(store.updateConexaoIa(m.fazB.id, a.id, { ativo: false }), "NAO_ENCONTRADO");
+      await expectGovErr(store.deleteConexaoIa(m.fazB.id, a.id), "NAO_ENCONTRADO");
+      await expectGovErr(store.registrarTesteConexaoIa(m.fazB.id, a.id, { status: "ok", mensagem: "ok" }), "NAO_ENCONTRADO");
+      // O mesmo nome pode existir em outra Organização.
+      const b = await store.createConexaoIa(m.fazB.id, { provider: "anthropic", nome: "Anthropic", apiKey: chaveFake() });
+      expect(b.id).not.toBe(a.id);
+      expect((await store.getConexaoIaSecret(m.fazA.id, a.id))?.apiKey).toBe(chaveA);
+      await expectGovErr(store.createConexaoIa(randomUUID(), { provider: "anthropic", nome: "X1", apiKey: chaveA }), "NAO_ENCONTRADO");
     });
+  });
 
-    it("registrarTesteProvedorLlm grava último teste; deleteProvedorLlm remove e audita", async () => {
+  describe(`${nome} — Funções de IA (migration 0010)`, () => {
+    it("principal e reserva = conexão + modelo; a auditoria guarda o operador e o antes/depois", async () => {
       const store = obterStore();
       const m = await semear(store);
-      const chave = chaveFake("sk-");
-      await store.upsertProvedorLlm(m.fazA.id, { provider: "deepseek", apiKey: chave });
-      await expectGovErr(store.registrarTesteProvedorLlm(m.fazA.id, "openai", "ok"), "NAO_ENCONTRADO");
-      await expectGovErr(store.registrarTesteProvedorLlm(m.fazA.id, "deepseek", ""), "ENTRADA_INVALIDA");
-      await store.registrarTesteProvedorLlm(m.fazA.id, "deepseek", "falha", new Date("2026-12-17T10:00:00Z"));
-      expect((await store.listProvedoresLlm(m.fazA.id))[0]).toMatchObject({
-        ultimoTesteEm: "2026-12-17T10:00:00.000Z",
-        ultimoTesteStatus: "falha",
+      const anthropic = await store.createConexaoIa(m.maxima.id, { provider: "anthropic", nome: "Anthropic", apiKey: chaveFake() });
+      const openai = await store.createConexaoIa(m.maxima.id, { provider: "openai", nome: "OpenAI", apiKey: chaveFake("sk-") });
+      expect(await store.listIaFuncoes(m.maxima.id)).toEqual([]);
+      const ator = { nome: "Ana (Nível 4)", usuarioId: m.diretorMaxima.id };
+      const salvo = await store.upsertIaFuncao(
+        m.maxima.id,
+        "executor",
+        {
+          principal: { conexaoId: anthropic.id, modelo: " claude-sonnet-5-5 " },
+          reserva: { conexaoId: openai.id, modelo: "gpt-5.2" },
+        },
+        ator,
+      );
+      expect(salvo).toMatchObject({
+        organizationId: m.maxima.id,
+        funcao: "executor",
+        principal: { conexaoId: anthropic.id, modelo: "claude-sonnet-5-5" },
+        reserva: { conexaoId: openai.id, modelo: "gpt-5.2" },
+        parametros: {},
+        atualizadoPor: "Ana (Nível 4)",
       });
-      await store.registrarTesteProvedorLlm(m.fazA.id, "deepseek", "ok");
-      expect((await store.listProvedoresLlm(m.fazA.id))[0]?.ultimoTesteStatus).toBe("ok");
-
-      await store.deleteProvedorLlm(m.fazA.id, "deepseek");
-      expect(await store.listProvedoresLlm(m.fazA.id)).toEqual([]);
-      expect(await store.getProvedorLlmSecret(m.fazA.id, "deepseek")).toBeNull();
-      await expectGovErr(store.deleteProvedorLlm(m.fazA.id, "deepseek"), "NAO_ENCONTRADO");
-      const logs = await store.listAuditLogs(m.fazA.id, { limit: 50 });
-      expect(logs.filter((l) => l.eventType.startsWith("provedor_llm.")).map((l) => l.eventType).sort()).toEqual([
-        "provedor_llm.criado",
-        "provedor_llm.excluido",
-        "provedor_llm.testado",
-        "provedor_llm.testado",
+      const trocado = await store.upsertIaFuncao(m.maxima.id, "executor", {
+        principal: { conexaoId: openai.id, modelo: "gpt-5.2" },
+        reserva: null,
+      });
+      expect(trocado).toMatchObject({ principal: { conexaoId: openai.id, modelo: "gpt-5.2" }, reserva: null, atualizadoPor: null });
+      await store.upsertIaFuncao(m.maxima.id, "transcricao", {
+        principal: { conexaoId: openai.id, modelo: "whisper-1" },
+        reserva: null,
+        parametros: { idioma: "pt" },
+      });
+      expect((await store.listIaFuncoes(m.maxima.id)).map((f) => [f.funcao, f.parametros])).toEqual([
+        ["executor", {}],
+        ["transcricao", { idioma: "pt" }],
       ]);
-      expect(JSON.stringify(logs)).not.toContain(chave);
-      // Recriar após excluir exige nova chave.
-      await expectGovErr(store.upsertProvedorLlm(m.fazA.id, { provider: "deepseek" }), "ENTRADA_INVALIDA");
+      const logs = await store.listAuditLogs(m.maxima.id, { eventType: "ia_funcao.atualizada" });
+      expect(logs).toHaveLength(3);
+      const primeiro = logs.find((l) => (l.payload.antes as unknown) === null && l.payload.funcao === "executor")!;
+      expect(primeiro.userId).toBe(m.diretorMaxima.id);
+      expect(primeiro.payload).toMatchObject({
+        ator: "Ana (Nível 4)",
+        depois: { principal: { conexaoId: anthropic.id, modelo: "claude-sonnet-5-5" }, reserva: { conexaoId: openai.id, modelo: "gpt-5.2" } },
+      });
     });
 
-    it("rejeita provider, apiKey, baseUrl e nome inválidos", async () => {
+    it("recusa conexão inexistente, desativada ou de outra Organização, reserva sem principal e função desconhecida", async () => {
       const store = obterStore();
       const m = await semear(store);
-      const ok = chaveFake();
-      await expectGovErr(store.upsertProvedorLlm(m.fazA.id, { provider: "mistral" as never, apiKey: ok }), "ENTRADA_INVALIDA");
-      await expectGovErr(store.upsertProvedorLlm(m.fazA.id, { provider: "anthropic", apiKey: "curta" }), "ENTRADA_INVALIDA");
-      await expectGovErr(store.upsertProvedorLlm(m.fazA.id, { provider: "anthropic", apiKey: "sk ant com espaço" }), "ENTRADA_INVALIDA");
-      await expectGovErr(store.upsertProvedorLlm(m.fazA.id, { provider: "anthropic", apiKey: "x".repeat(513) }), "ENTRADA_INVALIDA");
+      const ativa = await store.createConexaoIa(m.maxima.id, { provider: "anthropic", nome: "Anthropic", apiKey: chaveFake() });
+      const desligada = await store.createConexaoIa(m.maxima.id, { provider: "google", nome: "Google", apiKey: chaveFake("AIza"), ativo: false });
+      const deOutra = await store.createConexaoIa(m.fazA.id, { provider: "openai", nome: "OpenAI", apiKey: chaveFake("sk-") });
+      const ref = (conexaoId: string, modelo = "modelo-x") => ({ conexaoId, modelo });
+      await expectGovErr(store.upsertIaFuncao(m.maxima.id, "auditor", { principal: ref(randomUUID()), reserva: null }), "NAO_ENCONTRADO");
+      await expectGovErr(store.upsertIaFuncao(m.maxima.id, "auditor", { principal: ref(deOutra.id), reserva: null }), "NAO_ENCONTRADO");
+      await expectGovErr(store.upsertIaFuncao(m.maxima.id, "auditor", { principal: ref(desligada.id), reserva: null }), "ENTRADA_INVALIDA");
+      await expectGovErr(store.upsertIaFuncao(m.maxima.id, "auditor", { principal: null, reserva: ref(ativa.id) }), "ENTRADA_INVALIDA");
+      await expectGovErr(store.upsertIaFuncao(m.maxima.id, "auditor", { principal: ref(ativa.id), reserva: ref(ativa.id) }), "ENTRADA_INVALIDA");
+      await expectGovErr(store.upsertIaFuncao(m.maxima.id, "auditor", { principal: ref(ativa.id, "  "), reserva: null }), "ENTRADA_INVALIDA");
+      await expectGovErr(store.upsertIaFuncao(m.maxima.id, "magia" as never, { principal: ref(ativa.id), reserva: null }), "ENTRADA_INVALIDA");
       await expectGovErr(
-        store.upsertProvedorLlm(m.fazA.id, { provider: "anthropic", apiKey: ok, baseUrl: "ftp://gateway" }),
+        store.upsertIaFuncao(m.maxima.id, "auditor", { principal: ref(ativa.id), reserva: null, parametros: [] as never }),
         "ENTRADA_INVALIDA",
       );
-      await expectGovErr(
-        store.upsertProvedorLlm(m.fazA.id, { provider: "anthropic", apiKey: ok, baseUrl: "não-é-url" }),
-        "ENTRADA_INVALIDA",
-      );
-      await expectGovErr(store.upsertProvedorLlm(m.fazA.id, { provider: "anthropic", apiKey: ok, nome: "x" }), "ENTRADA_INVALIDA");
-      await expectGovErr(store.getProvedorLlmSecret(m.fazA.id, "mistral" as never), "ENTRADA_INVALIDA");
-      await expectGovErr(store.deleteProvedorLlm(m.fazA.id, "mistral" as never), "ENTRADA_INVALIDA");
-      expect(await store.listProvedoresLlm(m.fazA.id)).toEqual([]);
+      expect(await store.listIaFuncoes(m.maxima.id)).toEqual([]);
+    });
+
+    it("conexão em uso por uma função não pode ser removida; liberada, sai e audita", async () => {
+      const store = obterStore();
+      const m = await semear(store);
+      const groq = await store.createConexaoIa(m.maxima.id, { provider: "groq", nome: "Groq", apiKey: chaveFake("gsk_") });
+      await store.upsertIaFuncao(m.maxima.id, "transcricao", { principal: { conexaoId: groq.id, modelo: "whisper-large-v3-turbo" }, reserva: null });
+      await expect(store.deleteConexaoIa(m.maxima.id, groq.id)).rejects.toMatchObject({
+        code: "CONFLITO",
+        message: expect.stringContaining("Transcrição (principal)"),
+      });
+      // Desativar é permitido (a função cai para o reserva, com alerta no servidor).
+      await expect(store.updateConexaoIa(m.maxima.id, groq.id, { ativo: false })).resolves.toMatchObject({ ativo: false });
+      await store.upsertIaFuncao(m.maxima.id, "transcricao", { principal: null, reserva: null });
+      await store.deleteConexaoIa(m.maxima.id, groq.id, { nome: "Ana" });
+      expect(await store.listProvedoresLlm(m.maxima.id)).toEqual([]);
+      await expectGovErr(store.deleteConexaoIa(m.maxima.id, groq.id), "NAO_ENCONTRADO");
+      const [excluida] = await store.listAuditLogs(m.maxima.id, { eventType: "conexao_ia.excluida" });
+      expect(excluida?.payload).toMatchObject({ nome: "Groq", ator: "Ana" });
     });
   });
 }
@@ -734,19 +842,29 @@ describe("mascararChaveApi — dica mascarada da chave", () => {
   });
 });
 
-describe("InMemoryGovernanceStore — cofre de Provedores de IA", () => {
-  it("guarda a chave apenas como envelope v1 vinculado a (Organização, provedor)", async () => {
+describe("InMemoryGovernanceStore — cofre das Conexões de IA", () => {
+  it("guarda a chave apenas como envelope v1 vinculado a (Organização, tipo)", async () => {
     const store = new InMemoryGovernanceStore({ vaultKey: KEY_HEX });
     const m = await semear(store);
     const chave = chaveFake();
-    await store.upsertProvedorLlm(m.fazA.id, { provider: "anthropic", apiKey: chave });
-    const envelope = store.peekEncryptedApiKey(m.fazA.id, "anthropic")!;
+    const conexao = await store.createConexaoIa(m.fazA.id, { provider: "anthropic", nome: "Anthropic", apiKey: chave });
+    const envelope = store.peekEncryptedApiKey(m.fazA.id, conexao.id)!;
     expect(envelope.startsWith("v1:")).toBe(true);
     expect(envelope).not.toContain(chave);
     expect(decryptSecret(envelope, KEY_HEX, { aad: `llm:${m.fazA.id}:anthropic` })).toBe(chave);
     expect(() => decryptSecret(envelope, KEY_HEX, { aad: `llm:${m.fazB.id}:anthropic` })).toThrow();
     expect(() => decryptSecret(envelope, KEY_HEX, { aad: `llm:${m.fazA.id}:openai` })).toThrow();
-    expect(store.peekEncryptedApiKey(m.fazB.id, "anthropic")).toBeNull();
+    expect(store.peekEncryptedApiKey(m.fazB.id, conexao.id)).toBeNull();
+  });
+
+  it("chave-mestra trocada: o cofre lança em vez de devolver lixo (o servidor alerta)", async () => {
+    const store = new InMemoryGovernanceStore({ vaultKey: KEY_HEX });
+    const m = await semear(store);
+    const conexao = await store.createConexaoIa(m.maxima.id, { provider: "groq", nome: "Groq", apiKey: chaveFake("gsk_") });
+    // Mesmo envelope lido com outra chave-mestra (simula CREDENTIALS_ENCRYPTION_KEY trocada).
+    (store as unknown as { vaultKey: Buffer }).vaultKey = Buffer.from("a".repeat(64), "hex");
+    await expect(store.getConexaoIaSecret(m.maxima.id, conexao.id)).rejects.toThrow();
+    await expect(store.getProvedorLlmSecret(m.maxima.id, "groq")).rejects.toThrow();
   });
 
   it("listAllOrganizacoes devolve cópias (mutação externa não altera o store)", async () => {
@@ -908,7 +1026,7 @@ describe.skipIf(!PG_URL)("PostgresGovernanceStore — produto completo (Postgres
   it("RLS: um tenant não lê nem escreve provedores_llm de outro tenant", async () => {
     const m = await semear(store);
     const chave = chaveFake();
-    await store.upsertProvedorLlm(m.fazA.id, { provider: "anthropic", apiKey: chave });
+    await store.createConexaoIa(m.fazA.id, { provider: "anthropic", nome: "Anthropic", apiKey: chave });
     await comoRuntime(async (c) => {
       const semCtx = await c.query("select count(*)::int as n from public.provedores_llm");
       expect(semCtx.rows[0].n).toBe(0);
@@ -940,16 +1058,44 @@ describe.skipIf(!PG_URL)("PostgresGovernanceStore — produto completo (Postgres
     expect((await store.getProvedorLlmSecret(m.fazA.id, "anthropic"))?.apiKey).toBe(chave);
   });
 
+  it("0010: Funções de IA com RLS FORCE, FK composta para a conexão e cascata na exclusão da Organização", async () => {
+    const m = await semear(store);
+    const rls = await pool.query<{ relrowsecurity: boolean; relforcerowsecurity: boolean }>(
+      "select relrowsecurity, relforcerowsecurity from pg_class where oid = 'public.ia_funcoes'::regclass",
+    );
+    expect(rls.rows[0]).toEqual({ relrowsecurity: true, relforcerowsecurity: true });
+    const conexao = await store.createConexaoIa(m.fazA.id, { provider: "groq", nome: "Groq", apiKey: chaveFake("gsk_") });
+    await store.upsertIaFuncao(m.fazA.id, "transcricao", { principal: { conexaoId: conexao.id, modelo: "whisper-large-v3-turbo" }, reserva: null });
+    await comoRuntime(async (c) => {
+      await c.query("select set_config('app.current_organization_id', $1, true)", [m.fazB.id]);
+      expect((await c.query("select count(*)::int as n from public.ia_funcoes")).rows[0].n).toBe(0);
+      await c.query("savepoint s1");
+      // Conexão de outra Organização não pode ser referenciada (FK composta + RLS).
+      await expect(
+        c.query(
+          "insert into public.ia_funcoes (organization_id, funcao, principal_conexao_id, principal_modelo) values ($1, 'executor', $2, 'x')",
+          [m.fazB.id, conexao.id],
+        ),
+      ).rejects.toMatchObject({ code: "23503" });
+      await c.query("rollback to savepoint s1");
+      await c.query("select set_config('app.current_organization_id', $1, true)", [m.fazA.id]);
+      // A FK também barra apagar direto no banco uma conexão em uso.
+      await expect(c.query("delete from public.provedores_llm where id = $1", [conexao.id])).rejects.toMatchObject({ code: "23503" });
+    });
+    const removida = await store.deleteOrganizacao(m.fazA.id);
+    expect(removida.organizationId).toBe(m.fazA.id);
+  });
+
   it("RLS: admin_list_orgs libera só SELECT em organizacoes; demais tabelas seguem isoladas", async () => {
     const m = await semear(store);
-    await store.upsertProvedorLlm(m.fazA.id, { provider: "openai", apiKey: chaveFake("sk-") });
+    await store.createConexaoIa(m.fazA.id, { provider: "openai", nome: "OpenAI", apiKey: chaveFake("sk-") });
     await comoRuntime(async (c) => {
       const antes = await c.query("select count(*)::int as n from public.organizacoes");
       expect(antes.rows[0].n).toBe(0);
       await c.query("select set_config('app.admin_list_orgs', 'on', true)");
       const orgs = await c.query<{ id: string }>("select id from public.organizacoes");
       expect(orgs.rows.map((r) => r.id)).toEqual(expect.arrayContaining([m.maxima.id, m.fazA.id, m.fazB.id]));
-      for (const t of ["usuarios", "papeis", "carteiras", "concessoes_ferramenta", "provedores_llm", "audit_logs"]) {
+      for (const t of ["usuarios", "papeis", "carteiras", "concessoes_ferramenta", "provedores_llm", "ia_funcoes", "audit_logs"]) {
         const r = await c.query(`select count(*)::int as n from public.${t}`);
         expect(r.rows[0].n, t).toBe(0);
       }

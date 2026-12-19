@@ -3,9 +3,9 @@
  *
  * Organizações e Unidades (CRUD completo, com exclusão em cascata protegida), Usuários &
  * Papéis, Carteiras, Grupos WhatsApp, Sessões WAHA (registro/remoção no canal em tempo
- * real), Concessões (edição, exclusão e teste de conexão), Provedores de IA (cofre
- * Cross-Model), Rotinas (agendamentos), Auditoria (filtros e métricas) e perfil do
- * operador autenticado.
+ * real), Concessões (edição, exclusão e teste de conexão), Rotinas (agendamentos),
+ * Auditoria (filtros e métricas) e perfil do operador autenticado. A Central de IA tem
+ * rotas próprias (`central-ia-routes.ts`).
  *
  * Regra de ouro: nenhuma resposta, log ou audit log carrega segredo em texto puro.
  */
@@ -20,7 +20,6 @@ import {
   type GrupoWhatsappRecord,
   type OrganizacaoRecord,
   type PapelRecord,
-  type ProvedorLlmRecord,
   type SessaoWahaRecord,
   type UnidadeRecord,
   type UsuarioRecord,
@@ -35,9 +34,6 @@ import {
   CreatePapelRequestSchema,
   CreateSessaoWahaRequestSchema,
   CreateUsuarioRequestSchema,
-  LLM_PROVIDER_LABELS,
-  LLM_PROVIDERS,
-  LlmProviderSchema,
   McpOAuthCallbackRequestSchema,
   McpOAuthStartRequestSchema,
   RequestPairingCodeRequestSchema,
@@ -53,17 +49,12 @@ import {
   UpdateSessaoWahaRequestSchema,
   UpdateUnidadeRequestSchema,
   UpdateUsuarioRequestSchema,
-  UpsertProvedorLlmRequestSchema,
   type AgendamentoResponse,
   type AuthMeResponse,
   type CarteiraDetalhada,
   type ExecutarAgendamentoResponse,
-  type ListProvedoresLlmResponse,
-  type LlmProvider,
   type MetricasAuditoriaResponse,
   type NivelPermissao,
-  type ProvedorLlmResponse,
-  type ProvedorLlmStatus,
   type UsuarioComPapeis,
   type UsuarioResponse,
 } from "@maxima/shared-types";
@@ -77,7 +68,7 @@ import {
 } from "./mcp-oauth.js";
 import type { MaximaRuntime } from "../runtime.js";
 import { CronParseError, parseCron } from "../scheduler/cron-dispatcher.js";
-import { probeConcessao, probeProvedorLlm, type FetchLike, type LookupLike } from "./probes.js";
+import { probeConcessao, type FetchLike, type LookupLike } from "./probes.js";
 
 export interface ProductAdminOptions {
   /** `fetch` usado pelos testes de conexão (injetável nos testes — sem rede). */
@@ -184,23 +175,6 @@ function toCarteiraBasica(c: CarteiraRecord) {
     usuarioId: c.usuarioId,
     targetOrganizationId: c.targetOrganizationId,
     nivelPermissao: c.nivelPermissao,
-  };
-}
-
-function toProvedor(p: ProvedorLlmRecord): ProvedorLlmResponse {
-  return {
-    id: p.id,
-    organizationId: p.organizationId,
-    provider: p.provider,
-    nome: p.nome,
-    baseUrl: p.baseUrl,
-    ativo: p.ativo,
-    hasKey: p.hasKey,
-    keyHint: p.keyHint,
-    ultimoTesteEm: p.ultimoTesteEm,
-    ultimoTesteStatus: p.ultimoTesteStatus,
-    criadoEm: p.criadoEm,
-    atualizadoEm: p.atualizadoEm,
   };
 }
 
@@ -1193,83 +1167,6 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
       deps: { ...probeDeps, now, encryptionKeyHex: runtime.config.encryptionKey },
     });
     return c.json(res);
-  });
-
-  // -------------------------------------------------------------------------
-  // Provedores de IA (cofre Cross-Model)
-  // -------------------------------------------------------------------------
-  const parseProvider = (raw: string): LlmProvider => {
-    const parsed = LlmProviderSchema.safeParse(raw);
-    if (!parsed.success) throw new GovernanceError("NAO_ENCONTRADO", `Provedor de IA desconhecido: '${raw}'.`);
-    return parsed.data;
-  };
-
-  admin.get("/organizacoes/:orgId/provedores-llm", async (c) => {
-    const orgId = c.req.param("orgId");
-    await requireOrg(orgId);
-    const registros = new Map((await store.listProvedoresLlm(orgId)).map((r) => [r.provider, r] as const));
-    const provedores: ProvedorLlmStatus[] = [];
-    for (const provider of LLM_PROVIDERS) {
-      const registro = registros.get(provider) ?? null;
-      const creds = await runtime.credentials.resolve([orgId], provider);
-      const origem = creds?.origem ?? "ausente";
-      provedores.push({
-        provider,
-        label: LLM_PROVIDER_LABELS[provider],
-        origem,
-        configurado: origem !== "ausente",
-        ativo: registro ? registro.ativo : origem !== "ausente",
-        registro: registro ? toProvedor(registro) : null,
-      });
-    }
-    const familiasAtivas = provedores.filter((p) => p.configurado).map((p) => p.provider);
-    const body: ListProvedoresLlmResponse = {
-      provedores,
-      familiasAtivas,
-      auditoriaCrossModelPronta: new Set(familiasAtivas).size >= 2,
-      executorModel: runtime.config.models.executor,
-      auditorModel: runtime.config.models.auditor,
-    };
-    return c.json(body);
-  });
-  admin.post("/organizacoes/:orgId/provedores-llm", async (c) => {
-    const orgId = c.req.param("orgId");
-    const input = await body(c, UpsertProvedorLlmRequestSchema);
-    await requireOrg(orgId);
-    const registro = await store.upsertProvedorLlm(orgId, input);
-    // O store registra `provedor_llm.criado|atualizado` (sem a chave); o cache é invalidado já.
-    runtime.credentials.invalidate(orgId, input.provider);
-    return c.json(toProvedor(registro), 201);
-  });
-  admin.delete("/organizacoes/:orgId/provedores-llm/:provider", async (c) => {
-    const orgId = c.req.param("orgId");
-    const provider = parseProvider(c.req.param("provider"));
-    await store.deleteProvedorLlm(orgId, provider);
-    runtime.credentials.invalidate(orgId, provider);
-    return c.json({ ok: true });
-  });
-  admin.post("/organizacoes/:orgId/provedores-llm/:provider/testar", async (c) => {
-    const orgId = c.req.param("orgId");
-    const provider = parseProvider(c.req.param("provider"));
-    await requireOrg(orgId);
-    runtime.credentials.invalidate(orgId, provider);
-    const creds = await runtime.credentials.resolve([orgId], provider);
-    const resultado = await probeProvedorLlm(
-      { provider, apiKey: creds?.apiKey ?? null, baseUrl: creds?.baseUrl ?? null, origem: creds?.origem ?? "ausente" },
-      probeDeps,
-    );
-    const temRegistro = (await store.listProvedoresLlm(orgId)).some((r) => r.provider === provider);
-    if (temRegistro) {
-      // O store registra `provedor_llm.testado` (status) no audit log.
-      await store.registrarTesteProvedorLlm(orgId, provider, resultado.ok ? "ok" : "falha", now());
-    } else {
-      await store.appendAuditLog(orgId, {
-        correlationId: `admin:provedor-llm-teste:${provider}:${Date.now()}`,
-        eventType: "provedor_llm.testado",
-        payload: { provider, origem: resultado.origem, status: resultado.ok ? "ok" : "falha", statusCode: resultado.statusCode },
-      });
-    }
-    return c.json(resultado);
   });
 
   // -------------------------------------------------------------------------

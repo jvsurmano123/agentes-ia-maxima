@@ -26,6 +26,8 @@ import {
   type NovoAgenteForm,
 } from "@/lib/studio";
 import type { AgenteDinamicoRascunho, ApiErrorInfo } from "@/lib/types";
+import { SelectModeloAgente } from "./SelectModeloAgente";
+import { useStudioModelos } from "./useStudioModelos";
 
 type Aba = "manual" | "arquiteto";
 
@@ -73,6 +75,7 @@ export function NovoAgenteModal({
   onPropostaCriada: (rascunho: AgenteDinamicoRascunho) => void;
 }) {
   const { source, activeOrg } = useOrg();
+  const modelos = useStudioModelos();
   const offline = source !== "live";
   const equipe = equipeProp ?? equipeDaCamada(activeOrg.tipo, escopo);
   const FRENTES = frentesDaEquipe(equipe);
@@ -362,20 +365,19 @@ export function NovoAgenteModal({
             </div>
             <div className="field span-2">
               <label className="field-label" htmlFor="novo-modelo">
-                Modelo executor
+                Modelo de IA
               </label>
-              <select
+              <SelectModeloAgente
                 id="novo-modelo"
                 className="select"
-                value={form.defaultModel}
-                onChange={(event) => atualizar({ defaultModel: event.target.value })}
-              >
-                {STUDIO_MODEL_OPTIONS.map((opcao) => (
-                  <option key={opcao.id} value={opcao.id}>
-                    {opcao.label} — {opcao.id}
-                  </option>
-                ))}
-              </select>
+                valor={form.defaultModel}
+                modelos={modelos}
+                padrao={{
+                  valor: modelos?.padraoAgenteNovo ?? STUDIO_MODEL_OPTIONS[0].id,
+                  funcao: form.tier === 1 ? "roteador" : "executor",
+                }}
+                onChange={(defaultModel) => atualizar({ defaultModel })}
+              />
             </div>
           </div>
 

@@ -546,7 +546,7 @@ export function OrganizacoesTab() {
         titulo={apagandoOrg ? `Apagar a Organização “${apagandoOrg.nome}”?` : "Apagar Organização"}
         descricao={
           apagandoOrg
-            ? `Remove ${apagandoOrg.nome} (${apagandoOrg.slug}) e, em cascata, todas as Unidades, Usuários, Papéis, Carteiras vinculadas, grupos WhatsApp, sessões WAHA, Concessões, Provedores de IA, Rotinas, Telas Vermelhas, agentes e POPs dinâmicos.`
+            ? `Remove ${apagandoOrg.nome} (${apagandoOrg.slug}) e, em cascata, todas as Unidades, Usuários, Papéis, Carteiras vinculadas, grupos WhatsApp, sessões WAHA, Concessões, Conexões de IA, Rotinas, Telas Vermelhas, agentes e POPs dinâmicos.`
             : undefined
         }
         rotuloConfirmar="Apagar Organização"

@@ -6,15 +6,16 @@ import { BrainCircuit, Loader2, Plug, Plus } from "lucide-react";
 import { PageFrame, Topbar } from "@/components/Topbar";
 import { Tabs } from "@/components/Tabs";
 import { ConcessoesTab, MOTIVO_OFFLINE_CONCESSOES } from "@/components/ferramentas/ConcessoesTab";
-import { ProvedoresTab } from "@/components/ferramentas/ProvedoresTab";
+import { CentralIaTab } from "@/components/ferramentas/CentralIaTab";
 import type { ApiSource } from "@/lib/types";
 
-const CRUMBS = [{ label: "Ferramentas & Provedores IA" }] as const;
+const CRUMBS = [{ label: "Ferramentas & Central de IA" }] as const;
 
-type Aba = "concessoes" | "provedores";
+type Aba = "concessoes" | "ia";
 
+/** `?tab=provedores` é o endereço antigo da Central de IA (Provedores de IA). */
 function abaDaUrl(valor: string | null): Aba {
-  return valor === "provedores" ? "provedores" : "concessoes";
+  return valor === "ia" || valor === "provedores" ? "ia" : "concessoes";
 }
 
 function FerramentasView() {
@@ -59,7 +60,7 @@ function FerramentasView() {
               icon: <Plug size={13} />,
               ...(contagem.fonte ? { count: contagem.total } : {}),
             },
-            { id: "provedores", label: "Provedores de IA (Cross-Model)", icon: <BrainCircuit size={13} /> },
+            { id: "ia", label: "Central de IA", icon: <BrainCircuit size={13} /> },
           ]}
         />
       }
@@ -67,11 +68,11 @@ function FerramentasView() {
       <div className="page-narrow">
         <div className="page-head">
           <div className="grow">
-            <h1 className="page-title">Ferramentas & Provedores IA</h1>
+            <h1 className="page-title">Ferramentas & Central de IA</h1>
             <p className="page-desc">
               {aba === "concessoes"
                 ? "Concessões de Ferramenta autorizam cada agente a acessar sistemas externos; Ferramentas Determinísticas fazem as contas em código, sem LLM. Segredos ficam cifrados e nunca voltam para o console."
-                : "Chaves dos provedores de LLM por Organização. A Auditoria Cross-Model exige ao menos duas famílias de modelo independentes."}
+                : "Conexões com os fornecedores de IA e o modelo de cada função da plataforma (roteador, executor, auditor, transcrição). Só Nível 4 da Máxima altera; as chaves valem para todas as Organizações."}
             </p>
           </div>
         </div>
@@ -83,7 +84,7 @@ function FerramentasView() {
               onContagem={(total, fonte) => setContagem({ total, fonte })}
             />
           ) : (
-            <ProvedoresTab refreshKey={0} />
+            <CentralIaTab />
           )}
         </div>
       </div>
