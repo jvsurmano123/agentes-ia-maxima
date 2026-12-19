@@ -4,8 +4,11 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react
 import { usePathname } from "next/navigation";
 import type { Organizacao } from "@maxima/shared-types";
 import { api } from "@/lib/api";
+import { carregarOperador } from "@/lib/auth/browser";
+import { acessoDoOperador, organizacoesDoOperador, type AcessoAdmin } from "@/lib/equipes";
 import { getPreviewHealth } from "@/lib/preview-data";
 import type { ApiSource, HealthStatus } from "@/lib/types";
+import { AcessoRestrito } from "./AcessoRestrito";
 import { OrgContext, type OrgContextValue } from "./OrgContext";
 import { Sidebar } from "./Sidebar";
 import { ToastProvider } from "./Toast";
@@ -19,6 +22,22 @@ interface EstadoInicial {
   fallbackReason?: string;
   health: HealthStatus;
   healthSource: ApiSource;
+  /** O Admin é só da equipe Máxima (ADR-0012). */
+  acesso: AcessoAdmin;
+}
+
+/** `?org=<id>` abre o console já numa Organização (links da prévia de impacto e dos Pedidos). */
+function orgDaUrl(): string | null {
+  try {
+    const url = new URL(window.location.href);
+    const org = url.searchParams.get("org");
+    if (!org) return null;
+    url.searchParams.delete("org");
+    window.history.replaceState(window.history.state, "", url);
+    return org;
+  } catch {
+    return null;
+  }
 }
 
 function ShellCarregando() {
@@ -62,21 +81,33 @@ function AppProviders({ children }: { children: ReactNode }) {
   const [telasAbertas, setTelasAbertas] = useState<number | null>(null);
 
   const carregar = useCallback(async () => {
-    const [orgRes, healthRes] = await Promise.all([api.listOrganizacoes(), api.getHealth()]);
-    let activeOrgId = orgRes.data[0]?.id ?? "";
+    const [orgRes, healthRes, operador] = await Promise.all([api.listOrganizacoes(), api.getHealth(), carregarOperador()]);
+    // Seletor: a Máxima e as fazendas da Carteira do operador (Nível 4 da Máxima vê todas).
+    const organizacoes = organizacoesDoOperador(orgRes.data, operador?.perfil);
+    let activeOrgId = organizacoes[0]?.id ?? "";
+    const pedidaNaUrl = orgDaUrl();
     try {
       const salvo = window.localStorage.getItem(STORAGE_KEY);
-      if (salvo && orgRes.data.some((org) => org.id === salvo)) activeOrgId = salvo;
+      if (salvo && organizacoes.some((org) => org.id === salvo)) activeOrgId = salvo;
     } catch {
       // localStorage indisponível — mantém a primeira Organização
     }
+    if (pedidaNaUrl && organizacoes.some((org) => org.id === pedidaNaUrl)) {
+      activeOrgId = pedidaNaUrl;
+      try {
+        window.localStorage.setItem(STORAGE_KEY, pedidaNaUrl);
+      } catch {
+        // ignora indisponibilidade do armazenamento local
+      }
+    }
     setEstado({
-      organizacoes: orgRes.data,
+      organizacoes,
       activeOrgId,
       source: orgRes.source,
       ...(orgRes.fallbackReason ? { fallbackReason: orgRes.fallbackReason } : {}),
       health: healthRes.data,
       healthSource: healthRes.source,
+      acesso: acessoDoOperador(operador),
     });
   }, []);
 
@@ -184,6 +215,14 @@ function AppProviders({ children }: { children: ReactNode }) {
     telasAbertas,
     refreshTelas,
   ]);
+
+  if (estado?.acesso.tipo === "restrito") {
+    return (
+      <ToastProvider>
+        <AcessoRestrito acesso={estado.acesso} />
+      </ToastProvider>
+    );
+  }
 
   if (!value) return <ShellCarregando />;
 

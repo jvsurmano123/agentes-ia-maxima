@@ -14,7 +14,9 @@ import {
   type AgentStatus,
   type AgentTrainingConfig,
   type CreateAgentRequest,
+  type DiretoriaAgente,
   type EffectiveAgent,
+  type Equipe,
   type FewShotExample,
   type NivelPermissao,
   type SkillCatalogEntry,
@@ -41,13 +43,15 @@ export function tomStatusAgente(status: AgentStatus): "emerald" | "amber" | "neu
 export const ROTULOS_ORIGEM_AGENTE: Record<AgentSource, string> = {
   canonical: "Canônico",
   canonical_override: "Override",
+  modelo_override: "Modelo",
   custom: "Customizado",
   architect_sandbox: "Arquiteto",
 };
 
 export const DESCRICOES_ORIGEM_AGENTE: Record<AgentSource, string> = {
   canonical: "Template canônico versionado no Git, sem alteração nesta Organização.",
-  canonical_override: "Template canônico com override gravado nesta Organização.",
+  canonical_override: "Template canônico com ajuste gravado nesta camada.",
+  modelo_override: "Agente criado no Modelo Fazenda, com ajuste gravado nesta fazenda.",
   custom: "Agente customizado criado no Studio para esta Organização.",
   architect_sandbox: "Agente proposto pelo Arquiteto de Agentes.",
 };
@@ -106,6 +110,8 @@ export interface FiltroAgentes {
   status: AgentStatus | "todos";
   origem: AgentSource | "todas";
   frente: AgentFront | "todas";
+  /** Segmento por Diretoria do catálogo exibido (ADR-0012). Ausente = todas. */
+  diretoria?: DiretoriaAgente | "todas";
 }
 
 export const FILTRO_AGENTES_PADRAO: FiltroAgentes = {
@@ -127,6 +133,7 @@ export function agenteCorrespondeFiltro(agente: EffectiveAgent, filtro: FiltroAg
   if (filtro.status !== "todos" && agente.status !== filtro.status) return false;
   if (filtro.origem !== "todas" && agente.source !== filtro.origem) return false;
   if (filtro.frente !== "todas" && agente.front !== filtro.frente) return false;
+  if (filtro.diretoria && filtro.diretoria !== "todas" && agente.diretoria !== filtro.diretoria) return false;
   const termo = normalizarBusca(filtro.busca);
   if (!termo) return true;
   const alvo = normalizarBusca(
@@ -140,7 +147,8 @@ export function filtroAtivo(filtro: FiltroAgentes): boolean {
     filtro.busca.trim().length > 0 ||
     filtro.status !== "todos" ||
     filtro.origem !== "todas" ||
-    filtro.frente !== "todas"
+    filtro.frente !== "todas" ||
+    (filtro.diretoria !== undefined && filtro.diretoria !== "todas")
   );
 }
 
@@ -317,6 +325,7 @@ export const ROTULOS_CAMPOS_AGENTE: Record<string, string> = {
   requiredExternalCapabilities: "Capacidades Externas",
   requiresCrossModelAudit: "Auditoria Cross-Model",
   hasIrreversibleActions: "Ação Irreversível",
+  skillIds: "POPs vinculados",
   status: "Status",
   trainingConfig: "Treinamento",
 };
@@ -487,9 +496,37 @@ export interface GuardaExclusao {
   motivo: string;
 }
 
+/** Textos de ocultar/apagar por equipe (ADR-0012): o que some e para quem. */
+const MOTIVO_EXCLUSAO_POR_EQUIPE: Record<Equipe, { tombstone: string; hard_delete: string }> = {
+  maxima: {
+    tombstone: "Herdado do repositório: será ocultado na Máxima. Dá para restaurar depois no painel de agentes ocultos.",
+    hard_delete: "Agente criado na Máxima: a exclusão é definitiva.",
+  },
+  modelo_fazenda: {
+    tombstone:
+      "Herdado do repositório: será ocultado no Modelo Fazenda e some de todas as fazendas. Dá para restaurar depois no painel de agentes ocultos.",
+    hard_delete:
+      "Agente criado no Modelo Fazenda: a exclusão é definitiva e vale para todas as fazendas (os ajustes delas para ele também saem).",
+  },
+  fazenda: {
+    tombstone:
+      "Herdado do Modelo Fazenda: será ocultado só nesta fazenda. O Modelo e as outras fazendas continuam com ele; dá para restaurar depois.",
+    hard_delete: "Agente exclusivo desta fazenda: a exclusão é definitiva.",
+  },
+};
+
+/** Rótulo do botão de ocultar por equipe. */
+export function rotuloOcultar(equipe: Equipe | undefined): string {
+  if (equipe === "fazenda") return "Ocultar nesta fazenda";
+  if (equipe === "modelo_fazenda") return "Ocultar no Modelo";
+  if (equipe === "maxima") return "Ocultar na Máxima";
+  return "Ocultar nesta Organização";
+}
+
 export function guardaExclusaoAgente(
-  agente: Pick<EffectiveAgent, "id" | "tier" | "source" | "deletable" | "isStructural">,
+  agente: Pick<EffectiveAgent, "id" | "tier" | "source" | "deletable" | "isStructural" | "heranca">,
   subordinadosVigentes = 0,
+  equipe?: Equipe,
 ): GuardaExclusao {
   if (agente.isStructural || isStructuralAgentId(agente.id) || agente.tier === 0) {
     return {
@@ -516,7 +553,15 @@ export function guardaExclusaoAgente(
           : "O servidor marcou este agente como não apagável nesta Organização.",
     };
   }
-  if (agente.source === "canonical" || agente.source === "canonical_override") {
+  // Com herança (ADR-0012): só o que nasceu nesta camada é apagado; o herdado é ocultado.
+  const herdado = agente.heranca
+    ? agente.heranca.estado !== "exclusivo"
+    : agente.source === "canonical" || agente.source === "canonical_override" || agente.source === "modelo_override";
+  if (equipe) {
+    const modo = herdado ? "tombstone" : "hard_delete";
+    return { permitido: true, modo, motivo: MOTIVO_EXCLUSAO_POR_EQUIPE[equipe][modo] };
+  }
+  if (herdado) {
     return {
       permitido: true,
       modo: "tombstone",
@@ -662,6 +707,7 @@ export function adicionarTags(atuais: readonly string[], entrada: string): strin
 
 export const ROTULOS_ORIGEM_SKILL: Record<SkillCatalogEntry["source"], string> = {
   canonical_git: "Canônico · Git",
+  modelo_fazenda: "Modelo Fazenda",
   organization_override: "Override da Organização",
   custom: "Customizado",
 };
@@ -677,7 +723,10 @@ export interface GuardaExclusaoSkill {
   motivo: string;
 }
 
-export function guardaExclusaoSkill(entry: Pick<SkillCatalogEntry, "source" | "hasOverride" | "deletable">): GuardaExclusaoSkill {
+export function guardaExclusaoSkill(
+  entry: Pick<SkillCatalogEntry, "source" | "hasOverride" | "deletable">,
+  equipe?: Equipe,
+): GuardaExclusaoSkill {
   if (entry.source === "canonical_git" && !entry.hasOverride) {
     return {
       permitido: false,
@@ -685,16 +734,30 @@ export function guardaExclusaoSkill(entry: Pick<SkillCatalogEntry, "source" | "h
         "POP canônico versionado no Git (sops/…/SKILL.md): não pode ser apagado pela Organização. Edite-o para criar um override.",
     };
   }
+  if (entry.source === "modelo_fazenda") {
+    return {
+      permitido: false,
+      motivo:
+        "POP do Modelo Fazenda: edite-o para criar uma versão só desta fazenda. Para mudar em todas as fazendas, edite no Modelo.",
+    };
+  }
   if (!entry.deletable) {
     return { permitido: false, motivo: "O servidor marcou este POP como não apagável." };
   }
   if (entry.source === "organization_override" || entry.hasOverride) {
+    if (equipe === "fazenda") return { permitido: true, motivo: "Apagar a versão desta fazenda volta a valer o POP do Modelo Fazenda." };
+    if (equipe === "modelo_fazenda") {
+      return {
+        permitido: true,
+        motivo: "Apagar a versão do Modelo volta a valer o POP do repositório em todas as fazendas sem versão própria.",
+      };
+    }
     return {
       permitido: true,
       motivo: "Apagar o override restaura o POP canônico do Git nesta Organização.",
     };
   }
-  return { permitido: true, motivo: "POP customizado: todas as versões da Organização serão removidas." };
+  return { permitido: true, motivo: "POP criado nesta camada: todas as versões dele serão removidas." };
 }
 
 export function frontmatterPadraoSkill(agente: Pick<EffectiveAgent, "id" | "parentDirectorId" | "front" | "minNivelPermissao" | "deterministicToolIds" | "requiredExternalCapabilities" | "requiresCrossModelAudit" | "hasIrreversibleActions" | "tier">): SkillPopFrontmatter {

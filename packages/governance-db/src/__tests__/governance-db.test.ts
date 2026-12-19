@@ -21,6 +21,7 @@ const MIGRATION_URL = new URL("../../drizzle/0001_initial_governance_rls.sql", i
 const MIGRATION_0002_URL = new URL("../../drizzle/0002_agent_studio_crud.sql", import.meta.url);
 const MIGRATION_0003_URL = new URL("../../drizzle/0003_product_complete_supabase.sql", import.meta.url);
 const MIGRATION_0006_URL = new URL("../../drizzle/0006_playground_conversas.sql", import.meta.url);
+const MIGRATION_0008_URL = new URL("../../drizzle/0008_equipes_modelo_fazenda.sql", import.meta.url);
 
 async function expectGovErr(p: Promise<unknown>, code: GovernanceError["code"]): Promise<void> {
   await expect(p).rejects.toSatisfy((e: unknown) => e instanceof GovernanceError && e.code === code);
@@ -790,16 +791,17 @@ describe("InMemoryGovernanceStore — garantias específicas", () => {
 // ===========================================================================
 // 5. Verificação estrutural da migration SQL (RLS + zero dados de negócio)
 // ===========================================================================
-describe("migrations 0001 + 0002 + 0003 + 0006 — verificação estrutural", () => {
+describe("migrations 0001 + 0002 + 0003 + 0006 + 0008 — verificação estrutural", () => {
   const sqlText = readFileSync(MIGRATION_URL, "utf8");
   const sql0001 = sqlText.replace(/--.*$/gm, "");
   const sql0002 = readFileSync(MIGRATION_0002_URL, "utf8").replace(/--.*$/gm, "");
   const sql0003 = readFileSync(MIGRATION_0003_URL, "utf8").replace(/--.*$/gm, "");
   const sql0006 = readFileSync(MIGRATION_0006_URL, "utf8").replace(/--.*$/gm, "");
-  /** Esquema final = 0001 ⊕ 0002 ⊕ 0003 ⊕ 0006 (o schema Drizzle reflete o estado após todas as migrations). */
-  const semComentarios = `${sql0001}\n${sql0002}\n${sql0003}\n${sql0006}`;
+  const sql0008 = readFileSync(MIGRATION_0008_URL, "utf8").replace(/--.*$/gm, "");
+  /** Esquema final = 0001 ⊕ 0002 ⊕ 0003 ⊕ 0006 ⊕ 0008 (o schema Drizzle reflete o estado após todas as migrations). */
+  const semComentarios = `${sql0001}\n${sql0002}\n${sql0003}\n${sql0006}\n${sql0008}`;
   const todasMigracoes = semComentarios;
-  const posteriores = `${sql0002}\n${sql0003}\n${sql0006}`;
+  const posteriores = `${sql0002}\n${sql0003}\n${sql0006}\n${sql0008}`;
   const tabelasCriadas = [...semComentarios.matchAll(/CREATE TABLE public\.([a-z_]+)\s*\(/g)].map((x) => x[1]!);
 
   function blocoTabela(nome: string): string {
@@ -814,7 +816,7 @@ describe("migrations 0001 + 0002 + 0003 + 0006 — verificação estrutural", ()
     return [...posteriores.matchAll(new RegExp(`ALTER TABLE public\\.${nome}\\b[\\s\\S]*?;`, "g"))].map((x) => x[0]).join("\n");
   }
 
-  it("cria exatamente as 17 tabelas de governança definidas no schema Drizzle", () => {
+  it("cria exatamente as 18 tabelas de governança definidas no schema Drizzle", () => {
     expect([...tabelasCriadas].sort()).toEqual([...GOVERNANCE_TABLE_NAMES].sort());
     const drizzleNames = Object.values(governanceSchema).map((t) => getTableConfig(t).name);
     expect(drizzleNames.sort()).toEqual([...GOVERNANCE_TABLE_NAMES].sort());
@@ -910,7 +912,7 @@ describe("migrations 0001 + 0002 + 0003 + 0006 — verificação estrutural", ()
       /(gado|bovin|animal|rebanho|lote|curral|pasto|cattle|custo|cost|despesa|receita|lancamento|extrato|transac|banc|bank|conta_|pagamento|payment|boleto|nota|fiscal|invoice|nfe|estoque|inventar|inventory|pedido|order|compra|venda|sale)/i;
     for (const t of tabelasCriadas) expect(t, t).not.toMatch(proibido);
     expect(semComentarios).not.toMatch(/CREATE TABLE (?!public\.)/);
-    expect(tabelasCriadas).toHaveLength(17);
+    expect(tabelasCriadas).toHaveLength(18);
   });
 });
 

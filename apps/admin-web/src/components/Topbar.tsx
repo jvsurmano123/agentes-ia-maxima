@@ -33,8 +33,12 @@ export function Topbar({ crumbs, actions }: { crumbs: readonly Crumb[]; actions?
               <Fragment key={indice}>
                 <ChevronRight size={13} className="crumb-sep" aria-hidden="true" />
                 {crumb.href && !ultimo ? (
-                  <Link href={crumb.href} className="crumb is-link">
-                    {crumb.label}
+                  <Link
+                    href={crumb.href}
+                    className="crumb is-link"
+                    title={typeof crumb.label === "string" ? crumb.label : undefined}
+                  >
+                    <span className="truncate">{crumb.label}</span>
                   </Link>
                 ) : (
                   <span className="crumb truncate" aria-current={ultimo ? "page" : undefined}>

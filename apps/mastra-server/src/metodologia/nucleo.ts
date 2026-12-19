@@ -107,6 +107,7 @@ const lista = (itens: readonly string[]) => itens.map((i) => `- ${i}`).join("\n"
 type ResumoAgente = Pick<MaximaAgentDefinition, "id" | "nome" | "descricao" | "minNivelPermissao">;
 
 function apresentacao(def: MaximaAgentDefinition): string {
+  if (def.metodologia?.apresentacao) return def.metodologia.apresentacao;
   if (def.tier === 2) return `Você é o especialista de Nível 2 "${def.id}" — ${def.nome}.`;
   if (def.tier === 1) return `Você é o Diretor de Nível 1 "${def.id}" — ${def.nome} (área do organograma: coordena especialistas).`;
   if (def.id === "orquestrador") return "Você é o `orquestrador` — o Max, Ponto Único de Contato da Máxima no WhatsApp.";
@@ -115,7 +116,12 @@ function apresentacao(def: MaximaAgentDefinition): string {
 
 export function renderIdentidade(
   def: MaximaAgentDefinition,
-  extras: { subordinados?: readonly ResumoAgente[]; areas?: readonly ResumoAgente[] } = {},
+  extras: {
+    subordinados?: readonly ResumoAgente[];
+    areas?: readonly ResumoAgente[];
+    /** O Arquiteto faz parte desta equipe (só na Máxima — ADR-0012). Padrão: `true`. */
+    comArquiteto?: boolean;
+  } = {},
 ): string {
   const m = def.metodologia;
   const linhas = [`# Quem você é`, apresentacao(def)];
@@ -157,7 +163,9 @@ export function renderIdentidade(
       [
         "## Áreas do organograma (delegação com `agent-<id>`)",
         ...extras.areas.map((a) => `- agent-${a.id}: ${a.descricao}`),
-        "- agent-arquiteto-agentes: criar ou ajustar agentes e POPs (sempre em sandbox).",
+        extras.comArquiteto === false
+          ? "- Pedido de agente novo: diga que a equipe Máxima vai analisar o pedido (você não cria agentes)."
+          : "- agent-arquiteto-agentes: criar ou ajustar agentes e POPs (sempre em sandbox).",
       ].join("\n"),
     );
   }

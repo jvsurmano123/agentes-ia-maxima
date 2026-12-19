@@ -519,6 +519,8 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
   // -------------------------------------------------------------------------
   admin.put("/organizacoes/:orgId/concessoes/:concessaoId", async (c) => {
     const input = await body(c, UpdateConcessaoRequestSchema);
+    // Concessão por agente só para quem atende esta Organização (a equipe dela; numa fazenda, também a Consultoria).
+    if (input.agentId) await runtime.agentManager.assertAgenteAtendeOrganizacao(c.req.param("orgId"), input.agentId);
     // O segredo (rotação) é cifrado pelo store e nunca volta na resposta (apenas `hasSecret`).
     return c.json(await store.updateConcessao(c.req.param("orgId"), c.req.param("concessaoId"), input));
   });
@@ -886,9 +888,12 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
     }
 
     const organizacoes: AuthMeResponse["organizacoes"] = [];
+    // O Admin é só da equipe Máxima (ADR-0012): usuário de fazenda vê "acesso restrito".
+    let acessoAdmin = false;
     if (usuario && usuario.ativo) {
       const propria = await store.getOrganizacao(usuario.organizationId);
       if (propria && propria.ativa) {
+        acessoAdmin = propria.tipo === "interna";
         const papeis = await store.listPapeisDoUsuario(propria.id, usuario.id);
         if (papeis.length > 0) {
           organizacoes.push({
@@ -913,6 +918,15 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
               via: "carteira",
             });
           }
+          // Nível 4 da Máxima enxerga todas as fazendas ativas (as da Carteira mantêm o Nível dela).
+          if (organizacoes.find((o) => o.id === propria.id)?.nivelPermissao === 4) {
+            const fazendas = (await store.listAllOrganizacoes())
+              .filter((o) => o.tipo === "cliente" && o.ativa && !organizacoes.some((x) => x.id === o.id))
+              .sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR"));
+            for (const f of fazendas) {
+              organizacoes.push({ id: f.id, slug: f.slug, nome: f.nome, tipo: f.tipo, nivelPermissao: 4, via: "nivel4" });
+            }
+          }
         }
       }
     }
@@ -920,9 +934,10 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
       authUserId: query.authUserId,
       email: email ?? usuario?.email ?? null,
       usuario: usuario ? toUsuario(usuario) : null,
-      organizacoes,
-      maxNivelPermissao: maxNivel(organizacoes.map((o) => o.nivelPermissao)),
+      organizacoes: acessoAdmin ? organizacoes : [],
+      maxNivelPermissao: acessoAdmin ? maxNivel(organizacoes.map((o) => o.nivelPermissao)) : null,
       vinculadoAgora,
+      acessoAdmin,
     };
     return c.json(resposta);
   });

@@ -12,7 +12,8 @@
     "build": "node scripts/build-vercel.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "docs:catalogo": "tsx scripts/gerar-docs-catalogo.ts"
+    "docs:catalogo": "tsx scripts/gerar-docs-catalogo.ts",
+    "normalizar-overrides": "tsx scripts/normalizar-overrides.ts"
   },
   "dependencies": {
     "@hono/node-server": "^2.1.13",

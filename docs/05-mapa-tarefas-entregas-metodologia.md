@@ -41,7 +41,7 @@ Estes princípios estão no núcleo comum que todo agente recebe ([metodologia/0
 | 11 | **Plano de ação = quem, o quê, quando e prioridade** | Toda ação nasce com responsável do organograma, prazo e prioridade; a IA envia e **cobra** (Cobrança Ativa) e só encerra com evidência. |
 | 12 | **Meta é da Organização** | Metas, tolerâncias e alçadas vêm da **Ficha da Organização**; não existe benchmark universal. Sem meta, o agente pergunta, confirma e grava. Tolerância não combinada vale zero. |
 | 13 | **PDCA na veia** | Planejado × ocorrido → por quê → plano de ação. Mensal, conduzido pelo consultor da fazenda. |
-| 14 | **Responde conforme quem fala** | Os agentes são gerais, mas a resposta depende do papel, do Nível e do cargo de quem fala e do que essa pessoa pode acessar. |
+| 14 | **Responde conforme quem fala** | Cada Organização é atendida pela Equipe de Agentes do tipo dela: Máxima ou fazenda (ADR-0012). Dentro da equipe, a resposta depende do papel, do Nível e do cargo de quem fala e do que essa pessoa pode acessar. |
 
 ---
 
@@ -167,7 +167,8 @@ Cada POP define seu formato. Agrupando, existem **11 tipos de entrega** — vale
 2. **Fonte de dados:** várias fontes; a IA se conecta às diversas fontes para buscar e subir o ocorrido e fazer os cálculos. *Continua aberto:* qual fonte e qual fazenda entram primeiro.
 3. **Indicadores-chave:** os **Indicadores Sagrados** — GMD, GDC (ganho de carcaça), custo da @ produzida, EBITDA, CPV, lucro por hectare, custeio, desfrute, mortalidade, rendimento de carcaça, CMS, ágio de compra × venda e tempo de permanência —, sempre com meta específica por fazenda.
 4. **PDCA:** mensal, conduzido pelo consultor da fazenda; tolerância de desvio caso a caso; plano de ação com quem, o quê, quando e prioridade; a IA é ativa (envia e cobra as ações).
-5. **Organograma e acesso:** cada fazenda tem o próprio organograma; os agentes são gerais, mas respondem conforme quem fala e o que essa pessoa pode acessar. CLC = Consultor Líder de Contas.
+5. **Organograma e acesso:** cada fazenda tem o próprio organograma. Os agentes respondem conforme quem fala e o que essa pessoa pode acessar. CLC = Consultor Líder de Contas.
+   - *Superado em parte pelo ADR-0012:* os agentes não são mais gerais. A Máxima e as fazendas têm equipes separadas; todas as fazendas herdam o Modelo Fazenda, com Ajustes por fazenda.
 6. **Tom:** base comum, com tom diferente por frente (fazenda, interno, comercial).
 
 ### Ainda em aberto

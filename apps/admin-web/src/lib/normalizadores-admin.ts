@@ -403,7 +403,12 @@ export function normalizarAuthMe(raw: unknown): AuthMeResponse | null {
             nome: str(org.nome) ?? id,
             tipo,
             nivelPermissao: nivelOrg,
-            via: org.via === "carteira" ? ("carteira" as const) : ("propria" as const),
+            via:
+              org.via === "carteira"
+                ? ("carteira" as const)
+                : org.via === "nivel4"
+                  ? ("nivel4" as const)
+                  : ("propria" as const),
           },
         ];
       })
@@ -415,5 +420,6 @@ export function normalizarAuthMe(raw: unknown): AuthMeResponse | null {
     organizacoes,
     maxNivelPermissao: nivel(raw.maxNivelPermissao),
     vinculadoAgora: bool(raw.vinculadoAgora) ?? false,
+    acessoAdmin: bool(raw.acessoAdmin) ?? false,
   };
 }

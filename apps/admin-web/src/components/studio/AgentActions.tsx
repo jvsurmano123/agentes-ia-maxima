@@ -2,23 +2,27 @@
 
 import { useEffect, useState } from "react";
 import { Copy, Loader2, Lock, Trash2 } from "lucide-react";
-import type { DeleteAgentResult, EffectiveAgent } from "@maxima/shared-types";
+import type { DeleteAgentResult, EffectiveAgent, Equipe } from "@maxima/shared-types";
 import { ErrorAlert } from "@/components/ErrorAlert";
 import { Modal } from "@/components/Modal";
 import { useOrg } from "@/components/OrgContext";
 import { api } from "@/lib/api";
-import { SLUG_AGENTE_REGEX, confirmacaoExclusaoValida, guardaExclusaoAgente } from "@/lib/studio";
+import type { EscopoStudio } from "@/lib/equipes";
+import { SLUG_AGENTE_REGEX, confirmacaoExclusaoValida, guardaExclusaoAgente, rotuloOcultar } from "@/lib/studio";
 import type { ApiErrorInfo } from "@/lib/types";
 
 /** Clona um agente (nasce em Sandbox como customizado) — `POST /agentes/:id/clonar`. */
 export function CloneAgentModal({
   agente,
   agentes,
+  escopo = "organizacao",
   onClose,
   onClonado,
 }: {
   agente: EffectiveAgent | null;
   agentes: readonly EffectiveAgent[];
+  /** Camada do Studio onde o clone nasce (ADR-0012). */
+  escopo?: EscopoStudio;
   onClose: () => void;
   onClonado: (clone: EffectiveAgent) => void;
 }) {
@@ -45,7 +49,7 @@ export function CloneAgentModal({
       return;
     }
     if (agentes.some((item) => item.id === novoId)) {
-      setErroLocal("Já existe um agente com este ID nesta Organização.");
+      setErroLocal("Já existe um agente com este ID nesta equipe.");
       return;
     }
     if (nome.trim().length < 2) {
@@ -55,11 +59,12 @@ export function CloneAgentModal({
     setErroLocal(null);
     setErroApi(null);
     setEnviando(true);
-    const resultado = await api.clonarAgente(activeOrg.id, agente.id, {
-      novoAgentId: novoId,
-      novoNome: nome.trim(),
-      status: "sandbox",
-    });
+    const resultado = await api.clonarAgente(
+      activeOrg.id,
+      agente.id,
+      { novoAgentId: novoId, novoNome: nome.trim(), status: "sandbox" },
+      escopo,
+    );
     setEnviando(false);
     if (!resultado.ok) {
       setErroApi(resultado.error);
@@ -121,11 +126,16 @@ export function CloneAgentModal({
 export function DeleteAgentModal({
   agente,
   agentes,
+  escopo = "organizacao",
+  equipe,
   onClose,
   onApagado,
 }: {
   agente: EffectiveAgent | null;
   agentes: readonly EffectiveAgent[];
+  /** Camada do Studio (ADR-0012): o que é herdado é ocultado nela; o que nasceu nela é apagado. */
+  escopo?: EscopoStudio;
+  equipe?: Equipe;
   onClose: () => void;
   onApagado: (resultado: DeleteAgentResult, agente: EffectiveAgent) => void;
 }) {
@@ -140,14 +150,14 @@ export function DeleteAgentModal({
   }, [agente]);
 
   const subordinados = agente ? agentes.filter((item) => item.parentDirectorId === agente.id).length : 0;
-  const guarda = agente ? guardaExclusaoAgente(agente, subordinados) : null;
+  const guarda = agente ? guardaExclusaoAgente(agente, subordinados, equipe) : null;
   const tombstone = guarda?.modo === "tombstone";
 
   async function apagar() {
     if (!agente || !guarda?.permitido || !confirmacaoExclusaoValida(confirmacao, agente.id)) return;
     setEnviando(true);
     setErroApi(null);
-    const resultado = await api.apagarAgente(activeOrg.id, agente.id);
+    const resultado = await api.apagarAgente(activeOrg.id, agente.id, escopo);
     setEnviando(false);
     if (!resultado.ok) {
       setErroApi(resultado.error);
@@ -181,7 +191,7 @@ export function DeleteAgentModal({
             }
           >
             {enviando ? <Loader2 size={14} className="spin" /> : <Trash2 size={14} />}
-            {tombstone ? "Ocultar nesta Organização" : "Apagar agente"}
+            {tombstone ? rotuloOcultar(equipe) : "Apagar agente"}
           </button>
         </>
       }

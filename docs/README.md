@@ -39,6 +39,7 @@ Vocabulário em [GLOSSARY.md](../GLOSSARY.md). Decisões difíceis de reverter e
 | [0009](adr/0009-mastra-nativo-model-router-observabilidade.md) | Mastra nativo para Model Router e observabilidade |
 | [0010](adr/0010-hierarquia-agentes-skills-arquiteto.md) | Hierarquia de agentes em 3 níveis, POPs como Agent Skills e Arquiteto de Agentes |
 | [0011](adr/0011-metodologia-maxima-organograma-ficha-plano-de-acao.md) | Metodologia Máxima embutida: organograma, Ficha da Organização, Plano de Ação e Cobrança Ativa |
+| [0012](adr/0012-equipes-por-tipo-de-organizacao-e-modelo-fazenda.md) | Equipes por tipo de Organização, Modelo Fazenda com herança por campo e Pedidos de Agente |
 
 ## Convenções
 

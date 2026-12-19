@@ -41,6 +41,7 @@ import { useToast } from "@/components/Toast";
 import { TagInput } from "@/components/studio/TagInput";
 import { api } from "@/lib/api";
 import { FERRAMENTAS_DETERMINISTICAS } from "@/lib/deterministic-tools";
+import { agentesDaConsultoria } from "@/lib/equipes";
 import {
   ROTULOS_MODO_CONCESSAO,
   ROTULOS_NIVEL_CURTO,
@@ -313,9 +314,11 @@ export function ConcessoesTab({
   criarSolicitado: number;
   onContagem: (total: number, fonte: ApiSource | null) => void;
 }) {
-  const { activeOrg } = useOrg();
+  const { activeOrg, organizacoes } = useOrg();
   const toast = useToast();
   const orgId = activeOrg.id;
+  // Numa fazenda, a Consultoria da Máxima também atende com os dados dela (ADR-0012).
+  const internaId = activeOrg.tipo === "cliente" ? (organizacoes.find((org) => org.tipo === "interna")?.id ?? null) : null;
 
   const [concessoes, setConcessoes] = useState<ConcessaoFerramentaView[]>([]);
   const [fonte, setFonte] = useState<ApiSource | null>(null);
@@ -323,6 +326,7 @@ export function ConcessoesTab({
   const [recarregar, setRecarregar] = useState(0);
   const [agentes, setAgentes] = useState<EffectiveAgent[]>([]);
   const [carregandoAgentes, setCarregandoAgentes] = useState(true);
+  const [consultoria, setConsultoria] = useState<EffectiveAgent[]>([]);
 
   const [modal, setModal] = useState<{ modo: "criar" } | { modo: "editar"; concessao: ConcessaoFerramentaView } | null>(
     null,
@@ -375,10 +379,17 @@ export function ConcessoesTab({
       setAgentes(resposta.data.agentes);
       setCarregandoAgentes(false);
     });
+    setConsultoria([]);
+    if (internaId) {
+      void api.listAgentes(internaId).then((resposta) => {
+        if (!ativo || resposta.source !== "live") return;
+        setConsultoria(agentesDaConsultoria(resposta.data.agentes));
+      });
+    }
     return () => {
       ativo = false;
     };
-  }, [orgId]);
+  }, [orgId, internaId]);
 
   const bloqueado = fonte === "preview";
 
@@ -400,7 +411,10 @@ export function ConcessoesTab({
     return mapa;
   }, [agentes]);
 
-  const nomesAgentes = useMemo(() => new Map(agentes.map((agente) => [agente.id, agente.nome])), [agentes]);
+  const nomesAgentes = useMemo(
+    () => new Map([...agentes, ...consultoria].map((agente) => [agente.id, agente.nome])),
+    [agentes, consultoria],
+  );
 
   const ordenadas = useMemo(
     () => [...concessoes].sort((a, b) => Number(b.ativa) - Number(a.ativa) || a.nome.localeCompare(b.nome, "pt-BR")),
@@ -728,6 +742,7 @@ export function ConcessoesTab({
         orgId={orgId}
         orgNome={activeOrg.nome}
         agentes={agentes}
+        consultoria={consultoria}
         bloqueado={bloqueado}
         onClose={() => setModal(null)}
         onSalvo={(titulo, descricao, iniciarOAuthPara) => {
@@ -809,6 +824,7 @@ function ConcessaoModal({
   orgId,
   orgNome,
   agentes,
+  consultoria,
   bloqueado,
   onClose,
   onSalvo,
@@ -817,6 +833,8 @@ function ConcessaoModal({
   orgId: string;
   orgNome: string;
   agentes: EffectiveAgent[];
+  /** Na fazenda: especialistas da Consultoria da Máxima (rodam com os dados desta fazenda). */
+  consultoria: EffectiveAgent[];
   bloqueado: boolean;
   onClose: () => void;
   onSalvo: (titulo: string, descricao: string, iniciarOAuthPara?: Pick<ConcessaoFerramentaView, "id" | "nome">) => void;
@@ -1055,6 +1073,15 @@ function ConcessaoModal({
                   </optgroup>
                 );
               })}
+              {consultoria.length > 0 ? (
+                <optgroup label="Consultoria da Máxima (com os dados desta fazenda)">
+                  {consultoria.map((agente) => (
+                    <option key={agente.id} value={agente.id}>
+                      {agente.nome}
+                    </option>
+                  ))}
+                </optgroup>
+              ) : null}
             </select>
           </div>
 

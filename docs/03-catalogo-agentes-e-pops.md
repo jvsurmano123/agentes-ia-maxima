@@ -1,6 +1,15 @@
 # Catálogo Hierárquico de Agentes, Diretores e POPs (Mastra Skills)
 
-> Gerado a partir de `apps/mastra-server/src/hierarchy/catalog.ts` (ADR-0010 e ADR-0011) com `pnpm docs:catalogo` — não edite à mão. A hierarquia **espelha o organograma real**: Nível 0 (estrutural) → Nível 1 (**12 Diretores de área**, que coordenam e delegam) → Nível 2 (**44 especialistas**, um POP cada). Total: **59 agentes canônicos**. Todo acesso passa pelo Ponto Único de Contato (o Max) no WhatsApp.
+> Gerado a partir de `apps/mastra-server/src/hierarchy/catalog.ts` (ADR-0010, ADR-0011 e ADR-0012) com `pnpm docs:catalogo` — não edite à mão. A hierarquia **espelha o organograma real**: Nível 0 (estrutural) → Nível 1 (**12 Diretores de área**, que coordenam e delegam) → Nível 2 (**44 especialistas**, um POP cada). Total: **59 agentes canônicos**. Todo acesso passa pelo Ponto Único de Contato (o Max) no WhatsApp.
+
+## Equipes por tipo de Organização (ADR-0012)
+
+| Equipe | Quem recebe | Agentes | Diretorias |
+|---|---|---|---|
+| **Máxima** | a Organização interna | 38 | Máxima — Diretoria de Operações; Máxima — Diretoria de Expansão |
+| **Fazenda** (base do Modelo Fazenda) | cada Organização cliente | 23 | Fazenda; Ponte B2B |
+
+O Max e o Auditor estão nas duas equipes; o Arquiteto, só na Máxima. Na fazenda, o Max se apresenta como "Max, da Máxima" e só oferece as áreas da fazenda. Toda fazenda herda o **Modelo Fazenda**, mantido pela Máxima, e pode ter Ajustes próprios e Agentes Exclusivos. As seções abaixo listam o manifesto completo, Diretoria por Diretoria.
 
 ## O que todo agente recebe (metodologia em camadas)
 

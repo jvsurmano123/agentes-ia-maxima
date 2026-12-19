@@ -71,7 +71,7 @@ Este repositório constrói um **Sistema Operacional Agêntico puro, independent
 ## 4. Anatomia do Harness no Mastra
 
 ### 4.1. Multi-Tenancy, Identidade & Roteamento Cross-Tenant
-- **Ponto Único de Contato:** cada Organização interage via um único contato no WhatsApp (1:1 privado + grupos operacionais), acessando todos os agentes especialistas de forma invisível por trás do Orquestrador.
+- **Ponto Único de Contato:** cada Organização interage via um único contato no WhatsApp (1:1 privado + grupos operacionais), acessando os agentes especialistas da Equipe de Agentes daquela Organização (Máxima ou fazenda, ADR-0012) de forma invisível por trás do Orquestrador.
 - **Resolução de Identidade e `RequestContext`:**
   - Todo evento de WhatsApp resolve `organizationId`, `userId`, `roles`, `permissionLevel (0–4)`, `unitScopes`, `costCenterScopes` e, para usuários da Máxima, a **Carteira** de Organizações clientes autorizadas.
   - **Em Grupos:** a Organização/Unidade é fixa pelo vínculo do grupo; a permissão é avaliada pelo **Nível de Permissão de quem perguntou** (se um usuário autorizado pergunta no grupo, recebe a resposta ali mesmo; usuários sem permissão são bloqueados).
@@ -115,6 +115,8 @@ Configurada via `@mastra/memory` + `@mastra/pg` (**Observational Memory** + **Wo
 ## 5. Catálogo de Agentes (59 agentes espelhando o organograma)
 
 Todos acessíveis pelo **Ponto Único de Contato** (o Max). A hierarquia espelha o organograma real da Máxima e de cada fazenda (ADR-0011): 3 estruturais, 12 Diretores de área e 44 especialistas, cada especialista com um POP. Lista completa, com POPs, ferramentas e travas: [03-catalogo-agentes-e-pops.md](03-catalogo-agentes-e-pops.md).
+
+Cada Organização recebe só a equipe do seu tipo (ADR-0012): a **Máxima** tem 38 agentes (com o Arquiteto); cada **fazenda** tem 23, herdados do **Modelo Fazenda** que a Máxima mantém, além dos Ajustes e Agentes Exclusivos dela.
 
 | Frente | Diretor de área | Especialistas |
 |---|---|---|

@@ -182,14 +182,14 @@ function contratoAgentStudio(nome: string, obterStore: () => GovernanceStore) {
       expect(logs[0]?.payload).toMatchObject({ origin: "canonical_override", status: "sandbox" });
       expect(JSON.stringify(logs[0]?.payload)).not.toContain("limiarDesvioBalanca");
 
-      // Substitui o mesmo (org, agentId) sem duplicar; treinamento padrão = vazio.
+      // Substitui o mesmo (org, agentId) sem duplicar; ajuste sem treinamento = herda todas as seções (0008).
       const ativo = await store.upsertAgente(m.fazA.id, {
         definition: definicaoCanonica("fazenda-confinamento"),
         origin: "canonical_override",
         aprovador: m.n4A,
       });
       expect(ativo).toMatchObject({ id: rec.id, status: "ativo", aprovadoPor: m.diretorA.id });
-      expect(ativo.trainingConfig).toEqual(emptyTrainingConfig());
+      expect(ativo.trainingConfig).toEqual({});
       expect((await store.listAgentesEfetivos(m.fazA.id)).registros).toHaveLength(1);
     });
 

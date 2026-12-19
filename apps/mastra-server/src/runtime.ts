@@ -37,6 +37,7 @@ import {
   PlaygroundSimulateRequestSchema,
   type PlaygroundRunEvent,
   type CarteiraEntry,
+  type EscopoRegistro,
   type InboundChannelMessage,
   type SessionRiskProfile,
   type PlaygroundSimulateResponse,
@@ -49,6 +50,7 @@ import { ToolRegistry, type HitlApproval, type ToolSet } from "@maxima/tool-regi
 import { z } from "zod";
 import { DynamicAgentManager } from "./agents/dynamic-manager.js";
 import { runAgent } from "./agents/execution.js";
+import { registrarPedidoAgente } from "./agents/pedidos-agente.js";
 import {
   createHierarchyAgents,
   resolveSpecialistTools,
@@ -58,6 +60,7 @@ import {
 import { loadConfig, assertCrossModelIndependence, type MaximaServerConfig } from "./config.js";
 import { redactSecrets } from "./env.js";
 import {
+  agentOrganizationId,
   attachRunEmitter,
   buildMastraRequestContext,
   createRunState,
@@ -372,15 +375,25 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
       id: "propor_agente_sandbox",
       description:
         "Valida a especificação de um novo agente + POP (SKILL.md) e salva em SANDBOX. Nunca ativa: a ativação exige Tela Vermelha com Aprovação Humana Nível 4.",
-      inputSchema: ArchitectProposalSchema.omit({ correlationId: true, organizationId: true, solicitanteUserId: true }),
+      inputSchema: ArchitectProposalSchema.omit({ correlationId: true, organizationId: true, escopo: true, solicitanteUserId: true }),
       execute: async (input, context) => {
         const rc = (context as { requestContext?: { get(k: string): unknown } } | undefined)?.requestContext;
         const ctx = rc?.get("maxima") as RequestContextData | undefined;
         if (!ctx || !runtimeRef) return { status: "ERRO", mensagem: "Contexto ausente." };
+        const proposta = input as Omit<ArchitectProposal, "correlationId" | "organizationId" | "escopo" | "solicitanteUserId">;
+        // Camada pela frente (ADR-0012): área da Máxima → equipe da Máxima; área de fazenda → a
+        // fazenda-alvo da Carteira (agente exclusivo) ou, sem fazenda, o Modelo Fazenda.
+        const dados = effectiveOrganizationId(ctx);
+        const daFazenda = proposta.agent.front !== "interna";
+        const camada: { organizationId: string; escopo: EscopoRegistro } = !daFazenda
+          ? { organizationId: agentOrganizationId(ctx), escopo: "organizacao" }
+          : dados !== ctx.organizationId
+            ? { organizationId: dados, escopo: "organizacao" }
+            : { organizationId: (await agentManager.donoDoModelo()) ?? ctx.organizationId, escopo: "modelo_fazenda" };
         const out = await runtimeRef.proposeAgent({
-          ...(input as Omit<ArchitectProposal, "correlationId" | "organizationId" | "solicitanteUserId">),
+          ...proposta,
+          ...camada,
           correlationId: ctx.correlationId,
-          organizationId: effectiveOrganizationId(ctx),
           solicitanteUserId: ctx.userId,
         });
         return out;
@@ -418,11 +431,14 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
       a.__registerMastra?.(mastraRef);
     },
   });
-  /** Agente EFETIVO da Organização do contexto (fallback: grafo canônico). */
+  /**
+   * Agente EFETIVO do catálogo que executa a demanda (`agentOrganizationId`: a fazenda, ou a
+   * Máxima quando a Consultoria atende uma fazenda da Carteira). Sem contexto: grafo canônico.
+   */
   const getAgentFor = async (id: string, ctx?: RequestContextData): Promise<Agent> =>
-    ctx ? agentManager.getAgent(effectiveOrganizationId(ctx), id) : getAgent(id);
+    ctx ? agentManager.getAgent(agentOrganizationId(ctx), id) : getAgent(id);
   const definitionFor = async (id: string, ctx: RequestContextData): Promise<MaximaAgentDefinition | undefined> =>
-    (await agentManager.getDefinition(effectiveOrganizationId(ctx), id)) ?? getAgentDefinition(id);
+    (await agentManager.getDefinition(agentOrganizationId(ctx), id)) ?? getAgentDefinition(id);
 
   // Canal WhatsApp.
   const channelParts = options.channel ?? (() => {
@@ -891,21 +907,42 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
       });
     }
 
-    // 4. Roteamento (catálogo EFETIVO da Organização) + Carteira (ANTES de qualquer ferramenta).
-    const catalogMemo = new Map<string, ReturnType<DynamicAgentManager["getCatalog"]>>();
-    const getCatalogMemo = (orgId: string) => {
-      let p = catalogMemo.get(orgId);
+    // 4. Roteamento + Carteira (ANTES de qualquer ferramenta). Cada equipe tem o próprio catálogo
+    // (ADR-0012): a fazenda só enxerga a equipe dela; a Máxima, a dela — e, via Carteira, também a
+    // equipe da fazenda-alvo (1ª passada sobre o Modelo Fazenda, enquanto a fazenda é incerta).
+    type Catalogo = Awaited<ReturnType<DynamicAgentManager["getCatalog"]>>;
+    const catalogMemo = new Map<string, Promise<Catalogo>>();
+    const getCatalogMemo = (orgId: string, escopo: EscopoRegistro = "organizacao") => {
+      const key = `${orgId}:${escopo}`;
+      let p = catalogMemo.get(key);
       if (!p) {
-        p = agentManager.getCatalog(orgId);
-        catalogMemo.set(orgId, p);
+        p = agentManager.getCatalog(orgId, { escopo });
+        catalogMemo.set(key, p);
       }
       return p;
     };
-    const routeFor = async (c: RequestContextData, hasTarget: boolean): Promise<{ routing: RoutingDecision; def: MaximaAgentDefinition | null }> => {
-      const cat = await getCatalogMemo(effectiveOrganizationId(c));
+    /** Catálogos onde a demanda pode cair, em ordem de preferência (empate fica com o primeiro). */
+    const catalogosDe = async (c: RequestContextData, hasTarget: boolean): Promise<Catalogo[]> => {
+      const dados = effectiveOrganizationId(c);
+      if (c.organizationTipo !== "interna") return [await getCatalogMemo(dados)];
+      const propria = await getCatalogMemo(c.organizationId);
+      // Fazenda definida: a equipe dela + as áreas da Máxima (ex.: Consultoria com os dados dela).
+      if (dados !== c.organizationId) return [propria, await getCatalogMemo(dados)];
+      if (!hasTarget) return [propria];
+      const dono = await agentManager.donoDoModelo();
+      return dono ? [propria, await getCatalogMemo(dono, "modelo_fazenda")] : [propria];
+    };
+    type Rota = { routing: RoutingDecision; def: MaximaAgentDefinition | null; catalog: Catalogo };
+    const routeFor = async (c: RequestContextData, hasTarget: boolean): Promise<Rota> => {
+      const cats = await catalogosDe(c, hasTarget);
       if (mode === "direto") {
-        const def = cat.byId.get(targetAgentId) ?? null;
+        // Teste direto (Playground): procura primeiro na equipe da Organização dos dados.
+        const dados = effectiveOrganizationId(c);
+        const ordem = [...cats.filter((cat) => cat.organizationId === dados), ...cats.filter((cat) => cat.organizationId !== dados)];
+        const catalog = ordem.find((cat) => cat.byId.has(targetAgentId)) ?? ordem[0]!;
+        const def = catalog.byId.get(targetAgentId) ?? null;
         return {
+          catalog,
           def,
           routing: {
             directorId: def ? (def.tier === 2 ? def.parentDirectorId : def.tier === 1 ? def.id : null) : null,
@@ -916,17 +953,23 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
           },
         };
       }
-      const routing = routeDemand(text, {
-        organizationTipo: c.organizationTipo,
-        hasTarget,
-        skills: [...canonicalSkills, ...cat.orgSkills],
-        specialists: cat.definitions,
-        lookup: (id) => cat.byId.get(id),
-      });
-      return { routing, def: routing.specialistId ? cat.byId.get(routing.specialistId) ?? null : null };
+      let melhor: Rota | null = null;
+      for (const cat of cats) {
+        const routing = routeDemand(text, {
+          organizationTipo: c.organizationTipo,
+          hasTarget,
+          skills: [...canonicalSkills, ...cat.orgSkills],
+          specialists: cat.definitions,
+          lookup: (id) => cat.byId.get(id),
+        });
+        if (!melhor || routing.score > melhor.routing.score) {
+          melhor = { routing, def: routing.specialistId ? cat.byId.get(routing.specialistId) ?? null : null, catalog: cat };
+        }
+      }
+      return melhor!;
     };
     if (forcedTarget) ctx = { ...ctx, targetOrganizationId: forcedTarget.targetOrganizationId };
-    let { routing, def: routedDef } = await routeFor(ctx, ctx.carteira.length > 0 || forcedTarget !== null);
+    let { routing, def: routedDef, catalog: routedCatalog } = await routeFor(ctx, ctx.carteira.length > 0 || forcedTarget !== null);
 
     const carteira = checkCarteiraDisambiguation({ ctx, text, routing, specialist: routedDef });
     if (carteira.status === "ambigua") {
@@ -968,12 +1011,41 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
       }
       ctx = underCarteira.context;
       knownOrgs.add(carteira.target.targetOrganizationId);
-      ({ routing, def: routedDef } = await routeFor(ctx, true));
+      ({ routing, def: routedDef, catalog: routedCatalog } = await routeFor(ctx, true));
     } else if (ctx.organizationTipo === "interna" && ctx.carteira.length > 0) {
-      ({ routing, def: routedDef } = await routeFor(ctx, false));
+      ({ routing, def: routedDef, catalog: routedCatalog } = await routeFor(ctx, false));
     }
     const effOrg = effectiveOrganizationId(ctx);
-    const catalog = await getCatalogMemo(effOrg);
+    // Equipe que executa: a do agente roteado (a da fazenda, ou a da Máxima quando a Consultoria
+    // atende uma fazenda da Carteira); sem rota, a equipe da Organização dos dados.
+    const roteado = mode === "direto" || routedDef !== null || routing.architect;
+    const catalog = roteado && routedCatalog.escopo === "organizacao" ? routedCatalog : await getCatalogMemo(effOrg);
+    if (catalog.organizationId !== effOrg) ctx = { ...ctx, agentOrganizationId: catalog.organizationId };
+
+    // 4b. Pedido de agente novo numa fazenda: o Max da fazenda não cria agentes — registra o pedido
+    // para a equipe Máxima e responde na hora (determinístico, sem LLM). ADR-0012.
+    if (mode === "orquestrador" && routing.architect && catalog.equipe === "fazenda") {
+      emit({ type: "routing", routing });
+      const registro = await registrarPedidoAgente(store, {
+        organizationId: effOrg,
+        descricao: text,
+        canal: msg.isGroup ? "whatsapp_group" : "whatsapp_dm",
+        solicitanteUsuarioId: ctx.userId,
+        solicitanteNome: ctx.userName,
+        solicitanteTelefone: identity.usuario.telefoneWhatsapp ?? msg.senderPhone,
+        chatId: msg.chatId,
+        sessionId: msg.sessionId,
+        correlationId,
+        simulacao: msg.messageId.startsWith("sim_"),
+      });
+      return finish({
+        status: "respondido",
+        resposta: registro.resposta,
+        organizationId: ctx.organizationId,
+        effectiveOrganizationId: effOrg,
+        routing,
+      });
+    }
 
     // Modelo efetivo e caminho (normal x Workflow Crítico) já são conhecidos aqui.
     const modelDef = routedDef ?? catalog.byId.get("orquestrador") ?? requireAgentDefinition("orquestrador");
@@ -1208,20 +1280,27 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
       );
       return { text: resumoCobranca(resultado) };
     }
-    const def = (await agentManager.getDefinition(orgId, agentId).catch(() => undefined)) ?? getAgentDefinition(agentId);
+    // Só agentes da equipe da Organização (ADR-0012): fora do catálogo, a rotina falha com motivo claro.
+    const def = await agentManager.getDefinition(orgId, agentId);
+    if (!def) {
+      throw new GovernanceError(
+        "NAO_ENCONTRADO",
+        `O agente '${agentId}' não existe (ou está oculto) na equipe desta Organização: a rotina não foi executada.`,
+      );
+    }
     const prompt =
       typeof job.agendamento.payload?.prompt === "string"
         ? job.agendamento.payload.prompt
         : `Execute a rotina agendada${job.agendamento.sopId ? ` do POP ${job.agendamento.sopId}` : ""} para a Organização.`;
     const routing: RoutingDecision = {
-      directorId: def?.tier === 2 ? def.parentDirectorId : def?.tier === 1 ? def.id : null,
-      specialistId: def?.tier === 2 ? def.id : null,
+      directorId: def.tier === 2 ? def.parentDirectorId : def.tier === 1 ? def.id : null,
+      specialistId: def.tier === 2 ? def.id : null,
       architect: false,
       score: 0,
       motivo: `Agendamento ${job.agendamento.id}.`,
     };
     const runState = createRunState(job.requestContext.correlationId, routing);
-    const agent = await agentManager.getAgent(orgId, agentId).catch(() => getAgent(agentId));
+    const agent = await agentManager.getAgent(orgId, agentId);
     const out = await runAgent(agent, prompt, { ctx: job.requestContext, runState, useMemory: false });
     const safe = enforceAntiHallucination(out.tripwire ? out.tripwire.reason : out.text, runState.toolLog);
     const destino = job.agendamento.payload as { sessionId?: unknown; chatId?: unknown };
@@ -1235,6 +1314,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     store,
     listOrganizationIds: () => [...knownOrgs],
     execute: (job) => runScheduledJob(job),
+    resolveDefinition: (orgId, agentId) => agentManager.getDefinition(orgId, agentId),
     now,
     tickMs: config.cronTickMs,
   });

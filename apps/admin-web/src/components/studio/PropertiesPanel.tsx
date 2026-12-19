@@ -7,24 +7,49 @@ import {
   STUDIO_MODEL_OPTIONS,
   type AgentFront,
   type AgentStatus,
+  type CampoAjustavel,
   type EffectiveAgent,
+  type Equipe,
   type NivelPermissao,
 } from "@maxima/shared-types";
 import { FERRAMENTAS_DETERMINISTICAS } from "@/lib/deterministic-tools";
+import { frentesDaEquipe } from "@/lib/equipes";
 import { ROTULOS_FRONT, ROTULOS_TIER, formatarDataHora } from "@/lib/labels";
 import {
+  ROTULOS_CAMPOS_AGENTE,
   ROTULOS_STATUS_AGENTE,
   avisoCrossModel,
   familiaModelo,
   guardaExclusaoAgente,
+  rotuloOcultar,
   type AgenteRascunho,
 } from "@/lib/studio";
-import { OrigemAgenteBadge, StatusDot } from "./StudioBadges";
+import { MarcaAjuste } from "./HerancaControles";
+import { HerancaBadge, OrigemAgenteBadge, StatusDot } from "./StudioBadges";
 import { TagInput } from "./TagInput";
 
 const NIVEIS: NivelPermissao[] = [0, 1, 2, 3, 4];
 const STATUS: AgentStatus[] = ["ativo", "sandbox", "inativo"];
 const FRENTES: AgentFront[] = ["interna", "cliente", "ponte_b2b"];
+
+/** Frentes do seletor: as da equipe (ADR-0012), mantendo visível a atual se vier de fora dela. */
+function opcoesFrente(equipe: Equipe | undefined, atual: AgentFront): AgentFront[] {
+  const lista: AgentFront[] = equipe ? frentesDaEquipe(equipe) : FRENTES;
+  return lista.includes(atual) ? lista : [atual, ...lista];
+}
+
+/** Texto do "Ocultar" na danger zone: o que some e para quem. */
+const DESC_OCULTAR: Record<Equipe, string> = {
+  maxima: "Herdado do repositório: some só da Máxima.",
+  modelo_fazenda: "Some do Modelo e de todas as fazendas.",
+  fazenda: "Herdado do Modelo: some só desta fazenda.",
+};
+
+const DESC_CLONAR: Record<Equipe, string> = {
+  maxima: "Cópia customizada na Máxima, em Sandbox.",
+  modelo_fazenda: "Cópia no Modelo Fazenda, em Sandbox.",
+  fazenda: "Cópia exclusiva desta fazenda, em Sandbox.",
+};
 
 function opcoesModelo(atual: string) {
   const lista: Array<{ id: string; label: string; family: string }> = STUDIO_MODEL_OPTIONS.map((opcao) => ({
@@ -73,20 +98,41 @@ function SelectModelo({
   );
 }
 
-function Secao({ titulo, children, inicialAberta = true }: { titulo: string; children: ReactNode; inicialAberta?: boolean }) {
+function Secao({
+  titulo,
+  children,
+  inicialAberta = true,
+  extra,
+}: {
+  titulo: string;
+  children: ReactNode;
+  inicialAberta?: boolean;
+  /** Ao lado do título, fora do botão de abrir/fechar (ex.: marca de ajuste). */
+  extra?: ReactNode;
+}) {
   const [aberta, setAberta] = useState(inicialAberta);
+  const botao = (
+    <button
+      type="button"
+      className="aside-title"
+      style={{ border: 0, background: "transparent", width: "100%" }}
+      aria-expanded={aberta}
+      onClick={() => setAberta((valor) => !valor)}
+    >
+      {titulo}
+      <ChevronDown size={12} style={{ transform: aberta ? undefined : "rotate(-90deg)", transition: "transform .12s" }} />
+    </button>
+  );
   return (
     <section className="aside-section">
-      <button
-        type="button"
-        className="aside-title"
-        style={{ border: 0, background: "transparent", width: "100%" }}
-        aria-expanded={aberta}
-        onClick={() => setAberta((valor) => !valor)}
-      >
-        {titulo}
-        <ChevronDown size={12} style={{ transform: aberta ? undefined : "rotate(-90deg)", transition: "transform .12s" }} />
-      </button>
+      {extra ? (
+        <div className="aside-title-row">
+          {botao}
+          {extra}
+        </div>
+      ) : (
+        botao
+      )}
       {aberta ? children : null}
     </section>
   );
@@ -100,6 +146,10 @@ export function PropertiesPanel({
   onClonar,
   onApagar,
   desabilitado,
+  equipe,
+  onVoltarCampo,
+  onVoltarStatus,
+  voltando,
 }: {
   agente: EffectiveAgent;
   rascunho: AgenteRascunho;
@@ -109,12 +159,47 @@ export function PropertiesPanel({
   onApagar: () => void;
   /** Backend offline: nada pode ser alterado. */
   desabilitado: boolean;
+  /** Equipe da camada (ADR-0012): frentes permitidas, selos e "Voltar ao Modelo/Padrão". */
+  equipe?: Equipe;
+  onVoltarCampo?: (campo: CampoAjustavel) => void;
+  onVoltarStatus?: () => void;
+  /** Parte sendo desfeita (`campo:<nome>` ou `status`). */
+  voltando?: string | null;
 }) {
   const estrutural = agente.isStructural;
   const travado = estrutural || desabilitado;
   const diretores = agentes.filter((item) => item.tier === 1 && item.id !== agente.id);
   const subordinados = agentes.filter((item) => item.parentDirectorId === agente.id).length;
-  const guarda = guardaExclusaoAgente(agente, subordinados);
+  const guarda = guardaExclusaoAgente(agente, subordinados, equipe);
+  const heranca = agente.heranca;
+  const frentes = opcoesFrente(equipe, rascunho.front);
+
+  /** Marca "ajustado nesta camada" + Voltar ao Modelo/Padrão do campo. */
+  function marcaCampo(campo: CampoAjustavel) {
+    if (!equipe || !heranca) return null;
+    return (
+      <MarcaAjuste
+        ajustado={heranca.camposAjustados.includes(campo)}
+        equipe={equipe}
+        parte={ROTULOS_CAMPOS_AGENTE[campo] ?? campo}
+        onVoltar={onVoltarCampo ? () => onVoltarCampo(campo) : undefined}
+        desabilitado={desabilitado}
+        voltando={voltando === `campo:${campo}`}
+      />
+    );
+  }
+
+  const marcaStatus =
+    equipe && heranca ? (
+      <MarcaAjuste
+        ajustado={heranca.statusAjustado}
+        equipe={equipe}
+        parte="Status"
+        onVoltar={onVoltarStatus}
+        desabilitado={desabilitado}
+        voltando={voltando === "status"}
+      />
+    ) : null;
   const aviso = avisoCrossModel({
     agentId: agente.id,
     defaultModel: rascunho.defaultModel,
@@ -134,9 +219,10 @@ export function PropertiesPanel({
     <aside className="split-aside" aria-label="Propriedades do agente">
       <Secao titulo="Propriedades">
         <div className="prop-row">
-          <label className="prop-label" htmlFor="prop-status">
-            Status
-          </label>
+          <span className="prop-label">
+            <label htmlFor="prop-status">Status</label>
+            {marcaStatus}
+          </span>
           <div className="prop-value">
             <StatusDot status={rascunho.status} />
             <select
@@ -160,9 +246,10 @@ export function PropertiesPanel({
           <span className="prop-static">{ROTULOS_TIER[agente.tier]}</span>
         </div>
         <div className="prop-row">
-          <label className="prop-label" htmlFor="prop-diretor">
-            Diretor pai
-          </label>
+          <span className="prop-label">
+            <label htmlFor="prop-diretor">Diretor pai</label>
+            {marcaCampo("parentDirectorId")}
+          </span>
           {agente.tier === 2 ? (
             <select
               id="prop-diretor"
@@ -183,9 +270,10 @@ export function PropertiesPanel({
           )}
         </div>
         <div className="prop-row">
-          <label className="prop-label" htmlFor="prop-frente">
-            Frente
-          </label>
+          <span className="prop-label">
+            <label htmlFor="prop-frente">Frente</label>
+            {marcaCampo("front")}
+          </span>
           {estrutural ? (
             <span className="prop-static">{ROTULOS_FRONT[agente.front]}</span>
           ) : (
@@ -196,7 +284,7 @@ export function PropertiesPanel({
               disabled={travado}
               onChange={(event) => onChange({ front: event.target.value as AgentFront })}
             >
-              {FRENTES.map((frente) => (
+              {frentes.map((frente) => (
                 <option key={frente} value={frente}>
                   {ROTULOS_FRONT[frente]}
                 </option>
@@ -205,9 +293,10 @@ export function PropertiesPanel({
           )}
         </div>
         <div className="prop-row">
-          <label className="prop-label" htmlFor="prop-nivel">
-            Nível mínimo
-          </label>
+          <span className="prop-label">
+            <label htmlFor="prop-nivel">Nível mínimo</label>
+            {marcaCampo("minNivelPermissao")}
+          </span>
           <select
             id="prop-nivel"
             className="prop-select"
@@ -225,7 +314,7 @@ export function PropertiesPanel({
         <div className="prop-row">
           <span className="prop-label">Origem</span>
           <span className="prop-static">
-            <OrigemAgenteBadge source={agente.source} />
+            {heranca && equipe ? <HerancaBadge heranca={heranca} equipe={equipe} /> : <OrigemAgenteBadge source={agente.source} />}
           </span>
         </div>
         <div className="prop-row">
@@ -238,9 +327,10 @@ export function PropertiesPanel({
 
       <Secao titulo="Modelos">
         <div className="prop-row">
-          <label className="prop-label" htmlFor="prop-modelo">
-            Modelo executor
-          </label>
+          <span className="prop-label">
+            <label htmlFor="prop-modelo">Modelo executor</label>
+            {marcaCampo("defaultModel")}
+          </span>
           <SelectModelo
             id="prop-modelo"
             valor={rascunho.defaultModel}
@@ -249,9 +339,10 @@ export function PropertiesPanel({
           />
         </div>
         <div className="prop-row">
-          <label className="prop-label" htmlFor="prop-cross">
-            Auditoria cross-model
-          </label>
+          <span className="prop-label">
+            <label htmlFor="prop-cross">Auditoria cross-model</label>
+            {marcaCampo("requiresCrossModelAudit")}
+          </span>
           <div className="prop-value" style={{ paddingLeft: 8 }}>
             <button
               id="prop-cross"
@@ -266,9 +357,10 @@ export function PropertiesPanel({
         </div>
         {rascunho.requiresCrossModelAudit ? (
           <div className="prop-row">
-            <label className="prop-label" htmlFor="prop-auditor">
-              Modelo auditor
-            </label>
+            <span className="prop-label">
+              <label htmlFor="prop-auditor">Modelo auditor</label>
+              {marcaCampo("auditorModel")}
+            </span>
             <SelectModelo
               id="prop-auditor"
               valor={rascunho.auditorModel}
@@ -279,9 +371,10 @@ export function PropertiesPanel({
           </div>
         ) : null}
         <div className="prop-row">
-          <label className="prop-label" htmlFor="prop-irrev">
-            Ação irreversível
-          </label>
+          <span className="prop-label">
+            <label htmlFor="prop-irrev">Ação irreversível</label>
+            {marcaCampo("hasIrreversibleActions")}
+          </span>
           <div className="prop-value" style={{ paddingLeft: 8 }}>
             <button
               id="prop-irrev"
@@ -303,7 +396,10 @@ export function PropertiesPanel({
         ) : null}
       </Secao>
 
-      <Secao titulo={`Ferramentas determinísticas · ${rascunho.deterministicToolIds.length}`}>
+      <Secao
+        titulo={`Ferramentas determinísticas · ${rascunho.deterministicToolIds.length}`}
+        extra={marcaCampo("deterministicToolIds")}
+      >
         <div className="checklist" style={{ padding: "0 2px" }}>
           {FERRAMENTAS_DETERMINISTICAS.map((ferramenta) => (
             <label key={ferramenta.id} className={`check${travado ? " is-disabled" : ""}`} title={ferramenta.id}>
@@ -320,7 +416,7 @@ export function PropertiesPanel({
         </div>
       </Secao>
 
-      <Secao titulo="Capacidades externas">
+      <Secao titulo="Capacidades externas" extra={marcaCampo("requiredExternalCapabilities")}>
         <div style={{ padding: "0 6px" }}>
           <TagInput
             id="prop-capacidades"
@@ -341,7 +437,7 @@ export function PropertiesPanel({
           <div className="card-row is-compact">
             <div className="card-row-main">
               <div className="card-row-title">Clonar agente</div>
-              <div className="card-row-desc">Cópia customizada em Sandbox.</div>
+              <div className="card-row-desc">{equipe ? DESC_CLONAR[equipe] : "Cópia customizada em Sandbox."}</div>
             </div>
             <button
               type="button"
@@ -355,11 +451,15 @@ export function PropertiesPanel({
           </div>
           <div className="card-row is-compact">
             <div className="card-row-main">
-              <div className="card-row-title">{guarda.modo === "tombstone" ? "Ocultar agente" : "Apagar agente"}</div>
+              <div className="card-row-title">
+                {guarda.modo === "tombstone" ? (equipe ? rotuloOcultar(equipe) : "Ocultar agente") : "Apagar agente"}
+              </div>
               <div className="card-row-desc">
                 {guarda.permitido
                   ? guarda.modo === "tombstone"
-                    ? "Template canônico: some só desta Organização."
+                    ? equipe
+                      ? DESC_OCULTAR[equipe]
+                      : "Template canônico: some só desta Organização."
                     : "Remove definição e Treinamento."
                   : "Bloqueado."}
               </div>
@@ -370,7 +470,7 @@ export function PropertiesPanel({
               onClick={onApagar}
               disabled={!guarda.permitido || desabilitado}
             >
-              {guarda.permitido ? <Trash2 size={12} /> : <Lock size={12} />} Apagar…
+              {guarda.permitido ? <Trash2 size={12} /> : <Lock size={12} />} {guarda.modo === "tombstone" ? "Ocultar…" : "Apagar…"}
             </button>
           </div>
         </div>

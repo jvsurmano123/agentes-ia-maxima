@@ -518,11 +518,14 @@ export const AuthMeResponseSchema = z.object({
       nome: z.string(),
       tipo: OrganizacaoTipoSchema,
       nivelPermissao: NivelPermissaoSchema,
-      via: z.enum(["propria", "carteira"]),
+      /** `nivel4`: Nível 4 da Organização interna enxerga todas as fazendas (ADR-0012). */
+      via: z.enum(["propria", "carteira", "nivel4"]),
     }),
   ),
   maxNivelPermissao: NivelPermissaoSchema.nullable(),
   /** `true` quando o vínculo `auth_user_id` foi criado nesta chamada. */
   vinculadoAgora: z.boolean(),
+  /** O Admin é só da equipe Máxima: `false` para usuários de fazenda (e não vinculados). */
+  acessoAdmin: z.boolean().default(false),
 });
 export type AuthMeResponse = z.infer<typeof AuthMeResponseSchema>;

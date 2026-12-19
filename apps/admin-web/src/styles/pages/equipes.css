@@ -1,0 +1,214 @@
+/* ==========================================================================
+   Equipes e Modelo Fazenda (ADR-0012): camadas do Studio, selos de herança,
+   "Voltar ao Modelo", agentes ocultos, prévia de impacto, Pedidos das fazendas
+   e a tela de acesso restrito.
+   ========================================================================== */
+
+/* Abas "Agentes da Máxima" | "Modelo Fazenda" acima da barra de filtros */
+.camada-bar {
+  display: flex;
+  align-items: flex-end;
+  gap: 16px;
+  padding: 0 20px;
+  border-bottom: 1px solid var(--hairline);
+}
+.camada-bar .utabs {
+  flex: 0 0 auto;
+  border-bottom: 0;
+}
+.camada-bar .utab {
+  white-space: nowrap;
+}
+.camada-desc {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin-left: auto;
+  padding-bottom: 9px;
+  max-width: 560px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-3);
+  text-align: right;
+}
+
+/* Trilha longa (Studio > Modelo Fazenda > Diretor > agente): os níveis do meio encolhem com
+   reticências e o agente atual fica legível. */
+.crumbs .crumb.is-link > .truncate {
+  max-width: 180px;
+}
+
+/* Marca "ajustado nesta camada" + botão Voltar ao Modelo/Padrão */
+.ajuste-marca {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: 5px;
+  vertical-align: middle;
+}
+.ajuste-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--accent);
+  flex: 0 0 auto;
+}
+.ajuste-voltar {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+}
+.ajuste-voltar:hover:not(:disabled) {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+.ajuste-voltar:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+.block-title .ajuste-marca {
+  margin-left: 8px;
+}
+.prop-label .ajuste-marca {
+  margin-left: 4px;
+}
+/* Título de seção do painel de propriedades com a marca de ajuste ao lado (fora do botão) */
+.aside-title-row {
+  display: flex;
+  align-items: center;
+  padding-right: 4px;
+}
+.aside-title-row .aside-title {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* Aviso de herança no topo do Inspector */
+.heranca-aviso {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 32px 6px;
+  max-width: 856px;
+  padding: 9px 12px;
+  border: 1px solid var(--border-card);
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-1);
+}
+.heranca-aviso > svg {
+  flex: 0 0 auto;
+  color: var(--text-3);
+}
+.heranca-aviso.is-ajustado {
+  border-color: rgba(94, 106, 210, 0.3);
+  background: var(--accent-soft);
+}
+.heranca-aviso.is-ajustado > svg {
+  color: var(--accent);
+}
+.heranca-aviso.is-exclusivo {
+  border-color: rgba(76, 183, 130, 0.35);
+  background: var(--green-soft);
+}
+.heranca-aviso.is-exclusivo > svg {
+  color: var(--green-text);
+}
+.heranca-aviso .btn {
+  flex: 0 0 auto;
+}
+
+/* Agentes ocultos (lista do Studio) */
+.ocultos-panel .list-row {
+  cursor: default;
+}
+.list-row .row-actions.is-visible {
+  display: flex;
+}
+
+/* Prévia de impacto */
+.impacto-lista .card-row-desc {
+  white-space: normal;
+}
+.impacto-aplicar {
+  align-items: flex-start;
+  padding: 8px 10px;
+  border: 1px solid var(--border-card);
+  border-radius: var(--radius-sm);
+}
+.impacto-aplicar input {
+  margin-top: 3px;
+}
+
+/* Escolher fazenda (Testar do Modelo) */
+.fazenda-opcao {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.fazenda-opcao:hover {
+  background: var(--bg-subtle);
+}
+
+/* Pedidos das fazendas (lista + detalhe, no molde das Telas Vermelhas) */
+.pedidos-split .list-row .row-id {
+  width: 72px;
+}
+.prop-value.pedido-agente {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding-left: 0;
+}
+.prop-value.pedido-agente .btn {
+  max-width: 100%;
+}
+.prop-value.pedido-agente .text-xs {
+  padding-left: 8px;
+}
+.pedido-desc {
+  margin: 4px 0 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-1);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Acesso restrito (login de fazenda no Admin) */
+.acesso-restrito {
+  display: grid;
+  place-items: center;
+  min-height: 100vh;
+  padding: 24px;
+  background: var(--bg-shell, var(--bg-subtle));
+}
+.acesso-restrito-card {
+  width: min(440px, 100%);
+  padding: 28px;
+  border: 1px solid var(--border-card);
+  border-radius: var(--radius-md);
+  background: var(--bg-canvas);
+  box-shadow: var(--shadow-md, 0 8px 24px rgba(0, 0, 0, 0.08));
+}
+.acesso-restrito-card h1 {
+  margin: 12px 0 6px;
+  font-size: 18px;
+  font-weight: 600;
+}
+.acesso-restrito-card p {
+  margin: 0 0 10px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text-2);
+}

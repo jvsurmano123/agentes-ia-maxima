@@ -72,7 +72,16 @@ function prefereMenosMovimento(): boolean {
   return typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
 }
 
-export function MapaHierarquia({ agentes, filtro }: { agentes: readonly EffectiveAgent[]; filtro: FiltroAgentes }) {
+export function MapaHierarquia({
+  agentes,
+  filtro,
+  hrefAgente = (agentId: string) => `/agentes/${encodeURIComponent(agentId)}`,
+}: {
+  agentes: readonly EffectiveAgent[];
+  filtro: FiltroAgentes;
+  /** Link do agente (preserva a camada do Studio, ex.: `?escopo=modelo_fazenda`). */
+  hrefAgente?: (agentId: string) => string;
+}) {
   const router = useRouter();
   const grafo = useMemo(() => construirGrafo(agentes, filtro), [agentes, filtro]);
   const chave = useMemo(() => chaveEstrutural(grafo), [grafo]);
@@ -365,7 +374,7 @@ export function MapaHierarquia({ agentes, filtro }: { agentes: readonly Effectiv
     gesto.current = null;
     if (!g || g.tipo !== "no") return;
     if (!g.moveu) {
-      router.push(`/agentes/${encodeURIComponent(g.id)}`);
+      router.push(hrefAgente(g.id));
       return;
     }
     const n = nosSimRef.current.get(g.id);
@@ -461,7 +470,7 @@ export function MapaHierarquia({ agentes, filtro }: { agentes: readonly Effectiv
                   onFocus={() => setHover(no.id)}
                   onBlur={() => setHover((atual) => (atual === no.id ? null : atual))}
                   onKeyDown={(evento: KeyboardEvent) => {
-                    if (evento.key === "Enter") router.push(`/agentes/${encodeURIComponent(no.id)}`);
+                    if (evento.key === "Enter") router.push(hrefAgente(no.id));
                   }}
                 >
                   <title>{`${no.nome}\n${no.id}`}</title>

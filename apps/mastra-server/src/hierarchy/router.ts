@@ -31,19 +31,28 @@ function containsTerm(normalizedText: string, term: string): boolean {
 }
 
 /**
- * Frentes acessíveis conforme a Organização do usuário e a Organização efetiva:
- * - Máxima sem alvo: frente interna + ponte B2B (lado fábrica)
- * - Máxima operando via Carteira: frentes da fazenda + consultoria interna + ponte B2B
- * - Organização cliente: frentes da fazenda + ponte B2B (lado fazenda)
+ * Frentes acessíveis conforme a Organização do usuário e a Organização efetiva (ADR-0012:
+ * a Ponte B2B é da equipe das fazendas):
+ * - Máxima sem alvo: frente interna
+ * - Máxima operando via Carteira: frentes da fazenda + áreas da Máxima (ex.: Consultoria) + ponte B2B
+ * - Organização cliente: frentes da fazenda + ponte B2B
  */
 export function allowedFrontsFor(organizationTipo: OrganizacaoTipo, hasTarget: boolean): AgentFront[] {
-  if (organizationTipo === "interna" && !hasTarget) return ["interna", "ponte_b2b"];
+  if (organizationTipo === "interna" && !hasTarget) return ["interna"];
   if (organizationTipo === "interna" && hasTarget) return ["cliente", "interna", "ponte_b2b"];
   return ["cliente", "ponte_b2b"];
 }
 
 const ARCHITECT_PATTERN =
   /\b(cri(ar|e|em)|gerar|gere|montar|monte|desenh(ar|e)|novo|nova)\b.{0,40}\b(agente|pop|metodologia|skill|especialista)\b/;
+
+/**
+ * Na fazenda, formas coloquiais de pedir agente novo também viram Pedido de Agente (ADR-0012):
+ * "cria um agente…", "preciso de um agente novo…". Sem isso, o Max prometeria levar o pedido à
+ * equipe Máxima sem registrá-lo. Na Máxima o roteamento segue igual (o Arquiteto está na equipe).
+ */
+const PEDIDO_AGENTE_FAZENDA_PATTERN =
+  /\bcria\b.{0,40}\b(agente|pop|especialista)\b|\b(quero|queria|preciso|precisamos|gostaria)\b.{0,30}\b(agente|especialista)s? nov[oa]s?\b/;
 
 /** Perguntas estritamente sobre o histórico recente da própria conversa (respondidas pelo orquestrador via memória). */
 const CONVERSATION_RECALL_PATTERN =
@@ -91,7 +100,10 @@ function scoreSpecialist(
 
 export function routeDemand(text: string, options: RouteDemandOptions): RoutingDecision {
   const normalized = normalizeText(text);
-  if (ARCHITECT_PATTERN.test(normalized)) {
+  if (
+    ARCHITECT_PATTERN.test(normalized) ||
+    (options.organizationTipo === "cliente" && PEDIDO_AGENTE_FAZENDA_PATTERN.test(normalized))
+  ) {
     return { directorId: null, specialistId: null, architect: true, score: 10, motivo: "Pedido de criação de agente/POP." };
   }
   if (CONVERSATION_RECALL_PATTERN.test(normalized)) {
@@ -131,7 +143,10 @@ export function routeDemand(text: string, options: RouteDemandOptions): RoutingD
   };
 }
 
-/** Especialistas que exigem uma Organização cliente definida (dados da fazenda). */
+/**
+ * Especialistas que exigem uma Organização cliente definida (dados da fazenda): os da equipe das
+ * fazendas (frente cliente e Ponte B2B) e a Consultoria da Máxima.
+ */
 export function requiresClientOrganization(
   specialistId: string | null,
   effective?: Pick<MaximaAgentDefinition, "front" | "parentDirectorId">,
@@ -139,7 +154,7 @@ export function requiresClientOrganization(
   if (!specialistId) return false;
   const def = effective ?? getAgentDefinition(specialistId);
   if (!def) return false;
-  return def.front === "cliente" || def.parentDirectorId === "dir-consultoria";
+  return def.front === "cliente" || def.front === "ponte_b2b" || def.parentDirectorId === "dir-consultoria";
 }
 
 const IRREVERSIBLE_PATTERNS: Array<[AcaoIrreversivelTipo, RegExp]> = [

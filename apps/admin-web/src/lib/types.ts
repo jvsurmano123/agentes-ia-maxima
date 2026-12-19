@@ -175,6 +175,17 @@ export type StudioResult<T> =
 export interface ListaAgentesEfetivos {
   agentes: import("@maxima/shared-types").EffectiveAgent[];
   ocultos: string[];
+  /** Ocultos com nome e se esta camada pode restaurar (ADR-0012). */
+  ocultosDetalhe?: import("@maxima/shared-types").AgenteOculto[];
+  /** Equipe exibida: `maxima`, `modelo_fazenda` ou `fazenda`. */
+  equipe?: import("@maxima/shared-types").Equipe;
+}
+
+/** Resultado de "Promover para o Modelo": agentes e POPs que passaram para o Modelo Fazenda. */
+export interface ResultadoPromocao {
+  agentes: string[];
+  pops: string[];
+  agente: import("@maxima/shared-types").EffectiveAgent;
 }
 
 export interface ResultadoApagarSkill {

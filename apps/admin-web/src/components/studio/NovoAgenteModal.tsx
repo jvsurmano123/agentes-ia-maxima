@@ -7,6 +7,7 @@ import {
   STUDIO_MODEL_OPTIONS,
   type AgentFront,
   type EffectiveAgent,
+  type Equipe,
   type NivelPermissao,
 } from "@maxima/shared-types";
 import { ErrorAlert } from "@/components/ErrorAlert";
@@ -15,6 +16,7 @@ import { useOrg } from "@/components/OrgContext";
 import { Tabs } from "@/components/Tabs";
 import { api } from "@/lib/api";
 import { FERRAMENTAS_DETERMINISTICAS } from "@/lib/deterministic-tools";
+import { equipeDaCamada, frentesDaEquipe, type EscopoStudio } from "@/lib/equipes";
 import { ROTULOS_FRONT } from "@/lib/labels";
 import {
   montarCreateAgentRequest,
@@ -34,7 +36,14 @@ export interface PresetNovoAgente {
 }
 
 const NIVEIS: NivelPermissao[] = [0, 1, 2, 3, 4];
-const FRENTES: Array<Exclude<AgentFront, "estrutural">> = ["interna", "cliente", "ponte_b2b"];
+
+/** Onde o agente nasce, por equipe (ADR-0012). */
+const SUBTITULO_POR_EQUIPE: Record<Equipe, string> = {
+  maxima: "Agentes nascem em Sandbox: o Diretor só delega para agentes Ativos. Valide no Playground antes de publicar.",
+  modelo_fazenda:
+    "O agente nasce no Modelo Fazenda, em Sandbox: quando ativado, vale para todas as fazendas. Valide no Playground de uma fazenda.",
+  fazenda: "O agente nasce só para esta fazenda (exclusivo), em Sandbox. Se servir para todas, promova depois para o Modelo.",
+};
 
 /** Re-export para componentes antigos que importavam o callout daqui. */
 
@@ -42,21 +51,31 @@ export function NovoAgenteModal({
   open,
   onClose,
   orgId,
+  escopo = "organizacao",
+  equipe: equipeProp,
   agentes,
   preset,
+  demandaInicial,
   onCriado,
   onPropostaCriada,
 }: {
   open: boolean;
   onClose: () => void;
   orgId: string;
+  /** Camada do Studio onde o agente nasce: a Organização ou, na Máxima, o Modelo Fazenda. */
+  escopo?: EscopoStudio;
+  equipe?: Equipe;
   agentes: readonly EffectiveAgent[];
   preset?: PresetNovoAgente | null;
+  /** Abre na aba do Arquiteto com a demanda já preenchida (Pedidos das fazendas). */
+  demandaInicial?: string | null;
   onCriado: (agente: EffectiveAgent) => void;
   onPropostaCriada: (rascunho: AgenteDinamicoRascunho) => void;
 }) {
-  const { source } = useOrg();
+  const { source, activeOrg } = useOrg();
   const offline = source !== "live";
+  const equipe = equipeProp ?? equipeDaCamada(activeOrg.tipo, escopo);
+  const FRENTES = frentesDaEquipe(equipe);
   const [aba, setAba] = useState<Aba>("manual");
   const [form, setForm] = useState<NovoAgenteForm>(novoAgenteFormPadrao);
   const [idEditado, setIdEditado] = useState(false);
@@ -76,21 +95,23 @@ export function NovoAgenteModal({
     if (!open) return;
     const base = novoAgenteFormPadrao();
     const diretor = preset?.parentDirectorId ? diretores.find((d) => d.id === preset.parentDirectorId) : undefined;
+    const frenteDoDiretor =
+      diretor && diretor.front !== "estrutural" ? (diretor.front as Exclude<AgentFront, "estrutural">) : undefined;
+    const frente = preset?.front ?? frenteDoDiretor ?? base.front;
     setForm({
       ...base,
       tier: preset?.tier ?? 2,
       parentDirectorId: preset?.parentDirectorId ?? "",
-      front:
-        preset?.front ??
-        (diretor && diretor.front !== "estrutural" ? (diretor.front as Exclude<AgentFront, "estrutural">) : base.front),
+      // Frente fora da equipe é recusada pelo servidor: começa na primeira frente da equipe.
+      front: FRENTES.includes(frente) ? frente : (FRENTES[0] ?? base.front),
     });
     setIdEditado(false);
     setInstrucoes("");
     setErros({});
     setErroApi(null);
-    setDemanda("");
+    setDemanda(demandaInicial ?? "");
     setErroDemanda(null);
-    setAba("manual");
+    setAba(demandaInicial ? "arquiteto" : "manual");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
@@ -133,7 +154,7 @@ export function NovoAgenteModal({
     setErroApi(null);
     if (Object.keys(validacao).length > 0) return;
     setEnviando(true);
-    const resultado = await api.criarAgente(orgId, montarCreateAgentRequest(completo));
+    const resultado = await api.criarAgente(orgId, montarCreateAgentRequest(completo), escopo);
     setEnviando(false);
     if (!resultado.ok) {
       setErroApi(resultado.error);
@@ -151,7 +172,7 @@ export function NovoAgenteModal({
     setErroDemanda(null);
     setErroApi(null);
     setEnviando(true);
-    const resultado = await api.proporNovoAgente(orgId, { demanda: demanda.trim(), solicitante: solicitante.trim() });
+    const resultado = await api.proporNovoAgente(orgId, { demanda: demanda.trim(), solicitante: solicitante.trim() }, escopo);
     setEnviando(false);
     if (!resultado.ok) {
       setErroApi(resultado.error);
@@ -168,8 +189,8 @@ export function NovoAgenteModal({
       open={open}
       onClose={fechar}
       size="lg"
-      title="Novo agente"
-      subtitle="Agentes nascem em Sandbox: o Diretor só delega para agentes Ativos. Valide no Playground antes de publicar."
+      title={equipe === "modelo_fazenda" ? "Novo agente no Modelo Fazenda" : equipe === "fazenda" ? "Novo agente exclusivo desta fazenda" : "Novo agente"}
+      subtitle={SUBTITULO_POR_EQUIPE[equipe]}
       tabs={
         <Tabs<Aba>
           variant="pill"

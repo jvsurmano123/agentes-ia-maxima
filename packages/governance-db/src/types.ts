@@ -18,8 +18,12 @@ import type {
   ConcessaoFerramenta,
   ConcessaoModo,
   ConcessaoTipo,
+  EscopoRegistro,
   NivelPermissao,
   OrganizacaoTipo,
+  PedidoAgente,
+  PedidoAgenteStatus,
+  PedidoAvisoStatus,
   RequestContextData,
   SessionRiskProfile,
   SkillPopFrontmatter,
@@ -117,27 +121,52 @@ export interface GrupoWhatsappRecord {
 /** Concessão sem o envelope cifrado (o segredo só sai via `getConcessaoSecret`). */
 export type ConcessaoFerramentaRecord = ConcessaoFerramenta & { hasSecret: boolean };
 
-export interface AgenteDinamicoRecord {
-  id: string;
-  organizationId: string;
-  agentId: string;
+/**
+ * Definição gravada num registro de agente: COMPLETA quando o agente foi criado nesta camada
+ * (`custom`/`architect_sandbox`); só os campos que diferem da camada de cima quando é um
+ * ajuste (`canonical_override`/`modelo_override`) — migration 0008.
+ */
+export type DefinicaoRegistro = Partial<AgentDefinition> & { id: string };
+
+/** Valores efetivos de nome/nível/frente/Diretor de um ajuste (colunas da tabela). */
+export interface IdentidadeAgente {
   nome: string;
   tier: AgentTier;
   front: AgentFront;
   parentDirectorId: string | null;
-  definition: AgentDefinition;
-  status: StatusDinamico;
+}
+
+export interface AgenteDinamicoRecord {
+  id: string;
+  organizationId: string;
+  agentId: string;
+  /** Nome/nível/frente/Diretor efetivos quando o registro foi gravado (o servidor recalcula a herança). */
+  nome: string;
+  tier: AgentTier;
+  front: AgentFront;
+  parentDirectorId: string | null;
+  definition: DefinicaoRegistro;
+  /** `null` = herda o status da camada de cima (só em ajustes). */
+  status: StatusDinamico | null;
   criadoPor: string | null;
   aprovadoPor: string | null;
   criadoEm: string;
-  /** Treinamento (instruções, tom, anti-transbordamento, few-shot) — migration 0002. */
-  trainingConfig: AgentTrainingConfig;
-  /** `canonical_override` (template do Git ajustado), `custom` (Studio) ou `architect_sandbox`. */
+  /**
+   * Treinamento (migration 0002). Agente criado nesta camada: completo. Ajuste: só as seções
+   * ajustadas (seção ausente = herda).
+   */
+  trainingConfig: Partial<AgentTrainingConfig>;
+  /**
+   * `canonical_override` (template do Git ajustado), `modelo_override` (agente do Modelo ajustado
+   * numa fazenda), `custom` (Studio) ou `architect_sandbox`.
+   */
   origin: AgentOrigin;
-  /** Tombstone: template canônico oculto/apagado nesta Organização (null = vigente). */
+  /** Tombstone: agente herdado oculto nesta camada (null = vigente). */
   deletedAt: string | null;
   atualizadoEm: string;
   atualizadoPor: string | null;
+  /** `modelo_fazenda` = registro do Modelo Fazenda (só na Organização interna) — migration 0008. */
+  escopo: EscopoRegistro;
 }
 
 export interface SkillDinamicaRecord {
@@ -157,7 +186,12 @@ export interface SkillDinamicaRecord {
   notaVersao: string | null;
   /** Soft-delete do POP na Organização (todas as versões recebem o mesmo carimbo). */
   deletedAt: string | null;
+  /** `modelo_fazenda` = POP do Modelo Fazenda (só na Organização interna) — migration 0008. */
+  escopo: EscopoRegistro;
 }
+
+/** Pedido de Agente de uma fazenda (tabela `solicitacoes_agente` — migration 0008). */
+export type PedidoAgenteRecord = Omit<PedidoAgente, "organizacaoNome"> & { correlationId: string | null };
 
 export interface AprovacaoRecord {
   userId: string;
@@ -411,6 +445,8 @@ export interface ListConcessoesFiltro {
 export interface CreateAgenteDinamicoInput {
   definition: AgentDefinition;
   criadoPor?: string | null;
+  /** Padrão `organizacao`; `modelo_fazenda` só na Organização interna (proposta para o Modelo). */
+  escopo?: EscopoRegistro;
 }
 
 export interface CreateSkillDinamicaInput {
@@ -422,28 +458,51 @@ export interface CreateSkillDinamicaInput {
   aprovador?: AprovadorRef;
   criadoPor?: string | null;
   notaVersao?: string | null;
+  /** Padrão `organizacao`; `modelo_fazenda` só na Organização interna. */
+  escopo?: EscopoRegistro;
+}
+
+/** Seleciona a camada do registro: a própria Organização (padrão) ou o Modelo Fazenda. */
+export interface EscopoOpcao {
+  escopo?: EscopoRegistro;
 }
 
 // ---------------------------------------------------------------------------
-// Agent Studio — CRUD de Agentes e POPs (migration 0002)
+// Agent Studio — CRUD de Agentes e POPs (migrations 0002 e 0008)
 // ---------------------------------------------------------------------------
 export interface UpsertAgenteInput {
-  /** Definição COMPLETA (o store não conhece o catálogo canônico; o servidor mescla antes). */
-  definition: AgentDefinition;
-  trainingConfig?: AgentTrainingConfig;
-  /** `canonical_override` exige id canônico; `custom`/`architect_sandbox` exigem id NÃO canônico e tier 1|2. */
+  /**
+   * `custom`/`architect_sandbox`: definição COMPLETA. Ajuste (`canonical_override`/`modelo_override`):
+   * só os campos que diferem da camada de cima (+ `id`; `status` quando ajustado) — o servidor
+   * calcula a diferença, pois o store não conhece o catálogo nem o Modelo.
+   */
+  definition: AgentDefinition | DefinicaoRegistro;
+  /** Ajuste: só as seções ajustadas (ausente = herda tudo). Demais origens: treinamento completo. */
+  trainingConfig?: Partial<AgentTrainingConfig>;
+  /**
+   * `canonical_override` exige id canônico; `modelo_override` exige id NÃO canônico e Organização
+   * cliente; `custom`/`architect_sandbox` exigem id NÃO canônico e tier 1|2.
+   */
   origin: AgentOrigin;
+  /** Ajuste: nome/nível/frente/Diretor efetivos (colunas da tabela). Opcional se `definition` os trouxer. */
+  identidade?: IdentidadeAgente;
+  /** Padrão `organizacao`; `modelo_fazenda` só na Organização interna. */
+  escopo?: EscopoRegistro;
   /** Quem está editando (audit log / `atualizado_por`). */
   atorUserId?: string | null;
-  /** Obrigatório (Nível 4 efetivo na Organização) quando o status resultante é `ativo`. */
+  /** Obrigatório (Nível 4 efetivo na Organização) quando o status gravado é `ativo`. */
   aprovador?: AprovadorRef;
 }
 
 /** Patch parcial aplicado sobre um registro EXISTENTE (`updateAgente`). */
 export interface UpdateAgentePatch {
   definition?: Partial<Omit<AgentDefinition, "id" | "tier">>;
-  trainingConfig?: AgentTrainingConfig;
-  status?: StatusDinamico;
+  /** Substitui o treinamento gravado (num ajuste: o novo conjunto de seções ajustadas). */
+  trainingConfig?: Partial<AgentTrainingConfig>;
+  /** `null` = volta a herdar o status (só em ajustes). */
+  status?: StatusDinamico | null;
+  /** Camada do registro (padrão `organizacao`). */
+  escopo?: EscopoRegistro;
   atorUserId?: string | null;
   aprovador?: AprovadorRef;
 }
@@ -453,19 +512,28 @@ export interface CloneAgenteInput {
   novoAgentId: string;
   novoNome: string;
   parentDirectorId?: string | null;
-  /** Usado quando a origem não tem registro no store (ex.: template canônico do Git). */
+  /**
+   * Definição EFETIVA da origem (catálogo + camadas). Tem prioridade sobre o registro do store,
+   * que num ajuste guarda só a diferença.
+   */
   sourceDefinition?: AgentDefinition;
   sourceTrainingConfig?: AgentTrainingConfig;
   /** Padrão `sandbox`; `ativo` exige `aprovador` Nível 4. */
   status?: StatusDinamico;
+  /** Camada onde o clone é criado (padrão `organizacao`). */
+  escopo?: EscopoRegistro;
   atorUserId?: string | null;
   aprovador?: AprovadorRef;
 }
 
 export interface DeleteAgenteOptions {
   atorUserId?: string | null;
-  /** Definição do template canônico — necessária para gravar o tombstone quando ainda não há override. */
+  /**
+   * Definição herdada (template canônico ou agente do Modelo) — necessária para ocultar um agente
+   * que ainda não tem registro nesta camada.
+   */
   canonicalSnapshot?: AgentDefinition;
+  escopo?: EscopoRegistro;
 }
 
 export interface DeleteAgenteResult {
@@ -473,7 +541,13 @@ export interface DeleteAgenteResult {
   modo: "hard_delete" | "tombstone";
 }
 
-/** Registros vigentes da Organização + ids canônicos ocultos por tombstone. */
+export interface RestaurarAgenteResult {
+  agentId: string;
+  /** `restaurado`: o ajuste volta a valer; `removido`: não havia ajuste, o agente volta a herdar tudo. */
+  modo: "restaurado" | "removido";
+}
+
+/** Registros vigentes da camada + ids herdados ocultos por tombstone. */
 export interface AgentesEfetivosStore {
   registros: AgenteDinamicoRecord[];
   ocultos: string[];
@@ -488,6 +562,40 @@ export interface UpdateSkillDinamicaInput {
   aprovador?: AprovadorRef;
   criadoPor?: string | null;
   notaVersao?: string | null;
+  /** Camada do POP (padrão `organizacao`). */
+  escopo?: EscopoRegistro;
+}
+
+// ---------------------------------------------------------------------------
+// Pedidos de Agente (migration 0008)
+// ---------------------------------------------------------------------------
+export interface CriarPedidoAgenteInput {
+  descricao: string;
+  canal: PedidoAgente["canal"];
+  solicitanteUsuarioId?: string | null;
+  solicitanteNome?: string | null;
+  solicitanteTelefone?: string | null;
+  chatId?: string | null;
+  sessionId?: string | null;
+  correlationId?: string | null;
+}
+
+export interface AtualizarPedidoAgentePatch {
+  status?: PedidoAgenteStatus;
+  /** Obrigatório para `recusado`. */
+  motivo?: string | null;
+  /** Agente que atendeu o pedido (no Modelo ou exclusivo da fazenda). */
+  agenteId?: string | null;
+  agenteEscopo?: EscopoRegistro | null;
+  avisoStatus?: PedidoAvisoStatus | null;
+  /** ISO-8601. */
+  avisoEm?: string | null;
+  atorUserId?: string | null;
+}
+
+export interface ListPedidosAgenteFiltro {
+  status?: PedidoAgenteStatus;
+  limit?: number;
 }
 
 export interface AbrirTelaVermelhaInput {

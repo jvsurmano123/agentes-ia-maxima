@@ -14,7 +14,7 @@ import { createStep, createWorkflow } from "@mastra/core/workflows";
 import type { AgendamentoOrgRecord, GovernanceStore } from "@maxima/governance-db";
 import type { NivelPermissao, RequestContextData } from "@maxima/shared-types";
 import { z } from "zod";
-import { getAgentDefinition } from "../hierarchy/catalog.js";
+import { getAgentDefinition, type MaximaAgentDefinition } from "../hierarchy/catalog.js";
 
 /** Usuário técnico (não humano) que representa o agendador no audit log. */
 export const SYSTEM_CRON_USER_ID = "00000000-0000-4000-8000-00000000c120";
@@ -161,6 +161,8 @@ export interface CronDispatcherOptions {
   /** Organizações conhecidas pelo runtime (o GovernanceStore não lista tenants). */
   listOrganizationIds: () => readonly string[] | Promise<readonly string[]>;
   execute: (job: CronJobContext) => Promise<{ text: string }>;
+  /** Definição EFETIVA do agente no catálogo da Organização (ADR-0012). Padrão: catálogo canônico. */
+  resolveDefinition?: (organizationId: string, agentId: string) => Promise<Pick<MaximaAgentDefinition, "minNivelPermissao"> | undefined>;
   now?: () => Date;
   tickMs?: number;
   onError?: (error: unknown, job?: CronJobContext) => void;
@@ -179,7 +181,9 @@ export class CronDispatcher {
   async buildCronContext(agendamento: AgendamentoOrgRecord, firedAt: Date): Promise<RequestContextData | null> {
     const org = await this.options.store.getOrganizacao(agendamento.organizationId);
     if (!org) return null;
-    const def = getAgentDefinition(agendamento.agentId);
+    const def =
+      (await this.options.resolveDefinition?.(org.id, agendamento.agentId).catch(() => undefined)) ??
+      getAgentDefinition(agendamento.agentId);
     const nivelPayload = Number(agendamento.payload?.nivelPermissao);
     // O agendador nunca opera como Diretoria (Nível 4): Ações Irreversíveis seguem exigindo Tela Vermelha.
     const nivel = Math.min(3, Number.isInteger(nivelPayload) ? nivelPayload : (def?.minNivelPermissao ?? 0)) as NivelPermissao;

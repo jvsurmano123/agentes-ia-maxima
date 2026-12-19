@@ -7,12 +7,21 @@
  * 2. `step-2-aprovacao-humana` — abre Tela Vermelha `aprovacao_agente_sandbox`
  *    (`minNivelAprovador` 4) e `suspend()`. Só promove para `'ativo'` no `resume()`
  *    cuja Tela Vermelha esteja `aprovada` no store (o próprio store revalida o Nível 4).
+ *
+ * Equipes (ADR-0012): a proposta nasce numa camada (`escopo`) — a equipe da Máxima, o Modelo
+ * Fazenda (Organização interna) ou uma fazenda (agente exclusivo) — e a frente e o Diretor pai
+ * precisam ser dessa equipe.
  */
 import { ALL_DETERMINISTIC_TOOLS } from "@maxima/deterministic-tools";
 import type { GovernanceStore } from "@maxima/governance-db";
 import {
   AgentDefinitionSchema,
+  agenteNaEquipe,
+  equipeDe,
+  EscopoRegistroSchema,
+  frentesEditaveis,
   SkillPopFrontmatterSchema,
+  tipoDaEquipe,
   type AgentDefinition,
   type SkillPopDocument,
 } from "@maxima/shared-types";
@@ -32,6 +41,8 @@ export const ArchitectProposalSchema = z.object({
   correlationId: z.string().min(1),
   /** Organização onde o agente dinâmico nasce (Organização efetiva de quem pediu). */
   organizationId: z.string().uuid(),
+  /** Camada da proposta: a própria Organização (padrão) ou o Modelo Fazenda (só na interna). */
+  escopo: EscopoRegistroSchema.default("organizacao"),
   solicitanteUserId: z.string().uuid().nullable().default(null),
   agent: z.object({
     id: z.string().min(2),
@@ -57,6 +68,7 @@ export type ArchitectProposal = z.input<typeof ArchitectProposalSchema>;
 const SandboxResultSchema = z.object({
   correlationId: z.string(),
   organizationId: z.string(),
+  escopo: EscopoRegistroSchema.default("organizacao"),
   solicitanteUserId: z.string().nullable(),
   agentId: z.string(),
   valido: z.boolean(),
@@ -114,6 +126,26 @@ export function createArchitectSandboxWorkflow(deps: ArchitectSandboxDeps) {
       if (!parent || parent.tier !== 1) {
         erros.push({ code: "DIRETOR_INEXISTENTE", field: "agent.parentDirectorId", message: `Diretor '${a.parentDirectorId}' não existe.` });
       }
+      // A proposta precisa caber na equipe da camada (ADR-0012).
+      const org = await deps.store.getOrganizacao(inputData.organizationId);
+      if (!org) {
+        erros.push({ code: "ORGANIZACAO_INEXISTENTE", field: "organizationId", message: "Organização não encontrada." });
+      } else if (inputData.escopo === "modelo_fazenda" && org.tipo !== "interna") {
+        erros.push({ code: "ESCOPO_INVALIDO", field: "escopo", message: "O Modelo Fazenda pertence à Organização interna da Máxima." });
+      } else {
+        const tipoEquipe = tipoDaEquipe(equipeDe(org.tipo, inputData.escopo));
+        const equipe = tipoEquipe === "interna" ? "da Máxima" : "das fazendas";
+        if (!frentesEditaveis(tipoEquipe).includes(a.front)) {
+          erros.push({ code: "FRENTE_FORA_DA_EQUIPE", field: "agent.front", message: `A frente '${a.front}' não faz parte da equipe ${equipe}.` });
+        }
+        if (parent && parent.tier === 1 && (!agenteNaEquipe(parent, tipoEquipe) || parent.front !== a.front)) {
+          erros.push({
+            code: "DIRETOR_FORA_DA_EQUIPE",
+            field: "agent.parentDirectorId",
+            message: `O Diretor '${a.parentDirectorId}' (frente ${parent.front}) não comanda a frente '${a.front}' da equipe ${equipe}.`,
+          });
+        }
+      }
 
       const doc: SkillPopDocument | unknown = {
         frontmatter: { ...inputData.skill.frontmatter, agentId: a.id, directorId: a.parentDirectorId },
@@ -129,6 +161,7 @@ export function createArchitectSandboxWorkflow(deps: ArchitectSandboxDeps) {
       const base = {
         correlationId: inputData.correlationId,
         organizationId: inputData.organizationId,
+        escopo: inputData.escopo,
         solicitanteUserId: inputData.solicitanteUserId,
         agentId: a.id,
         erros,
@@ -162,18 +195,20 @@ export function createArchitectSandboxWorkflow(deps: ArchitectSandboxDeps) {
       const agente = await deps.store.createAgenteDinamico(inputData.organizationId, {
         definition,
         criadoPor: inputData.solicitanteUserId,
+        escopo: inputData.escopo,
       });
       const skill = await deps.store.createSkillDinamica(inputData.organizationId, {
         frontmatter: fm,
         instructions: validation.document.instructions,
         references: validation.document.references,
+        escopo: inputData.escopo,
       });
       await deps.store.appendAuditLog(inputData.organizationId, {
         correlationId: inputData.correlationId,
         userId: inputData.solicitanteUserId,
         agentId: "arquiteto-agentes",
         eventType: "arquiteto.proposta_sandbox",
-        payload: { agentId: a.id, skill: fm.name, ferramentasFaltantes, avisos: avisos.map((w) => w.code) },
+        payload: { agentId: a.id, skill: fm.name, escopo: inputData.escopo, ferramentasFaltantes, avisos: avisos.map((w) => w.code) },
       });
       return { ...base, valido: true, agenteDinamicoId: agente.id, skillDinamicaId: skill.id };
     },
@@ -259,7 +294,9 @@ export function createArchitectSandboxWorkflow(deps: ArchitectSandboxDeps) {
       if (!aprovacao) throw new Error("Nenhuma aprovação Nível 4 registrada na Tela Vermelha.");
       const aprovador = { userId: aprovacao.userId, organizationId: aprovacao.organizationId };
       // O GovernanceStore revalida o Nível efetivo 4 do aprovador antes de promover.
-      await deps.store.definirStatusAgenteDinamico(inputData.organizationId, inputData.agentId, "ativo", aprovador);
+      await deps.store.definirStatusAgenteDinamico(inputData.organizationId, inputData.agentId, "ativo", aprovador, {
+        escopo: inputData.escopo,
+      });
       if (inputData.skillDinamicaId) {
         await deps.store.definirStatusSkillDinamica(inputData.organizationId, inputData.skillDinamicaId, "ativo", aprovador);
       }

@@ -512,11 +512,18 @@ describe("API de Administração completa", () => {
     expect(primeiro.usuario).toMatchObject({ authUserId: authId });
     expect(primeiro.usuario!.nome).toMatch(/^Marcelo/);
     expect(primeiro.maxNivelPermissao).toBe(4);
+    expect(primeiro.acessoAdmin).toBe(true);
     expect(primeiro.organizacoes.map((o) => [o.slug, o.via, o.nivelPermissao])).toEqual([
       ["maxima-agronegocios", "propria", 4],
       ["fazenda-agua-chapada", "carteira", 4],
       ["fazenda-santa-luzia", "carteira", 4],
     ]);
+
+    // Nível 4 da Máxima enxerga também as fazendas fora da Carteira (ADR-0012).
+    const nova = await call<{ id: string }>(h, "POST", "/api/admin/organizacoes", { slug: "fazenda-nova", nome: "Fazenda Nova", tipo: "cliente" });
+    expect(nova.status).toBe(201);
+    const comNova = AuthMeResponseSchema.parse((await call(h, "GET", `/api/admin/auth/me?authUserId=${authId}`)).body);
+    expect(comNova.organizacoes.map((o) => [o.slug, o.via, o.nivelPermissao])).toContainEqual(["fazenda-nova", "nivel4", 4]);
 
     const segundo = AuthMeResponseSchema.parse((await call(h, "GET", `/api/admin/auth/me?authUserId=${authId}`)).body);
     expect(segundo).toMatchObject({ vinculadoAgora: false, usuario: { id: primeiro.usuario!.id } });
@@ -527,11 +534,19 @@ describe("API de Administração completa", () => {
     );
     expect(outro).toMatchObject({ usuario: null, organizacoes: [], vinculadoAgora: false });
 
-    // Usuário de fazenda (sem Carteira): só a própria Organização.
+    // Usuário de fazenda: o Admin é da equipe Máxima (ADR-0012) — vinculado, mas sem acesso.
+    const vitorAuth = "33333333-3333-4333-8333-333333333333";
     const vitor = AuthMeResponseSchema.parse(
-      (await call(h, "GET", `/api/admin/auth/me?authUserId=33333333-3333-4333-8333-333333333333&email=vitor@aguachapada.com.br`)).body,
+      (await call(h, "GET", `/api/admin/auth/me?authUserId=${vitorAuth}&email=vitor@aguachapada.com.br`)).body,
     );
-    expect(vitor.organizacoes).toEqual([expect.objectContaining({ slug: "fazenda-agua-chapada", via: "propria", nivelPermissao: 4 })]);
+    expect(vitor.usuario).not.toBeNull();
+    expect(vitor).toMatchObject({ acessoAdmin: false, organizacoes: [], maxNivelPermissao: null });
+    // E nenhuma rota do Admin responde para ele.
+    const bloqueado = await h.app.request(org(h.orgs.agua, "/agentes"), { headers: { ...AUTH, "x-operator-id": vitorAuth } });
+    expect(bloqueado.status).toBe(403);
+    // O operador da equipe Máxima (Marcelo, Nível 4) segue com acesso.
+    const liberado = await h.app.request(org(h.orgs.agua, "/agentes"), { headers: { ...AUTH, "x-operator-id": authId } });
+    expect(liberado.status).toBe(200);
 
     // Usuário inativo nunca é vinculado.
     const helena = (await h.store.listUsuarios(h.orgs.luzia)).find((u) => u.nome.startsWith("Helena"))!;

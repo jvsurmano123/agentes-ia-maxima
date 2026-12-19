@@ -2,7 +2,8 @@
 
 import { useEffect, useState } from "react";
 import { ArrowDown, ArrowUp, Braces, ChevronDown, MessageSquare, Plus, Sparkles, Target, Trash2, X } from "lucide-react";
-import type { AgentTrainingConfig, FewShotExample } from "@maxima/shared-types";
+import type { AgentTrainingConfig, Equipe, FewShotExample, SecaoTreinamento } from "@maxima/shared-types";
+import { ROTULOS_SECOES_TREINAMENTO } from "@/lib/equipes";
 import {
   fewShotReducer,
   formatarParametrosCustomizados,
@@ -12,6 +13,7 @@ import {
   type AcaoFewShot,
   type AcaoLista,
 } from "@/lib/studio";
+import { MarcaAjuste } from "./HerancaControles";
 
 function ListaRegras({
   id,
@@ -115,11 +117,22 @@ export function TrainingEditor({
   onChange,
   onJsonValidoChange,
   disabled = false,
+  equipe,
+  secoesAjustadas,
+  onVoltarSecao,
+  voltando,
 }: {
   valor: AgentTrainingConfig;
   onChange: (config: AgentTrainingConfig) => void;
   onJsonValidoChange?: (valido: boolean) => void;
   disabled?: boolean;
+  /** Equipe da camada (ADR-0012): ativa as marcas "ajustado nesta camada" por seção. */
+  equipe?: Equipe;
+  /** Seções ajustadas nesta camada (o resto herda do Modelo/padrão). */
+  secoesAjustadas?: readonly string[];
+  onVoltarSecao?: (secao: SecaoTreinamento) => void;
+  /** Parte sendo desfeita (`secao:<nome>`), para o spinner do botão. */
+  voltando?: string | null;
 }) {
   const [jsonTexto, setJsonTexto] = useState(() => formatarParametrosCustomizados(valor.customParameters));
   const [erroJson, setErroJson] = useState<string | null>(null);
@@ -140,13 +153,24 @@ export function TrainingEditor({
   const lista = (campo: "toneRules" | "antiOverflowRules") => (acao: AcaoLista) =>
     onChange({ ...valor, [campo]: listaReducer(valor[campo], acao) });
   const fewShot = (acao: AcaoFewShot) => onChange({ ...valor, fewShotExamples: fewShotReducer(valor.fewShotExamples, acao) });
+  const marca = (secao: SecaoTreinamento) =>
+    equipe ? (
+      <MarcaAjuste
+        ajustado={secoesAjustadas?.includes(secao) ?? false}
+        equipe={equipe}
+        parte={ROTULOS_SECOES_TREINAMENTO[secao]}
+        onVoltar={onVoltarSecao ? () => onVoltarSecao(secao) : undefined}
+        desabilitado={disabled}
+        voltando={voltando === `secao:${secao}`}
+      />
+    ) : null;
 
   return (
     <div className="inspector-body">
       <section className="block">
         <div className="block-head">
           <div className="grow">
-            <h3 className="block-title">Instruções do sistema</h3>
+            <h3 className="block-title">Instruções do sistema{marca("systemInstructions")}</h3>
             <p className="block-desc">Metodologia, prioridades e limites que guiam este agente em toda mensagem.</p>
           </div>
           <span className="text-3 text-sm">{valor.systemInstructions.length.toLocaleString("pt-BR")} caracteres</span>
@@ -164,7 +188,7 @@ export function TrainingEditor({
       <section className="block">
         <div className="block-head">
           <div className="grow">
-            <h3 className="block-title">Tom de voz</h3>
+            <h3 className="block-title">Tom de voz{marca("toneRules")}</h3>
             <p className="block-desc">Como o agente fala — curto, direto, no padrão Máxima.</p>
           </div>
         </div>
@@ -181,7 +205,7 @@ export function TrainingEditor({
       <section className="block">
         <div className="block-head">
           <div className="grow">
-            <h3 className="block-title">Anti-transbordamento</h3>
+            <h3 className="block-title">Anti-transbordamento{marca("antiOverflowRules")}</h3>
             <p className="block-desc">O que o agente nunca deve fazer ou responder fora do seu domínio.</p>
           </div>
         </div>
@@ -198,7 +222,10 @@ export function TrainingEditor({
       <section className="block">
         <div className="block-head">
           <div className="grow">
-            <h3 className="block-title">Exemplos Few-Shot · {valor.fewShotExamples.length}</h3>
+            <h3 className="block-title">
+              Exemplos Few-Shot · {valor.fewShotExamples.length}
+              {marca("fewShotExamples")}
+            </h3>
             <p className="block-desc">Mensagem do usuário → comportamento esperado → resposta padrão-ouro.</p>
           </div>
           <button
@@ -281,24 +308,27 @@ export function TrainingEditor({
       </section>
 
       <section className="block">
-        <button
-          type="button"
-          className="block-head"
-          style={{ border: 0, background: "transparent", padding: 0, width: "100%", textAlign: "left" }}
-          aria-expanded={jsonAberto}
-          onClick={() => setJsonAberto((aberto) => !aberto)}
-        >
-          <div className="grow">
-            <h3 className="block-title row">
-              <Braces size={14} className="text-3" /> Parâmetros customizados
-              <ChevronDown size={13} className="text-3" style={{ transform: jsonAberto ? undefined : "rotate(-90deg)" }} />
-            </h3>
-            <p className="block-desc">Objeto JSON entregue ao agente (metas, tolerâncias, horários).</p>
-          </div>
-          {Object.keys(valor.customParameters).length > 0 ? (
-            <span className="badge">{Object.keys(valor.customParameters).length} chaves</span>
-          ) : null}
-        </button>
+        <div className="row" style={{ alignItems: "flex-start", gap: 4 }}>
+          <button
+            type="button"
+            className="block-head"
+            style={{ border: 0, background: "transparent", padding: 0, flex: "1 1 auto", minWidth: 0, textAlign: "left" }}
+            aria-expanded={jsonAberto}
+            onClick={() => setJsonAberto((aberto) => !aberto)}
+          >
+            <div className="grow">
+              <h3 className="block-title row">
+                <Braces size={14} className="text-3" /> Parâmetros customizados
+                <ChevronDown size={13} className="text-3" style={{ transform: jsonAberto ? undefined : "rotate(-90deg)" }} />
+              </h3>
+              <p className="block-desc">Objeto JSON entregue ao agente (metas, tolerâncias, horários).</p>
+            </div>
+            {Object.keys(valor.customParameters).length > 0 ? (
+              <span className="badge">{Object.keys(valor.customParameters).length} chaves</span>
+            ) : null}
+          </button>
+          {marca("customParameters")}
+        </div>
         {jsonAberto ? (
           <div className="field">
             <textarea

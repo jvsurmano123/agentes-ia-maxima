@@ -8,7 +8,8 @@
  *   - RBAC (Usuários, Papéis, atribuições) e Carteiras,
  *   - Concessões de Ferramenta + cofre de credenciais cifradas,
  *   - Provedores de IA da Organização (chaves cifradas no cofre),
- *   - definições dinâmicas de agentes/skills (arquiteto-agentes, sandbox),
+ *   - definições dinâmicas de agentes/skills (arquiteto-agentes, sandbox, Modelo Fazenda),
+ *   - Pedidos de Agente das fazendas (tabela `solicitacoes_agente`),
  *   - Telas Vermelhas / Aprovações Humanas,
  *   - agendamentos por Organização (cron),
  *   - registro de sessões/grupos WAHA,
@@ -328,25 +329,41 @@ export const agentesDinamicos = pgTable(
     tier: smallint("tier").notNull(),
     front: text("front", { enum: ["estrutural", "interna", "cliente", "ponte_b2b"] }).notNull(),
     parentDirectorId: text("parent_director_id"),
-    definition: jsonb("definition").$type<AgentDefinition>().notNull(),
-    status: text("status", { enum: ["sandbox", "ativo", "inativo"] }).notNull().default("sandbox"),
+    /**
+     * Agente criado nesta camada: definição completa. Ajuste (`canonical_override` /
+     * `modelo_override`): só os campos que diferem da camada de cima (migration 0008).
+     */
+    definition: jsonb("definition").$type<Partial<AgentDefinition> & { id: string }>().notNull(),
+    /** null = herda o status da camada de cima (só em ajustes — migration 0008). */
+    status: text("status", { enum: ["sandbox", "ativo", "inativo"] }).default("sandbox"),
     criadoPor: uuid("criado_por"),
     aprovadoPor: uuid("aprovado_por"),
     criadoEm: tstz("criado_em").notNull().defaultNow(),
     // ---- Agent Studio (migration 0002) ----
-    /** Treinamento (instruções, tom, anti-transbordamento, few-shot). Nunca dados de negócio. */
-    trainingConfig: jsonb("training_config").$type<AgentTrainingConfig>().notNull().default(sql`'{}'::jsonb`),
-    origin: text("origin", { enum: ["canonical_override", "custom", "architect_sandbox"] })
+    /** Treinamento por seção (seção ausente = herda). Nunca dados de negócio. */
+    trainingConfig: jsonb("training_config")
+      .$type<Partial<AgentTrainingConfig>>()
+      .notNull()
+      .default(sql`'{}'::jsonb`),
+    origin: text("origin", { enum: ["canonical_override", "modelo_override", "custom", "architect_sandbox"] })
       .$type<AgentOrigin>()
       .notNull()
       .default("architect_sandbox"),
-    /** Tombstone de template canônico oculto nesta Organização (null = vigente). */
+    /** Tombstone de agente herdado oculto nesta camada (null = vigente). */
     deletedAt: tstz("deleted_at"),
     atualizadoEm: tstz("atualizado_em").notNull().defaultNow(),
     atualizadoPor: uuid("atualizado_por"),
+    // ---- Equipes e Modelo Fazenda (migration 0008) ----
+    /** 'modelo_fazenda' = registro do Modelo Fazenda (só na Organização interna). */
+    escopo: text("escopo", { enum: ["organizacao", "modelo_fazenda"] }).notNull().default("organizacao"),
   },
   (t) => [
-    unique("agentes_dinamicos_org_agent_key").on(t.organizationId, t.agentId),
+    unique("agentes_dinamicos_org_escopo_agent_key").on(t.organizationId, t.escopo, t.agentId),
+    check("agentes_dinamicos_escopo_check", sql`${t.escopo} in ('organizacao', 'modelo_fazenda')`),
+    check(
+      "agentes_dinamicos_status_herdado_check",
+      sql`${t.status} is not null or ${t.origin} in ('canonical_override', 'modelo_override')`,
+    ),
     index("agentes_dinamicos_org_status_idx").on(t.organizationId, t.status),
     index("agentes_dinamicos_org_vigentes_idx").on(t.organizationId, t.agentId).where(sql`${t.deletedAt} is null`),
     index("agentes_dinamicos_org_parent_idx")
@@ -354,12 +371,12 @@ export const agentesDinamicos = pgTable(
       .where(sql`${t.deletedAt} is null`),
     check(
       "agentes_dinamicos_origin_check",
-      sql`${t.origin} in ('canonical_override', 'custom', 'architect_sandbox')`,
+      sql`${t.origin} in ('canonical_override', 'modelo_override', 'custom', 'architect_sandbox')`,
     ),
     check("agentes_dinamicos_training_config_object_check", sql`jsonb_typeof(${t.trainingConfig}) = 'object'`),
     check(
       "agentes_dinamicos_tombstone_check",
-      sql`${t.deletedAt} is null or (${t.origin} = 'canonical_override' and ${t.status} = 'inativo')`,
+      sql`${t.deletedAt} is null or (${t.origin} in ('canonical_override', 'modelo_override') and ${t.status} = 'inativo')`,
     ),
     check(
       "agentes_dinamicos_parent_distinct_check",
@@ -401,9 +418,13 @@ export const skillsDinamicas = pgTable(
     notaVersao: text("nota_versao"),
     /** Soft-delete do POP na Organização (todas as versões recebem o mesmo carimbo). */
     deletedAt: tstz("deleted_at"),
+    // ---- Equipes e Modelo Fazenda (migration 0008) ----
+    /** 'modelo_fazenda' = POP do Modelo Fazenda (só na Organização interna). */
+    escopo: text("escopo", { enum: ["organizacao", "modelo_fazenda"] }).notNull().default("organizacao"),
   },
   (t) => [
-    unique("skills_dinamicas_org_skill_versao_key").on(t.organizationId, t.skillName, t.versao),
+    unique("skills_dinamicas_org_escopo_skill_versao_key").on(t.organizationId, t.escopo, t.skillName, t.versao),
+    check("skills_dinamicas_escopo_check", sql`${t.escopo} in ('organizacao', 'modelo_fazenda')`),
     index("skills_dinamicas_org_skill_vigentes_idx")
       .on(t.organizationId, t.skillName, t.versao)
       .where(sql`${t.deletedAt} is null`),
@@ -413,9 +434,9 @@ export const skillsDinamicas = pgTable(
       sql`${t.notaVersao} is null or char_length(${t.notaVersao}) <= 500`,
     ),
     index("skills_dinamicas_org_agent_status_idx").on(t.organizationId, t.agentId, t.status),
-    // No máximo uma versão ativa por skill e Organização.
-    uniqueIndex("skills_dinamicas_org_skill_ativa_uidx")
-      .on(t.organizationId, t.skillName)
+    // No máximo uma versão ativa por skill, Organização e escopo.
+    uniqueIndex("skills_dinamicas_org_escopo_skill_ativa_uidx")
+      .on(t.organizationId, t.escopo, t.skillName)
       .where(sql`${t.status} = 'ativo'`),
     check("skills_dinamicas_status_check", sql`${t.status} in ('sandbox', 'ativo', 'inativo')`),
     check("skills_dinamicas_versao_check", sql`${t.versao} >= 1`),
@@ -498,6 +519,60 @@ export const agendamentosOrg = pgTable(
     check(
       "agendamentos_org_cron_expr_check",
       sql`array_length(regexp_split_to_array(btrim(${t.cronExpr}), '\\s+'), 1) between 5 and 6`,
+    ),
+  ],
+);
+
+// ---------------------------------------------------------------------------
+// Pedidos de Agente (migration 0008): a fazenda pede ao Max um agente novo e a
+// equipe Máxima atende ou recusa. O nome da tabela evita o termo "pedidos",
+// reservado a dados de negócio, proibidos neste banco (ADR-0002).
+// ---------------------------------------------------------------------------
+export const SOLICITACAO_AGENTE_STATUS = ["novo", "em_analise", "atendido", "recusado"] as const;
+export const SOLICITACAO_AGENTE_CANAIS = ["whatsapp_dm", "whatsapp_group", "admin_web"] as const;
+
+export const solicitacoesAgente = pgTable(
+  "solicitacoes_agente",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizacoes.id, { onDelete: "cascade" }),
+    solicitanteUsuarioId: uuid("solicitante_usuario_id"),
+    solicitanteNome: text("solicitante_nome"),
+    solicitanteTelefone: text("solicitante_telefone"),
+    canal: text("canal", { enum: SOLICITACAO_AGENTE_CANAIS }).notNull(),
+    chatId: text("chat_id"),
+    sessionId: text("session_id"),
+    descricao: text("descricao").notNull(),
+    status: text("status", { enum: SOLICITACAO_AGENTE_STATUS }).notNull().default("novo"),
+    motivo: text("motivo"),
+    agenteId: text("agente_id"),
+    agenteEscopo: text("agente_escopo", { enum: ["organizacao", "modelo_fazenda"] }),
+    avisoStatus: text("aviso_status", { enum: ["enviado", "pendente"] }),
+    avisoEm: tstz("aviso_em"),
+    correlationId: text("correlation_id"),
+    criadoEm: tstz("criado_em").notNull().defaultNow(),
+    atualizadoEm: tstz("atualizado_em").notNull().defaultNow(),
+    atualizadoPor: uuid("atualizado_por"),
+  },
+  (t) => [
+    index("solicitacoes_agente_org_status_idx").on(t.organizationId, t.status, t.criadoEm),
+    check("solicitacoes_agente_canal_check", sql`${t.canal} in ('whatsapp_dm', 'whatsapp_group', 'admin_web')`),
+    check(
+      "solicitacoes_agente_status_check",
+      sql`${t.status} in ('novo', 'em_analise', 'atendido', 'recusado')`,
+    ),
+    check("solicitacoes_agente_descricao_check", sql`char_length(btrim(${t.descricao})) between 3 and 2000`),
+    check("solicitacoes_agente_motivo_len_check", sql`${t.motivo} is null or char_length(${t.motivo}) <= 1000`),
+    check("solicitacoes_agente_recusa_motivo_check", sql`${t.status} <> 'recusado' or ${t.motivo} is not null`),
+    check(
+      "solicitacoes_agente_agente_escopo_check",
+      sql`${t.agenteEscopo} is null or ${t.agenteEscopo} in ('organizacao', 'modelo_fazenda')`,
+    ),
+    check(
+      "solicitacoes_agente_aviso_check",
+      sql`${t.avisoStatus} is null or ${t.avisoStatus} in ('enviado', 'pendente')`,
     ),
   ],
 );
@@ -652,6 +727,7 @@ export const TENANT_TABLE_NAMES = [
   "provedores_llm",
   "playground_conversas",
   "playground_turnos",
+  "solicitacoes_agente",
 ] as const;
 
 export const GOVERNANCE_TABLE_NAMES = ["organizacoes", ...TENANT_TABLE_NAMES] as const;
@@ -675,6 +751,7 @@ export const governanceSchema = {
   provedoresLlm,
   playgroundConversas,
   playgroundTurnos,
+  solicitacoesAgente,
 };
 
 export type OrganizacaoRow = typeof organizacoes.$inferSelect;
@@ -694,3 +771,4 @@ export type AuditLogRow = typeof auditLogs.$inferSelect;
 export type ProvedorLlmRow = typeof provedoresLlm.$inferSelect;
 export type PlaygroundConversaRow = typeof playgroundConversas.$inferSelect;
 export type PlaygroundTurnoRow = typeof playgroundTurnos.$inferSelect;
+export type SolicitacaoAgenteRow = typeof solicitacoesAgente.$inferSelect;

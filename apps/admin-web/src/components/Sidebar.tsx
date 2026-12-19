@@ -10,6 +10,7 @@ import {
   Check,
   ChevronDown,
   FlaskConical,
+  Inbox,
   LayoutGrid,
   MessageCircle,
   Moon,
@@ -48,6 +49,7 @@ const NAV_GROUPS: ReadonlyArray<{ label: string; items: readonly NavItem[] }> = 
     label: "Agentes & Metodologia",
     items: [
       { href: "/hierarquia", label: "Studio de Agentes", icon: Bot, match: ["/agentes"] },
+      { href: "/pedidos", label: "Pedidos das fazendas", icon: Inbox },
       { href: "/ferramentas", label: "Ferramentas & Provedores IA", icon: Wrench },
     ],
   },

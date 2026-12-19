@@ -24,20 +24,32 @@ import {
   AgentIdSlugSchema,
   AgentOriginSchema,
   AgentTrainingConfigSchema,
+  AjusteInvalidoError,
   CANONICAL_AGENT_IDS,
   ConcessaoFerramentaSchema,
+  EscopoRegistroSchema,
   LLM_PROVIDERS,
   LLM_PROVIDER_LABELS,
+  PedidoAgenteStatusSchema,
+  PedidoAvisoStatusSchema,
   RequestContextDataSchema,
   SkillPopFrontmatterSchema,
+  camposDoAjuste,
+  ehOrigemDeAjuste,
   emptyTrainingConfig,
   isCanonicalAgentId,
   isCrossModelIndependent,
   isStructuralAgentId,
+  secoesDoAjuste,
+  transicaoPedidoPermitida,
+  treinamentoLegadoVazio,
+  validarAjusteDefinicao,
+  validarAjusteTreinamento,
   type AgentDefinition,
   type AgentOrigin,
   type AgentTrainingConfig,
   type CarteiraEntry,
+  type EscopoRegistro,
   type NivelPermissao,
   type PapelAtribuicao,
   type PlaygroundTurnoSalvo,
@@ -75,6 +87,7 @@ import {
   provedoresLlm,
   sessoesWaha,
   skillsDinamicas,
+  solicitacoesAgente,
   telasVermelhas,
   unidades,
   usuarioPapeis,
@@ -92,6 +105,7 @@ import {
   type ProvedorLlmRow,
   type SessaoWahaRow,
   type SkillDinamicaRow,
+  type SolicitacaoAgenteRow,
   type TelaVermelhaRow,
   type UnidadeRow,
   type UsuarioRow,
@@ -121,9 +135,17 @@ import type {
   CreateAgendamentoInput,
   CreateAgenteDinamicoInput,
   AgentesEfetivosStore,
+  AtualizarPedidoAgentePatch,
   CloneAgenteInput,
+  CriarPedidoAgenteInput,
+  DefinicaoRegistro,
   DeleteAgenteOptions,
   DeleteAgenteResult,
+  EscopoOpcao,
+  IdentidadeAgente,
+  ListPedidosAgenteFiltro,
+  PedidoAgenteRecord,
+  RestaurarAgenteResult,
   UpdateAgentePatch,
   UpdateSkillDinamicaInput,
   UpsertAgenteInput,
@@ -204,19 +226,23 @@ export interface GovernanceStore {
   getConcessaoSecret(organizationId: string, concessaoId: string): Promise<string | null>;
   rotacionarSegredoConcessao(organizationId: string, concessaoId: string, secret: string): Promise<void>;
 
-  // Agentes e Skills dinâmicos (arquiteto-agentes)
+  // Agentes e Skills dinâmicos (arquiteto-agentes). Sem `escopo`, valem os registros da própria Organização.
   createAgenteDinamico(organizationId: string, input: CreateAgenteDinamicoInput): Promise<AgenteDinamicoRecord>;
-  listAgentesDinamicos(organizationId: string, filtro?: { status?: StatusDinamico }): Promise<AgenteDinamicoRecord[]>;
+  listAgentesDinamicos(
+    organizationId: string,
+    filtro?: { status?: StatusDinamico; escopo?: EscopoRegistro },
+  ): Promise<AgenteDinamicoRecord[]>;
   definirStatusAgenteDinamico(
     organizationId: string,
     agentId: string,
     status: StatusDinamico,
     aprovador?: AprovadorRef,
+    opts?: EscopoOpcao,
   ): Promise<AgenteDinamicoRecord>;
   createSkillDinamica(organizationId: string, input: CreateSkillDinamicaInput): Promise<SkillDinamicaRecord>;
   listSkillsDinamicas(
     organizationId: string,
-    filtro?: { agentId?: string; status?: StatusDinamico },
+    filtro?: { agentId?: string; status?: StatusDinamico; escopo?: EscopoRegistro },
   ): Promise<SkillDinamicaRecord[]>;
   definirStatusSkillDinamica(
     organizationId: string,
@@ -225,27 +251,63 @@ export interface GovernanceStore {
     aprovador?: AprovadorRef,
   ): Promise<SkillDinamicaRecord>;
 
-  // Agent Studio — CRUD em tempo real (migration 0002)
+  // Agent Studio — CRUD em tempo real (migrations 0002 e 0008). Cada (Organização, escopo) é uma camada.
   /** Cria ou substitui o registro (reativa um tombstone). Bloqueia `custom` com id canônico e tier 0. */
   upsertAgente(organizationId: string, input: UpsertAgenteInput): Promise<AgenteDinamicoRecord>;
   /** Registro vigente (sem tombstone, salvo `incluirExcluidos`). */
-  getAgente(organizationId: string, agentId: string, opts?: { incluirExcluidos?: boolean }): Promise<AgenteDinamicoRecord | null>;
+  getAgente(
+    organizationId: string,
+    agentId: string,
+    opts?: { incluirExcluidos?: boolean; escopo?: EscopoRegistro },
+  ): Promise<AgenteDinamicoRecord | null>;
   /** Aplica patch em registro existente (NAO_ENCONTRADO se não houver). Valida independência cross-model. */
   updateAgente(organizationId: string, agentId: string, patch: UpdateAgentePatch): Promise<AgenteDinamicoRecord>;
   /** Clona para um novo id (`origin: custom`, padrão `sandbox`). */
   cloneAgente(organizationId: string, input: CloneAgenteInput): Promise<AgenteDinamicoRecord>;
   /**
    * Nível 0 (`orquestrador`, `auditor-cross-model`, `arquiteto-agentes`) => `AGENTE_ESTRUTURAL_PROTEGIDO`.
-   * Canônico => tombstone (`deleted_at`). Custom/arquiteto => hard delete.
+   * Agente herdado (canônico ou do Modelo) => tombstone (`deleted_at`). Custom/arquiteto => hard delete.
    */
   deleteAgente(organizationId: string, agentId: string, opts?: DeleteAgenteOptions): Promise<DeleteAgenteResult>;
-  listAgentesEfetivos(organizationId: string): Promise<AgentesEfetivosStore>;
-  /** Gera NOVA versão (snapshot imutável) a partir da vigente. NAO_ENCONTRADO se o POP não existir na Organização. */
+  /** Desfaz o tombstone desta camada: o ajuste volta a valer (status herdado) ou o registro some. */
+  restaurarAgente(
+    organizationId: string,
+    agentId: string,
+    opts?: { escopo?: EscopoRegistro; atorUserId?: string | null },
+  ): Promise<RestaurarAgenteResult>;
+  /**
+   * Apaga o AJUSTE vigente desta camada (`canonical_override`/`modelo_override`): o agente volta a
+   * herdar tudo. Sem ajuste vigente => `removido: false` (tombstones e agentes criados aqui não são tocados).
+   */
+  apagarAjusteAgente(
+    organizationId: string,
+    agentId: string,
+    opts?: { escopo?: EscopoRegistro; atorUserId?: string | null },
+  ): Promise<{ agentId: string; removido: boolean }>;
+  listAgentesEfetivos(organizationId: string, opts?: EscopoOpcao): Promise<AgentesEfetivosStore>;
+  /** Gera NOVA versão (snapshot imutável) a partir da vigente. NAO_ENCONTRADO se o POP não existir na camada. */
   updateSkillDinamica(organizationId: string, skillName: string, input: UpdateSkillDinamicaInput): Promise<SkillDinamicaRecord>;
-  /** Soft-delete de todas as versões do POP na Organização. */
-  deleteSkillDinamica(organizationId: string, skillName: string, opts?: { atorUserId?: string | null }): Promise<{ skillName: string; versoesAfetadas: number }>;
+  /** Soft-delete de todas as versões do POP na camada. */
+  deleteSkillDinamica(
+    organizationId: string,
+    skillName: string,
+    opts?: { atorUserId?: string | null; escopo?: EscopoRegistro },
+  ): Promise<{ skillName: string; versoesAfetadas: number }>;
   /** Histórico completo (inclusive excluídas), versão mais recente primeiro. */
-  listSkillVersions(organizationId: string, skillName: string): Promise<SkillDinamicaRecord[]>;
+  listSkillVersions(organizationId: string, skillName: string, opts?: EscopoOpcao): Promise<SkillDinamicaRecord[]>;
+
+  // Pedidos de Agente das fazendas (migration 0008 — tabela `solicitacoes_agente`)
+  /** Só em Organização `cliente`. */
+  criarPedidoAgente(organizationId: string, input: CriarPedidoAgenteInput): Promise<PedidoAgenteRecord>;
+  /** Mais recentes primeiro. */
+  listPedidosAgente(organizationId: string, filtro?: ListPedidosAgenteFiltro): Promise<PedidoAgenteRecord[]>;
+  getPedidoAgente(organizationId: string, pedidoId: string): Promise<PedidoAgenteRecord | null>;
+  /** Novo → Em análise → Atendido | Recusado (recusa exige motivo); também registra o aviso ao solicitante. */
+  atualizarPedidoAgente(
+    organizationId: string,
+    pedidoId: string,
+    patch: AtualizarPedidoAgentePatch,
+  ): Promise<PedidoAgenteRecord>;
 
   // Telas Vermelhas & Aprovações Humanas
   abrirTelaVermelha(organizationId: string, input: AbrirTelaVermelhaInput): Promise<TelaVermelhaRecord>;
@@ -615,22 +677,62 @@ function validarSkillDinamica(input: CreateSkillDinamicaInput) {
     status,
     criadoPor,
     notaVersao,
+    escopo: lerEscopo(input.escopo),
   };
 }
 
 // ---- Agent Studio: validação compartilhada ---------------------------------
 interface AgentePreparado {
-  definition: AgentDefinition;
-  trainingConfig: AgentTrainingConfig;
+  /** O que é gravado: definição completa ou, num ajuste, só os campos ajustados. */
+  definition: DefinicaoRegistro;
+  /** Colunas nome/tier/front/parent_director_id. */
+  identidade: IdentidadeAgente;
+  trainingConfig: Partial<AgentTrainingConfig>;
   origin: AgentOrigin;
-  status: StatusDinamico;
+  /** `null` = herda o status (só em ajustes). */
+  status: StatusDinamico | null;
   ator: string | null;
+  escopo: EscopoRegistro;
 }
 
 function assertAtor(value: unknown, campo = "atorUserId"): string | null {
   if (value == null) return null;
   assertUuid(value, campo);
   return value;
+}
+
+/** Escopo do registro (padrão: a própria Organização). */
+function lerEscopo(value: unknown): EscopoRegistro {
+  if (value === undefined || value === null) return "organizacao";
+  const parsed = EscopoRegistroSchema.safeParse(value);
+  if (!parsed.success) throw new GovernanceError("ENTRADA_INVALIDA", "escopo deve ser 'organizacao' ou 'modelo_fazenda'.");
+  return parsed.data;
+}
+
+/**
+ * Regras da camada (ADR-0012): o Modelo Fazenda vive só na Organização interna; `modelo_override`
+ * (ajuste, numa fazenda, de um agente criado no Modelo) só existe numa Organização cliente.
+ */
+async function validarCamada(
+  store: GovernanceStore,
+  organizationId: string,
+  escopo: EscopoRegistro,
+  origin?: AgentOrigin,
+): Promise<void> {
+  const exigeInterna = escopo === "modelo_fazenda";
+  const exigeCliente = origin === "modelo_override";
+  if (!exigeInterna && !exigeCliente) return;
+  const org = await store.getOrganizacao(organizationId);
+  if (!org) throw new GovernanceError("NAO_ENCONTRADO", "Organização não encontrada.");
+  if (exigeInterna && org.tipo !== "interna") {
+    throw new GovernanceError("ENTRADA_INVALIDA", "O Modelo Fazenda pertence à Organização interna (Máxima).");
+  }
+  if (exigeCliente && (org.tipo !== "cliente" || escopo !== "organizacao")) {
+    throw new GovernanceError(
+      "ENTRADA_INVALIDA",
+      "origin 'modelo_override' é o ajuste de um agente do Modelo Fazenda dentro de uma fazenda (Organização cliente).",
+    );
+  }
 }
 
 function validarTreinamento(cfg: unknown): AgentTrainingConfig {
@@ -641,10 +743,35 @@ function validarTreinamento(cfg: unknown): AgentTrainingConfig {
   return structuredClone(parsed.data);
 }
 
-/** Normaliza o `training_config` persistido (linhas antigas têm `{}`). */
-function lerTreinamento(cfg: unknown): AgentTrainingConfig {
+/** Ajuste de treinamento: só as seções presentes (ausente = herda). */
+function validarTreinamentoAjuste(cfg: unknown): Partial<AgentTrainingConfig> {
+  try {
+    return structuredClone(validarAjusteTreinamento(cfg));
+  } catch (err) {
+    if (err instanceof AjusteInvalidoError) throw new GovernanceError("ENTRADA_INVALIDA", `Treinamento inválido: ${err.message}`);
+    throw err;
+  }
+}
+
+/**
+ * Normaliza o `training_config` persistido. Agente criado na camada: completo (linhas antigas têm
+ * `{}`). Ajuste: preserva só as seções gravadas — preencher o resto quebraria a herança por seção.
+ */
+function lerTreinamento(cfg: unknown, origin: AgentOrigin = "custom"): Partial<AgentTrainingConfig> {
+  if (ehOrigemDeAjuste(origin)) {
+    try {
+      return validarAjusteTreinamento(cfg);
+    } catch {
+      return {};
+    }
+  }
   const parsed = AgentTrainingConfigSchema.safeParse(cfg ?? {});
   return parsed.success ? parsed.data : emptyTrainingConfig();
+}
+
+/** Treinamento a gravar conforme a origem: ajuste por seção ou completo. */
+function treinamentoParaGravar(cfg: unknown, origin: AgentOrigin): Partial<AgentTrainingConfig> {
+  return ehOrigemDeAjuste(origin) ? validarTreinamentoAjuste(cfg) : validarTreinamento(cfg);
 }
 
 /**
@@ -654,7 +781,10 @@ function lerTreinamento(cfg: unknown): AgentTrainingConfig {
  */
 function validarDefinicaoStudio(definition: unknown, origin: AgentOrigin): AgentDefinition {
   if (!AgentOriginSchema.safeParse(origin).success) {
-    throw new GovernanceError("ENTRADA_INVALIDA", "origin deve ser canonical_override, custom ou architect_sandbox.");
+    throw new GovernanceError(
+      "ENTRADA_INVALIDA",
+      "origin deve ser canonical_override, modelo_override, custom ou architect_sandbox.",
+    );
   }
   const parsed = AgentDefinitionSchema.safeParse(definition);
   if (!parsed.success) {
@@ -707,16 +837,124 @@ function validarDefinicaoStudio(definition: unknown, origin: AgentOrigin): Agent
   return def;
 }
 
+function identidadeDe(def: AgentDefinition): IdentidadeAgente {
+  return { nome: def.nome, tier: def.tier, front: def.front, parentDirectorId: def.parentDirectorId };
+}
+
+const IdentidadeAgenteSchema = AgentDefinitionSchema.pick({ nome: true, tier: true, front: true, parentDirectorId: true });
+
+/**
+ * Valida um AJUSTE (`canonical_override` / `modelo_override`): só os campos presentes, com as
+ * regras de identidade do agente (id × origem, Nível 0 estrutural, Diretor ≠ ele mesmo,
+ * independência cross-model quando os dois modelos vêm no ajuste). Uma definição completa também
+ * é aceita (todos os campos ficam ajustados). A coerência da definição EFETIVA (mesclada com a
+ * camada de cima) é responsabilidade do servidor, que conhece o catálogo e o Modelo.
+ */
+function prepararAjuste(
+  definition: unknown,
+  origin: AgentOrigin,
+  identidadeInformada: unknown,
+): { definition: DefinicaoRegistro; identidade: IdentidadeAgente; status: StatusDinamico | null } {
+  if (!definition || typeof definition !== "object" || Array.isArray(definition)) {
+    throw new GovernanceError("ENTRADA_INVALIDA", "definition deve ser um objeto.");
+  }
+  const id = (definition as { id?: unknown }).id;
+  if (typeof id !== "string" || id.length < 2) throw new GovernanceError("ENTRADA_INVALIDA", "definition.id é obrigatório.");
+  if (origin === "canonical_override" && !isCanonicalAgentId(id)) {
+    throw new GovernanceError(
+      "ENTRADA_INVALIDA",
+      `origin 'canonical_override' exige um id de agente canônico ('${id}' não é canônico).`,
+    );
+  }
+  if (origin === "modelo_override") {
+    if (isCanonicalAgentId(id)) {
+      throw new GovernanceError("CONFLITO", `O id '${id}' pertence a um agente canônico; ajuste-o como 'canonical_override'.`);
+    }
+    if (!AgentIdSlugSchema.safeParse(id).success) {
+      throw new GovernanceError("ENTRADA_INVALIDA", "id do agente: use apenas letras minúsculas, números e hífens (3 a 64).");
+    }
+  }
+  let ajuste: DefinicaoRegistro;
+  try {
+    ajuste = structuredClone(validarAjusteDefinicao(definition, id));
+  } catch (err) {
+    if (err instanceof AjusteInvalidoError) throw new GovernanceError("ENTRADA_INVALIDA", `Definição de agente inválida: ${err.message}`);
+    throw err;
+  }
+  let identidade: IdentidadeAgente;
+  if (identidadeInformada !== undefined && identidadeInformada !== null) {
+    const parsed = IdentidadeAgenteSchema.safeParse(identidadeInformada);
+    if (!parsed.success) {
+      throw new GovernanceError("ENTRADA_INVALIDA", `identidade inválida: ${parsed.error.issues[0]?.message ?? ""}`);
+    }
+    identidade = parsed.data;
+  } else {
+    if (ajuste.nome === undefined || ajuste.tier === undefined || ajuste.front === undefined) {
+      throw new GovernanceError(
+        "ENTRADA_INVALIDA",
+        "Informe a identidade efetiva do agente (nome, nível, frente e Diretor) para gravar o ajuste.",
+      );
+    }
+    identidade = {
+      nome: ajuste.nome,
+      tier: ajuste.tier,
+      front: ajuste.front,
+      parentDirectorId: ajuste.parentDirectorId ?? null,
+    };
+  }
+  // Os campos ajustados prevalecem sobre a identidade informada.
+  if (ajuste.nome !== undefined) identidade.nome = ajuste.nome;
+  if (ajuste.front !== undefined) identidade.front = ajuste.front;
+  if (ajuste.parentDirectorId !== undefined) identidade.parentDirectorId = ajuste.parentDirectorId;
+  const tier = ajuste.tier ?? identidade.tier;
+  const estrutural = isStructuralAgentId(id);
+  if ((tier === 0) !== estrutural) {
+    throw new GovernanceError("ENTRADA_INVALIDA", `Nível ${tier} incompatível com o agente '${id}'.`);
+  }
+  identidade.tier = tier;
+  if ((identidade.front === "estrutural") !== estrutural) {
+    throw new GovernanceError("ENTRADA_INVALIDA", "A frente 'estrutural' é exclusiva dos agentes de Nível 0.");
+  }
+  if (identidade.parentDirectorId !== null && identidade.parentDirectorId === id) {
+    throw new GovernanceError("ENTRADA_INVALIDA", "Um agente não pode ser o próprio Diretor (parentDirectorId).");
+  }
+  if (ajuste.defaultModel && ajuste.auditorModel && !isCrossModelIndependent(ajuste.defaultModel, ajuste.auditorModel)) {
+    throw new GovernanceError(
+      "INDEPENDENCIA_CROSS_MODEL",
+      `O auditor (${ajuste.auditorModel}) deve ser de outra família de modelo que o executor (${ajuste.defaultModel}).`,
+    );
+  }
+  // O nível não é ajustável: fica só na coluna.
+  delete ajuste.tier;
+  const status = ajuste.status ?? null;
+  if (status !== null) assertStatusDinamico(status);
+  return { definition: ajuste, identidade, status };
+}
+
 function prepararUpsertAgente(input: UpsertAgenteInput): AgentePreparado {
   if (!input || typeof input !== "object") throw new GovernanceError("ENTRADA_INVALIDA", "Entrada ausente.");
+  const escopo = lerEscopo(input.escopo);
+  const ator = assertAtor(input.atorUserId);
+  if (ehOrigemDeAjuste(input.origin)) {
+    const ajuste = prepararAjuste(input.definition, input.origin, input.identidade);
+    return {
+      ...ajuste,
+      trainingConfig: validarTreinamentoAjuste(input.trainingConfig),
+      origin: input.origin,
+      ator,
+      escopo,
+    };
+  }
   const definition = validarDefinicaoStudio(input.definition, input.origin);
   assertStatusDinamico(definition.status);
   return {
     definition,
+    identidade: identidadeDe(definition),
     trainingConfig: validarTreinamento(input.trainingConfig),
     origin: input.origin,
     status: definition.status,
-    ator: assertAtor(input.atorUserId),
+    ator,
+    escopo,
   };
 }
 
@@ -726,6 +964,31 @@ function prepararUpdateAgente(atual: AgenteDinamicoRecord, patch: UpdateAgentePa
   if (typeof parcial !== "object" || parcial === null || Array.isArray(parcial)) {
     throw new GovernanceError("ENTRADA_INVALIDA", "definition deve ser um objeto.");
   }
+  const ator = assertAtor(patch.atorUserId);
+  if (ehOrigemDeAjuste(atual.origin)) {
+    // Ajuste: mescla os campos do patch nos campos já ajustados; `status: null` volta a herdar.
+    const merged: Record<string, unknown> = { ...clone(atual.definition), ...clone(parcial), id: atual.agentId };
+    delete merged.tier;
+    if (patch.status === null) delete merged.status;
+    else if (patch.status !== undefined) merged.status = patch.status;
+    const ajuste = prepararAjuste(merged, atual.origin, {
+      nome: atual.nome,
+      tier: atual.tier,
+      front: atual.front,
+      parentDirectorId: atual.parentDirectorId,
+    });
+    return {
+      ...ajuste,
+      trainingConfig:
+        patch.trainingConfig !== undefined ? validarTreinamentoAjuste(patch.trainingConfig) : clone(atual.trainingConfig),
+      origin: atual.origin,
+      ator,
+      escopo: atual.escopo,
+    };
+  }
+  if (patch.status === null) {
+    throw new GovernanceError("ENTRADA_INVALIDA", "Só um ajuste pode herdar o status; informe sandbox, ativo ou inativo.");
+  }
   const status = patch.status ?? (parcial.status as StatusDinamico | undefined) ?? atual.status;
   assertStatusDinamico(status);
   // id e tier são imutáveis: sempre os do registro existente.
@@ -733,10 +996,12 @@ function prepararUpdateAgente(atual: AgenteDinamicoRecord, patch: UpdateAgentePa
   const definition = validarDefinicaoStudio(merged, atual.origin);
   return {
     definition,
+    identidade: identidadeDe(definition),
     trainingConfig: patch.trainingConfig !== undefined ? validarTreinamento(patch.trainingConfig) : clone(atual.trainingConfig),
     origin: atual.origin,
     status,
-    ator: assertAtor(patch.atorUserId),
+    ator,
+    escopo: atual.escopo,
   };
 }
 
@@ -759,23 +1024,52 @@ function validarCloneInput(input: CloneAgenteInput): StatusDinamico {
   return status;
 }
 
-/** Origem do clone: registro vigente do store, senão `sourceDefinition` (template canônico do Git). */
+/** Definição completa reconstruída de um registro (ajuste antigo gravado por inteiro); null se parcial. */
+function definicaoCompletaDoRegistro(r: AgenteDinamicoRecord): AgentDefinition | null {
+  const d = r.definition;
+  const parsed = AgentDefinitionSchema.safeParse({
+    ...d,
+    id: r.agentId,
+    nome: d.nome ?? r.nome,
+    tier: r.tier,
+    front: d.front ?? r.front,
+    parentDirectorId: d.parentDirectorId !== undefined ? d.parentDirectorId : r.parentDirectorId,
+    status: d.status ?? r.status ?? undefined,
+  });
+  return parsed.success ? parsed.data : null;
+}
+
+/**
+ * Origem do clone: a definição EFETIVA informada (`sourceDefinition` — catálogo + camadas), senão o
+ * registro vigente do store quando ele é completo. Um ajuste parcial sem `sourceDefinition` não basta.
+ */
 function resolverFonteClone(
   input: CloneAgenteInput,
   registro: AgenteDinamicoRecord | undefined,
 ): { definition: AgentDefinition; trainingConfig: AgentTrainingConfig } {
-  if (registro) return { definition: clone(registro.definition), trainingConfig: clone(registro.trainingConfig) };
-  if (input.sourceDefinition === undefined) {
-    throw new GovernanceError("NAO_ENCONTRADO", `Agente de origem '${input.sourceAgentId}' não encontrado.`);
+  if (input.sourceDefinition !== undefined) {
+    const parsed = AgentDefinitionSchema.safeParse(input.sourceDefinition);
+    if (!parsed.success) {
+      throw new GovernanceError("ENTRADA_INVALIDA", `sourceDefinition inválida: ${parsed.error.issues[0]?.message ?? ""}`);
+    }
+    if (parsed.data.id !== input.sourceAgentId) {
+      throw new GovernanceError("ENTRADA_INVALIDA", "sourceDefinition.id deve ser igual a sourceAgentId.");
+    }
+    const treino = input.sourceTrainingConfig ?? registro?.trainingConfig;
+    return { definition: clone(parsed.data), trainingConfig: validarTreinamento(treino) };
   }
-  const parsed = AgentDefinitionSchema.safeParse(input.sourceDefinition);
-  if (!parsed.success) {
-    throw new GovernanceError("ENTRADA_INVALIDA", `sourceDefinition inválida: ${parsed.error.issues[0]?.message ?? ""}`);
+  if (!registro) throw new GovernanceError("NAO_ENCONTRADO", `Agente de origem '${input.sourceAgentId}' não encontrado.`);
+  const definition = definicaoCompletaDoRegistro(registro);
+  if (!definition) {
+    throw new GovernanceError(
+      "ENTRADA_INVALIDA",
+      `O registro de '${input.sourceAgentId}' guarda só um ajuste; informe sourceDefinition (definição efetiva).`,
+    );
   }
-  if (parsed.data.id !== input.sourceAgentId) {
-    throw new GovernanceError("ENTRADA_INVALIDA", "sourceDefinition.id deve ser igual a sourceAgentId.");
-  }
-  return { definition: clone(parsed.data), trainingConfig: validarTreinamento(input.sourceTrainingConfig) };
+  return {
+    definition,
+    trainingConfig: validarTreinamento(input.sourceTrainingConfig ?? registro.trainingConfig),
+  };
 }
 
 function prepararCloneAgente(
@@ -801,19 +1095,27 @@ function prepararCloneAgente(
   );
   return {
     definition,
+    identidade: identidadeDe(definition),
     trainingConfig: validarTreinamento(fonte.trainingConfig),
     origin: "custom",
     status,
     ator: assertAtor(input.atorUserId),
+    escopo: lerEscopo(input.escopo),
   };
 }
 
-/** Definição gravada no tombstone de um template canônico que ainda não tinha override. */
-function prepararSnapshotTombstone(agentId: string, snapshot: AgentDefinition | undefined): AgentDefinition {
+/**
+ * Tombstone de um agente HERDADO (template canônico ou agente do Modelo) que ainda não tinha ajuste
+ * nesta camada: grava só `{ id, status: 'inativo' }`; a identidade (colunas) vem do snapshot.
+ */
+function prepararSnapshotTombstone(
+  agentId: string,
+  snapshot: AgentDefinition | undefined,
+): { definition: DefinicaoRegistro; identidade: IdentidadeAgente; origin: AgentOrigin } {
   if (snapshot === undefined) {
     throw new GovernanceError(
       "ENTRADA_INVALIDA",
-      `Informe canonicalSnapshot para ocultar o agente canônico '${agentId}' nesta Organização.`,
+      `Informe canonicalSnapshot (definição herdada) para ocultar o agente '${agentId}' nesta camada.`,
     );
   }
   const parsed = AgentDefinitionSchema.safeParse(snapshot);
@@ -823,7 +1125,103 @@ function prepararSnapshotTombstone(agentId: string, snapshot: AgentDefinition | 
   if (parsed.data.id !== agentId) {
     throw new GovernanceError("ENTRADA_INVALIDA", "canonicalSnapshot.id deve ser igual ao agentId.");
   }
-  return { ...parsed.data, status: "inativo" };
+  return {
+    definition: { id: agentId, status: "inativo" },
+    identidade: identidadeDe(parsed.data),
+    origin: isCanonicalAgentId(agentId) ? "canonical_override" : "modelo_override",
+  };
+}
+
+/** Restaurar um tombstone: o ajuste volta a valer com status herdado; sem ajuste, o registro some. */
+function prepararRestauracao(atual: AgenteDinamicoRecord): { definition: DefinicaoRegistro; remover: boolean } {
+  const definition: DefinicaoRegistro = { ...clone(atual.definition), id: atual.agentId };
+  delete definition.status;
+  const semAjuste =
+    camposDoAjuste(definition).length === 0 &&
+    (secoesDoAjuste(atual.trainingConfig).length === 0 || treinamentoLegadoVazio(atual.trainingConfig));
+  return { definition, remover: semAjuste };
+}
+
+// ---- Pedidos de Agente: validação compartilhada ----------------------------
+const PEDIDO_DESCRICAO_MAX = 2000;
+const PEDIDO_MOTIVO_MAX = 1000;
+const PEDIDOS_LIMIT_DEFAULT = 100;
+const PEDIDOS_LIMIT_MAX = 500;
+const PEDIDO_CANAIS = new Set(["whatsapp_dm", "whatsapp_group", "admin_web"]);
+
+function textoOpcional(value: unknown, campo: string, max = NOME_MAX): string | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "string" || value.length > max) {
+    throw new GovernanceError("ENTRADA_INVALIDA", `${campo} deve ser texto de até ${max} caracteres.`);
+  }
+  return value.trim() || null;
+}
+
+function validarNovoPedido(input: CriarPedidoAgenteInput) {
+  if (!input || typeof input !== "object") throw new GovernanceError("ENTRADA_INVALIDA", "Entrada ausente.");
+  const descricao = typeof input.descricao === "string" ? input.descricao.trim() : "";
+  if (descricao.length < 3 || descricao.length > PEDIDO_DESCRICAO_MAX) {
+    throw new GovernanceError("ENTRADA_INVALIDA", `descricao deve ter entre 3 e ${PEDIDO_DESCRICAO_MAX} caracteres.`);
+  }
+  if (!PEDIDO_CANAIS.has(input.canal)) {
+    throw new GovernanceError("ENTRADA_INVALIDA", "canal deve ser whatsapp_dm, whatsapp_group ou admin_web.");
+  }
+  return {
+    descricao,
+    canal: input.canal,
+    solicitanteUsuarioId: assertAtor(input.solicitanteUsuarioId, "solicitanteUsuarioId"),
+    solicitanteNome: textoOpcional(input.solicitanteNome, "solicitanteNome"),
+    solicitanteTelefone: textoOpcional(input.solicitanteTelefone, "solicitanteTelefone", 40),
+    chatId: textoOpcional(input.chatId, "chatId", 200),
+    sessionId: textoOpcional(input.sessionId, "sessionId", 200),
+    correlationId: textoOpcional(input.correlationId, "correlationId", 200),
+  };
+}
+
+/** Patch de atendimento de um pedido; valida a transição de status e o motivo da recusa. */
+function prepararAtualizacaoPedido(atual: PedidoAgenteRecord, patch: AtualizarPedidoAgentePatch) {
+  if (!patch || typeof patch !== "object") throw new GovernanceError("ENTRADA_INVALIDA", "Patch ausente.");
+  const para = patch.status ?? atual.status;
+  if (!PedidoAgenteStatusSchema.safeParse(para).success) {
+    throw new GovernanceError("ENTRADA_INVALIDA", "status deve ser novo, em_analise, atendido ou recusado.");
+  }
+  if (!transicaoPedidoPermitida(atual.status, para)) {
+    throw new GovernanceError("CONFLITO", `O pedido já está '${atual.status}' e não pode voltar para '${para}'.`);
+  }
+  const motivo = patch.motivo !== undefined ? textoOpcional(patch.motivo, "motivo", PEDIDO_MOTIVO_MAX) : atual.motivo;
+  if (para === "recusado" && (motivo ?? "").length < 3) {
+    throw new GovernanceError("ENTRADA_INVALIDA", "Recusar um pedido exige o motivo.");
+  }
+  const agenteId = patch.agenteId !== undefined ? textoOpcional(patch.agenteId, "agenteId", 64) : atual.agenteId;
+  const agenteEscopo = patch.agenteEscopo !== undefined ? (patch.agenteEscopo === null ? null : lerEscopo(patch.agenteEscopo)) : atual.agenteEscopo;
+  let avisoStatus = atual.avisoStatus;
+  if (patch.avisoStatus !== undefined) {
+    if (patch.avisoStatus !== null && !PedidoAvisoStatusSchema.safeParse(patch.avisoStatus).success) {
+      throw new GovernanceError("ENTRADA_INVALIDA", "avisoStatus deve ser enviado ou pendente.");
+    }
+    avisoStatus = patch.avisoStatus;
+  }
+  let avisoEm = atual.avisoEm;
+  if (patch.avisoEm !== undefined) {
+    if (patch.avisoEm !== null && Number.isNaN(Date.parse(patch.avisoEm))) {
+      throw new GovernanceError("ENTRADA_INVALIDA", "avisoEm deve ser uma data ISO-8601.");
+    }
+    avisoEm = patch.avisoEm === null ? null : new Date(patch.avisoEm).toISOString();
+  }
+  return {
+    status: para,
+    motivo,
+    agenteId,
+    agenteEscopo,
+    avisoStatus,
+    avisoEm,
+    ator: assertAtor(patch.atorUserId),
+  };
+}
+
+function limitePedidos(limit: number | undefined): number {
+  const n = limit ?? PEDIDOS_LIMIT_DEFAULT;
+  return Math.max(1, Math.min(PEDIDOS_LIMIT_MAX, Math.trunc(n)));
 }
 
 function assertExclusaoPermitida(agentId: string): void {
@@ -856,6 +1254,7 @@ function prepararNovaVersaoSkill(skillName: string, base: SkillDinamicaRecord, i
     status: input.status ?? base.status,
     criadoPor: input.criadoPor,
     notaVersao: input.notaVersao,
+    escopo: base.escopo,
   });
   if (dados.frontmatter.name !== skillName) {
     throw new GovernanceError("ENTRADA_INVALIDA", `frontmatter.name deve permanecer '${skillName}'.`);
@@ -866,7 +1265,7 @@ function prepararNovaVersaoSkill(skillName: string, base: SkillDinamicaRecord, i
 /** `ativo` exige aprovador identificado com Nível 4 efetivo (recalculado, nunca confiado). */
 async function aprovarSeAtivo(
   store: GovernanceStore,
-  status: StatusDinamico,
+  status: StatusDinamico | null,
   aprovador: AprovadorRef | undefined,
   organizationId: string,
 ): Promise<string | null> {
@@ -1442,6 +1841,8 @@ interface TenantBucket {
   skills: Map<string, SkillDinamicaRecord>;
   telas: Map<string, TelaVermelhaRecord>;
   agendamentos: Map<string, AgendamentoOrgRecord>;
+  /** Pedidos de Agente da fazenda (migration 0008). */
+  pedidos: Map<string, PedidoAgenteRecord>;
   /** Conversas do Playground (com os turnos em ordem). */
   conversas: Map<string, { record: PlaygroundConversaRecord; turnos: PlaygroundTurnoSalvo[] }>;
   /** Provedores de IA: a chave fica SOMENTE cifrada (envelope do cofre), nunca em texto puro. */
@@ -1464,6 +1865,7 @@ function novoBucket(): TenantBucket {
     skills: new Map(),
     telas: new Map(),
     agendamentos: new Map(),
+    pedidos: new Map(),
     conversas: new Map(),
     provedores: new Map(),
     audit: [],
@@ -1842,15 +2244,21 @@ export class InMemoryGovernanceStore implements GovernanceStore {
   }
 
   // ---- Agentes & Skills dinâmicos ----------------------------------------
-  private agentePorId(bucket: TenantBucket, agentId: string): AgenteDinamicoRecord | undefined {
-    for (const a of bucket.agentes.values()) if (a.agentId === agentId) return a;
+  private agentePorId(
+    bucket: TenantBucket,
+    agentId: string,
+    escopo: EscopoRegistro = "organizacao",
+  ): AgenteDinamicoRecord | undefined {
+    for (const a of bucket.agentes.values()) if (a.agentId === agentId && a.escopo === escopo) return a;
     return undefined;
   }
 
   async createAgenteDinamico(organizationId: string, input: CreateAgenteDinamicoInput): Promise<AgenteDinamicoRecord> {
     const bucket = this.escrever(organizationId);
     const definition = validarAgenteDinamico(input);
-    if (this.agentePorId(bucket, definition.id)) {
+    const escopo = lerEscopo(input.escopo);
+    await validarCamada(this, organizationId, escopo);
+    if (this.agentePorId(bucket, definition.id, escopo)) {
       throw new GovernanceError("CONFLITO", `Agente '${definition.id}' já existe nesta Organização.`);
     }
     const agora = this.iso();
@@ -1872,6 +2280,7 @@ export class InMemoryGovernanceStore implements GovernanceStore {
       deletedAt: null,
       atualizadoEm: agora,
       atualizadoPor: input.criadoPor ?? null,
+      escopo,
     };
     bucket.agentes.set(record.id, clone(record));
     this.registrarAudit(organizationId, {
@@ -1879,17 +2288,18 @@ export class InMemoryGovernanceStore implements GovernanceStore {
       eventType: "agente_dinamico.criado",
       userId: record.criadoPor,
       agentId: record.agentId,
-      payload: { status: "sandbox", origin: record.origin },
+      payload: { status: "sandbox", origin: record.origin, escopo },
     });
     return record;
   }
 
   async listAgentesDinamicos(
     organizationId: string,
-    filtro: { status?: StatusDinamico } = {},
+    filtro: { status?: StatusDinamico; escopo?: EscopoRegistro } = {},
   ): Promise<AgenteDinamicoRecord[]> {
+    const escopo = lerEscopo(filtro.escopo);
     return [...this.ler(organizationId).agentes.values()]
-      .filter((a) => a.deletedAt === null)
+      .filter((a) => a.deletedAt === null && a.escopo === escopo)
       .filter((a) => !filtro.status || a.status === filtro.status)
       .sort((a, b) => a.agentId.localeCompare(b.agentId))
       .map(clone);
@@ -1900,11 +2310,13 @@ export class InMemoryGovernanceStore implements GovernanceStore {
     agentId: string,
     status: StatusDinamico,
     aprovador?: AprovadorRef,
+    opts: EscopoOpcao = {},
   ): Promise<AgenteDinamicoRecord> {
     assertStatusDinamico(status);
+    const escopo = lerEscopo(opts.escopo);
     if (status === "ativo") await exigirNivelEfetivo(this, aprovador, organizationId, NIVEL_APROVACAO_SANDBOX);
     const bucket = this.escrever(organizationId);
-    const atual = this.agentePorId(bucket, agentId);
+    const atual = this.agentePorId(bucket, agentId, escopo);
     if (!atual || atual.deletedAt !== null) throw new GovernanceError("NAO_ENCONTRADO", "Agente dinâmico não encontrado.");
     const record: AgenteDinamicoRecord = {
       ...atual,
@@ -1920,7 +2332,7 @@ export class InMemoryGovernanceStore implements GovernanceStore {
       eventType: "agente_dinamico.status",
       userId: aprovador?.userId ?? null,
       agentId,
-      payload: { de: atual.status, para: status },
+      payload: { de: atual.status, para: status, escopo },
     });
     return clone(record);
   }
@@ -1929,18 +2341,16 @@ export class InMemoryGovernanceStore implements GovernanceStore {
   async upsertAgente(organizationId: string, input: UpsertAgenteInput): Promise<AgenteDinamicoRecord> {
     assertUuid(organizationId, "organizationId");
     const prep = prepararUpsertAgente(input);
+    await validarCamada(this, organizationId, prep.escopo, prep.origin);
     const aprovadoPor = await aprovarSeAtivo(this, prep.status, input.aprovador, organizationId);
     const bucket = this.escrever(organizationId);
-    const atual = this.agentePorId(bucket, prep.definition.id);
+    const atual = this.agentePorId(bucket, prep.definition.id, prep.escopo);
     const agora = this.iso();
     const record: AgenteDinamicoRecord = {
       id: atual?.id ?? randomUUID(),
       organizationId,
       agentId: prep.definition.id,
-      nome: prep.definition.nome,
-      tier: prep.definition.tier,
-      front: prep.definition.front,
-      parentDirectorId: prep.definition.parentDirectorId,
+      ...prep.identidade,
       definition: prep.definition,
       status: prep.status,
       criadoPor: atual ? atual.criadoPor : prep.ator,
@@ -1951,6 +2361,7 @@ export class InMemoryGovernanceStore implements GovernanceStore {
       deletedAt: null,
       atualizadoEm: agora,
       atualizadoPor: prep.ator,
+      escopo: prep.escopo,
     };
     bucket.agentes.set(record.id, clone(record));
     this.registrarAudit(organizationId, {
@@ -1961,7 +2372,10 @@ export class InMemoryGovernanceStore implements GovernanceStore {
       payload: {
         operacao: "upsert",
         origin: record.origin,
+        escopo: record.escopo,
         status: record.status,
+        campos: camposDoAjuste(record.definition),
+        secoes: secoesDoAjuste(record.trainingConfig),
         restaurado: atual?.deletedAt != null,
         aprovadoPor,
       },
@@ -1972,16 +2386,17 @@ export class InMemoryGovernanceStore implements GovernanceStore {
   async getAgente(
     organizationId: string,
     agentId: string,
-    opts: { incluirExcluidos?: boolean } = {},
+    opts: { incluirExcluidos?: boolean; escopo?: EscopoRegistro } = {},
   ): Promise<AgenteDinamicoRecord | null> {
-    const a = this.agentePorId(this.ler(organizationId), agentId);
+    const a = this.agentePorId(this.ler(organizationId), agentId, lerEscopo(opts.escopo));
     if (!a || (a.deletedAt !== null && !opts.incluirExcluidos)) return null;
     return clone(a);
   }
 
   async updateAgente(organizationId: string, agentId: string, patch: UpdateAgentePatch): Promise<AgenteDinamicoRecord> {
+    const escopo = lerEscopo(patch?.escopo);
     const vigente = (b: TenantBucket) => {
-      const a = this.agentePorId(b, agentId);
+      const a = this.agentePorId(b, agentId, escopo);
       if (!a || a.deletedAt !== null) throw new GovernanceError("NAO_ENCONTRADO", `Agente '${agentId}' não encontrado.`);
       return a;
     };
@@ -1993,9 +2408,9 @@ export class InMemoryGovernanceStore implements GovernanceStore {
     if (prep.status === "ativo" && aprovadoPor === null) throw erroCorrida();
     const record: AgenteDinamicoRecord = {
       ...atual,
-      nome: prep.definition.nome,
-      front: prep.definition.front,
-      parentDirectorId: prep.definition.parentDirectorId,
+      nome: prep.identidade.nome,
+      front: prep.identidade.front,
+      parentDirectorId: prep.identidade.parentDirectorId,
       definition: prep.definition,
       status: prep.status,
       aprovadoPor: aprovadoPor ?? atual.aprovadoPor,
@@ -2012,6 +2427,7 @@ export class InMemoryGovernanceStore implements GovernanceStore {
       payload: {
         operacao: "update",
         origin: record.origin,
+        escopo: record.escopo,
         de: atual.status,
         para: record.status,
         campos: Object.keys(patch.definition ?? {}).sort(),
@@ -2025,14 +2441,16 @@ export class InMemoryGovernanceStore implements GovernanceStore {
   async cloneAgente(organizationId: string, input: CloneAgenteInput): Promise<AgenteDinamicoRecord> {
     assertUuid(organizationId, "organizationId");
     const status = validarCloneInput(input);
+    const escopo = lerEscopo(input.escopo);
     const montar = (b: TenantBucket) => {
-      if (this.agentePorId(b, input.novoAgentId)) {
+      if (this.agentePorId(b, input.novoAgentId, escopo)) {
         throw new GovernanceError("CONFLITO", `Agente '${input.novoAgentId}' já existe nesta Organização.`);
       }
-      const origem = this.agentePorId(b, input.sourceAgentId);
+      const origem = this.agentePorId(b, input.sourceAgentId, escopo);
       return prepararCloneAgente(input, status, resolverFonteClone(input, origem?.deletedAt === null ? origem : undefined));
     };
     montar(this.ler(organizationId));
+    await validarCamada(this, organizationId, escopo);
     const aprovadoPor = await aprovarSeAtivo(this, status, input.aprovador, organizationId);
     const bucket = this.escrever(organizationId);
     const prep = montar(bucket);
@@ -2041,10 +2459,7 @@ export class InMemoryGovernanceStore implements GovernanceStore {
       id: randomUUID(),
       organizationId,
       agentId: prep.definition.id,
-      nome: prep.definition.nome,
-      tier: prep.definition.tier,
-      front: prep.definition.front,
-      parentDirectorId: prep.definition.parentDirectorId,
+      ...prep.identidade,
       definition: prep.definition,
       status: prep.status,
       criadoPor: prep.ator,
@@ -2055,6 +2470,7 @@ export class InMemoryGovernanceStore implements GovernanceStore {
       deletedAt: null,
       atualizadoEm: agora,
       atualizadoPor: prep.ator,
+      escopo,
     };
     bucket.agentes.set(record.id, clone(record));
     this.registrarAudit(organizationId, {
@@ -2062,7 +2478,7 @@ export class InMemoryGovernanceStore implements GovernanceStore {
       eventType: "agente.clonado",
       userId: prep.ator,
       agentId: record.agentId,
-      payload: { origemAgentId: input.sourceAgentId, origin: "custom", status: record.status, aprovadoPor },
+      payload: { origemAgentId: input.sourceAgentId, origin: "custom", escopo, status: record.status, aprovadoPor },
     });
     return clone(record);
   }
@@ -2070,76 +2486,138 @@ export class InMemoryGovernanceStore implements GovernanceStore {
   async deleteAgente(organizationId: string, agentId: string, opts: DeleteAgenteOptions = {}): Promise<DeleteAgenteResult> {
     assertExclusaoPermitida(agentId);
     const ator = assertAtor(opts.atorUserId);
+    const escopo = lerEscopo(opts.escopo);
     const bucket = this.escrever(organizationId);
     const subordinados = [...bucket.agentes.values()]
-      .filter((a) => a.deletedAt === null && a.parentDirectorId === agentId && a.agentId !== agentId)
+      .filter(
+        (a) => a.escopo === escopo && a.deletedAt === null && a.parentDirectorId === agentId && a.agentId !== agentId,
+      )
       .map((a) => a.agentId)
       .sort();
     if (subordinados.length > 0) throw erroDiretorComSubordinados(agentId, subordinados);
-    const atual = this.agentePorId(bucket, agentId);
+    const atual = this.agentePorId(bucket, agentId, escopo);
+    if (atual?.deletedAt != null) throw new GovernanceError("NAO_ENCONTRADO", `Agente '${agentId}' já está oculto.`);
     const agora = this.iso();
     let resultado: DeleteAgenteResult;
     let recordId: string;
     let origin: AgentOrigin;
-    if (isCanonicalAgentId(agentId)) {
-      if (atual?.deletedAt != null) throw new GovernanceError("NAO_ENCONTRADO", `Agente '${agentId}' já está oculto.`);
-      const record: AgenteDinamicoRecord = atual
-        ? {
-            ...atual,
-            status: "inativo",
-            origin: "canonical_override",
-            definition: { ...atual.definition, status: "inativo" },
-            deletedAt: agora,
-            atualizadoEm: agora,
-            atualizadoPor: ator,
-          }
-        : (() => {
-            const snapshot = prepararSnapshotTombstone(agentId, opts.canonicalSnapshot);
-            return {
-              id: randomUUID(),
-              organizationId,
-              agentId,
-              nome: snapshot.nome,
-              tier: snapshot.tier,
-              front: snapshot.front,
-              parentDirectorId: snapshot.parentDirectorId,
-              definition: snapshot,
-              status: "inativo",
-              criadoPor: ator,
-              aprovadoPor: null,
-              criadoEm: agora,
-              trainingConfig: emptyTrainingConfig(),
-              origin: "canonical_override",
-              deletedAt: agora,
-              atualizadoEm: agora,
-              atualizadoPor: ator,
-            } satisfies AgenteDinamicoRecord;
-          })();
-      bucket.agentes.set(record.id, clone(record));
-      resultado = { agentId, modo: "tombstone" };
-      recordId = record.id;
-      origin = record.origin;
-    } else {
-      if (!atual || atual.deletedAt !== null) {
-        throw new GovernanceError("NAO_ENCONTRADO", `Agente '${agentId}' não encontrado.`);
-      }
+    if (atual && !ehOrigemDeAjuste(atual.origin)) {
+      // Criado nesta camada (custom/arquiteto): exclusão definitiva.
       bucket.agentes.delete(atual.id);
       resultado = { agentId, modo: "hard_delete" };
       recordId = atual.id;
       origin = atual.origin;
+    } else {
+      // Herdado: tombstone nesta camada (preserva os ajustes para uma restauração futura).
+      let record: AgenteDinamicoRecord;
+      if (atual) {
+        record = {
+          ...atual,
+          status: "inativo",
+          definition: { ...atual.definition, status: "inativo" },
+          deletedAt: agora,
+          atualizadoEm: agora,
+          atualizadoPor: ator,
+        };
+      } else {
+        if (!isCanonicalAgentId(agentId) && opts.canonicalSnapshot === undefined) {
+          throw new GovernanceError("NAO_ENCONTRADO", `Agente '${agentId}' não encontrado.`);
+        }
+        const t = prepararSnapshotTombstone(agentId, opts.canonicalSnapshot);
+        await validarCamada(this, organizationId, escopo, t.origin);
+        record = {
+          id: randomUUID(),
+          organizationId,
+          agentId,
+          ...t.identidade,
+          definition: t.definition,
+          status: "inativo",
+          criadoPor: ator,
+          aprovadoPor: null,
+          criadoEm: agora,
+          trainingConfig: {},
+          origin: t.origin,
+          deletedAt: agora,
+          atualizadoEm: agora,
+          atualizadoPor: ator,
+          escopo,
+        };
+      }
+      bucket.agentes.set(record.id, clone(record));
+      resultado = { agentId, modo: "tombstone" };
+      recordId = record.id;
+      origin = record.origin;
     }
     this.registrarAudit(organizationId, {
       correlationId: `governance:${recordId}`,
       eventType: "agente.excluido",
       userId: ator,
       agentId,
-      payload: { modo: resultado.modo, origin },
+      payload: { modo: resultado.modo, origin, escopo },
     });
     return resultado;
   }
 
-  async listAgentesEfetivos(organizationId: string): Promise<AgentesEfetivosStore> {
-    const todos = [...this.ler(organizationId).agentes.values()].sort((a, b) => a.agentId.localeCompare(b.agentId));
+  async restaurarAgente(
+    organizationId: string,
+    agentId: string,
+    opts: { escopo?: EscopoRegistro; atorUserId?: string | null } = {},
+  ): Promise<RestaurarAgenteResult> {
+    assertTexto(agentId, "agentId", 2);
+    const ator = assertAtor(opts.atorUserId);
+    const escopo = lerEscopo(opts.escopo);
+    const bucket = this.escrever(organizationId);
+    const atual = this.agentePorId(bucket, agentId, escopo);
+    if (!atual || atual.deletedAt === null) {
+      throw new GovernanceError("NAO_ENCONTRADO", `Agente '${agentId}' não está oculto nesta camada.`);
+    }
+    const { definition, remover } = prepararRestauracao(atual);
+    const resultado: RestaurarAgenteResult = { agentId, modo: remover ? "removido" : "restaurado" };
+    if (remover) {
+      bucket.agentes.delete(atual.id);
+    } else {
+      bucket.agentes.set(
+        atual.id,
+        clone({ ...atual, definition, status: null, deletedAt: null, atualizadoEm: this.iso(), atualizadoPor: ator }),
+      );
+    }
+    this.registrarAudit(organizationId, {
+      correlationId: `governance:${atual.id}`,
+      eventType: "agente.restaurado",
+      userId: ator,
+      agentId,
+      payload: { modo: resultado.modo, origin: atual.origin, escopo },
+    });
+    return resultado;
+  }
+
+  async apagarAjusteAgente(
+    organizationId: string,
+    agentId: string,
+    opts: { escopo?: EscopoRegistro; atorUserId?: string | null } = {},
+  ): Promise<{ agentId: string; removido: boolean }> {
+    assertTexto(agentId, "agentId", 2);
+    const ator = assertAtor(opts.atorUserId);
+    const escopo = lerEscopo(opts.escopo);
+    const bucket = this.escrever(organizationId);
+    const atual = this.agentePorId(bucket, agentId, escopo);
+    if (!atual || atual.deletedAt !== null || !ehOrigemDeAjuste(atual.origin)) return { agentId, removido: false };
+    bucket.agentes.delete(atual.id);
+    this.registrarAudit(organizationId, {
+      correlationId: `governance:${atual.id}`,
+      eventType: "agente.ajuste_removido",
+      userId: ator,
+      agentId,
+      payload: { origin: atual.origin, escopo, campos: camposDoAjuste(atual.definition) },
+    });
+    return { agentId, removido: true };
+  }
+
+  async listAgentesEfetivos(organizationId: string, opts: EscopoOpcao = {}): Promise<AgentesEfetivosStore> {
+    const escopo = lerEscopo(opts.escopo);
+    const todos = [...this.ler(organizationId).agentes.values()]
+      .filter((a) => a.escopo === escopo)
+      .sort((a, b) => a.agentId.localeCompare(b.agentId));
     return {
       registros: todos.filter((a) => a.deletedAt === null).map(clone),
       ocultos: todos.filter((a) => a.deletedAt !== null).map((a) => a.agentId),
@@ -2147,8 +2625,8 @@ export class InMemoryGovernanceStore implements GovernanceStore {
   }
 
   // ---- Skills (POPs) ---------------------------------------------------------
-  private versoesSkill(bucket: TenantBucket, skillName: string): SkillDinamicaRecord[] {
-    return [...bucket.skills.values()].filter((s) => s.skillName === skillName);
+  private versoesSkill(bucket: TenantBucket, skillName: string, escopo: EscopoRegistro): SkillDinamicaRecord[] {
+    return [...bucket.skills.values()].filter((s) => s.skillName === skillName && s.escopo === escopo);
   }
 
   /** Grava uma nova versão (snapshot imutável); `ativo` desativa a versão ativa anterior. */
@@ -2157,7 +2635,7 @@ export class InMemoryGovernanceStore implements GovernanceStore {
     bucket: TenantBucket,
     dados: ReturnType<typeof validarSkillDinamica>,
   ): SkillDinamicaRecord {
-    const versoes = this.versoesSkill(bucket, dados.frontmatter.name);
+    const versoes = this.versoesSkill(bucket, dados.frontmatter.name, dados.escopo);
     const versao = versoes.reduce((m, s) => Math.max(m, s.versao), 0) + 1;
     if (dados.status === "ativo") {
       for (const s of versoes) if (s.status === "ativo") bucket.skills.set(s.id, { ...s, status: "inativo" });
@@ -2176,6 +2654,7 @@ export class InMemoryGovernanceStore implements GovernanceStore {
       criadoPor: dados.criadoPor,
       notaVersao: dados.notaVersao,
       deletedAt: null,
+      escopo: dados.escopo,
     };
     bucket.skills.set(record.id, clone(record));
     return record;
@@ -2184,6 +2663,7 @@ export class InMemoryGovernanceStore implements GovernanceStore {
   async createSkillDinamica(organizationId: string, input: CreateSkillDinamicaInput): Promise<SkillDinamicaRecord> {
     assertUuid(organizationId, "organizationId");
     const dados = validarSkillDinamica(input);
+    await validarCamada(this, organizationId, dados.escopo);
     const aprovadoPor = await aprovarSeAtivo(this, dados.status, input.aprovador, organizationId);
     const bucket = this.escrever(organizationId);
     const record = this.gravarVersaoSkill(organizationId, bucket, dados);
@@ -2192,7 +2672,7 @@ export class InMemoryGovernanceStore implements GovernanceStore {
       eventType: "skill_dinamica.criada",
       userId: record.criadoPor,
       agentId: record.agentId,
-      payload: { skillName: record.skillName, versao: record.versao, status: record.status, aprovadoPor },
+      payload: { skillName: record.skillName, versao: record.versao, status: record.status, escopo: record.escopo, aprovadoPor },
     });
     return clone(record);
   }
@@ -2203,8 +2683,9 @@ export class InMemoryGovernanceStore implements GovernanceStore {
     input: UpdateSkillDinamicaInput,
   ): Promise<SkillDinamicaRecord> {
     assertTexto(skillName, "skillName", 2);
+    const escopo = lerEscopo(input?.escopo);
     const vigente = (b: TenantBucket) => {
-      const base = this.versoesSkill(b, skillName)
+      const base = this.versoesSkill(b, skillName, escopo)
         .filter((s) => s.deletedAt === null)
         .sort((a, c) => c.versao - a.versao)[0];
       if (!base) throw new GovernanceError("NAO_ENCONTRADO", `POP '${skillName}' não encontrado nesta Organização.`);
@@ -2221,7 +2702,7 @@ export class InMemoryGovernanceStore implements GovernanceStore {
       eventType: "skill_dinamica.versionada",
       userId: record.criadoPor,
       agentId: record.agentId,
-      payload: { skillName, versao: record.versao, status: record.status, aprovadoPor },
+      payload: { skillName, versao: record.versao, status: record.status, escopo, aprovadoPor },
     });
     return clone(record);
   }
@@ -2229,12 +2710,13 @@ export class InMemoryGovernanceStore implements GovernanceStore {
   async deleteSkillDinamica(
     organizationId: string,
     skillName: string,
-    opts: { atorUserId?: string | null } = {},
+    opts: { atorUserId?: string | null; escopo?: EscopoRegistro } = {},
   ): Promise<{ skillName: string; versoesAfetadas: number }> {
     assertTexto(skillName, "skillName", 2);
     const ator = assertAtor(opts.atorUserId);
+    const escopo = lerEscopo(opts.escopo);
     const bucket = this.escrever(organizationId);
-    const vigentes = this.versoesSkill(bucket, skillName).filter((s) => s.deletedAt === null);
+    const vigentes = this.versoesSkill(bucket, skillName, escopo).filter((s) => s.deletedAt === null);
     if (vigentes.length === 0) {
       throw new GovernanceError("NAO_ENCONTRADO", `POP '${skillName}' não encontrado nesta Organização.`);
     }
@@ -2245,24 +2727,25 @@ export class InMemoryGovernanceStore implements GovernanceStore {
       eventType: "skill_dinamica.excluida",
       userId: ator,
       agentId: vigentes[0]!.agentId,
-      payload: { skillName, versoesAfetadas: vigentes.length },
+      payload: { skillName, versoesAfetadas: vigentes.length, escopo },
     });
     return { skillName, versoesAfetadas: vigentes.length };
   }
 
-  async listSkillVersions(organizationId: string, skillName: string): Promise<SkillDinamicaRecord[]> {
+  async listSkillVersions(organizationId: string, skillName: string, opts: EscopoOpcao = {}): Promise<SkillDinamicaRecord[]> {
     assertTexto(skillName, "skillName", 2);
-    return this.versoesSkill(this.ler(organizationId), skillName)
+    return this.versoesSkill(this.ler(organizationId), skillName, lerEscopo(opts.escopo))
       .sort((a, b) => b.versao - a.versao)
       .map(clone);
   }
 
   async listSkillsDinamicas(
     organizationId: string,
-    filtro: { agentId?: string; status?: StatusDinamico } = {},
+    filtro: { agentId?: string; status?: StatusDinamico; escopo?: EscopoRegistro } = {},
   ): Promise<SkillDinamicaRecord[]> {
+    const escopo = lerEscopo(filtro.escopo);
     return [...this.ler(organizationId).skills.values()]
-      .filter((s) => s.deletedAt === null)
+      .filter((s) => s.deletedAt === null && s.escopo === escopo)
       .filter((s) => !filtro.agentId || s.agentId === filtro.agentId)
       .filter((s) => !filtro.status || s.status === filtro.status)
       .sort((a, b) => a.skillName.localeCompare(b.skillName) || a.versao - b.versao)
@@ -2282,9 +2765,11 @@ export class InMemoryGovernanceStore implements GovernanceStore {
     const atual = bucket.skills.get(skillId);
     if (!atual || atual.deletedAt !== null) throw new GovernanceError("NAO_ENCONTRADO", "Skill dinâmica não encontrada.");
     if (status === "ativo") {
-      // Apenas uma versão ativa por skill.
+      // Apenas uma versão ativa por skill (na mesma camada).
       for (const s of bucket.skills.values()) {
-        if (s.skillName === atual.skillName && s.id !== skillId && s.status === "ativo") s.status = "inativo";
+        if (s.skillName === atual.skillName && s.escopo === atual.escopo && s.id !== skillId && s.status === "ativo") {
+          s.status = "inativo";
+        }
       }
     }
     const record = { ...atual, status };
@@ -2294,7 +2779,75 @@ export class InMemoryGovernanceStore implements GovernanceStore {
       eventType: "skill_dinamica.status",
       userId: aprovador?.userId ?? null,
       agentId: atual.agentId,
-      payload: { skillName: atual.skillName, versao: atual.versao, de: atual.status, para: status },
+      payload: { skillName: atual.skillName, versao: atual.versao, de: atual.status, para: status, escopo: atual.escopo },
+    });
+    return clone(record);
+  }
+
+  // ---- Pedidos de Agente (fazenda → Máxima) ------------------------------------
+  async criarPedidoAgente(organizationId: string, input: CriarPedidoAgenteInput): Promise<PedidoAgenteRecord> {
+    const bucket = this.escrever(organizationId);
+    const dados = validarNovoPedido(input);
+    if (this.orgs.get(organizationId)?.tipo !== "cliente") {
+      throw new GovernanceError("ENTRADA_INVALIDA", "Pedidos de Agente são feitos por fazendas (Organização cliente).");
+    }
+    const agora = this.iso();
+    const record: PedidoAgenteRecord = {
+      id: randomUUID(),
+      organizationId,
+      ...dados,
+      status: "novo",
+      motivo: null,
+      agenteId: null,
+      agenteEscopo: null,
+      avisoStatus: null,
+      avisoEm: null,
+      criadoEm: agora,
+      atualizadoEm: agora,
+      atualizadoPor: null,
+    };
+    bucket.pedidos.set(record.id, clone(record));
+    this.registrarAudit(organizationId, {
+      correlationId: dados.correlationId ?? `governance:${record.id}`,
+      eventType: "pedido_agente.criado",
+      userId: dados.solicitanteUsuarioId,
+      payload: { pedidoId: record.id, canal: record.canal },
+    });
+    return clone(record);
+  }
+
+  async listPedidosAgente(organizationId: string, filtro: ListPedidosAgenteFiltro = {}): Promise<PedidoAgenteRecord[]> {
+    return [...this.ler(organizationId).pedidos.values()]
+      .filter((p) => !filtro.status || p.status === filtro.status)
+      .sort((a, b) => b.criadoEm.localeCompare(a.criadoEm) || b.id.localeCompare(a.id))
+      .slice(0, limitePedidos(filtro.limit))
+      .map(clone);
+  }
+
+  async getPedidoAgente(organizationId: string, pedidoId: string): Promise<PedidoAgenteRecord | null> {
+    if (!isUuid(pedidoId)) return null;
+    const p = this.ler(organizationId).pedidos.get(pedidoId);
+    return p ? clone(p) : null;
+  }
+
+  async atualizarPedidoAgente(
+    organizationId: string,
+    pedidoId: string,
+    patch: AtualizarPedidoAgentePatch,
+  ): Promise<PedidoAgenteRecord> {
+    assertUuid(pedidoId, "pedidoId");
+    const bucket = this.escrever(organizationId);
+    const atual = bucket.pedidos.get(pedidoId);
+    if (!atual) throw new GovernanceError("NAO_ENCONTRADO", "Pedido de agente não encontrado.");
+    const { ator, ...dados } = prepararAtualizacaoPedido(atual, patch);
+    const record: PedidoAgenteRecord = { ...atual, ...dados, atualizadoEm: this.iso(), atualizadoPor: ator };
+    bucket.pedidos.set(pedidoId, clone(record));
+    this.registrarAudit(organizationId, {
+      correlationId: `governance:${pedidoId}`,
+      eventType: "pedido_agente.atualizado",
+      userId: ator,
+      agentId: record.agenteId,
+      payload: { pedidoId, de: atual.status, para: record.status, avisoStatus: record.avisoStatus, agenteEscopo: record.agenteEscopo },
     });
     return clone(record);
   }
@@ -3132,7 +3685,7 @@ const toAgente = (r: AgenteDinamicoRow): AgenteDinamicoRecord => ({
   ...r,
   tier: r.tier as AgenteDinamicoRecord["tier"],
   criadoEm: iso(r.criadoEm),
-  trainingConfig: lerTreinamento(r.trainingConfig),
+  trainingConfig: lerTreinamento(r.trainingConfig, r.origin),
   deletedAt: isoOrNull(r.deletedAt),
   atualizadoEm: iso(r.atualizadoEm),
 });
@@ -3140,6 +3693,12 @@ const toSkill = (r: SkillDinamicaRow): SkillDinamicaRecord => ({
   ...r,
   criadoEm: iso(r.criadoEm),
   deletedAt: isoOrNull(r.deletedAt),
+});
+const toPedido = (r: SolicitacaoAgenteRow): PedidoAgenteRecord => ({
+  ...r,
+  avisoEm: isoOrNull(r.avisoEm),
+  criadoEm: iso(r.criadoEm),
+  atualizadoEm: iso(r.atualizadoEm),
 });
 const toTela = (r: TelaVermelhaRow): TelaVermelhaRecord => ({
   ...r,
@@ -3636,6 +4195,8 @@ export class PostgresGovernanceStore implements GovernanceStore {
   // ---- Agentes & Skills dinâmicos ----------------------------------------
   async createAgenteDinamico(organizationId: string, input: CreateAgenteDinamicoInput): Promise<AgenteDinamicoRecord> {
     const definition = validarAgenteDinamico(input);
+    const escopo = lerEscopo(input.escopo);
+    await validarCamada(this, organizationId, escopo);
     return this.withTenant(organizationId, async (tx) => {
       const agora = this.now();
       const [row] = await tx
@@ -3656,6 +4217,7 @@ export class PostgresGovernanceStore implements GovernanceStore {
           deletedAt: null,
           atualizadoEm: agora,
           atualizadoPor: input.criadoPor ?? null,
+          escopo,
         })
         .returning();
       await this.audit(tx, organizationId, {
@@ -3663,7 +4225,7 @@ export class PostgresGovernanceStore implements GovernanceStore {
         eventType: "agente_dinamico.criado",
         userId: input.criadoPor ?? null,
         agentId: definition.id,
-        payload: { status: "sandbox", origin: "architect_sandbox" },
+        payload: { status: "sandbox", origin: "architect_sandbox", escopo },
       });
       return toAgente(row!);
     });
@@ -3671,9 +4233,13 @@ export class PostgresGovernanceStore implements GovernanceStore {
 
   async listAgentesDinamicos(
     organizationId: string,
-    filtro: { status?: StatusDinamico } = {},
+    filtro: { status?: StatusDinamico; escopo?: EscopoRegistro } = {},
   ): Promise<AgenteDinamicoRecord[]> {
-    const conds: SQL[] = [eq(agentesDinamicos.organizationId, organizationId), isNull(agentesDinamicos.deletedAt)];
+    const conds: SQL[] = [
+      eq(agentesDinamicos.organizationId, organizationId),
+      eq(agentesDinamicos.escopo, lerEscopo(filtro.escopo)),
+      isNull(agentesDinamicos.deletedAt),
+    ];
     if (filtro.status) conds.push(eq(agentesDinamicos.status, filtro.status));
     return this.withTenant(organizationId, async (tx) =>
       (await tx.select().from(agentesDinamicos).where(and(...conds)).orderBy(agentesDinamicos.agentId)).map(toAgente),
@@ -3685,15 +4251,13 @@ export class PostgresGovernanceStore implements GovernanceStore {
     agentId: string,
     status: StatusDinamico,
     aprovador?: AprovadorRef,
+    opts: EscopoOpcao = {},
   ): Promise<AgenteDinamicoRecord> {
     assertStatusDinamico(status);
+    const escopo = lerEscopo(opts.escopo);
     if (status === "ativo") await exigirNivelEfetivo(this, aprovador, organizationId, NIVEL_APROVACAO_SANDBOX);
     return this.withTenant(organizationId, async (tx) => {
-      const where = and(
-        eq(agentesDinamicos.organizationId, organizationId),
-        eq(agentesDinamicos.agentId, agentId),
-        isNull(agentesDinamicos.deletedAt),
-      );
+      const where = this.whereAgente(organizationId, agentId, true, escopo);
       const [atual] = await tx.select().from(agentesDinamicos).where(where).for("update");
       if (!atual) throw new GovernanceError("NAO_ENCONTRADO", "Agente dinâmico não encontrado.");
       const [row] = await tx
@@ -3712,15 +4276,24 @@ export class PostgresGovernanceStore implements GovernanceStore {
         eventType: "agente_dinamico.status",
         userId: aprovador?.userId ?? null,
         agentId,
-        payload: { de: atual.status, para: status },
+        payload: { de: atual.status, para: status, escopo },
       });
       return toAgente(row!);
     });
   }
 
   // ---- Agent Studio: Agentes ------------------------------------------------
-  private whereAgente(organizationId: string, agentId: string, somenteVigente = false): SQL {
-    const conds: SQL[] = [eq(agentesDinamicos.organizationId, organizationId), eq(agentesDinamicos.agentId, agentId)];
+  private whereAgente(
+    organizationId: string,
+    agentId: string,
+    somenteVigente = false,
+    escopo: EscopoRegistro = "organizacao",
+  ): SQL {
+    const conds: SQL[] = [
+      eq(agentesDinamicos.organizationId, organizationId),
+      eq(agentesDinamicos.escopo, escopo),
+      eq(agentesDinamicos.agentId, agentId),
+    ];
     if (somenteVigente) conds.push(isNull(agentesDinamicos.deletedAt));
     return and(...conds)!;
   }
@@ -3728,16 +4301,14 @@ export class PostgresGovernanceStore implements GovernanceStore {
   async upsertAgente(organizationId: string, input: UpsertAgenteInput): Promise<AgenteDinamicoRecord> {
     assertUuid(organizationId, "organizationId");
     const prep = prepararUpsertAgente(input);
+    await validarCamada(this, organizationId, prep.escopo, prep.origin);
     const aprovadoPor = await aprovarSeAtivo(this, prep.status, input.aprovador, organizationId);
     return this.withTenant(organizationId, async (tx) => {
-      const where = this.whereAgente(organizationId, prep.definition.id);
+      const where = this.whereAgente(organizationId, prep.definition.id, false, prep.escopo);
       const [atual] = await tx.select().from(agentesDinamicos).where(where).for("update");
       const agora = this.now();
       const valores = {
-        nome: prep.definition.nome,
-        tier: prep.definition.tier,
-        front: prep.definition.front,
-        parentDirectorId: prep.definition.parentDirectorId,
+        ...prep.identidade,
         definition: prep.definition,
         status: prep.status,
         trainingConfig: prep.trainingConfig,
@@ -3757,6 +4328,7 @@ export class PostgresGovernanceStore implements GovernanceStore {
             .values({
               organizationId,
               agentId: prep.definition.id,
+              escopo: prep.escopo,
               ...valores,
               aprovadoPor,
               criadoPor: prep.ator,
@@ -3771,7 +4343,10 @@ export class PostgresGovernanceStore implements GovernanceStore {
         payload: {
           operacao: "upsert",
           origin: prep.origin,
+          escopo: prep.escopo,
           status: prep.status,
+          campos: camposDoAjuste(prep.definition),
+          secoes: secoesDoAjuste(prep.trainingConfig),
           restaurado: atual?.deletedAt != null,
           aprovadoPor,
         },
@@ -3783,24 +4358,26 @@ export class PostgresGovernanceStore implements GovernanceStore {
   async getAgente(
     organizationId: string,
     agentId: string,
-    opts: { incluirExcluidos?: boolean } = {},
+    opts: { incluirExcluidos?: boolean; escopo?: EscopoRegistro } = {},
   ): Promise<AgenteDinamicoRecord | null> {
+    const escopo = lerEscopo(opts.escopo);
     return this.withTenant(organizationId, async (tx) => {
       const [row] = await tx
         .select()
         .from(agentesDinamicos)
-        .where(this.whereAgente(organizationId, agentId, !opts.incluirExcluidos));
+        .where(this.whereAgente(organizationId, agentId, !opts.incluirExcluidos, escopo));
       return row ? toAgente(row) : null;
     });
   }
 
   async updateAgente(organizationId: string, agentId: string, patch: UpdateAgentePatch): Promise<AgenteDinamicoRecord> {
-    const antes = await this.getAgente(organizationId, agentId);
+    const escopo = lerEscopo(patch?.escopo);
+    const antes = await this.getAgente(organizationId, agentId, { escopo });
     if (!antes) throw new GovernanceError("NAO_ENCONTRADO", `Agente '${agentId}' não encontrado.`);
     const previa = prepararUpdateAgente(antes, patch);
     const aprovadoPor = await aprovarSeAtivo(this, previa.status, patch.aprovador, organizationId);
     return this.withTenant(organizationId, async (tx) => {
-      const where = this.whereAgente(organizationId, agentId, true);
+      const where = this.whereAgente(organizationId, agentId, true, escopo);
       const [row0] = await tx.select().from(agentesDinamicos).where(where).for("update");
       if (!row0) throw new GovernanceError("NAO_ENCONTRADO", `Agente '${agentId}' não encontrado.`);
       const atual = toAgente(row0);
@@ -3809,9 +4386,9 @@ export class PostgresGovernanceStore implements GovernanceStore {
       const [row] = await tx
         .update(agentesDinamicos)
         .set({
-          nome: prep.definition.nome,
-          front: prep.definition.front,
-          parentDirectorId: prep.definition.parentDirectorId,
+          nome: prep.identidade.nome,
+          front: prep.identidade.front,
+          parentDirectorId: prep.identidade.parentDirectorId,
           definition: prep.definition,
           status: prep.status,
           aprovadoPor: aprovadoPor ?? atual.aprovadoPor,
@@ -3829,6 +4406,7 @@ export class PostgresGovernanceStore implements GovernanceStore {
         payload: {
           operacao: "update",
           origin: atual.origin,
+          escopo,
           de: atual.status,
           para: prep.status,
           campos: Object.keys(patch.definition ?? {}).sort(),
@@ -3843,19 +4421,21 @@ export class PostgresGovernanceStore implements GovernanceStore {
   async cloneAgente(organizationId: string, input: CloneAgenteInput): Promise<AgenteDinamicoRecord> {
     assertUuid(organizationId, "organizationId");
     const status = validarCloneInput(input);
+    const escopo = lerEscopo(input.escopo);
     const montar = async (tx: GovernanceTx) => {
       const [existente] = await tx
         .select({ id: agentesDinamicos.id })
         .from(agentesDinamicos)
-        .where(this.whereAgente(organizationId, input.novoAgentId));
+        .where(this.whereAgente(organizationId, input.novoAgentId, false, escopo));
       if (existente) throw new GovernanceError("CONFLITO", `Agente '${input.novoAgentId}' já existe nesta Organização.`);
       const [origem] = await tx
         .select()
         .from(agentesDinamicos)
-        .where(this.whereAgente(organizationId, input.sourceAgentId, true));
+        .where(this.whereAgente(organizationId, input.sourceAgentId, true, escopo));
       return prepararCloneAgente(input, status, resolverFonteClone(input, origem ? toAgente(origem) : undefined));
     };
     await this.withTenant(organizationId, montar); // falha rápido antes de consultar o aprovador
+    await validarCamada(this, organizationId, escopo);
     const aprovadoPor = await aprovarSeAtivo(this, status, input.aprovador, organizationId);
     return this.withTenant(organizationId, async (tx) => {
       const prep = await montar(tx);
@@ -3865,10 +4445,8 @@ export class PostgresGovernanceStore implements GovernanceStore {
         .values({
           organizationId,
           agentId: prep.definition.id,
-          nome: prep.definition.nome,
-          tier: prep.definition.tier,
-          front: prep.definition.front,
-          parentDirectorId: prep.definition.parentDirectorId,
+          escopo,
+          ...prep.identidade,
           definition: prep.definition,
           status: prep.status,
           criadoPor: prep.ator,
@@ -3886,7 +4464,7 @@ export class PostgresGovernanceStore implements GovernanceStore {
         eventType: "agente.clonado",
         userId: prep.ator,
         agentId: prep.definition.id,
-        payload: { origemAgentId: input.sourceAgentId, origin: "custom", status: prep.status, aprovadoPor },
+        payload: { origemAgentId: input.sourceAgentId, origin: "custom", escopo, status: prep.status, aprovadoPor },
       });
       return toAgente(row!);
     });
@@ -3895,6 +4473,23 @@ export class PostgresGovernanceStore implements GovernanceStore {
   async deleteAgente(organizationId: string, agentId: string, opts: DeleteAgenteOptions = {}): Promise<DeleteAgenteResult> {
     assertExclusaoPermitida(agentId);
     const ator = assertAtor(opts.atorUserId);
+    const escopo = lerEscopo(opts.escopo);
+    // Tombstone de agente herdado sem ajuste: prepara e valida a camada antes da transação; o erro só
+    // vale depois das checagens de subordinados e de registro (mesma precedência do store em memória).
+    let tombstoneNovo: ReturnType<typeof prepararSnapshotTombstone> | null = null;
+    let erroTombstone: unknown = null;
+    if (opts.canonicalSnapshot !== undefined || isCanonicalAgentId(agentId)) {
+      const existente = await this.getAgente(organizationId, agentId, { escopo, incluirExcluidos: true });
+      if (!existente) {
+        try {
+          tombstoneNovo = prepararSnapshotTombstone(agentId, opts.canonicalSnapshot);
+          await validarCamada(this, organizationId, escopo, tombstoneNovo.origin);
+        } catch (err) {
+          tombstoneNovo = null;
+          erroTombstone = err;
+        }
+      }
+    }
     return this.withTenant(organizationId, async (tx) => {
       const subordinados = await tx
         .select({ agentId: agentesDinamicos.agentId })
@@ -3902,6 +4497,7 @@ export class PostgresGovernanceStore implements GovernanceStore {
         .where(
           and(
             eq(agentesDinamicos.organizationId, organizationId),
+            eq(agentesDinamicos.escopo, escopo),
             eq(agentesDinamicos.parentDirectorId, agentId),
             ne(agentesDinamicos.agentId, agentId),
             isNull(agentesDinamicos.deletedAt),
@@ -3909,21 +4505,27 @@ export class PostgresGovernanceStore implements GovernanceStore {
         )
         .orderBy(agentesDinamicos.agentId);
       if (subordinados.length > 0) throw erroDiretorComSubordinados(agentId, subordinados.map((s) => s.agentId));
-      const where = this.whereAgente(organizationId, agentId);
+      const where = this.whereAgente(organizationId, agentId, false, escopo);
       const [atual] = await tx.select().from(agentesDinamicos).where(where).for("update");
+      if (atual?.deletedAt != null) throw new GovernanceError("NAO_ENCONTRADO", `Agente '${agentId}' já está oculto.`);
       const agora = this.now();
       let resultado: DeleteAgenteResult;
       let recordId: string;
       let origin: AgentOrigin;
-      if (isCanonicalAgentId(agentId)) {
-        if (atual?.deletedAt != null) throw new GovernanceError("NAO_ENCONTRADO", `Agente '${agentId}' já está oculto.`);
+      if (atual && !ehOrigemDeAjuste(atual.origin)) {
+        // Criado nesta camada (custom/arquiteto): exclusão definitiva.
+        await tx.delete(agentesDinamicos).where(where);
+        resultado = { agentId, modo: "hard_delete" };
+        recordId = atual.id;
+        origin = atual.origin;
+      } else {
+        // Herdado: tombstone nesta camada (preserva os ajustes para uma restauração futura).
         let row: AgenteDinamicoRow | undefined;
         if (atual) {
           [row] = await tx
             .update(agentesDinamicos)
             .set({
               status: "inativo",
-              origin: "canonical_override",
               definition: { ...atual.definition, status: "inativo" },
               deletedAt: agora,
               atualizadoEm: agora,
@@ -3932,23 +4534,22 @@ export class PostgresGovernanceStore implements GovernanceStore {
             .where(where)
             .returning();
         } else {
-          const snapshot = prepararSnapshotTombstone(agentId, opts.canonicalSnapshot);
+          if (erroTombstone) throw erroTombstone;
+          if (!tombstoneNovo) throw new GovernanceError("NAO_ENCONTRADO", `Agente '${agentId}' não encontrado.`);
           [row] = await tx
             .insert(agentesDinamicos)
             .values({
               organizationId,
               agentId,
-              nome: snapshot.nome,
-              tier: snapshot.tier,
-              front: snapshot.front,
-              parentDirectorId: snapshot.parentDirectorId,
-              definition: snapshot,
+              escopo,
+              ...tombstoneNovo.identidade,
+              definition: tombstoneNovo.definition,
               status: "inativo",
               criadoPor: ator,
               aprovadoPor: null,
               criadoEm: agora,
-              trainingConfig: emptyTrainingConfig(),
-              origin: "canonical_override",
+              trainingConfig: {},
+              origin: tombstoneNovo.origin,
               deletedAt: agora,
               atualizadoEm: agora,
               atualizadoPor: ator,
@@ -3957,34 +4558,89 @@ export class PostgresGovernanceStore implements GovernanceStore {
         }
         resultado = { agentId, modo: "tombstone" };
         recordId = row!.id;
-        origin = "canonical_override";
-      } else {
-        if (!atual || atual.deletedAt !== null) {
-          throw new GovernanceError("NAO_ENCONTRADO", `Agente '${agentId}' não encontrado.`);
-        }
-        await tx.delete(agentesDinamicos).where(where);
-        resultado = { agentId, modo: "hard_delete" };
-        recordId = atual.id;
-        origin = atual.origin;
+        origin = row!.origin;
       }
       await this.audit(tx, organizationId, {
         correlationId: `governance:${recordId}`,
         eventType: "agente.excluido",
         userId: ator,
         agentId,
-        payload: { modo: resultado.modo, origin },
+        payload: { modo: resultado.modo, origin, escopo },
       });
       return resultado;
     });
   }
 
-  async listAgentesEfetivos(organizationId: string): Promise<AgentesEfetivosStore> {
+  async restaurarAgente(
+    organizationId: string,
+    agentId: string,
+    opts: { escopo?: EscopoRegistro; atorUserId?: string | null } = {},
+  ): Promise<RestaurarAgenteResult> {
+    assertTexto(agentId, "agentId", 2);
+    const ator = assertAtor(opts.atorUserId);
+    const escopo = lerEscopo(opts.escopo);
+    return this.withTenant(organizationId, async (tx) => {
+      const where = this.whereAgente(organizationId, agentId, false, escopo);
+      const [row0] = await tx.select().from(agentesDinamicos).where(where).for("update");
+      if (!row0 || row0.deletedAt === null) {
+        throw new GovernanceError("NAO_ENCONTRADO", `Agente '${agentId}' não está oculto nesta camada.`);
+      }
+      const atual = toAgente(row0);
+      const { definition, remover } = prepararRestauracao(atual);
+      if (remover) {
+        await tx.delete(agentesDinamicos).where(where);
+      } else {
+        await tx
+          .update(agentesDinamicos)
+          .set({ definition, status: null, deletedAt: null, atualizadoEm: this.now(), atualizadoPor: ator })
+          .where(where);
+      }
+      const resultado: RestaurarAgenteResult = { agentId, modo: remover ? "removido" : "restaurado" };
+      await this.audit(tx, organizationId, {
+        correlationId: `governance:${atual.id}`,
+        eventType: "agente.restaurado",
+        userId: ator,
+        agentId,
+        payload: { modo: resultado.modo, origin: atual.origin, escopo },
+      });
+      return resultado;
+    });
+  }
+
+  async apagarAjusteAgente(
+    organizationId: string,
+    agentId: string,
+    opts: { escopo?: EscopoRegistro; atorUserId?: string | null } = {},
+  ): Promise<{ agentId: string; removido: boolean }> {
+    assertTexto(agentId, "agentId", 2);
+    const ator = assertAtor(opts.atorUserId);
+    const escopo = lerEscopo(opts.escopo);
+    return this.withTenant(organizationId, async (tx) => {
+      const where = and(
+        this.whereAgente(organizationId, agentId, true, escopo),
+        or(eq(agentesDinamicos.origin, "canonical_override"), eq(agentesDinamicos.origin, "modelo_override")),
+      );
+      const [apagado] = await tx.delete(agentesDinamicos).where(where).returning();
+      if (!apagado) return { agentId, removido: false };
+      await this.audit(tx, organizationId, {
+        correlationId: `governance:${apagado.id}`,
+        eventType: "agente.ajuste_removido",
+        userId: ator,
+        agentId,
+        payload: { origin: apagado.origin, escopo, campos: camposDoAjuste(apagado.definition) },
+      });
+      return { agentId, removido: true };
+    });
+  }
+
+  async listAgentesEfetivos(organizationId: string, opts: EscopoOpcao = {}): Promise<AgentesEfetivosStore> {
+    const escopo = lerEscopo(opts.escopo);
     return this.withTenant(organizationId, async (tx) => {
       const todos = (
         await tx
           .select()
           .from(agentesDinamicos)
-          .where(eq(agentesDinamicos.organizationId, organizationId))
+          .where(and(eq(agentesDinamicos.organizationId, organizationId), eq(agentesDinamicos.escopo, escopo)))
           .orderBy(agentesDinamicos.agentId)
       ).map(toAgente);
       return {
@@ -3995,16 +4651,21 @@ export class PostgresGovernanceStore implements GovernanceStore {
   }
 
   // ---- Skills (POPs) ---------------------------------------------------------
+  private doPop(organizationId: string, skillName: string, escopo: EscopoRegistro): SQL {
+    return and(
+      eq(skillsDinamicas.organizationId, organizationId),
+      eq(skillsDinamicas.escopo, escopo),
+      eq(skillsDinamicas.skillName, skillName),
+    )!;
+  }
+
   /** Grava uma nova versão (snapshot imutável); `ativo` desativa a versão ativa anterior. */
   private async gravarVersaoSkill(
     tx: GovernanceTx,
     organizationId: string,
     dados: ReturnType<typeof validarSkillDinamica>,
   ): Promise<SkillDinamicaRow> {
-    const doPop = and(
-      eq(skillsDinamicas.organizationId, organizationId),
-      eq(skillsDinamicas.skillName, dados.frontmatter.name),
-    );
+    const doPop = this.doPop(organizationId, dados.frontmatter.name, dados.escopo);
     const [max] = await tx
       .select({ v: sql<number>`coalesce(max(${skillsDinamicas.versao}), 0)::int` })
       .from(skillsDinamicas)
@@ -4020,6 +4681,7 @@ export class PostgresGovernanceStore implements GovernanceStore {
       .insert(skillsDinamicas)
       .values({
         organizationId,
+        escopo: dados.escopo,
         skillName: dados.frontmatter.name,
         agentId: dados.frontmatter.agentId,
         frontmatter: dados.frontmatter,
@@ -4039,6 +4701,7 @@ export class PostgresGovernanceStore implements GovernanceStore {
   async createSkillDinamica(organizationId: string, input: CreateSkillDinamicaInput): Promise<SkillDinamicaRecord> {
     assertUuid(organizationId, "organizationId");
     const dados = validarSkillDinamica(input);
+    await validarCamada(this, organizationId, dados.escopo);
     const aprovadoPor = await aprovarSeAtivo(this, dados.status, input.aprovador, organizationId);
     return this.withTenant(organizationId, async (tx) => {
       const row = await this.gravarVersaoSkill(tx, organizationId, dados);
@@ -4047,7 +4710,7 @@ export class PostgresGovernanceStore implements GovernanceStore {
         eventType: "skill_dinamica.criada",
         userId: dados.criadoPor,
         agentId: dados.frontmatter.agentId,
-        payload: { skillName: row.skillName, versao: row.versao, status: row.status, aprovadoPor },
+        payload: { skillName: row.skillName, versao: row.versao, status: row.status, escopo: row.escopo, aprovadoPor },
       });
       return toSkill(row);
     });
@@ -4059,17 +4722,12 @@ export class PostgresGovernanceStore implements GovernanceStore {
     input: UpdateSkillDinamicaInput,
   ): Promise<SkillDinamicaRecord> {
     assertTexto(skillName, "skillName", 2);
+    const escopo = lerEscopo(input?.escopo);
     const vigente = async (tx: GovernanceTx) => {
       const [row] = await tx
         .select()
         .from(skillsDinamicas)
-        .where(
-          and(
-            eq(skillsDinamicas.organizationId, organizationId),
-            eq(skillsDinamicas.skillName, skillName),
-            isNull(skillsDinamicas.deletedAt),
-          ),
-        )
+        .where(and(this.doPop(organizationId, skillName, escopo), isNull(skillsDinamicas.deletedAt)))
         .orderBy(desc(skillsDinamicas.versao))
         .limit(1);
       if (!row) throw new GovernanceError("NAO_ENCONTRADO", `POP '${skillName}' não encontrado nesta Organização.`);
@@ -4082,7 +4740,7 @@ export class PostgresGovernanceStore implements GovernanceStore {
       await tx
         .select({ id: skillsDinamicas.id })
         .from(skillsDinamicas)
-        .where(and(eq(skillsDinamicas.organizationId, organizationId), eq(skillsDinamicas.skillName, skillName)))
+        .where(this.doPop(organizationId, skillName, escopo))
         .for("update");
       const dados = prepararNovaVersaoSkill(skillName, await vigente(tx), input);
       if (dados.status === "ativo" && aprovadoPor === null) throw erroCorrida();
@@ -4092,7 +4750,7 @@ export class PostgresGovernanceStore implements GovernanceStore {
         eventType: "skill_dinamica.versionada",
         userId: dados.criadoPor,
         agentId: row.agentId,
-        payload: { skillName, versao: row.versao, status: row.status, aprovadoPor },
+        payload: { skillName, versao: row.versao, status: row.status, escopo, aprovadoPor },
       });
       return toSkill(row);
     });
@@ -4101,21 +4759,16 @@ export class PostgresGovernanceStore implements GovernanceStore {
   async deleteSkillDinamica(
     organizationId: string,
     skillName: string,
-    opts: { atorUserId?: string | null } = {},
+    opts: { atorUserId?: string | null; escopo?: EscopoRegistro } = {},
   ): Promise<{ skillName: string; versoesAfetadas: number }> {
     assertTexto(skillName, "skillName", 2);
     const ator = assertAtor(opts.atorUserId);
+    const escopo = lerEscopo(opts.escopo);
     return this.withTenant(organizationId, async (tx) => {
       const rows = await tx
         .update(skillsDinamicas)
         .set({ status: "inativo", deletedAt: this.now() })
-        .where(
-          and(
-            eq(skillsDinamicas.organizationId, organizationId),
-            eq(skillsDinamicas.skillName, skillName),
-            isNull(skillsDinamicas.deletedAt),
-          ),
-        )
+        .where(and(this.doPop(organizationId, skillName, escopo), isNull(skillsDinamicas.deletedAt)))
         .returning({ id: skillsDinamicas.id, agentId: skillsDinamicas.agentId });
       if (rows.length === 0) {
         throw new GovernanceError("NAO_ENCONTRADO", `POP '${skillName}' não encontrado nesta Organização.`);
@@ -4125,20 +4778,21 @@ export class PostgresGovernanceStore implements GovernanceStore {
         eventType: "skill_dinamica.excluida",
         userId: ator,
         agentId: rows[0]!.agentId,
-        payload: { skillName, versoesAfetadas: rows.length },
+        payload: { skillName, versoesAfetadas: rows.length, escopo },
       });
       return { skillName, versoesAfetadas: rows.length };
     });
   }
 
-  async listSkillVersions(organizationId: string, skillName: string): Promise<SkillDinamicaRecord[]> {
+  async listSkillVersions(organizationId: string, skillName: string, opts: EscopoOpcao = {}): Promise<SkillDinamicaRecord[]> {
     assertTexto(skillName, "skillName", 2);
+    const escopo = lerEscopo(opts.escopo);
     return this.withTenant(organizationId, async (tx) =>
       (
         await tx
           .select()
           .from(skillsDinamicas)
-          .where(and(eq(skillsDinamicas.organizationId, organizationId), eq(skillsDinamicas.skillName, skillName)))
+          .where(this.doPop(organizationId, skillName, escopo))
           .orderBy(desc(skillsDinamicas.versao))
       ).map(toSkill),
     );
@@ -4146,9 +4800,13 @@ export class PostgresGovernanceStore implements GovernanceStore {
 
   async listSkillsDinamicas(
     organizationId: string,
-    filtro: { agentId?: string; status?: StatusDinamico } = {},
+    filtro: { agentId?: string; status?: StatusDinamico; escopo?: EscopoRegistro } = {},
   ): Promise<SkillDinamicaRecord[]> {
-    const conds: SQL[] = [eq(skillsDinamicas.organizationId, organizationId), isNull(skillsDinamicas.deletedAt)];
+    const conds: SQL[] = [
+      eq(skillsDinamicas.organizationId, organizationId),
+      eq(skillsDinamicas.escopo, lerEscopo(filtro.escopo)),
+      isNull(skillsDinamicas.deletedAt),
+    ];
     if (filtro.agentId) conds.push(eq(skillsDinamicas.agentId, filtro.agentId));
     if (filtro.status) conds.push(eq(skillsDinamicas.status, filtro.status));
     return this.withTenant(organizationId, async (tx) =>
@@ -4183,13 +4841,7 @@ export class PostgresGovernanceStore implements GovernanceStore {
         await tx
           .update(skillsDinamicas)
           .set({ status: "inativo" })
-          .where(
-            and(
-              eq(skillsDinamicas.organizationId, organizationId),
-              eq(skillsDinamicas.skillName, atual.skillName),
-              eq(skillsDinamicas.status, "ativo"),
-            ),
-          );
+          .where(and(this.doPop(organizationId, atual.skillName, atual.escopo), eq(skillsDinamicas.status, "ativo")));
       }
       const [row] = await tx.update(skillsDinamicas).set({ status }).where(where).returning();
       await this.audit(tx, organizationId, {
@@ -4197,9 +4849,99 @@ export class PostgresGovernanceStore implements GovernanceStore {
         eventType: "skill_dinamica.status",
         userId: aprovador?.userId ?? null,
         agentId: atual.agentId,
-        payload: { skillName: atual.skillName, versao: atual.versao, de: atual.status, para: status },
+        payload: { skillName: atual.skillName, versao: atual.versao, de: atual.status, para: status, escopo: atual.escopo },
       });
       return toSkill(row!);
+    });
+  }
+
+  // ---- Pedidos de Agente (fazenda → Máxima) ------------------------------------
+  async criarPedidoAgente(organizationId: string, input: CriarPedidoAgenteInput): Promise<PedidoAgenteRecord> {
+    assertUuid(organizationId, "organizationId");
+    const dados = validarNovoPedido(input);
+    const org = await this.getOrganizacao(organizationId);
+    if (!org) throw new GovernanceError("NAO_ENCONTRADO", "Organização não encontrada.");
+    if (org.tipo !== "cliente") {
+      throw new GovernanceError("ENTRADA_INVALIDA", "Pedidos de Agente são feitos por fazendas (Organização cliente).");
+    }
+    return this.withTenant(organizationId, async (tx) => {
+      const agora = this.now();
+      const [row] = await tx
+        .insert(solicitacoesAgente)
+        .values({ organizationId, ...dados, status: "novo", criadoEm: agora, atualizadoEm: agora })
+        .returning();
+      await this.audit(tx, organizationId, {
+        correlationId: dados.correlationId ?? `governance:${row!.id}`,
+        eventType: "pedido_agente.criado",
+        userId: dados.solicitanteUsuarioId,
+        payload: { pedidoId: row!.id, canal: row!.canal },
+      });
+      return toPedido(row!);
+    });
+  }
+
+  async listPedidosAgente(organizationId: string, filtro: ListPedidosAgenteFiltro = {}): Promise<PedidoAgenteRecord[]> {
+    const conds: SQL[] = [eq(solicitacoesAgente.organizationId, organizationId)];
+    if (filtro.status) conds.push(eq(solicitacoesAgente.status, filtro.status));
+    return this.withTenant(organizationId, async (tx) =>
+      (
+        await tx
+          .select()
+          .from(solicitacoesAgente)
+          .where(and(...conds))
+          .orderBy(desc(solicitacoesAgente.criadoEm), desc(solicitacoesAgente.id))
+          .limit(limitePedidos(filtro.limit))
+      ).map(toPedido),
+    );
+  }
+
+  async getPedidoAgente(organizationId: string, pedidoId: string): Promise<PedidoAgenteRecord | null> {
+    if (!isUuid(pedidoId)) return null;
+    return this.withTenant(organizationId, async (tx) => {
+      const [row] = await tx
+        .select()
+        .from(solicitacoesAgente)
+        .where(and(eq(solicitacoesAgente.organizationId, organizationId), eq(solicitacoesAgente.id, pedidoId)));
+      return row ? toPedido(row) : null;
+    });
+  }
+
+  async atualizarPedidoAgente(
+    organizationId: string,
+    pedidoId: string,
+    patch: AtualizarPedidoAgentePatch,
+  ): Promise<PedidoAgenteRecord> {
+    assertUuid(pedidoId, "pedidoId");
+    return this.withTenant(organizationId, async (tx) => {
+      const where = and(eq(solicitacoesAgente.organizationId, organizationId), eq(solicitacoesAgente.id, pedidoId));
+      const [row0] = await tx.select().from(solicitacoesAgente).where(where).for("update");
+      if (!row0) throw new GovernanceError("NAO_ENCONTRADO", "Pedido de agente não encontrado.");
+      const atual = toPedido(row0);
+      const { ator, avisoEm, ...dados } = prepararAtualizacaoPedido(atual, patch);
+      const [row] = await tx
+        .update(solicitacoesAgente)
+        .set({
+          ...dados,
+          avisoEm: avisoEm === null ? null : new Date(avisoEm),
+          atualizadoEm: this.now(),
+          atualizadoPor: ator,
+        })
+        .where(where)
+        .returning();
+      await this.audit(tx, organizationId, {
+        correlationId: `governance:${pedidoId}`,
+        eventType: "pedido_agente.atualizado",
+        userId: ator,
+        agentId: row!.agenteId,
+        payload: {
+          pedidoId,
+          de: atual.status,
+          para: row!.status,
+          avisoStatus: row!.avisoStatus,
+          agenteEscopo: row!.agenteEscopo,
+        },
+      });
+      return toPedido(row!);
     });
   }
 

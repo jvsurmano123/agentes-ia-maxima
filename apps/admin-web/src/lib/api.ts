@@ -108,6 +108,21 @@ import type {
   UsuarioComPapeis,
   UsuarioResponse,
 } from "@maxima/shared-types";
+import {
+  AgenteOcultoSchema,
+  AtualizarPedidoAgenteResponseSchema,
+  EquipeSchema,
+  ImpactoModeloSchema,
+  PedidoAgenteSchema,
+  type AgenteOculto,
+  type AtualizarPedidoAgenteRequest,
+  type AtualizarPedidoAgenteResponse,
+  type EscopoRegistro,
+  type ImpactoModelo,
+  type PedidoAgente,
+  type PedidoAgenteStatus,
+  type VoltarAoPadraoRequest,
+} from "@maxima/shared-types";
 import type {
   AgenteDinamicoRascunho,
   ApiClientOptions,
@@ -123,6 +138,7 @@ import type {
   DecidirTelaSimplificadaInput,
   ListaAgentesEfetivos,
   ResultadoApagarSkill,
+  ResultadoPromocao,
   StudioResult,
   DecisaoTelaResponse,
   HealthBlock,
@@ -248,6 +264,25 @@ function previewResult<T>(data: T, fallbackReason?: string): ApiResult<T> {
 
 function liveResult<T>(data: T): ApiResult<T> {
   return { data, source: "live" };
+}
+
+/** Camada do Studio na query (`?escopo=modelo_fazenda`); a própria Organização é o padrão (ADR-0012). */
+export function comEscopo(path: string, escopo?: EscopoRegistro): string {
+  if (!escopo || escopo === "organizacao") return path;
+  return `${path}${path.includes("?") ? "&" : "?"}escopo=${escopo}`;
+}
+
+function normalizarOcultos(raw: unknown): AgenteOculto[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  return raw.flatMap((item) => {
+    const parsed = AgenteOcultoSchema.safeParse(item);
+    return parsed.success ? [parsed.data] : [];
+  });
+}
+
+function normalizarPedido(raw: unknown): PedidoAgente | null {
+  const parsed = PedidoAgenteSchema.safeParse(raw);
+  return parsed.success ? parsed.data : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -1515,11 +1550,18 @@ export class AdminApiClient {
     return liveResult(agentes);
   }
 
-  /** `POST /arquiteto/propor` — rascunho sandbox real do arquiteto-agentes (sem simulação local). */
-  async proporNovoAgente(orgId: string, input: ProporArquitetoInput): Promise<StudioResult<AgenteDinamicoRascunho>> {
+  /**
+   * `POST /arquiteto/propor[?escopo=]` — rascunho sandbox real do arquiteto-agentes (sem simulação local),
+   * na camada atual do Studio: Máxima, Modelo Fazenda ou fazenda (exclusivo dela).
+   */
+  async proporNovoAgente(
+    orgId: string,
+    input: ProporArquitetoInput,
+    escopo?: EscopoRegistro,
+  ): Promise<StudioResult<AgenteDinamicoRascunho>> {
     const body = { demanda: input.demanda, solicitante: input.solicitante ?? "Diretoria Executiva" };
     const agoraIso = this.now().toISOString();
-    return this.escrita(`${this.orgPath(orgId)}/arquiteto/propor`, "POST", body, (payload) => {
+    return this.escrita(comEscopo(`${this.orgPath(orgId)}/arquiteto/propor`, escopo), "POST", body, (payload) => {
       const registroRaw = isRecord(payload)
         ? payload.agente ?? payload.agenteDinamico ?? payload.rascunho ?? payload.draft ?? payload
         : null;
@@ -1569,9 +1611,10 @@ export class AdminApiClient {
     return `${this.orgPath(orgId)}/skills${skillName ? `/${encodeURIComponent(skillName)}` : ""}`;
   }
 
-  async listAgentes(orgId: string): Promise<ApiResult<ListaAgentesEfetivos>> {
+  /** Catálogo efetivo da camada: a Organização (padrão) ou, na Máxima, o Modelo Fazenda. */
+  async listAgentes(orgId: string, escopo?: EscopoRegistro): Promise<ApiResult<ListaAgentesEfetivos>> {
     const preview = (): ListaAgentesEfetivos => ({ agentes: getPreviewAgentesEfetivos(orgId), ocultos: [] });
-    const res = await this.rawRequest(this.agentesPath(orgId));
+    const res = await this.rawRequest(comEscopo(this.agentesPath(orgId), escopo));
     if (!res.ok) return previewResult(preview(), res.reason);
     const lista = extrairArray<unknown>(res.data, ["agentes", "agents", "items"]);
     if (!lista) return previewResult(preview(), "Resposta sem lista de agentes efetivos");
@@ -1582,12 +1625,19 @@ export class AdminApiClient {
       return previewResult(preview(), "Agentes efetivos em formato inesperado");
     }
     const ocultos = isRecord(res.data) ? (asStringArray(res.data.ocultos) ?? []) : [];
-    return liveResult({ agentes, ocultos });
+    const ocultosDetalhe = isRecord(res.data) ? normalizarOcultos(res.data.ocultosDetalhe) : undefined;
+    const equipe = isRecord(res.data) ? EquipeSchema.safeParse(res.data.equipe) : null;
+    return liveResult({
+      agentes,
+      ocultos,
+      ...(ocultosDetalhe ? { ocultosDetalhe } : {}),
+      ...(equipe?.success ? { equipe: equipe.data } : {}),
+    });
   }
 
-  async getAgente(orgId: string, agentId: string): Promise<ApiResult<EffectiveAgent | null>> {
+  async getAgente(orgId: string, agentId: string, escopo?: EscopoRegistro): Promise<ApiResult<EffectiveAgent | null>> {
     const preview = () => getPreviewAgentesEfetivos(orgId).find((agente) => agente.id === agentId) ?? null;
-    const res = await this.rawRequest(this.agentesPath(orgId, agentId));
+    const res = await this.rawRequest(comEscopo(this.agentesPath(orgId, agentId), escopo));
     if (!res.ok) {
       if (res.status === 404 && isRecord(res.body) && res.body.error === "NAO_ENCONTRADO") {
         return { data: null, source: "live", fallbackReason: mapearErroApi(res).mensagem };
@@ -1600,42 +1650,85 @@ export class AdminApiClient {
     return liveResult(agente);
   }
 
-  async criarAgente(orgId: string, input: CreateAgentRequest): Promise<StudioResult<EffectiveAgent>> {
-    return this.escrita(this.agentesPath(orgId), "POST", input, (data) =>
+  async criarAgente(orgId: string, input: CreateAgentRequest, escopo?: EscopoRegistro): Promise<StudioResult<EffectiveAgent>> {
+    return this.escrita(comEscopo(this.agentesPath(orgId), escopo), "POST", input, (data) =>
       normalizarAgenteEfetivo(extrairRegistro(data, ["agente", "agent"])),
     );
   }
 
+  /**
+   * `PUT /agentes/:agentId[?escopo=]` — o servidor grava só o que difere da camada de cima.
+   * No Modelo Fazenda, `aplicarEmTodas` apaga o ajuste das fazendas nas partes alteradas.
+   */
   async atualizarAgente(
     orgId: string,
     agentId: string,
     input: UpdateAgentRequest,
+    escopo?: EscopoRegistro,
   ): Promise<StudioResult<EffectiveAgent>> {
-    return this.escrita(this.agentesPath(orgId, agentId), "PUT", input, (data) =>
+    return this.escrita(comEscopo(this.agentesPath(orgId, agentId), escopo), "PUT", input, (data) =>
       normalizarAgenteEfetivo(extrairRegistro(data, ["agente", "agent"])),
     );
+  }
+
+  /** `POST /agentes/:agentId/impacto` — prévia de uma mudança no Modelo Fazenda (nada é gravado). */
+  async impactoAgente(orgId: string, agentId: string, input: UpdateAgentRequest): Promise<StudioResult<ImpactoModelo>> {
+    return this.escrita(comEscopo(`${this.agentesPath(orgId, agentId)}/impacto`, "modelo_fazenda"), "POST", input, (data) => {
+      const parsed = ImpactoModeloSchema.safeParse(data);
+      return parsed.success ? parsed.data : null;
+    });
+  }
+
+  /** `POST /agentes/:agentId/voltar-ao-padrao[?escopo=]` — desfaz campos, seções, status ou o ajuste inteiro. */
+  async voltarAoPadrao(
+    orgId: string,
+    agentId: string,
+    input: VoltarAoPadraoRequest,
+    escopo?: EscopoRegistro,
+  ): Promise<StudioResult<EffectiveAgent>> {
+    return this.escrita(comEscopo(`${this.agentesPath(orgId, agentId)}/voltar-ao-padrao`, escopo), "POST", input, (data) =>
+      normalizarAgenteEfetivo(extrairRegistro(data, ["agente", "agent"])),
+    );
+  }
+
+  /** `POST /agentes/:agentId/restaurar[?escopo=]` — volta a exibir um agente oculto nesta camada. */
+  async restaurarAgente(orgId: string, agentId: string, escopo?: EscopoRegistro): Promise<StudioResult<EffectiveAgent>> {
+    return this.escrita(comEscopo(`${this.agentesPath(orgId, agentId)}/restaurar`, escopo), "POST", {}, (data) =>
+      normalizarAgenteEfetivo(extrairRegistro(data, ["agente", "agent"])),
+    );
+  }
+
+  /** `POST /agentes/:agentId/promover` — agente exclusivo da fazenda passa para o Modelo Fazenda. */
+  async promoverAgente(orgId: string, agentId: string): Promise<StudioResult<ResultadoPromocao>> {
+    return this.escrita(`${this.agentesPath(orgId, agentId)}/promover`, "POST", {}, (data) => {
+      if (!isRecord(data)) return null;
+      const agente = normalizarAgenteEfetivo(data.agente);
+      if (!agente) return null;
+      return { agentes: asStringArray(data.agentes) ?? [agentId], pops: asStringArray(data.pops) ?? [], agente };
+    });
   }
 
   async clonarAgente(
     orgId: string,
     agentId: string,
     input: CloneAgentRequest,
+    escopo?: EscopoRegistro,
   ): Promise<StudioResult<EffectiveAgent>> {
-    return this.escrita(`${this.agentesPath(orgId, agentId)}/clonar`, "POST", input, (data) =>
+    return this.escrita(comEscopo(`${this.agentesPath(orgId, agentId)}/clonar`, escopo), "POST", input, (data) =>
       normalizarAgenteEfetivo(extrairRegistro(data, ["agente", "agent"])),
     );
   }
 
-  async apagarAgente(orgId: string, agentId: string): Promise<StudioResult<DeleteAgentResult>> {
-    return this.escrita(this.agentesPath(orgId, agentId), "DELETE", undefined, (data) => {
+  async apagarAgente(orgId: string, agentId: string, escopo?: EscopoRegistro): Promise<StudioResult<DeleteAgentResult>> {
+    return this.escrita(comEscopo(this.agentesPath(orgId, agentId), escopo), "DELETE", undefined, (data) => {
       const registro = isRecord(data) ? data : {};
       const modo = registro.modo === "tombstone" ? "tombstone" : registro.modo === "hard_delete" ? "hard_delete" : null;
       return { agentId: asString(registro.agentId) ?? agentId, modo: modo ?? "hard_delete" };
     });
   }
 
-  async listSkills(orgId: string): Promise<ApiResult<SkillCatalogEntry[]>> {
-    const res = await this.rawRequest(this.skillsPath(orgId));
+  async listSkills(orgId: string, escopo?: EscopoRegistro): Promise<ApiResult<SkillCatalogEntry[]>> {
+    const res = await this.rawRequest(comEscopo(this.skillsPath(orgId), escopo));
     if (!res.ok) return previewResult(getPreviewSkills(orgId), res.reason);
     const lista = extrairArray<unknown>(res.data, ["skills", "pops", "items"]);
     if (!lista) return previewResult(getPreviewSkills(orgId), "Resposta sem catálogo de POPs");
@@ -1648,8 +1741,8 @@ export class AdminApiClient {
     return liveResult(skills);
   }
 
-  async listSkillVersoes(orgId: string, skillName: string): Promise<ApiResult<SkillVersionRecord[]>> {
-    const res = await this.rawRequest(`${this.skillsPath(orgId, skillName)}/versoes`);
+  async listSkillVersoes(orgId: string, skillName: string, escopo?: EscopoRegistro): Promise<ApiResult<SkillVersionRecord[]>> {
+    const res = await this.rawRequest(comEscopo(`${this.skillsPath(orgId, skillName)}/versoes`, escopo));
     if (!res.ok) return previewResult(getPreviewSkillVersoes(orgId, skillName), res.reason);
     const lista = extrairArray<unknown>(res.data, ["versoes", "versions", "items"]);
     if (!lista) return previewResult(getPreviewSkillVersoes(orgId, skillName), "Resposta sem histórico de versões");
@@ -1660,8 +1753,8 @@ export class AdminApiClient {
     return liveResult(versoes);
   }
 
-  async criarSkill(orgId: string, input: UpsertSkillRequest): Promise<StudioResult<SkillVersionRecord>> {
-    return this.escrita(this.skillsPath(orgId), "POST", input, (data) =>
+  async criarSkill(orgId: string, input: UpsertSkillRequest, escopo?: EscopoRegistro): Promise<StudioResult<SkillVersionRecord>> {
+    return this.escrita(comEscopo(this.skillsPath(orgId), escopo), "POST", input, (data) =>
       normalizarSkillVersao(extrairRegistro(data, ["versao", "skill"])),
     );
   }
@@ -1670,14 +1763,23 @@ export class AdminApiClient {
     orgId: string,
     skillName: string,
     input: UpsertSkillRequest,
+    escopo?: EscopoRegistro,
   ): Promise<StudioResult<SkillVersionRecord>> {
-    return this.escrita(this.skillsPath(orgId, skillName), "PUT", input, (data) =>
+    return this.escrita(comEscopo(this.skillsPath(orgId, skillName), escopo), "PUT", input, (data) =>
       normalizarSkillVersao(extrairRegistro(data, ["versao", "skill"])),
     );
   }
 
-  async apagarSkill(orgId: string, skillName: string): Promise<StudioResult<ResultadoApagarSkill>> {
-    return this.escrita(this.skillsPath(orgId, skillName), "DELETE", undefined, (data) => {
+  /** `POST /skills/:skillName/impacto` — prévia de uma nova versão do POP no Modelo Fazenda. */
+  async impactoSkill(orgId: string, skillName: string): Promise<StudioResult<ImpactoModelo>> {
+    return this.escrita(comEscopo(`${this.skillsPath(orgId, skillName)}/impacto`, "modelo_fazenda"), "POST", {}, (data) => {
+      const parsed = ImpactoModeloSchema.safeParse(data);
+      return parsed.success ? parsed.data : null;
+    });
+  }
+
+  async apagarSkill(orgId: string, skillName: string, escopo?: EscopoRegistro): Promise<StudioResult<ResultadoApagarSkill>> {
+    return this.escrita(comEscopo(this.skillsPath(orgId, skillName), escopo), "DELETE", undefined, (data) => {
       const registro = isRecord(data) ? data : {};
       return {
         skillName: asString(registro.skillName) ?? skillName,
@@ -2367,29 +2469,68 @@ export class AdminApiClient {
   // Nomes canônicos do contrato Studio ↔ `apps/mastra-server/src/app.ts`
   // -------------------------------------------------------------------------
 
-  /** `GET /api/admin/organizacoes/:orgId/agentes`. */
-  listarAgentes(orgId: string): Promise<ApiResult<ListaAgentesEfetivos>> {
-    return this.listAgentes(orgId);
+  /** `GET /api/admin/organizacoes/:orgId/agentes[?escopo=modelo_fazenda]`. */
+  listarAgentes(orgId: string, escopo?: EscopoRegistro): Promise<ApiResult<ListaAgentesEfetivos>> {
+    return this.listAgentes(orgId, escopo);
   }
 
-  /** `GET /api/admin/organizacoes/:orgId/agentes/:agentId`. */
-  obterAgente(orgId: string, agentId: string): Promise<ApiResult<EffectiveAgent | null>> {
-    return this.getAgente(orgId, agentId);
+  /** `GET /api/admin/organizacoes/:orgId/agentes/:agentId[?escopo=modelo_fazenda]`. */
+  obterAgente(orgId: string, agentId: string, escopo?: EscopoRegistro): Promise<ApiResult<EffectiveAgent | null>> {
+    return this.getAgente(orgId, agentId, escopo);
   }
 
-  /** `GET /api/admin/organizacoes/:orgId/skills`. */
-  listarSkills(orgId: string): Promise<ApiResult<SkillCatalogEntry[]>> {
-    return this.listSkills(orgId);
+  /** `GET /api/admin/organizacoes/:orgId/skills[?escopo=modelo_fazenda]`. */
+  listarSkills(orgId: string, escopo?: EscopoRegistro): Promise<ApiResult<SkillCatalogEntry[]>> {
+    return this.listSkills(orgId, escopo);
   }
 
-  /** `POST /skills` (novo) ou `PUT /skills/:skillName` (nova versão). */
-  salvarSkill(orgId: string, input: UpsertSkillRequest, skillName?: string): Promise<StudioResult<SkillVersionRecord>> {
-    return skillName ? this.atualizarSkill(orgId, skillName, input) : this.criarSkill(orgId, input);
+  /** `POST /skills` (novo) ou `PUT /skills/:skillName` (nova versão), na camada indicada. */
+  salvarSkill(
+    orgId: string,
+    input: UpsertSkillRequest,
+    skillName?: string,
+    escopo?: EscopoRegistro,
+  ): Promise<StudioResult<SkillVersionRecord>> {
+    return skillName ? this.atualizarSkill(orgId, skillName, input, escopo) : this.criarSkill(orgId, input, escopo);
   }
 
-  /** `GET /api/admin/organizacoes/:orgId/skills/:skillName/versoes`. */
-  listarVersoesSkill(orgId: string, skillName: string): Promise<ApiResult<SkillVersionRecord[]>> {
-    return this.listSkillVersoes(orgId, skillName);
+  /** `GET /api/admin/organizacoes/:orgId/skills/:skillName/versoes[?escopo=modelo_fazenda]`. */
+  listarVersoesSkill(orgId: string, skillName: string, escopo?: EscopoRegistro): Promise<ApiResult<SkillVersionRecord[]>> {
+    return this.listSkillVersoes(orgId, skillName, escopo);
+  }
+
+  // -------------------------------------------------------------------------
+  // Pedidos das fazendas (ADR-0012)
+  // -------------------------------------------------------------------------
+
+  /** `GET /api/admin/pedidos-agente[?status=]` — fila de todas as fazendas que o operador enxerga. */
+  listPedidosAgente(filtro: { status?: PedidoAgenteStatus } = {}): Promise<StudioResult<PedidoAgente[]>> {
+    const query = filtro.status ? `?status=${encodeURIComponent(filtro.status)}` : "";
+    return this.leitura(`/api/admin/pedidos-agente${query}`, (data) => {
+      const lista = extrairArray<unknown>(data, ["pedidos", "items"]);
+      if (!lista) return null;
+      return lista.map(normalizarPedido).filter((pedido): pedido is PedidoAgente => pedido !== null);
+    });
+  }
+
+  /** `PUT /organizacoes/:orgId/pedidos-agente/:pedidoId` — muda o status (atender/recusar avisa quem pediu). */
+  atualizarPedidoAgente(
+    orgId: string,
+    pedidoId: string,
+    input: AtualizarPedidoAgenteRequest,
+  ): Promise<StudioResult<AtualizarPedidoAgenteResponse>> {
+    return this.escrita(`${this.orgPath(orgId)}/pedidos-agente/${encodeURIComponent(pedidoId)}`, "PUT", input, (data) => {
+      const parsed = AtualizarPedidoAgenteResponseSchema.safeParse(data);
+      return parsed.success ? parsed.data : null;
+    });
+  }
+
+  /** `POST /organizacoes/:orgId/pedidos-agente/:pedidoId/avisar` — "Avisar de novo" quem pediu. */
+  avisarPedidoAgente(orgId: string, pedidoId: string): Promise<StudioResult<AtualizarPedidoAgenteResponse>> {
+    return this.escrita(`${this.orgPath(orgId)}/pedidos-agente/${encodeURIComponent(pedidoId)}/avisar`, "POST", {}, (data) => {
+      const parsed = AtualizarPedidoAgenteResponseSchema.safeParse(data);
+      return parsed.success ? parsed.data : null;
+    });
   }
 
   /** `GET /api/admin/organizacoes/:orgId/personas`. */

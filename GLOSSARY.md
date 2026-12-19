@@ -80,6 +80,28 @@ _Avoid_: OK informal, confirmação implícita
 O estado de bloqueio automático acionado quando uma **Ferramenta Determinística** ou auditoria independente detecta divergência, risco ou violação de **POP**, exigindo revisão e **Aprovação Humana**.
 _Avoid_: Erro genérico, alerta comum
 
+## Equipes de Agentes
+
+**Equipe de Agentes**:
+O conjunto de agentes que atende uma **Organização**, definido pelo tipo dela: a equipe da Máxima (áreas internas, com o Arquiteto) ou a equipe da fazenda (áreas da fazenda e Ponte B2B). Uma equipe nunca enxerga os agentes da outra.
+_Avoid_: Catálogo geral, todos os agentes
+
+**Modelo Fazenda**:
+A equipe padrão das fazendas, mantida só pela Máxima e herdada na hora por toda **Organização** cliente.
+_Avoid_: Template, organização-modelo, cópia padrão
+
+**Ajuste**:
+A mudança que uma camada faz sobre um agente ou **POP** herdado, guardando só as partes que ela decidiu diferente; o resto continua vindo da camada de cima.
+_Avoid_: Override, customização, cópia
+
+**Agente Exclusivo**:
+Um agente criado para uma única fazenda, que não existe no **Modelo Fazenda** até ser promovido para ele.
+_Avoid_: Agente custom, agente local
+
+**Pedido de Agente**:
+A solicitação de um agente novo feita por uma fazenda ao Max e atendida ou recusada pela equipe da Máxima, com aviso a quem pediu.
+_Avoid_: Ticket, chamado, pedido de compra
+
 ## Metodologia Máxima
 
 **PDCA**:

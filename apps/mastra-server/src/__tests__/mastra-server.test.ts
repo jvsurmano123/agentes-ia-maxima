@@ -638,13 +638,17 @@ describe("@maxima/mastra-server", () => {
       },
     });
 
+    // Agente de fazenda proposto pela Máxima nasce no Modelo Fazenda (ADR-0012).
+    const MODELO = { escopo: "modelo_fazenda" as const };
+
     it("valida e salva em sandbox, abre Tela Vermelha Nível 4 e só ativa com aprovador Nível 4", async () => {
-      const out = await h.runtime.proposeAgent({ ...proposta(["compararPrevistoOcorrido"]), organizationId: h.fx.maxima });
+      const out = await h.runtime.proposeAgent({ ...proposta(["compararPrevistoOcorrido"]), organizationId: h.fx.maxima, ...MODELO });
       expect(out.status).toBe("suspended");
       expect(out.telaVermelhaId).toBeTruthy();
 
-      const [agente] = await h.store.listAgentesDinamicos(h.fx.maxima);
-      expect(agente).toMatchObject({ agentId: "fazenda-reproducao-iatf", status: "sandbox" });
+      const [agente] = await h.store.listAgentesDinamicos(h.fx.maxima, MODELO);
+      expect(agente).toMatchObject({ agentId: "fazenda-reproducao-iatf", status: "sandbox", escopo: "modelo_fazenda" });
+      expect(await h.store.listAgentesDinamicos(h.fx.maxima)).toHaveLength(0);
       const tela = await h.store.getTelaVermelha(h.fx.maxima, out.telaVermelhaId!);
       expect(tela).toMatchObject({ motivo: "aprovacao_agente_sandbox", minNivelAprovador: 4, status: "aberta" });
 
@@ -655,7 +659,7 @@ describe("@maxima/mastra-server", () => {
           aprovador: { userId: h.fx.users.bruno, organizationId: h.fx.maxima },
         }),
       ).rejects.toMatchObject({ code: "NIVEL_INSUFICIENTE" });
-      expect((await h.store.listAgentesDinamicos(h.fx.maxima))[0]!.status).toBe("sandbox");
+      expect((await h.store.listAgentesDinamicos(h.fx.maxima, MODELO))[0]!.status).toBe("sandbox");
 
       const ativ = await h.runtime.activateAgent({
         organizationId: h.fx.maxima,
@@ -665,20 +669,33 @@ describe("@maxima/mastra-server", () => {
       expect(ativ.status).toBe("retomado");
       expect(ativ.workflowStatus).toBe("success");
       expect(ativ.workflowResult).toMatchObject({ status: "ativo" });
-      expect((await h.store.listAgentesDinamicos(h.fx.maxima))[0]).toMatchObject({ status: "ativo", aprovadoPor: h.fx.users.ana });
-      const skills = await h.store.listSkillsDinamicas(h.fx.maxima, { agentId: "fazenda-reproducao-iatf" });
+      expect((await h.store.listAgentesDinamicos(h.fx.maxima, MODELO))[0]).toMatchObject({ status: "ativo", aprovadoPor: h.fx.users.ana });
+      const skills = await h.store.listSkillsDinamicas(h.fx.maxima, { agentId: "fazenda-reproducao-iatf", ...MODELO });
       expect(skills[0]!.status).toBe("ativo");
+      // Vale para as fazendas (herdado do Modelo) e não entra na equipe da Máxima.
+      expect((await h.runtime.agentManager.getCatalog(h.fx.boaVista)).byId.has("fazenda-reproducao-iatf")).toBe(true);
+      expect((await h.runtime.agentManager.getCatalog(h.fx.maxima)).byId.has("fazenda-reproducao-iatf")).toBe(false);
+    });
+
+    it("recusa agente de fazenda na equipe da própria Máxima (frente e Diretor fora da equipe)", async () => {
+      const out = await h.runtime.proposeAgent({ ...proposta(["compararPrevistoOcorrido"]), organizationId: h.fx.maxima });
+      expect(out.status).toBe("success");
+      expect(out.result).toMatchObject({ status: "invalido" });
+      const codigos = out.result!.erros.map((e) => e.code);
+      expect(codigos).toEqual(expect.arrayContaining(["FRENTE_FORA_DA_EQUIPE", "DIRETOR_FORA_DA_EQUIPE"]));
+      expect(await h.store.listAgentesDinamicos(h.fx.maxima)).toHaveLength(0);
     });
 
     it("sinaliza Ferramenta Determinística inexistente em código e mantém o agente em sandbox", async () => {
       const out = await h.runtime.proposeAgent({
         ...proposta(["calcularTaxaPrenhez", "compararPrevistoOcorrido"]),
         organizationId: h.fx.maxima,
+        ...MODELO,
       });
       expect(out.status).toBe("success");
       expect(out.result).toMatchObject({ status: "sandbox_ferramenta_faltante", ferramentasFaltantes: ["calcularTaxaPrenhez"] });
       expect(Object.keys(ALL_DETERMINISTIC_TOOLS)).not.toContain("calcularTaxaPrenhez");
-      expect((await h.store.listAgentesDinamicos(h.fx.maxima))[0]!.status).toBe("sandbox");
+      expect((await h.store.listAgentesDinamicos(h.fx.maxima, MODELO))[0]!.status).toBe("sandbox");
       expect(await h.store.listTelasVermelhas(h.fx.maxima)).toHaveLength(0);
     });
   });

@@ -21,6 +21,8 @@ import {
   type AcaoIrreversivelTipo,
   type AgentStatus,
   type EffectiveAgent,
+  type Equipe,
+  type ImpactoModelo,
   type NivelPermissao,
   type SkillCatalogEntry,
   type SkillPopFrontmatter,
@@ -33,6 +35,7 @@ import { useOrg } from "@/components/OrgContext";
 import { useToast } from "@/components/Toast";
 import { api } from "@/lib/api";
 import { FERRAMENTAS_DETERMINISTICAS } from "@/lib/deterministic-tools";
+import { descricaoHerancaPop, ondeNaCamada, type EscopoStudio } from "@/lib/equipes";
 import { ROTULOS_ACAO_IRREVERSIVEL, formatarDataHora } from "@/lib/labels";
 import {
   ROTULOS_ORIGEM_SKILL,
@@ -46,7 +49,8 @@ import {
   validarSkillMarkdownBruto,
 } from "@/lib/studio";
 import type { ApiErrorInfo } from "@/lib/types";
-import { StatusAgenteBadge } from "./StudioBadges";
+import { ImpactoModeloModal } from "./ImpactoModeloModal";
+import { HerancaPopBadge, StatusAgenteBadge } from "./StudioBadges";
 import { TagInput } from "./TagInput";
 
 type FormatoEditor = "estruturado" | "bruto";
@@ -60,6 +64,21 @@ interface EstadoEditor {
   markdown: string;
   status: AgentStatus;
   notaVersao: string;
+}
+
+/** Gravação no Modelo Fazenda esperando a prévia de impacto (edição ou restauração de versão). */
+interface GravacaoPendente {
+  tipo: "editor" | "restaurar";
+  skillName: string;
+  corpo: UpsertSkillRequest;
+  /** Versão restaurada (só em `restaurar`). */
+  versao?: number;
+}
+
+interface EstadoImpacto {
+  carregando: boolean;
+  dados: ImpactoModelo | null;
+  erro: ApiErrorInfo | null;
 }
 
 interface EstadoHistorico {
@@ -89,10 +108,44 @@ function badgeOrigem(source: SkillCatalogEntry["source"]): string {
   return "badge";
 }
 
-export function SkillsPanel({ orgId, agente }: { orgId: string; agente: EffectiveAgent }) {
+/** Título do lápis: no POP herdado sem versão nesta camada, editar cria a versão da camada. */
+function tituloEditar(skill: SkillCatalogEntry, equipe: Equipe | undefined): string {
+  const herdadoSemVersao = skill.heranca ? skill.heranca.estado === "padrao" : skill.source === "canonical_git";
+  if (!herdadoSemVersao) return "Editar (nova versão)";
+  if (equipe === "fazenda") return "Criar versão desta fazenda";
+  if (equipe === "modelo_fazenda") return "Criar versão do Modelo";
+  if (equipe === "maxima") return "Criar versão da Máxima";
+  return "Criar override";
+}
+
+/** O que volta a valer quando a versão desta camada é apagada. */
+function voltaAValer(skill: SkillCatalogEntry, equipe: Equipe | undefined): string {
+  const override = skill.heranca ? skill.heranca.estado === "ajustado" : skill.source === "organization_override";
+  if (!override) return "";
+  if (equipe === "fazenda") return " O POP do Modelo Fazenda volta a valer nesta fazenda.";
+  if (equipe === "modelo_fazenda") return " O POP do repositório volta a valer nas fazendas sem versão própria.";
+  return " O POP canônico do Git volta a valer.";
+}
+
+export function SkillsPanel({
+  orgId,
+  agente,
+  escopo = "organizacao",
+  equipe,
+}: {
+  orgId: string;
+  agente: EffectiveAgent;
+  /** Camada do Studio: a Organização ou, na Máxima, o Modelo Fazenda (ADR-0012). */
+  escopo?: EscopoStudio;
+  equipe?: Equipe;
+}) {
   const toast = useToast();
   const { source } = useOrg();
   const offline = source !== "live";
+  const noModelo = escopo === "modelo_fazenda";
+  const onde = equipe ? ondeNaCamada(equipe) : "nesta Organização";
+  const [pendente, setPendente] = useState<GravacaoPendente | null>(null);
+  const [impacto, setImpacto] = useState<EstadoImpacto | null>(null);
   const [skills, setSkills] = useState<SkillCatalogEntry[]>([]);
   const [fallbackReason, setFallbackReason] = useState<string | undefined>(undefined);
   const [carregando, setCarregando] = useState(true);
@@ -110,7 +163,7 @@ export function SkillsPanel({ orgId, agente }: { orgId: string; agente: Effectiv
     let ativo = true;
     setCarregando(true);
     void (async () => {
-      const resposta = await api.listarSkills(orgId);
+      const resposta = await api.listarSkills(orgId, escopo);
       if (!ativo) return;
       setSkills(resposta.data);
       setFallbackReason(resposta.source === "live" ? undefined : (resposta.fallbackReason ?? "mastra-server indisponível"));
@@ -119,7 +172,7 @@ export function SkillsPanel({ orgId, agente }: { orgId: string; agente: Effectiv
     return () => {
       ativo = false;
     };
-  }, [orgId, refreshKey]);
+  }, [orgId, escopo, refreshKey]);
 
   const doAgente = useMemo(() => {
     const proprios = skills.filter((skill) => skill.agentId === agente.id || agente.skillIds.includes(skill.name));
@@ -139,10 +192,10 @@ export function SkillsPanel({ orgId, agente }: { orgId: string; agente: Effectiv
 
   const subtituloSecao =
     agente.tier === 1
-      ? "POPs próprios deste Diretor e dos especialistas comandados por ele (SKILL.md). Editar cria uma nova versão imutável nesta Organização."
+      ? `POPs próprios deste Diretor e dos especialistas comandados por ele (SKILL.md). Editar cria uma nova versão imutável ${onde}.`
       : agente.tier === 0
         ? "Catálogo de POPs SKILL.md disponíveis na Organização supervisionados por este agente estrutural."
-        : "Procedimentos SKILL.md carregados sob demanda. Editar cria uma nova versão imutável nesta Organização; o canônico do Git permanece intacto.";
+        : `Procedimentos SKILL.md carregados sob demanda. Editar cria uma nova versão imutável ${onde}; o canônico do Git permanece intacto.`;
 
   const recarregar = () => setRefreshKey((valor) => valor + 1);
 
@@ -183,7 +236,7 @@ export function SkillsPanel({ orgId, agente }: { orgId: string; agente: Effectiv
     async (skill: SkillCatalogEntry) => {
       setErroRestaurar(null);
       setHistorico({ skill, versoes: [], carregando: true, selecionada: null, mostrarDiff: true });
-      const resposta = await api.listarVersoesSkill(orgId, skill.name);
+      const resposta = await api.listarVersoesSkill(orgId, skill.name, escopo);
       const versoes = [...resposta.data].sort((a, b) => b.versao - a.versao);
       setHistorico({
         skill,
@@ -194,7 +247,7 @@ export function SkillsPanel({ orgId, agente }: { orgId: string; agente: Effectiv
         mostrarDiff: true,
       });
     },
-    [orgId],
+    [orgId, escopo],
   );
 
   function atualizarFrontmatter(patch: Partial<SkillPopFrontmatter>) {
@@ -228,9 +281,31 @@ export function SkillsPanel({ orgId, agente }: { orgId: string; agente: Effectiv
       corpo = { skillMarkdown: editor.markdown, status: editor.status };
     }
     if (editor.modo === "editar" && editor.notaVersao.trim()) corpo.notaVersao = editor.notaVersao.trim();
+    if (noModelo && editor.modo === "editar" && editor.skillName) {
+      await abrirImpacto({ tipo: "editor", skillName: editor.skillName, corpo });
+      return;
+    }
+    await gravarEditor(corpo);
+  }
+
+  /** Texto de onde a nova versão vale, por camada. */
+  function ondeVale(aplicarEmTodas: boolean): string {
+    if (!noModelo) return "o agente já carrega a nova versão.";
+    return aplicarEmTodas
+      ? "vale na hora para todas as fazendas, inclusive as que tinham versão própria."
+      : "vale na hora para as fazendas sem versão própria.";
+  }
+
+  async function gravarEditor(corpo: UpsertSkillRequest, aplicarEmTodas = false) {
+    if (!editor) return;
     setSalvando(true);
     setErroApi(null);
-    const resultado = await api.salvarSkill(orgId, corpo, editor.modo === "editar" ? (editor.skillName ?? undefined) : undefined);
+    const resultado = await api.salvarSkill(
+      orgId,
+      aplicarEmTodas ? { ...corpo, aplicarEmTodas: true } : corpo,
+      editor.modo === "editar" ? (editor.skillName ?? undefined) : undefined,
+      escopo,
+    );
     setSalvando(false);
     if (!resultado.ok) {
       setErroApi(resultado.error);
@@ -239,22 +314,33 @@ export function SkillsPanel({ orgId, agente }: { orgId: string; agente: Effectiv
     }
     toast.success(
       `POP ${resultado.data.skillName} salvo · versão ${resultado.data.versao}`,
-      `${ROTULOS_STATUS_AGENTE[resultado.data.status]} · o agente já carrega a nova versão.`,
+      `${ROTULOS_STATUS_AGENTE[resultado.data.status]} · ${ondeVale(aplicarEmTodas)}`,
     );
     setEditor(null);
     recarregar();
   }
 
-  async function restaurar(versao: SkillVersionRecord) {
-    if (!historico || salvando) return;
-    setSalvando(true);
-    setErroRestaurar(null);
-    const resultado = await api.atualizarSkill(orgId, historico.skill.name, {
-      frontmatter: { ...versao.frontmatter, version: proximaVersaoSemantica(historico.skill.frontmatter.version) },
+  function corpoRestauracao(skill: SkillCatalogEntry, versao: SkillVersionRecord): UpsertSkillRequest {
+    return {
+      frontmatter: { ...versao.frontmatter, version: proximaVersaoSemantica(skill.frontmatter.version) },
       instructions: versao.instructions,
       status: versao.status,
       notaVersao: `Restauração da versão ${versao.versao}`,
-    });
+    };
+  }
+
+  async function restaurar(versao: SkillVersionRecord) {
+    if (!historico || salvando) return;
+    const corpo = corpoRestauracao(historico.skill, versao);
+    if (noModelo) {
+      // No Modelo, restaurar também muda o POP das fazendas: passa pela prévia de impacto.
+      setHistorico(null);
+      await abrirImpacto({ tipo: "restaurar", skillName: historico.skill.name, corpo, versao: versao.versao });
+      return;
+    }
+    setSalvando(true);
+    setErroRestaurar(null);
+    const resultado = await api.atualizarSkill(orgId, historico.skill.name, corpo, escopo);
     setSalvando(false);
     if (!resultado.ok) {
       setErroRestaurar(resultado.error);
@@ -266,11 +352,51 @@ export function SkillsPanel({ orgId, agente }: { orgId: string; agente: Effectiv
     void abrirHistorico({ ...historico.skill });
   }
 
+  async function abrirImpacto(gravacao: GravacaoPendente) {
+    setPendente(gravacao);
+    setImpacto({ carregando: true, dados: null, erro: null });
+    const previa = await api.impactoSkill(orgId, gravacao.skillName);
+    setImpacto(
+      previa.ok
+        ? { carregando: false, dados: previa.data, erro: null }
+        : { carregando: false, dados: null, erro: previa.error },
+    );
+  }
+
+  function fecharImpacto() {
+    setImpacto(null);
+    setPendente(null);
+  }
+
+  async function confirmarImpacto(aplicarEmTodas: boolean) {
+    if (!pendente) return;
+    if (pendente.tipo === "editor") {
+      await gravarEditor(pendente.corpo, aplicarEmTodas);
+      fecharImpacto();
+      return;
+    }
+    setSalvando(true);
+    const resultado = await api.atualizarSkill(
+      orgId,
+      pendente.skillName,
+      aplicarEmTodas ? { ...pendente.corpo, aplicarEmTodas: true } : pendente.corpo,
+      escopo,
+    );
+    setSalvando(false);
+    fecharImpacto();
+    if (!resultado.ok) {
+      toast.error("Versão não restaurada", resumoErro(resultado.error));
+      return;
+    }
+    toast.success(`Versão ${pendente.versao ?? ""} restaurada no Modelo`, `Nova versão ${resultado.data.versao} · ${ondeVale(aplicarEmTodas)}`);
+    recarregar();
+  }
+
   async function confirmarExclusao() {
     if (!apagando || salvando) return;
     setSalvando(true);
     setErroApagar(null);
-    const resultado = await api.apagarSkill(orgId, apagando.name);
+    const resultado = await api.apagarSkill(orgId, apagando.name, escopo);
     setSalvando(false);
     if (!resultado.ok) {
       setErroApagar(resultado.error);
@@ -278,9 +404,7 @@ export function SkillsPanel({ orgId, agente }: { orgId: string; agente: Effectiv
     }
     toast.success(
       `POP ${resultado.data.skillName} apagado`,
-      `${resultado.data.versoesAfetadas} versão(ões) removida(s).${
-        apagando.source === "organization_override" ? " O POP canônico do Git volta a valer." : ""
-      }`,
+      `${resultado.data.versoesAfetadas} versão(ões) removida(s).${voltaAValer(apagando, equipe)}`,
     );
     setApagando(null);
     recarregar();
@@ -303,7 +427,9 @@ export function SkillsPanel({ orgId, agente }: { orgId: string; agente: Effectiv
               </h3>
               <p className="block-desc">
                 {editor.modo === "editar"
-                  ? "Salvar cria uma nova versão imutável nesta Organização; o histórico anterior é preservado."
+                  ? noModelo
+                    ? "Salvar cria uma nova versão no Modelo Fazenda; antes, você vê quais fazendas têm versão própria."
+                    : `Salvar cria uma nova versão imutável ${onde}; o histórico anterior é preservado.`
                   : `Vinculado a ${agente.id}. Validado pelo sop-engine antes de persistir.`}
               </p>
             </div>
@@ -587,7 +713,11 @@ export function SkillsPanel({ orgId, agente }: { orgId: string; agente: Effectiv
             {editor.status === "ativo" ? (
               <div className="lock-note">
                 <Lock size={13} />
-                <span>Publicar a versão como Ativa exige ator com Nível de Permissão 4 na Organização.</span>
+                <span>
+                  {noModelo
+                    ? "Publicar no Modelo Fazenda exige Nível de Permissão 4 da Máxima."
+                    : "Publicar a versão como Ativa exige ator com Nível de Permissão 4 na Organização."}
+                </span>
               </div>
             ) : null}
             {erroApi ? <ErrorAlert erro={erroApi} titulo="O sop-engine recusou o POP" /> : null}
@@ -660,7 +790,7 @@ export function SkillsPanel({ orgId, agente }: { orgId: string; agente: Effectiv
         ) : (
           <div className="card" role="list" aria-label="POPs do agente">
             {doAgente.map((skill) => {
-              const guarda = guardaExclusaoSkill(skill);
+              const guarda = guardaExclusaoSkill(skill, equipe);
               const selecionado = editor?.skillName === skill.name;
               return (
                 <div
@@ -692,10 +822,18 @@ export function SkillsPanel({ orgId, agente }: { orgId: string; agente: Effectiv
                       {skill.description}
                     </div>
                   </div>
-                  <span className={badgeOrigem(skill.source)}>
-                    {skill.source === "canonical_git" ? <GitBranch size={10} /> : null}
-                    {ROTULOS_ORIGEM_SKILL[skill.source]}
-                  </span>
+                  {skill.heranca && equipe ? (
+                    <HerancaPopBadge
+                      estado={skill.heranca.estado}
+                      equipe={equipe}
+                      titulo={descricaoHerancaPop(skill.heranca.estado, equipe, skill.heranca.ajustadoNoModelo)}
+                    />
+                  ) : (
+                    <span className={badgeOrigem(skill.source)}>
+                      {skill.source === "canonical_git" ? <GitBranch size={10} /> : null}
+                      {ROTULOS_ORIGEM_SKILL[skill.source]}
+                    </span>
+                  )}
                   <StatusAgenteBadge status={skill.status} />
                   <span className="text-3 text-xs" style={{ width: 110, textAlign: "right", whiteSpace: "nowrap" }}>
                     {skill.atualizadoEm ? formatarDataHora(skill.atualizadoEm) : "Somente Git"}
@@ -707,7 +845,7 @@ export function SkillsPanel({ orgId, agente }: { orgId: string; agente: Effectiv
                       onClick={() => abrirEdicao(skill)}
                       disabled={offline}
                       aria-label={`Editar ${skill.name}`}
-                      title={skill.source === "canonical_git" ? "Criar override" : "Editar (nova versão)"}
+                      title={tituloEditar(skill, equipe)}
                     >
                       <Pencil size={13} />
                     </button>
@@ -750,13 +888,34 @@ export function SkillsPanel({ orgId, agente }: { orgId: string; agente: Effectiv
         onSelecionar={(versao) => setHistorico((atual) => (atual ? { ...atual, selecionada: versao } : atual))}
         onAlternarDiff={() => setHistorico((atual) => (atual ? { ...atual, mostrarDiff: !atual.mostrarDiff } : atual))}
         onRestaurar={(versao) => void restaurar(versao)}
+        onde={onde}
+      />
+
+      <ImpactoModeloModal
+        open={impacto !== null}
+        alvo={
+          pendente?.tipo === "restaurar"
+            ? `no POP ${pendente.skillName} (restaurar a versão ${pendente.versao ?? "?"})`
+            : `no POP ${pendente?.skillName ?? ""}`
+        }
+        impacto={impacto?.dados ?? null}
+        carregando={impacto?.carregando ?? false}
+        erro={impacto?.erro ?? null}
+        salvando={salvando}
+        hrefFazenda={(fazenda) => `/agentes/${encodeURIComponent(agente.id)}?org=${encodeURIComponent(fazenda.organizationId)}`}
+        onCancelar={fecharImpacto}
+        onConfirmar={(aplicarEmTodas) => void confirmarImpacto(aplicarEmTodas)}
       />
 
       <Modal
         open={apagando !== null}
         onClose={() => (salvando ? undefined : setApagando(null))}
         size="sm"
-        title={`Apagar POP ${apagando?.name ?? ""}?`}
+        title={
+          apagando && voltaAValer(apagando, equipe)
+            ? `Descartar a versão ${onde} do POP ${apagando.name}?`
+            : `Apagar POP ${apagando?.name ?? ""}?`
+        }
         footer={
           <>
             <button type="button" className="btn btn-ghost" onClick={() => setApagando(null)} disabled={salvando}>
@@ -770,7 +929,7 @@ export function SkillsPanel({ orgId, agente }: { orgId: string; agente: Effectiv
       >
         <div className="stack">
           <p className="text-2" style={{ margin: 0 }}>
-            {apagando ? guardaExclusaoSkill(apagando).motivo : null} O agente deixa de carregar estas versões
+            {apagando ? guardaExclusaoSkill(apagando, equipe).motivo : null} O agente deixa de carregar estas versões
             imediatamente; a ação fica no log de auditoria.
           </p>
           {erroApagar ? <ErrorAlert erro={erroApagar} titulo="Exclusão recusada" /> : null}
@@ -789,6 +948,7 @@ function HistoricoModal({
   onSelecionar,
   onAlternarDiff,
   onRestaurar,
+  onde,
 }: {
   historico: EstadoHistorico | null;
   salvando: boolean;
@@ -798,6 +958,8 @@ function HistoricoModal({
   onSelecionar: (versao: number) => void;
   onAlternarDiff: () => void;
   onRestaurar: (versao: SkillVersionRecord) => void;
+  /** Onde as versões vivem ("nesta fazenda", "no Modelo Fazenda"…). */
+  onde: string;
 }) {
   const selecionada = historico?.versoes.find((versao) => versao.versao === historico.selecionada) ?? null;
   const indice = historico && selecionada ? historico.versoes.indexOf(selecionada) : -1;
@@ -827,7 +989,7 @@ function HistoricoModal({
           Histórico de versões · <span className="id-mono">{historico?.skill.name}</span>
         </>
       }
-      subtitle="Snapshots imutáveis desta Organização. O canônico do Git não aparece aqui."
+      subtitle={`Snapshots imutáveis ${onde}. O canônico do Git não aparece aqui.`}
     >
       {historico ? (
         <div className="vh">
@@ -891,7 +1053,7 @@ function HistoricoModal({
           </div>
           <div className="vh-side">
             <div className="vh-list" role="listbox" aria-label="Versões do POP">
-              <div className="vh-bucket">Versões da Organização</div>
+              <div className="vh-bucket">Versões {onde}</div>
               {historico.carregando ? (
                 <div className="loading-row">
                   <Loader2 size={13} className="spin" /> Carregando versões…
@@ -904,7 +1066,10 @@ function HistoricoModal({
               ) : historico.versoes.length === 0 ? (
                 <div className="lock-note" style={{ margin: "0 6px" }}>
                   <GitBranch size={13} />
-                  <span>Sem versões na Organização — este POP vem apenas do Git (sops/…/SKILL.md).</span>
+                  <span>
+                    Sem versões {onde} — este POP vem{" "}
+                    {onde === "nesta fazenda" ? "do Modelo Fazenda ou do repositório (Git)" : "do repositório (Git, sops/…/SKILL.md)"}.
+                  </span>
                 </div>
               ) : (
                 historico.versoes.map((versao, i) => (

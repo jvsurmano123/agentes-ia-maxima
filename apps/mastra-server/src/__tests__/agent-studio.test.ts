@@ -11,7 +11,6 @@ import type { MastraModelConfig } from "@mastra/core/llm";
 import { InMemoryChannelDriver, InMemoryMessageQueue } from "@maxima/channel-whatsapp";
 import { InMemoryGovernanceStore } from "@maxima/governance-db";
 import {
-  CANONICAL_AGENT_IDS,
   DIRECTOR_TO_SUBORDINATES,
   EffectiveAgentSchema,
   PlaygroundPersonaSchema,
@@ -36,10 +35,15 @@ import { seedDevEnvironment } from "../dev-seed.js";
 import type { ModelResolver } from "../models/model-resolver.js";
 import { createScriptedModel, type ScriptedCall, type ScriptedReply } from "../models/scripted-model.js";
 import { createMaximaRuntime, type MaximaRuntime } from "../runtime.js";
+import { catalogoCanonicoDaEquipe, tamanhoDaEquipe } from "../hierarchy/equipes.js";
 
-/** Hierarquia espelhando o organograma (ADR-0011): 59 agentes e um POP canônico por especialista. */
-const TOTAL_CANONICOS = Object.values(CANONICAL_AGENT_IDS).length;
-const TOTAL_POPS_CANONICOS = Object.values(DIRECTOR_TO_SUBORDINATES).flat().length;
+/**
+ * Equipes por tipo de Organização (ADR-0012): a fazenda recebe Max, Auditor, as áreas da fazenda
+ * e a Ponte B2B; a Máxima, a equipe dela. Um POP canônico por especialista.
+ */
+const TOTAL_FAZENDA = tamanhoDaEquipe("cliente");
+const TOTAL_MAXIMA = tamanhoDaEquipe("interna");
+const TOTAL_POPS_FAZENDA = catalogoCanonicoDaEquipe("cliente").filter((d) => d.tier === 2).length;
 
 // ---------------------------------------------------------------------------
 // Modelos roteirizados
@@ -366,10 +370,13 @@ describe("Máxima Agent Studio", () => {
 
   // -------------------------------------------------------------------------
   describe("Agentes — catálogo efetivo", () => {
-    it("lista os 59 agentes canônicos com trainingConfig/source e a árvore efetiva", async () => {
+    it("lista a equipe da fazenda (canônicos com trainingConfig/source) e a árvore efetiva", async () => {
       const r = await call<{ total: number; agentes: EffectiveAgent[]; ocultos: string[] }>(h, "GET", orgPath(h.fx.aguaChapada, "/agentes"));
       expect(r.status).toBe(200);
-      expect(r.body.total).toBe(TOTAL_CANONICOS);
+      expect(r.body.total).toBe(TOTAL_FAZENDA);
+      // Nenhuma área da Máxima (nem o Arquiteto) na equipe da fazenda.
+      expect(r.body.agentes.filter((a) => a.front === "interna")).toEqual([]);
+      expect(r.body.agentes.some((a) => a.id === "arquiteto-agentes")).toBe(false);
       expect(r.body.ocultos).toEqual([]);
       for (const a of r.body.agentes) {
         EffectiveAgentSchema.parse(a);
@@ -390,8 +397,14 @@ describe("Máxima Agent Studio", () => {
 
       const tree = await call<{ total: number; arvore: unknown }>(h, "GET", `/api/admin/hierarchy?organizationId=${h.fx.aguaChapada}`);
       expect(tree.status).toBe(200);
-      expect(tree.body.total).toBe(TOTAL_CANONICOS);
+      expect(tree.body.total).toBe(TOTAL_FAZENDA);
       expect(JSON.stringify(tree.body.arvore)).toContain("fazenda-confinamento");
+
+      // A equipe da Máxima não tem áreas de fazenda nem a Ponte B2B.
+      const maxima = await call<{ total: number; agentes: EffectiveAgent[]; equipe: string }>(h, "GET", orgPath(h.fx.maxima, "/agentes"));
+      expect(maxima.body).toMatchObject({ total: TOTAL_MAXIMA, equipe: "maxima" });
+      expect(maxima.body.agentes.filter((a) => a.front === "cliente" || a.front === "ponte_b2b")).toEqual([]);
+      expect(maxima.body.agentes.some((a) => a.id === "arquiteto-agentes")).toBe(true);
     });
 
     it("cria Nível 2 customizado: listado, subordinado do Diretor, executável direto e delegável pelo Diretor — sem restart", async () => {
@@ -402,10 +415,10 @@ describe("Máxima Agent Studio", () => {
       expect(criado.body.dynamicRecordId).toBeTruthy();
 
       const lista = await call<{ total: number; agentes: EffectiveAgent[] }>(h, "GET", orgPath(h.fx.aguaChapada, "/agentes"));
-      expect(lista.body.total).toBe(TOTAL_CANONICOS + 1);
+      expect(lista.body.total).toBe(TOTAL_FAZENDA + 1);
       expect(lista.body.agentes.find((a) => a.id === "dir-negocios-pecuaria")!.subordinateIds).toContain(CUSTOM_ID);
       // Outra Organização não enxerga o agente customizado.
-      expect((await call<{ total: number }>(h, "GET", orgPath(h.fx.santaLuzia, "/agentes"))).body.total).toBe(TOTAL_CANONICOS);
+      expect((await call<{ total: number }>(h, "GET", orgPath(h.fx.santaLuzia, "/agentes"))).body.total).toBe(TOTAL_FAZENDA);
 
       // O grafo Mastra do Diretor foi reconstruído e agora contém o novo especialista.
       const graph = await h.runtime.agentManager.getGraph(h.fx.aguaChapada);
@@ -531,10 +544,10 @@ describe("Máxima Agent Studio", () => {
       expect(del.status).toBe(200);
       expect(del.body.modo).toBe("tombstone");
       const lista = await call<{ total: number; ocultos: string[] }>(h, "GET", orgPath(h.fx.aguaChapada, "/agentes"));
-      expect(lista.body.total).toBe(TOTAL_CANONICOS - 1);
+      expect(lista.body.total).toBe(TOTAL_FAZENDA - 1);
       expect(lista.body.ocultos).toEqual(["fazenda-questionador"]);
       expect((await call(h, "GET", orgPath(h.fx.aguaChapada, "/agentes/fazenda-questionador"))).status).toBe(404);
-      expect((await call<{ total: number }>(h, "GET", orgPath(h.fx.santaLuzia, "/agentes"))).body.total).toBe(TOTAL_CANONICOS);
+      expect((await call<{ total: number }>(h, "GET", orgPath(h.fx.santaLuzia, "/agentes"))).body.total).toBe(TOTAL_FAZENDA);
       const sim = await simulate(h, { senderPhone: PHONES.vitor, text: "Vale a pena simular esse cenario?", targetAgentId: "fazenda-questionador" });
       expect(sim.status).toBe("erro");
     });
@@ -613,7 +626,7 @@ describe("Máxima Agent Studio", () => {
     it("lista canônicos, cria POP customizado, valida, versiona, sobrescreve canônico e apaga", async () => {
       const lista = await call<{ total: number; skills: unknown[] }>(h, "GET", orgPath(h.fx.aguaChapada, "/skills"));
       expect(lista.status).toBe(200);
-      expect(lista.body.total).toBe(TOTAL_POPS_CANONICOS);
+      expect(lista.body.total).toBe(TOTAL_POPS_FAZENDA);
       for (const s of lista.body.skills) expect(SkillCatalogEntrySchema.parse(s).source).toBe("canonical_git");
 
       await call(h, "POST", orgPath(h.fx.aguaChapada, "/agentes"), customAgentBody());
@@ -675,7 +688,7 @@ describe("Máxima Agent Studio", () => {
         "GET",
         orgPath(h.fx.aguaChapada, "/skills"),
       );
-      expect(depois.body.total).toBe(TOTAL_POPS_CANONICOS + 1); // canônicos + o customizado
+      expect(depois.body.total).toBe(TOTAL_POPS_FAZENDA + 1); // canônicos + o customizado
       expect(depois.body.skills.find((s) => s.name === "sanidade-lote")).toMatchObject({ source: "custom", versao: 3 });
 
       // Override de um POP canônico do Git → versão 1 do override.
@@ -703,7 +716,7 @@ describe("Máxima Agent Studio", () => {
       expect((await call(h, "DELETE", orgPath(h.fx.aguaChapada, `/skills/${outroCanonico}`))).status).toBe(409);
       expect((await call(h, "DELETE", orgPath(h.fx.aguaChapada, `/skills/${canonical.frontmatter.name}`))).status).toBe(200);
       const final = await call<{ total: number; skills: Array<{ name: string; source: string }> }>(h, "GET", orgPath(h.fx.aguaChapada, "/skills"));
-      expect(final.body.total).toBe(TOTAL_POPS_CANONICOS);
+      expect(final.body.total).toBe(TOTAL_POPS_FAZENDA);
       expect(final.body.skills.every((s) => s.source === "canonical_git")).toBe(true);
     });
   });

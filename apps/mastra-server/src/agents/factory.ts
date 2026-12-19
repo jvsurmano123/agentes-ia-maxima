@@ -2,8 +2,9 @@
  * Fábrica dos agentes canônicos Mastra — hierarquia de 3 níveis espelhando o organograma
  * (ADR-0010 + ADR-0011): 3 estruturais, 12 áreas (Nível 1) e 44 especialistas (Nível 2).
  *
- * - Nível 0: `orquestrador` (o Max, Ponto Único; delega às áreas e ao `arquiteto-agentes`),
- *   `auditor-cross-model` (família de modelo distinta, sem histórico) e `arquiteto-agentes`.
+ * - Nível 0: `orquestrador` (o Max, Ponto Único; delega às áreas e, na Máxima, ao `arquiteto-agentes`),
+ *   `auditor-cross-model` (família de modelo distinta, sem histórico) e `arquiteto-agentes` (só na
+ *   equipe da Máxima — ADR-0012).
  * - Nível 1: áreas do organograma com `agents` = seus especialistas (delegação nativa
  *   `agent-<id>`), consolidando as respostas.
  * - Nível 2: especialistas com `tools` dinâmicas (ToolRegistry + Ferramentas Determinísticas +
@@ -74,11 +75,12 @@ export interface AgentFactoryDeps {
 }
 
 export interface HierarchyAgents {
-  /** Todos os agentes canônicos, indexados pelo id canônico. */
+  /** Todos os agentes do catálogo, indexados pelo id. */
   all: Record<string, Agent>;
   orquestrador: Agent;
   auditor: Agent;
-  arquiteto: Agent;
+  /** Só na equipe da Máxima (ADR-0012): as fazendas não têm Arquiteto. */
+  arquiteto: Agent | null;
   directors: Record<string, Agent>;
   specialists: Record<string, Agent>;
 }
@@ -505,8 +507,18 @@ async function orgSkillDocuments(
     .map((doc) => retag(def, doc));
 }
 
-export function createSpecialistSkillsResolver(deps: AgentFactoryDeps, def: MaximaAgentDefinition): AgentSkillsResolver {
+/**
+ * POPs do especialista: canônicos (Git) + versões vigentes das camadas do catálogo (`orgSkills`,
+ * já resolvidas pelo `DynamicAgentManager`: Modelo Fazenda e Organização). Sem `orgSkills`
+ * (grafo canônico), lê as versões da Organização efetiva no store.
+ */
+export function createSpecialistSkillsResolver(
+  deps: AgentFactoryDeps,
+  def: MaximaAgentDefinition,
+  orgSkills?: readonly SkillPopDocument[],
+): AgentSkillsResolver {
   const canonical = deps.canonicalSkills.filter((doc) => skillAppliesTo(def, doc)).map((doc) => retag(def, doc));
+  const doCatalogo = orgSkills ? orgSkills.filter((doc) => skillAppliesTo(def, doc)).map((doc) => retag(def, doc)) : null;
   return async ({ requestContext }) => {
     const ctx = getMaximaContext(requestContext);
     if (!ctx) return [];
@@ -516,7 +528,7 @@ export function createSpecialistSkillsResolver(deps: AgentFactoryDeps, def: Maxi
     const load = async () => {
       const [org, orgDynamicSkills] = await Promise.all([
         deps.store.getOrganizacao(effOrg),
-        orgSkillDocuments(deps.store, effOrg, def),
+        doCatalogo ? Promise.resolve(doCatalogo) : orgSkillDocuments(deps.store, effOrg, def),
       ]);
       const resolved = resolveSkillsForContext({
         requestContext: {
@@ -610,6 +622,8 @@ export interface HierarchyBuildInput {
   definitions: readonly MaximaAgentDefinition[];
   training?: ReadonlyMap<string, AgentTrainingConfig>;
   explicitModels?: ReadonlyMap<string, string>;
+  /** POPs vigentes das camadas do catálogo (Modelo Fazenda + Organização), já resolvidos. */
+  orgSkills?: readonly SkillPopDocument[];
 }
 
 function modelFor(deps: AgentFactoryDeps, spec: EffectiveAgentSpec) {
@@ -639,7 +653,7 @@ function memoryConfigFor(deps: AgentFactoryDeps) {
   };
 }
 
-export function buildSpecialist(deps: AgentFactoryDeps, spec: EffectiveAgentSpec): Agent {
+export function buildSpecialist(deps: AgentFactoryDeps, spec: EffectiveAgentSpec, orgSkills?: readonly SkillPopDocument[]): Agent {
   const def = spec.def;
   const estavel = [NUCLEO_MAXIMA, ANTI_CRYSTALLIZATION_INSTRUCTIONS, renderIdentidade(def), formatTrainingInstructions(spec.training)];
   return new Agent({
@@ -656,7 +670,7 @@ export function buildSpecialist(deps: AgentFactoryDeps, spec: EffectiveAgentSpec
     },
     model: modelFor(deps, spec),
     tools: async ({ requestContext }) => resolveSpecialistTools(deps, def, requestContext),
-    skills: createSpecialistSkillsResolver(deps, def),
+    skills: createSpecialistSkillsResolver(deps, def, orgSkills),
     ...memoryConfigFor(deps),
     inputProcessors: [trailProcessor(def.id), rbacGuard(def, { skillMinNivel: skillMinNivel(deps, def) })],
   });
@@ -691,14 +705,14 @@ export function buildOrquestrador(
   deps: AgentFactoryDeps,
   spec: EffectiveAgentSpec,
   directors: ReadonlyArray<{ def: MaximaAgentDefinition; agent: Agent }>,
-  arquiteto: Agent,
+  arquiteto: Agent | null,
 ): Agent {
   const def = spec.def;
   const memory = deps.memory ?? null;
   const estavel = [
     NUCLEO_MAXIMA,
     ANTI_CRYSTALLIZATION_INSTRUCTIONS,
-    renderIdentidade(def, { areas: directors.map((d) => d.def) }),
+    renderIdentidade(def, { areas: directors.map((d) => d.def), comArquiteto: arquiteto !== null }),
     formatTrainingInstructions(spec.training),
   ];
   return new Agent({
@@ -715,7 +729,7 @@ export function buildOrquestrador(
       const fronts = allowedFrontsFor(ctx.organizationTipo, ctx.targetOrganizationId !== null);
       const visible: Record<string, Agent> = {};
       for (const d of directors) if (fronts.includes(d.def.front)) visible[d.def.id] = d.agent;
-      visible["arquiteto-agentes"] = arquiteto;
+      if (arquiteto) visible["arquiteto-agentes"] = arquiteto;
       return visible;
     },
     ...(memory
@@ -807,7 +821,7 @@ export function createHierarchyAgents(deps: AgentFactoryDeps, input?: HierarchyB
   };
 
   const specialists: Record<string, Agent> = {};
-  for (const def of definitions) if (def.tier === 2) specialists[def.id] = buildSpecialist(deps, specOf(def));
+  for (const def of definitions) if (def.tier === 2) specialists[def.id] = buildSpecialist(deps, specOf(def), input?.orgSkills);
 
   const directors: Record<string, Agent> = {};
   const activeDirectors: Array<{ def: MaximaAgentDefinition; agent: Agent }> = [];
@@ -821,12 +835,14 @@ export function createHierarchyAgents(deps: AgentFactoryDeps, input?: HierarchyB
     if (def.status === "ativo") activeDirectors.push({ def, agent: directors[def.id]! });
   }
   const auditor = buildAuditor(deps, specOf(req("auditor-cross-model")));
-  const arquiteto = buildArquiteto(deps, specOf(req("arquiteto-agentes")));
+  // O Arquiteto só existe na equipe da Máxima (ADR-0012).
+  const arquitetoDef = byId.get("arquiteto-agentes");
+  const arquiteto = arquitetoDef ? buildArquiteto(deps, specOf(arquitetoDef)) : null;
   const orquestrador = buildOrquestrador(deps, specOf(req("orquestrador")), activeDirectors, arquiteto);
   const all: Record<string, Agent> = {
     orquestrador,
     "auditor-cross-model": auditor,
-    "arquiteto-agentes": arquiteto,
+    ...(arquiteto ? { "arquiteto-agentes": arquiteto } : {}),
     ...directors,
     ...specialists,
   };

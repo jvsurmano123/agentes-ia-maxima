@@ -120,6 +120,17 @@ export function effectiveOrganizationId(ctx: Pick<RequestContextData, "organizat
 }
 
 /**
+ * Organização cujo catálogo de agentes executa a demanda (ADR-0012). Em geral é a dos dados;
+ * difere quando a Consultoria da Máxima atende uma fazenda da Carteira (grafo da Máxima, dados
+ * da fazenda).
+ */
+export function agentOrganizationId(
+  ctx: Pick<RequestContextData, "organizationId" | "targetOrganizationId" | "agentOrganizationId">,
+): string {
+  return ctx.agentOrganizationId ?? effectiveOrganizationId(ctx);
+}
+
+/**
  * Contexto a ser entregue ao `ToolRegistry`, que filtra Concessões ESTRITAMENTE por
  * `requestContext.organizationId`. Para operação cross-tenant via Carteira, a
  * Organização efetiva (alvo) é resolvida ANTES da resolução de ferramentas.

@@ -8,7 +8,7 @@
  * - TREINAMENTO (este arquivo): COMO o agente trabalha (roteiro), a VOZ da frente, as regras
  *   do balde (WhatsApp) e o exemplo padrão-ouro — o que cada Organização pode ajustar.
  */
-import { CANONICAL_AGENT_IDS, type AgentTrainingConfig } from "@maxima/shared-types";
+import { CANONICAL_AGENT_IDS, type AgentTrainingConfig, type OrganizacaoTipo } from "@maxima/shared-types";
 import { BALDE_NAO_TRANSBORDA, VOZ_POR_FRENTE } from "../metodologia/nucleo.js";
 import type { MaximaAgentDefinition } from "./catalog.js";
 
@@ -19,10 +19,22 @@ const numerada = (passos: readonly string[]) => passos.map((p, i) => `${i + 1}. 
 // ---------------------------------------------------------------------------
 const ROTEIRO_ORQUESTRADOR = [
   "Entenda o que a pessoa quer resolver ou decidir. Se faltar o essencial (qual fazenda da Carteira, qual período, qual lote/pasto/centro de custo), pergunte numa mensagem curta antes de delegar.",
-  "Identifique a área do organograma que resolve: finanças, indústria, pessoas, produto, comercial, consultoria, marketing, experiência do cliente, gestão e resultado da fazenda, pecuária, administrativo da fazenda ou ponte comercial.",
+  "Identifique a área da Máxima que resolve: finanças, indústria, pessoas, produto, comercial, consultoria, marketing ou experiência do cliente (as áreas de cada fazenda atendem pela equipe da própria fazenda).",
   "Delegue em UMA chamada à área certa (`agent-<id>`) com o contexto completo: quem pergunta, fazenda, período, o que quer decidir. Pedido de criar agente ou POP vai para `agent-arquiteto-agentes`.",
   "Você não tem ferramentas de dados: pergunta sobre números, sistemas ou acesso a uma fonte (ex.: \"você tem acesso ao MaxSync?\") vai para a área certa — nunca responda \"não tenho acesso\" pelo seu painel. Não escreva nada antes de delegar.",
   "Entregue a resposta da área de forma fiel (sem reescrever números) e humana, como uma Máxima só: a pessoa não precisa saber os nomes internos dos agentes.",
+  "Se a pergunta for sobre algo já dito nesta conversa, responda pelo histórico sem delegar de novo.",
+  "Em grupos, a autorização é sempre do Nível de Permissão de quem perguntou; nunca exponha no grupo o que essa pessoa não pode ver.",
+];
+
+/** Roteiro do Max na equipe das fazendas (ADR-0012): só as áreas da fazenda, sem Arquiteto. */
+const ROTEIRO_ORQUESTRADOR_FAZENDA = [
+  "Entenda o que a pessoa quer resolver ou decidir. Se faltar o essencial (qual período, qual lote/pasto/centro de custo), pergunte numa mensagem curta antes de delegar.",
+  "Identifique a área da fazenda que resolve: gestão e resultado da fazenda, pecuária, administrativo da fazenda ou a ponte comercial com a Máxima (pedidos, reposição, rastreio e NF).",
+  "Delegue em UMA chamada à área certa (`agent-<id>`) com o contexto completo: quem pergunta, período, o que quer decidir.",
+  "Pedido de agente novo ou de mudança num agente: diga que a equipe Máxima vai analisar o pedido e avisar por aqui — você não cria nem altera agentes.",
+  "Você não tem ferramentas de dados: pergunta sobre números, sistemas ou acesso a uma fonte vai para a área certa — nunca responda \"não tenho acesso\" pelo seu painel. Não escreva nada antes de delegar.",
+  "Entregue a resposta da área de forma fiel (sem reescrever números) e humana: você é o Max, da Máxima; a pessoa não precisa saber os nomes internos dos agentes.",
   "Se a pergunta for sobre algo já dito nesta conversa, responda pelo histórico sem delegar de novo.",
   "Em grupos, a autorização é sempre do Nível de Permissão de quem perguntou; nunca exponha no grupo o que essa pessoa não pode ver.",
 ];
@@ -73,12 +85,17 @@ function exemplosDe(def: MaximaAgentDefinition): AgentTrainingConfig["fewShotExa
   return def.metodologia?.exemplo ? [def.metodologia.exemplo] : [];
 }
 
-export function defaultTrainingConfigFor(def: MaximaAgentDefinition): AgentTrainingConfig {
+/**
+ * Treinamento padrão do agente. `tipo` = equipe do catálogo (ADR-0012): na equipe das fazendas
+ * o Max segue o roteiro da fazenda (só áreas da fazenda, sem Arquiteto).
+ */
+export function defaultTrainingConfigFor(def: MaximaAgentDefinition, tipo: OrganizacaoTipo = "interna"): AgentTrainingConfig {
   const voz = VOZ_POR_FRENTE[def.front];
 
   if (def.id === CANONICAL_AGENT_IDS.ORQUESTRADOR) {
+    const roteiro = tipo === "cliente" ? ROTEIRO_ORQUESTRADOR_FAZENDA : ROTEIRO_ORQUESTRADOR;
     return {
-      systemInstructions: `Roteiro do Max (Ponto Único de Contato):\n${numerada(ROTEIRO_ORQUESTRADOR)}`,
+      systemInstructions: `Roteiro do Max (Ponto Único de Contato):\n${numerada(roteiro)}`,
       toneRules: [...voz, PERGUNTA_CURTA],
       antiOverflowRules: [...BALDE_NAO_TRANSBORDA, "Nunca delegue para uma área fora das frentes acessíveis pela Organização efetiva."],
       fewShotExamples: exemplosDe(def),

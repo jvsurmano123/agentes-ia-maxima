@@ -7,6 +7,7 @@
  */
 import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
+import { agenteNaEquipe, type OrganizacaoTipo } from "@maxima/shared-types";
 import type { MaximaAgentDefinition } from "./catalog.js";
 
 const INICIO_SECAO_DOC01 = "## 5. Catálogo de Agentes";
@@ -36,6 +37,16 @@ export function mapearPastasDosPops(sopsDir: string): Map<string, string> {
   return mapa;
 }
 
+/** Equipes por tipo de Organização (ADR-0012): quantos agentes e quais Diretorias cada uma recebe. */
+function equipes(catalogo: readonly MaximaAgentDefinition[]) {
+  const da = (tipo: OrganizacaoTipo) => {
+    const agentes = catalogo.filter((a) => agenteNaEquipe(a, tipo));
+    const diretorias = [...new Set(agentes.filter((a) => a.tier === 1).map((a) => a.metodologia?.diretoria ?? "Outros"))];
+    return { agentes, diretorias };
+  };
+  return { maxima: da("interna"), fazenda: da("cliente") };
+}
+
 function porNivel(catalogo: readonly MaximaAgentDefinition[]) {
   return {
     estruturais: catalogo.filter((a) => a.tier === 0),
@@ -53,7 +64,17 @@ export function renderCatalogoAgentes(
   const L: string[] = [];
   L.push("# Catálogo Hierárquico de Agentes, Diretores e POPs (Mastra Skills)", "");
   L.push(
-    `> Gerado a partir de \`apps/mastra-server/src/hierarchy/catalog.ts\` (ADR-0010 e ADR-0011) com \`pnpm docs:catalogo\` — não edite à mão. A hierarquia **espelha o organograma real**: Nível 0 (estrutural) → Nível 1 (**${diretores.length} Diretores de área**, que coordenam e delegam) → Nível 2 (**${especialistas.length} especialistas**, um POP cada). Total: **${catalogo.length} agentes canônicos**. Todo acesso passa pelo Ponto Único de Contato (o Max) no WhatsApp.`,
+    `> Gerado a partir de \`apps/mastra-server/src/hierarchy/catalog.ts\` (ADR-0010, ADR-0011 e ADR-0012) com \`pnpm docs:catalogo\` — não edite à mão. A hierarquia **espelha o organograma real**: Nível 0 (estrutural) → Nível 1 (**${diretores.length} Diretores de área**, que coordenam e delegam) → Nível 2 (**${especialistas.length} especialistas**, um POP cada). Total: **${catalogo.length} agentes canônicos**. Todo acesso passa pelo Ponto Único de Contato (o Max) no WhatsApp.`,
+    "",
+  );
+  const { maxima, fazenda } = equipes(catalogo);
+  L.push("## Equipes por tipo de Organização (ADR-0012)", "");
+  L.push("| Equipe | Quem recebe | Agentes | Diretorias |", "|---|---|---|---|");
+  L.push(`| **Máxima** | a Organização interna | ${maxima.agentes.length} | ${maxima.diretorias.join("; ")} |`);
+  L.push(`| **Fazenda** (base do Modelo Fazenda) | cada Organização cliente | ${fazenda.agentes.length} | ${fazenda.diretorias.join("; ")} |`);
+  L.push(
+    "",
+    'O Max e o Auditor estão nas duas equipes; o Arquiteto, só na Máxima. Na fazenda, o Max se apresenta como "Max, da Máxima" e só oferece as áreas da fazenda. Toda fazenda herda o **Modelo Fazenda**, mantido pela Máxima, e pode ter Ajustes próprios e Agentes Exclusivos. As seções abaixo listam o manifesto completo, Diretoria por Diretoria.',
     "",
   );
   L.push("## O que todo agente recebe (metodologia em camadas)", "");
@@ -117,6 +138,11 @@ export function atualizarSecaoCatalogoDoc01(doc01: string, catalogo: readonly Ma
   const S: string[] = [`${INICIO_SECAO_DOC01} (${catalogo.length} agentes espelhando o organograma)`, ""];
   S.push(
     `Todos acessíveis pelo **Ponto Único de Contato** (o Max). A hierarquia espelha o organograma real da Máxima e de cada fazenda (ADR-0011): ${estruturais.length} estruturais, ${diretores.length} Diretores de área e ${especialistas.length} especialistas, cada especialista com um POP. Lista completa, com POPs, ferramentas e travas: [03-catalogo-agentes-e-pops.md](03-catalogo-agentes-e-pops.md).`,
+    "",
+  );
+  const { maxima, fazenda } = equipes(catalogo);
+  S.push(
+    `Cada Organização recebe só a equipe do seu tipo (ADR-0012): a **Máxima** tem ${maxima.agentes.length} agentes (com o Arquiteto); cada **fazenda** tem ${fazenda.agentes.length}, herdados do **Modelo Fazenda** que a Máxima mantém, além dos Ajustes e Agentes Exclusivos dela.`,
     "",
   );
   S.push("| Frente | Diretor de área | Especialistas |", "|---|---|---|");

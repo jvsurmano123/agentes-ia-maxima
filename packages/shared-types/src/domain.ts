@@ -81,6 +81,12 @@ export const RequestContextDataSchema = z.object({
   organizationSlug: z.string(),
   organizationTipo: OrganizacaoTipoSchema,
   targetOrganizationId: z.string().uuid().nullable().default(null),
+  /**
+   * Organização cujo catálogo de agentes executa a demanda (ADR-0012), quando difere da
+   * Organização dos dados (`targetOrganizationId ?? organizationId`): ex.: a Consultoria da
+   * Máxima atendendo, via Carteira, com os dados de uma fazenda. Ausente = a dos dados.
+   */
+  agentOrganizationId: z.string().uuid().optional(),
   userId: z.string().uuid(),
   userName: z.string(),
   userPhone: z.string().optional(),

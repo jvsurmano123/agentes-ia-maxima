@@ -94,12 +94,24 @@ export function emptyTrainingConfig(): AgentTrainingConfig {
 // ---------------------------------------------------------------------------
 // Origem e visão efetiva do agente
 // ---------------------------------------------------------------------------
-/** Origem persistida no GovernanceStore (`agentes_dinamicos.origin`). */
-export const AgentOriginSchema = z.enum(["canonical_override", "custom", "architect_sandbox"]);
+/**
+ * Origem persistida no GovernanceStore (`agentes_dinamicos.origin`):
+ * - `canonical_override`: ajuste de um agente canônico (Git) nesta camada;
+ * - `modelo_override`: ajuste, numa fazenda, de um agente criado no Modelo Fazenda (ADR-0012);
+ * - `custom`: agente criado nesta camada (exclusivo dela);
+ * - `architect_sandbox`: proposto pelo Arquiteto.
+ */
+export const AgentOriginSchema = z.enum(["canonical_override", "modelo_override", "custom", "architect_sandbox"]);
 export type AgentOrigin = z.infer<typeof AgentOriginSchema>;
 
+/** Origens que são AJUSTE de um agente herdado (definição parcial; status `null` = herda). */
+export const ORIGENS_DE_AJUSTE: readonly AgentOrigin[] = ["canonical_override", "modelo_override"];
+export function ehOrigemDeAjuste(origin: AgentOrigin): boolean {
+  return ORIGENS_DE_AJUSTE.includes(origin);
+}
+
 /** Origem exibida no Studio: `canonical` = template do Git sem override na Organização. */
-export const AgentSourceSchema = z.enum(["canonical", "canonical_override", "custom", "architect_sandbox"]);
+export const AgentSourceSchema = z.enum(["canonical", "canonical_override", "modelo_override", "custom", "architect_sandbox"]);
 export type AgentSource = z.infer<typeof AgentSourceSchema>;
 
 export const AgentStatusSchema = z.enum(["ativo", "sandbox", "inativo"]);
@@ -119,6 +131,46 @@ export const DiretoriaAgenteSchema = z.enum([
 ]);
 export type DiretoriaAgente = z.infer<typeof DiretoriaAgenteSchema>;
 
+// ---------------------------------------------------------------------------
+// Herança (selos do Studio)
+// ---------------------------------------------------------------------------
+/** Camada onde o agente nasce. */
+export const CamadaOrigemSchema = z.enum(["padrao", "modelo_fazenda", "organizacao"]);
+export type CamadaOrigem = z.infer<typeof CamadaOrigemSchema>;
+
+/**
+ * Estado do agente no catálogo exibido:
+ * - `padrao`: como veio da camada de cima (Git, ou Modelo quando o catálogo é uma fazenda), sem ajuste aqui;
+ * - `ajustado`: herdado, com ajuste nesta camada;
+ * - `exclusivo`: criado nesta camada (não existe na camada de cima).
+ */
+export const EstadoHerancaSchema = z.enum(["padrao", "ajustado", "exclusivo"]);
+export type EstadoHeranca = z.infer<typeof EstadoHerancaSchema>;
+
+export const HerancaAgenteSchema = z.object({
+  origem: CamadaOrigemSchema,
+  estado: EstadoHerancaSchema,
+  /** Campos da definição ajustados nesta camada. */
+  camposAjustados: z.array(z.string()).default([]),
+  /** Seções do treinamento ajustadas nesta camada. */
+  secoesAjustadas: z.array(z.string()).default([]),
+  /** O status foi ajustado nesta camada (`false` = herda). */
+  statusAjustado: z.boolean().default(false),
+  /** Na fazenda: o Modelo também ajustou este agente (algo veio do Modelo, não do Git). */
+  ajustadoNoModelo: z.boolean().default(false),
+});
+export type HerancaAgente = z.infer<typeof HerancaAgenteSchema>;
+
+/** Agente oculto no catálogo (painel "Agentes ocultos"). */
+export const AgenteOcultoSchema = z.object({
+  agentId: z.string(),
+  nome: z.string(),
+  /** Onde foi ocultado: nesta camada (pode restaurar aqui) ou no Modelo (só o Modelo restaura). */
+  ocultoEm: z.enum(["organizacao", "modelo_fazenda"]),
+  podeRestaurar: z.boolean(),
+});
+export type AgenteOculto = z.infer<typeof AgenteOcultoSchema>;
+
 /** Agente efetivo de uma Organização (catálogo canônico ⊕ overrides/customizados − tombstones). */
 export const EffectiveAgentSchema = AgentDefinitionSchema.extend({
   trainingConfig: AgentTrainingConfigSchema,
@@ -132,8 +184,22 @@ export const EffectiveAgentSchema = AgentDefinitionSchema.extend({
   atualizadoEm: z.string().nullable().default(null),
   /** Ausente em respostas antigas/preview offline: o Admin Web herda do Diretor ou usa "Outros". */
   diretoria: DiretoriaAgenteSchema.optional(),
+  /** Herança por camada (ADR-0012): de onde vem e o que foi ajustado nesta camada. */
+  heranca: HerancaAgenteSchema.optional(),
 });
 export type EffectiveAgent = z.infer<typeof EffectiveAgentSchema>;
+
+/** `GET /api/admin/organizacoes/:orgId/agentes[?escopo=modelo_fazenda]`. */
+export interface ListaAgentesEfetivosResponse {
+  total: number;
+  agentes: EffectiveAgent[];
+  /** Ids ocultos (compatibilidade). */
+  ocultos: string[];
+  /** Ocultos com nome e se esta camada pode restaurar. */
+  ocultosDetalhe?: AgenteOculto[];
+  /** Equipe exibida: `maxima`, `modelo_fazenda` ou `fazenda`. */
+  equipe?: "maxima" | "modelo_fazenda" | "fazenda";
+}
 
 // ---------------------------------------------------------------------------
 // Requests REST do Studio — Agentes
@@ -185,7 +251,14 @@ export type CreateAgentRequest = z.input<typeof CreateAgentRequestSchema>;
 export const UpdateAgentRequestSchema = z
   .object({ ...EditableAgentFields, trainingConfig: AgentTrainingConfigSchema })
   .partial()
-  .extend({ ator: AtorRefSchema.optional() });
+  .extend({
+    ator: AtorRefSchema.optional(),
+    /**
+     * Só no Modelo Fazenda: aplica também nas fazendas com ajuste próprio nas partes
+     * alteradas (apaga o ajuste daquela parte nelas). Padrão: respeita os ajustes.
+     */
+    aplicarEmTodas: z.boolean().optional(),
+  });
 export type UpdateAgentRequest = z.input<typeof UpdateAgentRequestSchema>;
 
 /** `POST /api/admin/organizacoes/:orgId/agentes/:agentId/clonar`. */
@@ -208,7 +281,12 @@ export type DeleteAgentResult = z.infer<typeof DeleteAgentResultSchema>;
 // ---------------------------------------------------------------------------
 // POPs / Skills (`SKILL.md`) com histórico de versões
 // ---------------------------------------------------------------------------
-export const SkillSourceSchema = z.enum(["canonical_git", "organization_override", "custom"]);
+/**
+ * Origem do POP exibido: `canonical_git` (só Git), `modelo_fazenda` (versão do Modelo Fazenda,
+ * herdada pela fazenda), `organization_override` (versão desta camada sobre um POP herdado) e
+ * `custom` (POP criado nesta camada).
+ */
+export const SkillSourceSchema = z.enum(["canonical_git", "modelo_fazenda", "organization_override", "custom"]);
 export type SkillSource = z.infer<typeof SkillSourceSchema>;
 
 /** Snapshot imutável de uma versão de POP da Organização (`skills_dinamicas`). */
@@ -248,6 +326,15 @@ export const SkillCatalogEntrySchema = z.object({
   instructions: z.string(),
   references: z.record(z.string(), z.string()).default({}),
   atualizadoEm: z.string().nullable().default(null),
+  /** Herança por camada (ADR-0012): POP herdado (Git/Modelo), ajustado aqui ou exclusivo desta camada. */
+  heranca: z
+    .object({
+      origem: CamadaOrigemSchema,
+      estado: EstadoHerancaSchema,
+      /** Na fazenda: o Modelo tem versão própria deste POP. */
+      ajustadoNoModelo: z.boolean().default(false),
+    })
+    .optional(),
 });
 export type SkillCatalogEntry = z.infer<typeof SkillCatalogEntrySchema>;
 
@@ -264,6 +351,8 @@ export const UpsertSkillRequestSchema = z.object({
   status: AgentStatusSchema.optional(),
   notaVersao: z.string().max(500).optional(),
   ator: AtorRefSchema.optional(),
+  /** Só no Modelo Fazenda: apaga as versões próprias das fazendas deste POP (passam a seguir o Modelo). */
+  aplicarEmTodas: z.boolean().optional(),
 });
 export type UpsertSkillRequest = z.input<typeof UpsertSkillRequestSchema>;
 
