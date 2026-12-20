@@ -8,6 +8,7 @@
 import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { agenteNaEquipe, type OrganizacaoTipo } from "@maxima/shared-types";
+import { METODOLOGIA_DETERMINISTIC_TOOL_IDS } from "../agents/factory.js";
 import type { MaximaAgentDefinition } from "./catalog.js";
 
 const INICIO_SECAO_DOC01 = "## 5. Catálogo de Agentes";
@@ -120,8 +121,10 @@ export function renderCatalogoAgentes(
           ]
             .filter(Boolean)
             .join("; ") || "—";
+        // Ferramentas Determinísticas reais do agente: as do catálogo + as globais da metodologia (ex.: avaliarDesvioMeta).
+        const ferramentasDeterministicas = [...new Set([...s.deterministicToolIds, ...METODOLOGIA_DETERMINISTIC_TOOL_IDS])];
         L.push(
-          `| \`${s.id}\` — ${esc(s.nome)}<br>${esc(s.descricao)} | \`${s.skillIds[0] ?? "—"}\` | ${s.minNivelPermissao} | ${code(s.deterministicToolIds)} | ${code(s.requiredExternalCapabilities)} | ${travas} |`,
+          `| \`${s.id}\` — ${esc(s.nome)}<br>${esc(s.descricao)} | \`${s.skillIds[0] ?? "—"}\` | ${s.minNivelPermissao} | ${code(ferramentasDeterministicas)} | ${code(s.requiredExternalCapabilities)} | ${travas} |`,
         );
       }
     }

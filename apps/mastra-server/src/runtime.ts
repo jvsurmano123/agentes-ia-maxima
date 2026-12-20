@@ -549,6 +549,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
           baseUrl: config.whatsapp.evolutionBaseUrl,
           apiKey: config.whatsapp.evolutionApiKey,
           ...(config.whatsapp.webhookSecret ? { webhookSecret: config.whatsapp.webhookSecret } : {}),
+          ...(config.whatsapp.allowUnsignedWebhooks ? { allowUnsignedWebhooks: true } : {}),
           ...(config.whatsapp.webhookPublicUrl ? { webhookUrl: config.whatsapp.webhookPublicUrl } : {}),
           sessions: config.waha.sessions,
         }) as ChannelDriver,
@@ -562,6 +563,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
           baseUrl: config.waha.baseUrl,
           ...(config.waha.apiKey ? { apiKey: config.waha.apiKey } : {}),
           ...(config.whatsapp.webhookSecret ? { webhookSecret: config.whatsapp.webhookSecret } : {}),
+          ...(config.whatsapp.allowUnsignedWebhooks ? { allowUnsignedWebhooks: true } : {}),
           ...(config.whatsapp.webhookPublicUrl ? { webhookUrl: config.whatsapp.webhookPublicUrl } : {}),
           sessions: config.waha.sessions,
         }) as ChannelDriver,
@@ -570,7 +572,10 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     }
 
     return {
-      driver: new InMemoryChannelDriver({ sessions: config.waha.sessions }) as ChannelDriver,
+      driver: new InMemoryChannelDriver({
+        sessions: config.waha.sessions,
+        ...(config.whatsapp.allowUnsignedWebhooks ? { allowUnsignedWebhooks: true } : {}),
+      }) as ChannelDriver,
       queue: new InMemoryMessageQueue() as MessageQueue,
     };
   })();
