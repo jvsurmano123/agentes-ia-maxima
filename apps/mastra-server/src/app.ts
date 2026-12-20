@@ -70,6 +70,7 @@ const ERROR_STATUS: Record<GovernanceErrorCode, number> = {
   ORGANIZACAO_INTERNA_PROTEGIDA: 422,
   ORGANIZACAO_INTERNA_UNICA: 422,
   COFRE_SEM_CHAVE_MESTRA: 503,
+  SALVAGUARDA_CANONICA_PROTEGIDA: 422,
 };
 
 /** Intervalo do keep-alive (`ping`) do Playground ao vivo. */
@@ -205,14 +206,16 @@ export function bearerAuth(token: string): MiddlewareHandler {
   };
 }
 
-async function body<T extends z.ZodType>(c: Context, schema: T): Promise<z.infer<T>> {
-  let raw: unknown;
+async function rawBody(c: Context): Promise<unknown> {
   try {
-    raw = await c.req.json();
+    return await c.req.json();
   } catch {
     throw new GovernanceError("ENTRADA_INVALIDA", "Corpo JSON inválido.");
   }
-  return schema.parse(raw);
+}
+
+async function body<T extends z.ZodType>(c: Context, schema: T): Promise<z.infer<T>> {
+  return schema.parse(await rawBody(c));
 }
 
 const AprovadorSchema = z.object({ userId: z.string().uuid(), organizationId: z.string().uuid() });
@@ -516,8 +519,13 @@ export function createApp(runtime: MaximaRuntime, options: CreateAppOptions = {}
     c.json(await manager.getEffectiveAgent(c.req.param("orgId"), c.req.param("agentId"), camadaDe(c))),
   );
   admin.put("/organizacoes/:orgId/agentes/:agentId", async (c) => {
-    const input = await body(c, UpdateAgentRequestSchema);
-    return c.json(await manager.updateAgent(c.req.param("orgId"), c.req.param("agentId"), input, escritaDe(c)));
+    const raw = await rawBody(c);
+    const input = UpdateAgentRequestSchema.parse(raw);
+    // `irreversibleActions` não é editável pelo schema (ADR-0017): se vier no corpo tentando
+    // remover ações herdadas, o manager recusa com 422 em vez de ignorar silenciosamente.
+    const trazAcoes = raw !== null && typeof raw === "object" && "irreversibleActions" in raw;
+    const extras = trazAcoes ? { irreversibleActions: (raw as Record<string, unknown>).irreversibleActions } : undefined;
+    return c.json(await manager.updateAgent(c.req.param("orgId"), c.req.param("agentId"), input, escritaDe(c), extras));
   });
   // Prévia de impacto de uma mudança no Modelo Fazenda (nada é gravado).
   admin.post("/organizacoes/:orgId/agentes/:agentId/impacto", async (c) => {
