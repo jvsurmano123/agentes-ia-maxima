@@ -64,4 +64,11 @@ describe("Admin do Max · gaveta de navegação mobile (SAA-32b)", () => {
     expect(gaveta).toContain('consulta.removeEventListener("change"');
     expect(gaveta).not.toContain("onKeyDown={aoTeclar}");
   });
+
+  it("em <= 820px o conteúdo ocupa a linha toda, o gatilho não encolhe e o topo da gaveta não cede (QA B1-B3)", () => {
+    const movel = css.slice(css.indexOf("@media (max-width: 820px)"));
+    expect(movel).toMatch(/\.app-shell\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\);/);
+    expect(movel).toMatch(/\.topbar \.icon-btn\.mobile-nav-trigger\s*\{[^}]*flex:\s*0 0 44px;/);
+    expect(css).toMatch(/\.drawer \.sidebar-top\s*\{[^}]*flex-shrink:\s*0;/);
+  });
 });
