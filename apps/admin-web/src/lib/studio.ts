@@ -4,12 +4,14 @@
  * aviso de independência cross-model e composição de POPs (`SKILL.md`).
  */
 import {
+  AcaoIrreversivelTipoSchema,
   CANONICAL_AGENT_IDS,
   STUDIO_MODEL_OPTIONS,
   isCrossModelIndependent,
   isStructuralAgentId,
   lerModeloDeConexao,
   modelFamilyOf,
+  type AcaoIrreversivelTipo,
   type AgentFront,
   type AgentSource,
   type AgentStatus,
@@ -874,7 +876,43 @@ export function guardaExclusaoSkill(
   return { permitido: true, motivo: "POP criado nesta camada: todas as versões dele serão removidas." };
 }
 
-export function frontmatterPadraoSkill(agente: Pick<EffectiveAgent, "id" | "parentDirectorId" | "front" | "minNivelPermissao" | "deterministicToolIds" | "requiredExternalCapabilities" | "requiresCrossModelAudit" | "hasIrreversibleActions" | "tier">): SkillPopFrontmatter {
+/** Sugestões de capacidades externas derivadas do catálogo efetivo carregado (sem lista fixa). */
+export function capacidadesExternasCanonicas(
+  agentes: readonly Pick<EffectiveAgent, "requiredExternalCapabilities">[],
+): string[] {
+  const nomes = new Set<string>();
+  for (const agente of agentes) {
+    for (const capacidade of agente.requiredExternalCapabilities) {
+      const limpa = capacidade.trim();
+      if (limpa) nomes.add(limpa);
+    }
+  }
+  return [...nomes].sort();
+}
+
+export function frontmatterPadraoSkill(
+  agente: Pick<
+    EffectiveAgent,
+    | "id"
+    | "parentDirectorId"
+    | "front"
+    | "minNivelPermissao"
+    | "deterministicToolIds"
+    | "requiredExternalCapabilities"
+    | "requiresCrossModelAudit"
+    | "hasIrreversibleActions"
+    | "irreversibleActions"
+    | "tier"
+  >,
+): SkillPopFrontmatter {
+  let acaoIrreversivel: AcaoIrreversivelTipo | null = null;
+  for (const acao of agente.irreversibleActions ?? []) {
+    const valida = AcaoIrreversivelTipoSchema.safeParse(acao);
+    if (valida.success) {
+      acaoIrreversivel = valida.data;
+      break;
+    }
+  }
   return {
     name: `pop-${agente.id}-novo`,
     description: "",
@@ -886,8 +924,8 @@ export function frontmatterPadraoSkill(agente: Pick<EffectiveAgent, "id" | "pare
     requiredDeterministicTools: [...agente.deterministicToolIds],
     requiredExternalCapabilities: [...agente.requiredExternalCapabilities],
     requiresCrossModelAudit: agente.requiresCrossModelAudit,
-    requiresHitl: agente.hasIrreversibleActions,
-    irreversibleAction: null,
+    requiresHitl: acaoIrreversivel !== null,
+    irreversibleAction: acaoIrreversivel,
     version: "1.0.0",
   };
 }
