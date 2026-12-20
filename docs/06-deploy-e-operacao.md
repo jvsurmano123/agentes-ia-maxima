@@ -4,11 +4,9 @@
 
 ## Branches
 
-`main` é a branch padrão no GitHub. `master` é mantida igual a ela, então ao subir atualize as duas:
+`main` é a única branch de produção e é protegida no GitHub: merge só via pull request, com os checks obrigatórios verdes (Lint, Evals e Typecheck e testes com Postgres 16), sem push direto, force-push ou exclusão. A antiga `master` é legado, está protegida e não recebe deploy.
 
-```bash
-git push origin HEAD:main HEAD:master
-```
+O fluxo de publicação é disparado pelo Boss, sempre a partir da `main` verde: o Boss pede o deploy e a Infra executa pela CLI da Vercel (seção [Publicar](#publicar)). Não publique por conta própria.
 
 ## Onde roda
 
@@ -40,7 +38,7 @@ Chaves, endpoints e modelos de IA são configurados no Admin, em **Ferramentas &
 
 ## Antes de publicar
 
-1. O commit a publicar está em `main`/`master` e o worktree está limpo (`git status` vazio).
+1. O commit a publicar está em `main` e o worktree está limpo (`git status` vazio).
 2. `pnpm typecheck`, `pnpm test` e `pnpm build` passam.
 3. Se houver migration nova no `governance-db`, rode `pnpm db:migrate` contra o banco de produção antes de publicar a API.
 4. Se algum id de agente mudou ou saiu do catálogo, confira as rotinas e os POPs das Organizações que apontam para ele.
