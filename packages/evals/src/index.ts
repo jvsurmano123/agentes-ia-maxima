@@ -12,6 +12,7 @@ export {
   parseLocaleNumber,
   planoDeAcaoScorer,
   popAdherenceScorer,
+  rotuloDeOrigemScorer,
   type AcaoPlanoAvaliada,
   type AntiHallucinationNoToolInput,
   type AntiSycophancyInput,
@@ -24,6 +25,7 @@ export {
   type MetaDaOrganizacaoInput,
   type PlanoDeAcaoInput,
   type PopAdherenceInput,
+  type RotuloDeOrigemInput,
 } from "./scorers/index.js";
 
 export {
