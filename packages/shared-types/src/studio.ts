@@ -311,6 +311,33 @@ export const SkillVersionRecordSchema = z.object({
 });
 export type SkillVersionRecord = z.infer<typeof SkillVersionRecordSchema>;
 
+/**
+ * Baseline canônico do Git para permitir diff já no 1º override da Organização (SAA-31a/S4).
+ * `rawMarkdown` é a serialização canônica (`serializeSkillMarkdown` do `@maxima/sop-engine`):
+ * frontmatter YAML + corpo Markdown do POP no Git.
+ */
+export const SkillBaselineCanonicoSchema = z.object({
+  origem: z.literal("canonical_git"),
+  skillName: z.string(),
+  frontmatter: SkillPopFrontmatterSchema,
+  instructions: z.string(),
+  references: z.record(z.string(), z.string()).default({}),
+  rawMarkdown: z.string(),
+});
+export type SkillBaselineCanonico = z.infer<typeof SkillBaselineCanonicoSchema>;
+
+/**
+ * Resposta de `GET /api/admin/organizacoes/:orgId/skills/:skillName/versoes`:
+ * `versoes` mantém o contrato anterior (mais recente primeiro) e `canonico` traz o baseline
+ * do Git (`null` para POP exclusivo de Organização/Modelo, sem equivalente no Git).
+ */
+export const SkillVersionsResponseSchema = z.object({
+  skillName: z.string(),
+  versoes: z.array(SkillVersionRecordSchema),
+  canonico: SkillBaselineCanonicoSchema.nullable().default(null),
+});
+export type SkillVersionsResponse = z.infer<typeof SkillVersionsResponseSchema>;
+
 /** Entrada da listagem `GET /api/admin/organizacoes/:orgId/skills`. */
 export const SkillCatalogEntrySchema = z.object({
   name: z.string(),
