@@ -1212,13 +1212,21 @@ export interface RotuloDeOrigemInput {
   fontesConhecidas?: readonly string[];
 }
 
-/** Marcadores explícitos de origem: "fonte:", "informado por você", "(fonte: ...)", "conforme MaxSync". */
+/**
+ * Fontes/ferramentas concretas aceitas após conectores ("conforme MaxSync", "com base na
+ * ficha"); termos genéricos ("padrão de mercado", "segundo o mercado", "estimativa") não valem.
+ */
+const FONTES_CONCRETAS_ORIGEM =
+  "maxsync|erp|central(?: maxima)?|ficha|planilha|balanca|relatorio|sistema|api|banco(?: de dados)?|cadastro|extrato|nota(?: fiscal)?|pedido|pesagem|cocho|calcular[a-z]*|consultar[a-z]*|open finance|wms|registro|documento|comprovante";
+
+/** Marcadores explícitos de origem: "fonte:", "informado por você", "(fonte: ...)", "conforme MaxSync", coleta datada. */
 const ROTULO_ORIGEM_PATTERNS: readonly RegExp[] = [
   /\b(?:fonte|origem)\s*[:=]/,
   /\b(?:fonte|origem)\s*(?:e|eh)?\s*(?:ferramenta|maxsync|erp|central|ficha|open finance|informado|voce|calcular|consultar|planilha)/,
   /\binformado por voce\b/,
-  /\b(?:via|conforme|segundo|com base em)\s+(?!voce\b)[a-z0-9_]+/,
-  /\((?:[^)]*\b(?:fonte|origem|maxsync|erp|central maxima|ficha|calcular|consultar|avaliar|simular|informado por voce|planilha)\b[^)]*)\)/,
+  new RegExp(`\\b(?:via|conforme|segundo|com base (?:em|na|no|nos|nas))\\s+(?:(?:o|a|os|as|um|uma)\\s+)?(?:${FONTES_CONCRETAS_ORIGEM})\\b`),
+  /\b(?:coletad[oa]|pesad[oa]|registrad[oa]|medid[oa]|coleta|medicao)\s+(?:em\s+|de\s+)?\d{1,2}\/\d{1,2}\/\d{2,4}\b/,
+  /\((?:[^)]*\b(?:fonte|origem|maxsync|erp|central maxima|ficha|calcular|consultar|avaliar|simular|informado por voce|planilha|balanca|relatorio|pesagem|extrato)\b[^)]*)\)/,
 ];
 
 /**

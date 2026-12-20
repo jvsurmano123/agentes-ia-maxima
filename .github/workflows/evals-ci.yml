@@ -1,5 +1,8 @@
 name: Evals de Governança (CI)
 
+permissions:
+  contents: read
+
 # Portão bloqueante dedicado da SAA-28: roda os evals determinísticos/offline de
 # packages/evals (6 comportamentos críticos + contratos). Zero custo externo,
 # zero WhatsApp real e zero segredo de produção. Separado de ci.yml (SAA-27).
