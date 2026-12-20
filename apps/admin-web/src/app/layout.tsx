@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import type { ReactNode } from "react";
 import { Inter, JetBrains_Mono } from "next/font/google";
 import "./globals.css";
+import "../styles/navegacao-movel.css";
 import { Providers } from "@/components/Providers";
 import { THEME_BOOT_SCRIPT } from "@/components/ThemeToggle";
 
