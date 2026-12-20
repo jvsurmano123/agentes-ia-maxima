@@ -3212,7 +3212,7 @@ export function simularChatPreview(
   if (emGrupo && /(paga|pagamento|boleto|pix|transfer)/.test(texto) && persona.maxNivelPermissao < 4) {
     return {
       ...base,
-      status: "bloqueado",
+      status: "nao_autorizado",
       resposta: `${primeiroNome}, pagamento não pode ser pedido pelo grupo e exige Aprovação Humana de Nível 4. Avisei o financeiro da fazenda.`,
       routing: {
         directorId: CANONICAL_AGENT_IDS.DIR_ADM_FINANCEIRO_FAZENDA,
