@@ -19,6 +19,7 @@ import {
   PlaygroundStreamEventSchema,
   SkillCatalogEntrySchema,
   SkillVersionRecordSchema,
+  SkillVersionsResponseSchema,
   type EffectiveAgent,
   type NivelPermissao,
   type PlaygroundPersona,
@@ -718,6 +719,70 @@ describe("Máxima Agent Studio", () => {
       const final = await call<{ total: number; skills: Array<{ name: string; source: string }> }>(h, "GET", orgPath(h.fx.aguaChapada, "/skills"));
       expect(final.body.total).toBe(TOTAL_POPS_FAZENDA);
       expect(final.body.skills.every((s) => s.source === "canonical_git")).toBe(true);
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  describe("SAA-31a — baseline canônico do Git no histórico de POP", () => {
+    type RespostaBaseline = {
+      skillName: string;
+      versoes: unknown[];
+      canonico: {
+        origem: string;
+        skillName: string;
+        frontmatter: { name: string };
+        instructions: string;
+        references: Record<string, string>;
+        rawMarkdown: string;
+      } | null;
+    };
+
+    it("retorna canonico já antes do 1º override e mantém versoes retrocompatíveis", async () => {
+      const skill = h.runtime.canonicalSkills.find((s) => s.frontmatter.agentId === "fazenda-pastagem-solo")!;
+      const name = skill.frontmatter.name;
+      const url = orgPath(h.fx.aguaChapada, `/skills/${name}/versoes`);
+      const antes = await call<RespostaBaseline>(h, "GET", url);
+      expect(antes.status).toBe(200);
+      expect(antes.body.versoes).toEqual([]);
+      expect(antes.body.canonico).toMatchObject({
+        origem: "canonical_git",
+        skillName: name,
+        frontmatter: { name },
+        instructions: skill.instructions,
+      });
+      expect(antes.body.canonico!.references).toEqual(skill.references);
+      expect(antes.body.canonico!.rawMarkdown).toContain(`name: ${name}`);
+      expect(antes.body.canonico!.rawMarkdown).toContain(skill.instructions.split("\n")[0]);
+      const respostaContrato = SkillVersionsResponseSchema.parse(antes.body);
+      expect(respostaContrato.canonico?.origem).toBe("canonical_git");
+
+      const ov = await call(h, "PUT", orgPath(h.fx.aguaChapada, `/skills/${name}`), {
+        instructions: `${skill.instructions}\n\n## Ajuste\nSó nesta fazenda.`,
+      });
+      expect(ov.status).toBe(200);
+      const depois = await call<RespostaBaseline>(h, "GET", url);
+      expect(depois.body.versoes).toHaveLength(1);
+      expect(SkillVersionRecordSchema.parse(depois.body.versoes[0])).toMatchObject({ versao: 1, skillName: name });
+      expect(depois.body.canonico).toEqual(antes.body.canonico);
+    });
+
+    it("POP sem baseline no Git retorna canonico: null e POP inexistente segue 404", async () => {
+      const semGit = await call(h, "POST", orgPath(h.fx.aguaChapada, "/skills"), {
+        frontmatter: popFrontmatter({
+          name: "pop-sem-git",
+          agentId: "fazenda-pastagem-solo",
+          triggers: ["pop sem git"],
+          requiredDeterministicTools: [],
+          requiredExternalCapabilities: [],
+        }),
+        instructions: POP_INSTRUCTIONS,
+      });
+      expect(semGit.status).toBe(201);
+      const versoes = await call<RespostaBaseline>(h, "GET", orgPath(h.fx.aguaChapada, "/skills/pop-sem-git/versoes"));
+      expect(versoes.status).toBe(200);
+      expect(versoes.body.versoes).toHaveLength(1);
+      expect(versoes.body.canonico).toBeNull();
+      expect((await call(h, "GET", orgPath(h.fx.aguaChapada, "/skills/nao-existe/versoes"))).status).toBe(404);
     });
   });
 

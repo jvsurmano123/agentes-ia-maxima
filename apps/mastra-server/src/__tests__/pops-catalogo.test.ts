@@ -10,7 +10,7 @@
 import { describe, expect, it } from "vitest";
 import { ALL_DETERMINISTIC_TOOLS } from "@maxima/deterministic-tools";
 import type { SkillPopDocument } from "@maxima/shared-types";
-import { loadCanonicalSkills } from "@maxima/sop-engine";
+import { loadCanonicalSkills, validateSkillPopDocument } from "@maxima/sop-engine";
 import { METODOLOGIA_DETERMINISTIC_TOOL_IDS } from "../agents/factory.js";
 import { AGENT_CATALOG, getAgentDefinition } from "../hierarchy/catalog.js";
 import { routeDemand } from "../hierarchy/router.js";
@@ -48,6 +48,22 @@ function definicaoDoPop(skill: SkillPopDocument) {
 describe("POPs canônicos × catálogo de agentes", () => {
   it("há POPs canônicos carregados", () => {
     expect(skills.length).toBeGreaterThan(0);
+  });
+
+  it("valida contra a lista canônica de capacidades externas e acusa HITL sem ação irreversível", () => {
+    const capacidades = [...new Set(AGENT_CATALOG.flatMap((a) => a.requiredExternalCapabilities))];
+    for (const skill of skills) {
+      const r = validateSkillPopDocument(skill, { directoryName: skill.frontmatter.name, knownExternalCapabilities: capacidades });
+      expect(r.errors, skill.frontmatter.name).toEqual([]);
+    }
+    const base = skills[0]!;
+    const semAcao = validateSkillPopDocument({ ...base, frontmatter: { ...base.frontmatter, requiresHitl: true, irreversibleAction: null } });
+    expect(semAcao.errors.map((e) => e.code)).toContain("HITL_REQUIRES_IRREVERSIBLE_ACTION");
+    const capInvalida = validateSkillPopDocument(
+      { ...base, frontmatter: { ...base.frontmatter, requiredExternalCapabilities: ["capacidade_inventada"] } },
+      { knownExternalCapabilities: capacidades },
+    );
+    expect(capInvalida.errors.map((e) => e.code)).toContain("UNKNOWN_EXTERNAL_CAPABILITY");
   });
 
   it("cada gatilho de POP, enviado como mensagem, chega ao próprio especialista (sem gatilho morto)", () => {
