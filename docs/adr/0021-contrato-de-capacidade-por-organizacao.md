@@ -58,7 +58,7 @@ interface ContratoDeCapacidade {
 - Estado por capacidade: `ok`, `lenta`, `fora` ou `nao_testada`.
 - **Teste ativo:** ao salvar, no botão "testar agora" e a cada 30 min (padrão, configurável) para Concessões ativas usadas por POPs ativos. Reaproveita `probeConcessao`, com a guarda anti-SSRF que já existe. Em MCP, passa a conferir também se cada `alvo.ferramenta` aparece na lista de ferramentas do servidor.
 - **Teste passivo:** cada chamada real atualiza o estado.
-- Guardado em `saude` (jsonb aditivo na Concessão), no mesmo padrão de último teste dos provedores de IA (`ultimo_teste_em`, `schema.ts:750`, ADR-0014). A migration é aditiva: o merge precisa do OK do dono.
+- Guardado em `saude` (jsonb aditivo na Concessão), no mesmo padrão de último teste dos provedores de IA (`ultimo_teste_em`, `schema.ts:750`, ADR-0014). A migration é aditiva e segue o Portão 2 com checagem dupla (CI verde no SHA + QA com banco/E2E + revisão de segurança do Revisor).
 - Alerta na lista de exceções do Admin (`SAA-148`), no máximo 1 por Concessão a cada 10 min.
 - O teste periódico roda no agendador com a trava atômica da `SAA-97`.
 
@@ -112,7 +112,7 @@ O modelo **não pode** preencher a falta com estimativa (ADR-0008).
 | Fatia | Conteúdo | Risco e dependência |
 | :--- | :--- | :--- |
 | `SAA-135a` | Schema Zod do contrato, derivação de `capabilities` e resolução com reserva | médio; sem migration; depois deste ADR |
-| `SAA-135b` | Saúde (jsonb aditivo) e teste periódico | migration aditiva com OK do dono; `SAA-97` |
+| `SAA-135b` | Saúde (jsonb aditivo) e teste periódico | migration aditiva com checagem dupla no Portão 2; `SAA-97` |
 | `SAA-135c` | Kit da Central Máxima | alto (conector de cliente): OK do dono (D9); `SAA-135a` |
 | `SAA-136a` | Tela de Concessões e contratos no Admin | alto (credencial): OK do dono (D9); `SAA-135a` |
 | `SAA-136b` | Saúde e "testar agora" na tela | alto (credencial): OK do dono (D9); `SAA-135b` |
