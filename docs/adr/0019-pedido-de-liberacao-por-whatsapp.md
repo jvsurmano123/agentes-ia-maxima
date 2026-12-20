@@ -178,7 +178,7 @@ Depois de liberado, a execução grava `resultado_execucao`: `concluido`, `falho
 - Já na `main`: `SAA-96` (assinatura obrigatória do webhook, #20), `SAA-95a` (operador obrigatório no Admin, #21) e `SAA-94` (CI com Postgres 16, #19).
 - Faltam: `SAA-97` (trava atômica do agendador) e o ADR-0020 (Porteiro de Envio, PR #24) aceito.
 - Publicados e obrigatórios: modelo de ameaças `SAA-121` (30 ameaças, critérios por fatia em §7) e plano de testes e ataque `SAA-120` (123 casos). Cada PR de `SAA-115..118` cita seus critérios obrigatórios e anexa o caso do QA verde.
-- OK do dono para construir (D18), confirmado pelo Boss. Envio real para pessoas continua exigindo OK do dono.
+- Construção (SAA-115..118 e demais risco alto) só começa com o OK do dono trazido pelo Boss (D18). Envio real para pessoas continua exigindo OK do dono.
 
 ### 15. Fatias de construção (PR de até ~250 linhas)
 
