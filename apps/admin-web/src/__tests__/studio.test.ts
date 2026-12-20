@@ -30,6 +30,7 @@ import {
   avisoCrossModel,
   calcularPatchAgente,
   capacidadesExternasCanonicas,
+  capacidadesForaDoCatalogo,
   camposAlterados,
   confirmacaoExclusaoValida,
   construirOrganograma,
@@ -734,6 +735,14 @@ describe("studio — organograma, filtros e diff", () => {
         { requiredExternalCapabilities: ["beta"] },
       ]),
     ).toEqual(["alfa", "beta", "zeta"]);
+  });
+
+  it("acusa capacidades externas fora do catálogo canônico para exibir aviso na tela (S6)", () => {
+    expect(
+      capacidadesForaDoCatalogo(["erp_ob_financeiro", "capacidade_xyz", " capacidade_xyz ", ""], ["erp_ob_financeiro"]),
+    ).toEqual(["capacidade_xyz"]);
+    expect(capacidadesForaDoCatalogo(["qualquer"], [])).toEqual([]);
+    expect(capacidadesForaDoCatalogo(["erp_ob_financeiro"], ["erp_ob_financeiro"])).toEqual([]);
   });
 });
 

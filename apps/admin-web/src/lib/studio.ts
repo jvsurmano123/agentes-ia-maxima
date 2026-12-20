@@ -890,6 +890,19 @@ export function capacidadesExternasCanonicas(
   return [...nomes].sort();
 }
 
+/** Capacidades exigidas fora do catálogo canônico carregado (para avisar na tela). */
+export function capacidadesForaDoCatalogo(capacidades: readonly string[], canonicas: readonly string[]): string[] {
+  if (canonicas.length === 0) return [];
+  const permitidas = new Set(canonicas);
+  return [
+    ...new Set(
+      capacidades
+        .map((capacidade) => capacidade.trim())
+        .filter((capacidade) => capacidade.length > 0 && !permitidas.has(capacidade)),
+    ),
+  ];
+}
+
 export function frontmatterPadraoSkill(
   agente: Pick<
     EffectiveAgent,
