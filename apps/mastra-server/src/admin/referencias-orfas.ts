@@ -51,22 +51,28 @@ export async function limparReferenciasOrfas(
     const escopos: Array<SkillDinamicaRecord["escopo"]> =
       org.tipo === "interna" ? ["organizacao", "modelo_fazenda"] : ["organizacao"];
     for (const escopo of escopos) {
-      const orfasPorNome = new Set<string>();
+      // O delete age por nome (todas as versões não excluídas da camada); por isso o critério também é por POP.
+      const versoesPorNome = new Map<string, SkillDinamicaRecord[]>();
       for (const skill of await store.listSkillsDinamicas(org.id, { escopo })) {
-        if (!ehExtinto(skill.agentId) && !ehExtinto(skill.skillName)) continue;
-        orfasPorNome.add(skill.skillName);
-        achados.push({
-          organizationId: org.id,
-          tipo: "skill",
-          id: skill.id,
-          referencia: ehExtinto(skill.agentId) ? skill.agentId : skill.skillName,
-          acao: "inativar_skill",
-          escopo,
-          registro: skill,
-        });
+        versoesPorNome.set(skill.skillName, [...(versoesPorNome.get(skill.skillName) ?? []), skill]);
       }
-      if (!aplicar) continue;
-      for (const skillName of orfasPorNome) await store.deleteSkillDinamica(org.id, skillName, { escopo });
+      for (const [skillName, versoes] of versoesPorNome) {
+        // Vigente = maior versão não excluída (mesma regra de updateSkillDinamica). Só ela decide se o POP é órfão.
+        const vigente = versoes.reduce((maior, v) => (v.versao > maior.versao ? v : maior));
+        if (!ehExtinto(vigente.agentId) && !ehExtinto(vigente.skillName)) continue;
+        for (const skill of versoes) {
+          achados.push({
+            organizationId: org.id,
+            tipo: "skill",
+            id: skill.id,
+            referencia: ehExtinto(vigente.agentId) ? vigente.agentId : vigente.skillName,
+            acao: "inativar_skill",
+            escopo,
+            registro: skill,
+          });
+        }
+        if (aplicar) await store.deleteSkillDinamica(org.id, skillName, { escopo });
+      }
     }
   }
   return { aplicar, achados };
