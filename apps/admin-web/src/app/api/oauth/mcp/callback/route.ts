@@ -10,6 +10,8 @@
  * e fecha o popup automaticamente (ou redireciona para `/ferramentas` se aberto na mesma aba).
  */
 import type { NextRequest } from "next/server";
+import { authHabilitada } from "../../../../../lib/auth/config";
+import { cookiesDoCabecalho, obterUsuario } from "../../../../../lib/auth/server";
 import { adminToken, internalBaseUrl } from "../../../../../lib/server/mastra";
 
 export const dynamic = "force-dynamic";
@@ -104,6 +106,18 @@ export async function GET(request: NextRequest): Promise<Response> {
     });
   }
 
+  let operadorId = "local";
+  if (authHabilitada()) {
+    const usuario = await obterUsuario({ getAll: () => cookiesDoCabecalho(request.headers) });
+    if (!usuario) {
+      return renderCallbackPage({
+        ok: false,
+        mensagem: "Sessão ausente ou expirada. Entre novamente no Máxima Agent Studio e repita a conexão.",
+      });
+    }
+    operadorId = usuario.id;
+  }
+
   try {
     const upstream = await fetch(`${internalBaseUrl()}/api/admin/oauth/mcp/callback`, {
       method: "POST",
@@ -111,6 +125,7 @@ export async function GET(request: NextRequest): Promise<Response> {
         "content-type": "application/json",
         accept: "application/json",
         authorization: `Bearer ${adminToken()}`,
+        "x-operator-id": operadorId,
       },
       body: JSON.stringify({
         state,
