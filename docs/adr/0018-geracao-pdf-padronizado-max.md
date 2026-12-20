@@ -1,6 +1,7 @@
 # ADR-0018: Engine e arquitetura de geração de PDF padronizado no Ecossistema Máxima IA (`@maxima/pdf-reports`)
 
 - **Status:** Aceita (para implementação na issue `SAA-73` e suas sub-issues)
+- **Alterada em parte por:** ADR-0019 (20/12/2026). O PDF da trava passa a se chamar "Detalhes do pedido" e só é gerado quando o responsável pede `DETALHES <código>` no WhatsApp; deixou de ser "sempre". O tipo interno `TelaVermelha` continua no código.
 - **Data:** 2026-12-20
 - **Autor:** Tech Lead Máxima
 - **Issue Linear:** `SAA-73` (derivada da spec ratificada em `SAA-22`)
@@ -12,7 +13,7 @@ O dono ratificou (20/12/2026, via Boss na `SAA-22`) duas diretrizes obrigatória
 
 1. **Identidade visual única multiproduto:** os PDFs do Max devem seguir o `DESIGN.md` da Central Máxima (A4 retrato, Newsreader 600 em títulos + Inter 400/600 em corpo/números tabulares, papel creme `#fafaf5` na capa/destaques e `#ffffff` no corpo, tinta `#2b1f14`, verde-oliva `#4a7c3f`/`#3d6b35`, dourado `#c4943a` apenas em filete/logo, cantos retos `0 px`, logo oficial da Máxima, rodapé `v{n}` + `página X de Y`, sem emoji e sem status apenas por cor).
 2. **Política fechada de obrigatoriedade/proibição de PDF:**
-   - **Sempre gerar PDF:** `RelatorioExecutivo` e `TelaVermelha`.
+   - **Sempre gerar PDF:** `RelatorioExecutivo` e `TelaVermelha` (alterado pelo ADR-0019: `TelaVermelha` passa a ser gerado só quando pedido, como "Detalhes do pedido").
    - **Só quando pedido explicitamente:** `ParecerTecnico` e `PlanoAcao`.
    - **Nunca gerar PDF:** `Consulta`, `Sondagem` e `PerguntaMeta` (esta regra prevalece sobre qualquer exceção de anexo de Consulta na §2.3 da spec).
 

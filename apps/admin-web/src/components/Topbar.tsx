@@ -5,6 +5,7 @@ import { Fragment, type ReactNode } from "react";
 import { ChevronRight, RefreshCw, WifiOff } from "lucide-react";
 import { useOrg } from "./OrgContext";
 import { iniciaisOrg } from "./Sidebar";
+import { BotaoMenuNavegacao } from "./NavegacaoMovel";
 
 export interface Crumb {
   label: ReactNode;
@@ -20,6 +21,7 @@ export function Topbar({ crumbs, actions }: { crumbs: readonly Crumb[]; actions?
   return (
     <>
       <header className="topbar">
+        <BotaoMenuNavegacao />
         <nav className="crumbs" aria-label="Trilha de navegação">
           <Link href="/" className="crumb is-link">
             <span className={`ws-avatar${activeOrg.tipo === "cliente" ? " is-cliente" : ""}`} aria-hidden="true">
