@@ -10,6 +10,7 @@
   "scripts": {
     "dev:server": "pnpm --filter @maxima/mastra-server dev",
     "dev:admin": "pnpm --filter @maxima/admin-web dev",
+    "lint": "biome lint apps packages",
     "build": "pnpm -r build",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
@@ -19,6 +20,7 @@
     "docs:catalogo": "pnpm --filter @maxima/mastra-server docs:catalogo"
   },
   "devDependencies": {
+    "@biomejs/biome": "2.6.11",
     "@types/node": "^26.6.12",
     "tsx": "^4.23.16",
     "typescript": "^7.0.2",
