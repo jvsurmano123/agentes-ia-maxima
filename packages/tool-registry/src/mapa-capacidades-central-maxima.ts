@@ -27,14 +27,14 @@ export type CapacidadeCentral = {
 };
 
 type Entrada = Omit<CapacidadeCentral, "fonte">;
-const atalho = (metodo: "GET" | "POST", endpoint: string, descricao: string, resposta: string, parametros: string[], autenticacao: ContratoCentral["autenticacao"] = "jwt_da_organizacao", operacao?: "escrita"): ContratoCentral => ({ metodo, endpoint, schema: "central", ...(operacao ? { operacao } : {}), descricao, parametros, resposta, autenticacao });
+const atalho = (metodo: "GET" | "POST", endpoint: string, descricao: string, resposta: string, parametros: string[], autenticacao: ContratoCentral["autenticacao"] = "jwt_da_organizacao", operacao?: "escrita"): ContratoCentral => ({ metodo, endpoint, ...(endpoint.startsWith("/rest/v1/") ? { schema: "central" as const } : {}), ...(operacao ? { operacao } : {}), descricao, parametros, resposta, autenticacao });
 const CAPACIDADES: ReadonlyArray<Entrada> = [
-  { capacidade: "central_maxima_planejamento", descricao: "Previsto do PDCA: metas e planejamento publicado da fazenda (documentos versionados).", contrato: atalho("GET", "/rest/v1/documento_versao", "Versões publicadas de metas/planejamento da fazenda no recorte do período.", "documento_versao[] com entrada publicada (previsto do mês/acumulado).", ["fazendaId", "tipos=metas,planejamento_alimentar,plano_tatico"]) },
+  { capacidade: "central_maxima_planejamento", descricao: "Previsto do PDCA: metas e planejamento publicado da fazenda (documentos versionados).", contrato: atalho("GET", "/rest/v1/documento_versao", "Versões publicadas em central.documento_versao com embed documento!inner(tipo) (tipo fica em central.documento).", "documento_versao[] com entrada publicada (previsto do mês/acumulado).", ["fazenda_id=eq.{fazenda_id}", "select=*,documento!inner(tipo,ano)", "documento.tipo=in.(metas,planejamento_alimentar,plano_tatico)", "estado=eq.publicada"]) },
   { capacidade: "central_maxima_indicadores", descricao: "Ocorrido zootécnico consolidado da fazenda (ex.: mortalidade mensal).", contrato: atalho("POST", "/rest/v1/rpc/realizado_das_metas", "RPC central.realizado_das_metas(p_fazenda_id, p_ano).", "{ indicador, mes, valor }[] (mortalidade implementada na Central).", ["p_fazenda_id", "p_ano"]) },
   { capacidade: "central_maxima_relatorios", descricao: "Entregas e relatórios da fazenda: visitas entregues, meses fechados e PAN entregue.", contrato: atalho("POST", "/rest/v1/rpc/entregas_para_o_motor", "RPC central.entregas_para_o_motor(p_fazenda_id, p_hoje).", "{ visitas, meses_fechados, anos_com_pan_entregue }", ["p_fazenda_id", "p_hoje"], "service_role_do_motor") },
   { capacidade: "central_maxima_visitas", descricao: "Agenda de visitas, roteiro vigente e pessoas ativas para o consultor da fazenda.", contrato: atalho("POST", "/rest/v1/rpc/pacote_do_consultor", "RPC central.pacote_do_consultor(p_fazenda_id).", "{ roteiro, agenda, acoes, pessoas }", ["p_fazenda_id"]) },
   { capacidade: "central_maxima_planos_acao", descricao: "Ações do plano de ação da fazenda (abertas, atrasadas e responsáveis).", contrato: atalho("POST", "/rest/v1/rpc/acoes_do_campo", "RPC central.acoes_do_campo(p_fazenda_id, p_fuso).", "jsonb[] de ações do plano com responsável, prazo e situação.", ["p_fazenda_id", "p_fuso"]) },
-  { capacidade: "central_maxima_registrar_acao", descricao: "Registro de ação do plano na Central (escrita; bloqueada no piloto sandbox).", contrato: atalho("POST", "/functions/v1/registrar-acao", "Edge Function registrar-acao (esquemaDoPedidoDaAcao de @central/contratos).", "resposta da gestão com a ação criada.", ["acao"], "jwt_da_organizacao", "escrita") },
+  { capacidade: "central_maxima_registrar_acao", descricao: "Registro de ação do plano na Central (escrita; bloqueada no piloto sandbox).", contrato: atalho("POST", "/functions/v1/registrar-acao", "Edge Function registrar-acao: corpo estrito esquemaDoPedidoDaAcao { chave, id, comando: { tipo: 'criar', acao } }.", "resposta da gestão com a ação criada.", ["chave", "id", "comando.tipo=criar", "comando.acao"], "jwt_da_organizacao", "escrita") },
 ];
 
 export const CAPACIDADES_CENTRAL_PDCA: readonly string[] = CAPACIDADES.map((c) => c.capacidade);
@@ -55,9 +55,9 @@ export type ResolucaoCapacidadeCentral =
   | {
       capacidade: string;
       disponivel: false;
-      motivo: "CAPACIDADE_DESCONHECIDA" | "NAO_CONCEDIDA" | "FONTE_INDISPONIVEL" | "ESCRITA_BLOQUEADA_NO_SANDBOX";
+      motivo: "CAPACIDADE_DESCONHECIDA" | "NAO_CONCEDIDA" | "FONTE_INDISPONIVEL" | "ESCRITA_BLOQUEADA_NO_SANDBOX" | "ESCRITA_SEM_AUTORIZACAO";
       fallback: {
-        codigo: "FERRAMENTA_NAO_CONCEDIDA" | "FONTE_INDISPONIVEL" | "MODO_SANDBOX_SOMENTE_LEITURA";
+        codigo: "FERRAMENTA_NAO_CONCEDIDA" | "FONTE_INDISPONIVEL" | "MODO_SANDBOX_SOMENTE_LEITURA" | "AUTORIZACAO_ESCRITA_OBRIGATORIA";
         mensagemUsuario: string;
       };
     };
@@ -92,11 +92,11 @@ export function resolverCapacidadesDaCentralMaxima(pedido: PedidoDeResolucaoCent
     if (!concedidas.has(capacidade)) return fallback(capacidade, "NAO_CONCEDIDA", "FERRAMENTA_NAO_CONCEDIDA", `Não tenho acesso a '${capacidade}' nesta Organização. ${semNumeros}`);
     if (!fonteDisponivel) return fallback(capacidade, "FONTE_INDISPONIVEL", "FONTE_INDISPONIVEL", `A Central Máxima está indisponível no momento; siga só com o que tem fonte. ${semNumeros}`);
     const escrita = item.contrato.operacao === "escrita";
-    if (escrita && (modo === "sandbox_dry_run" || pedido.permitirEscrita !== true)) {
-      const msg = modo === "sandbox_dry_run"
-        ? "Modo sandbox/dry-run: somente leitura. Nenhuma escrita foi enviada à Central Máxima."
-        : "Escrita na Central Máxima exige autorização explícita; nada foi enviado.";
-      return fallback(capacidade, "ESCRITA_BLOQUEADA_NO_SANDBOX", "MODO_SANDBOX_SOMENTE_LEITURA", msg);
+    if (escrita && modo === "sandbox_dry_run") {
+      return fallback(capacidade, "ESCRITA_BLOQUEADA_NO_SANDBOX", "MODO_SANDBOX_SOMENTE_LEITURA", "Modo sandbox/dry-run: somente leitura. Nenhuma escrita foi enviada à Central Máxima.");
+    }
+    if (escrita && pedido.permitirEscrita !== true) {
+      return fallback(capacidade, "ESCRITA_SEM_AUTORIZACAO", "AUTORIZACAO_ESCRITA_OBRIGATORIA", "Escrita na Central Máxima em produção exige autorização explícita/HITL; nada foi enviado.");
     }
     return {
       capacidade,

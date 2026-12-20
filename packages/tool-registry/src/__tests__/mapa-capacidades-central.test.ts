@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   CAPACIDADES_CENTRAL_PDCA,
+  ContratoCentralSchema,
   MAPA_CAPACIDADES_CENTRAL_MAXIMA,
   resolverCapacidadesDaCentralMaxima,
 } from "../mapa-capacidades-central-maxima.js";
@@ -19,6 +20,27 @@ describe("SAA-43a · mapa capacidade → Central Máxima → contrato/endpoint",
     expect(MAPA_CAPACIDADES_CENTRAL_MAXIMA.central_maxima_planos_acao?.contrato.endpoint).toBe(
       "/rest/v1/rpc/acoes_do_campo",
     );
+    for (const capacidade of TODAS) {
+      expect(() => ContratoCentralSchema.parse(MAPA_CAPACIDADES_CENTRAL_MAXIMA[capacidade]!.contrato)).not.toThrow();
+    }
+  });
+
+  it("contrato real: planejamento usa fazenda_id e embed documento; registrar_acao é Edge Function sem schema PostgREST", () => {
+    const planejamento = MAPA_CAPACIDADES_CENTRAL_MAXIMA.central_maxima_planejamento!.contrato;
+    expect(planejamento.endpoint).toBe("/rest/v1/documento_versao");
+    const paramsPlanejamento = (planejamento.parametros ?? []).join(" ");
+    expect(paramsPlanejamento).toContain("fazenda_id");
+    expect(paramsPlanejamento).toContain("documento!inner");
+    expect(paramsPlanejamento).toContain("documento.tipo=in.(metas,planejamento_alimentar,plano_tatico)");
+    expect(paramsPlanejamento).not.toContain("fazendaId");
+    const acao = MAPA_CAPACIDADES_CENTRAL_MAXIMA.central_maxima_registrar_acao!.contrato;
+    expect(acao.endpoint).toBe("/functions/v1/registrar-acao");
+    expect(acao.schema).toBeUndefined();
+    expect(acao.operacao).toBe("escrita");
+    const paramsAcao = (acao.parametros ?? []).join(" ");
+    expect(paramsAcao).toContain("chave");
+    expect(paramsAcao).toContain("id");
+    expect(paramsAcao).toMatch(/comando.*tipo.*criar.*acao/);
   });
 
   it("não carrega credencial nem segredo hardcoded no mapa", () => {
@@ -93,13 +115,17 @@ describe("SAA-43a · mapa capacidade → Central Máxima → contrato/endpoint",
     });
   });
 
-  it("em produção, escrita só resolve com permissão explícita", () => {
+  it("em produção, escrita sem autorização/HITL tem bloqueio próprio (diferente do sandbox)", () => {
     const [semPermissao] = resolverCapacidadesDaCentralMaxima({
       capacidades: ["central_maxima_registrar_acao"],
       concedidas: ["central_maxima_registrar_acao"],
       modo: "producao",
     });
-    expect(semPermissao).toMatchObject({ disponivel: false, motivo: "ESCRITA_BLOQUEADA_NO_SANDBOX" });
+    expect(semPermissao).toMatchObject({
+      disponivel: false,
+      motivo: "ESCRITA_SEM_AUTORIZACAO",
+      fallback: { codigo: "AUTORIZACAO_ESCRITA_OBRIGATORIA" },
+    });
     const [comPermissao] = resolverCapacidadesDaCentralMaxima({
       capacidades: ["central_maxima_registrar_acao"],
       concedidas: ["central_maxima_registrar_acao"],
