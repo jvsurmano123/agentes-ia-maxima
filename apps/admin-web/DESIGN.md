@@ -69,7 +69,7 @@ Piso de 12 px para informação necessária; texto de leitura em 13 px no deskto
 ## 1.6 Movimento
 
 - 120 ms (cor/hover), 160 ms (modal), 180 ms (toast); `ease-out` ao entrar, `ease` ao sair.
-- Só giram `spin` e `pulse` (status ao vivo); `prefers-reduced-motion: reduce` para animações e transform. Nada pisca; sem transição de layout.
+- Só giram `spin` e `pulse` (status ao vivo); `prefers-reduced-motion: reduce` zera a duração de animações e transições (0,01 ms). Nada pisca; sem transição de layout.
 
 ## 1.7 Ícones e voz
 

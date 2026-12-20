@@ -1010,7 +1010,7 @@ pre,
   padding: 0;
   border: 0;
   border-radius: 999px;
-  background: var(--border-strong);
+  background: var(--border-control);
   transition: background 0.15s ease;
 }
 .toggle::after {
@@ -1584,7 +1584,7 @@ kbd,
   display: flex;
   align-items: flex-start;
   gap: 10px;
-  width: 360px;
+  width: min(360px, calc(100vw - 24px));
   padding: 11px 12px;
   border-radius: var(--radius-md);
   background: #1c1d21;
@@ -2333,12 +2333,13 @@ kbd,
   .btn, .btn-sm, .btn-lg { min-height: 44px; padding: 0 14px; font-size: 14px; }
   .icon-btn, .icon-btn.is-sm { width: 44px; height: 44px; }
   .input, .select, .input-sm, .prop-select, .prop-input { min-height: 44px; height: auto; font-size: 16px; }
-  .textarea, .tag-input input, .textarea.is-doc, .textarea.input-mono, .rule-input, .rule-add input, .inspector-desc-input, .wa-search input, .wa-filter-toggle, .wa-composer textarea, .wa-notes-panel textarea, .pg-composer textarea, .wa-filtros .select { font-size: 16px; }
+  .textarea, .tag-input input, .textarea.is-doc, .textarea.input-mono, .rule-input, .rule-add input, .inspector-desc-input, .wa-search input, .wa-filter-toggle, .wa-composer textarea, .wa-notes-panel textarea, .pg-composer textarea, .wa-filtros .select, .pg-control .prop-select { font-size: 16px; }
   .prop-select, .prop-input { min-height: 44px; }
-  .wa-search input, .wa-filter-toggle, .wa-composer textarea, .wa-kit-item, .wa-kit-admin, .rule-input, .rule-add input, .inspector-title-input, .inspector-desc-input { min-height: 44px; height: auto; }
-  .collapse-btn, .list-group-header .collapse-btn, .ajuste-voltar { width: 44px; height: 44px; }
-  .list-group-header, .ov .list-group-header.ov-group-header, .sidebar-top, .xr-head { height: auto; min-height: 44px; }
-  .list-row, .ov .list-row.ov-row, .pg-seg-btn, .segmented-item, .xr-tool > summary, .pp-row-btn, .pp-head, .xr-toggle, .pg-history-open { min-height: 44px; height: auto; }
+  .wa-search input, .wa-filter-toggle, .wa-composer textarea, .wa-kit-item, .wa-kit-admin, .rule-input, .rule-add input, .inspector-title-input, .inspector-desc-input, .pg-control { min-height: 44px; height: auto; }
+  .collapse-btn, .list-group-header .collapse-btn, .ajuste-voltar, .toast-close, .toast-action, .wa-kit-item input[type="checkbox"] { width: 44px; height: 44px; min-height: 44px; }
+  .list-group-header, .ov .list-group-header.ov-group-header, .sidebar-top, .xr-head, .aside-title { height: auto; min-height: 44px; }
+  .list-row, .ov .list-row.ov-row, .pg-seg-btn, .segmented-item, .xr-tool > summary, .pp-row-btn, .pp-head, .xr-toggle, .pg-history-open, .pg-hint, .toast-action, .gov-row-select, button.wa-pill, label.row { min-height: 44px; height: auto; }
+  .link-btn { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; min-width: 44px; }
   .tag-input { min-height: 44px; }
   .tag { height: auto; min-height: 44px; padding: 0 4px 0 10px; }
   .tag button { width: 44px; height: 44px; }
@@ -2347,7 +2348,7 @@ kbd,
   .pill-tab, .utab, .check, .menu-item, .nav-item, .ws-trigger, .wa-kit-admin { min-height: 44px; }
   .utabs { height: auto; min-height: 44px; }
   .toggle { width: 44px; height: 44px; background: transparent; }
-  .toggle::before { content: ""; position: absolute; top: 13px; left: 6px; width: 32px; height: 18px; border-radius: 999px; background: var(--border-strong); transition: background 0.15s ease; }
+  .toggle::before { content: ""; position: absolute; top: 13px; left: 6px; width: 32px; height: 18px; border-radius: 999px; background: var(--border-control); transition: background 0.15s ease; }
   .toggle[aria-checked="true"] { background: transparent; }
   .toggle[aria-checked="true"]::before { background: var(--accent); }
   .toggle::after { top: 15px; left: 8px; }
