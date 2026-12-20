@@ -1,0 +1,31 @@
+name: Evals de Governança (CI)
+
+permissions:
+  contents: read
+
+# Portão bloqueante dedicado da SAA-28: roda os evals determinísticos/offline de
+# packages/evals (6 comportamentos críticos + contratos). Zero custo externo,
+# zero WhatsApp real e zero segredo de produção. Separado de ci.yml (SAA-27).
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: evals-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  evals-comportamentais:
+    name: Evals determinísticos (pnpm evals:ci)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm evals:ci
