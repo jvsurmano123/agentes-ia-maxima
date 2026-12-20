@@ -39,6 +39,8 @@ export interface EvolutionApiDriverOptions {
   apiKey: string;
   /** Segredo compartilhado enviado nos webhooks (`x-webhook-secret` / `authorization`) ou HMAC. */
   webhookSecret?: string;
+  /** Aceita webhook sem assinatura apenas em dev/teste (quando não há segredo configurado). */
+  allowUnsignedWebhooks?: boolean;
   /** URL pública de webhook configurada automaticamente ao criar/iniciar instâncias. */
   webhookUrl?: string;
   /** Sessões isoladas mapeadas por perfil de risco. */
@@ -401,6 +403,7 @@ export class EvolutionApiDriver implements ChannelDriver {
   private readonly baseUrl: string;
   private readonly apiKey: string;
   private readonly webhookSecret: string | undefined;
+  private readonly allowUnsignedWebhooks: boolean;
   private readonly webhookUrl: string | undefined;
   private readonly sessions: Map<string, SessionRiskProfile>;
   private readonly defaultRiskProfile: SessionRiskProfile | undefined;
@@ -414,6 +417,7 @@ export class EvolutionApiDriver implements ChannelDriver {
     this.baseUrl = options.baseUrl.replace(/\/+$/, "");
     this.apiKey = options.apiKey;
     this.webhookSecret = options.webhookSecret;
+    this.allowUnsignedWebhooks = options.allowUnsignedWebhooks === true;
     this.webhookUrl = options.webhookUrl;
     this.sessions = normalizeSessionsConfig(options.sessions);
     this.defaultRiskProfile = options.defaultRiskProfile;
@@ -473,7 +477,7 @@ export class EvolutionApiDriver implements ChannelDriver {
 
   verifyWebhookSignature(input: WebhookSignatureVerificationInput): boolean {
     const secret = input.secret ?? this.webhookSecret;
-    if (!secret) return true;
+    if (!secret) return this.allowUnsignedWebhooks;
 
     // 1. Header compartilhado configurado no webhook da Evolution API (`x-webhook-secret` / `x-evolution-secret`)
     const headerSecret =

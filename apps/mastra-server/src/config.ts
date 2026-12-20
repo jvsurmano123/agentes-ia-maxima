@@ -70,6 +70,10 @@ export const MaximaEnvSchema = z.object({
   EVOLUTION_BASE_URL: OptionalString,
   EVOLUTION_API_KEY: OptionalString,
   WHATSAPP_WEBHOOK_SECRET: OptionalString,
+  WHATSAPP_WEBHOOK_ALLOW_UNSIGNED: z
+    .enum(["true", "false"])
+    .default("false")
+    .transform((v) => v === "true"),
   WHATSAPP_WEBHOOK_PUBLIC_URL: OptionalString,
   /** Logo da Máxima (URL pública https, PNG ou JPG): foto dos grupos criados pelo kit (ADR-0015). */
   WHATSAPP_LOGO_URL: OptionalString,
@@ -125,6 +129,8 @@ export interface MaximaServerConfig {
     evolutionBaseUrl: string | undefined;
     evolutionApiKey: string | undefined;
     webhookSecret: string | undefined;
+    /** Aceita webhook sem assinatura só em dev/teste (nunca em produção). */
+    allowUnsignedWebhooks?: boolean;
     webhookPublicUrl: string | undefined;
     queueMode: "auto" | "direct" | "pg-boss";
     isVercel: boolean;
@@ -169,7 +175,8 @@ export function assertCrossModelIndependence(models: Pick<ModelConfig, "executor
 
 /**
  * Carrega e valida a configuração. Em `production`, exige `DATABASE_URL`,
- * `CREDENTIALS_ENCRYPTION_KEY` e `MASTRA_ADMIN_API_TOKEN` explícitos.
+ * `CREDENTIALS_ENCRYPTION_KEY`, `MASTRA_ADMIN_API_TOKEN` e o segredo do
+ * webhook WhatsApp (`WHATSAPP_WEBHOOK_SECRET` ou `WAHA_WEBHOOK_SECRET`).
  */
 export function loadConfig(env: Record<string, string | undefined> = process.env): MaximaServerConfig {
   const parsed = MaximaEnvSchema.safeParse(env);
@@ -179,12 +186,14 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   }
   const e = parsed.data;
   const production = e.NODE_ENV === "production";
+  const resolvedWebhookSecret = e.WHATSAPP_WEBHOOK_SECRET ?? e.WAHA_WEBHOOK_SECRET;
 
   if (production) {
     const faltando = [
       !e.DATABASE_URL && "DATABASE_URL",
       !e.CREDENTIALS_ENCRYPTION_KEY && "CREDENTIALS_ENCRYPTION_KEY",
       !e.MASTRA_ADMIN_API_TOKEN && "MASTRA_ADMIN_API_TOKEN",
+      !resolvedWebhookSecret && "WHATSAPP_WEBHOOK_SECRET (ou WAHA_WEBHOOK_SECRET)",
     ].filter(Boolean);
     if (faltando.length > 0) {
       throw new ConfigError(`Em produção é obrigatório definir: ${faltando.join(", ")}.`);
@@ -209,7 +218,6 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 
   const encryptionKey = e.CREDENTIALS_ENCRYPTION_KEY ?? randomBytes(32).toString("hex");
 
-  const resolvedWebhookSecret = e.WHATSAPP_WEBHOOK_SECRET ?? e.WAHA_WEBHOOK_SECRET;
   const whisperBaseUrl = e.WHISPER_BASE_URL ?? (e.OPENAI_API_KEY ? "https://api.openai.com/v1" : undefined);
   const whisperApiKey = e.WHISPER_BASE_URL ? e.WHISPER_API_KEY : e.OPENAI_API_KEY;
   const whisperModel = e.WHISPER_BASE_URL ? e.WHISPER_MODEL : "whisper-1";
@@ -234,6 +242,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       evolutionBaseUrl: e.EVOLUTION_BASE_URL,
       evolutionApiKey: e.EVOLUTION_API_KEY,
       webhookSecret: resolvedWebhookSecret,
+      allowUnsignedWebhooks: !production && e.WHATSAPP_WEBHOOK_ALLOW_UNSIGNED,
       webhookPublicUrl: e.WHATSAPP_WEBHOOK_PUBLIC_URL,
       queueMode: e.WHATSAPP_QUEUE_MODE,
       isVercel: e.VERCEL === "1" || e.VERCEL === "true",

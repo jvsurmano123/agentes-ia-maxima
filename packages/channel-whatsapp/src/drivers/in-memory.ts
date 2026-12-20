@@ -38,6 +38,8 @@ import {
 export interface InMemoryChannelDriverOptions {
   sessions: WhatsAppSessionsConfig;
   webhookSecret?: string;
+  /** Aceita webhook sem assinatura apenas em dev/teste (quando não há segredo configurado). */
+  allowUnsignedWebhooks?: boolean;
   signatureAlgorithm?: "sha256" | "sha512";
   now?: () => number;
   /** Telefone simulado do número conectado (dono dos grupos criados). */
@@ -107,6 +109,7 @@ export class InMemoryChannelDriver implements ChannelDriver {
   readonly driverKind = "in-memory" as const;
   private readonly sessions: Map<string, SessionRiskProfile>;
   private readonly webhookSecret: string | undefined;
+  private readonly allowUnsignedWebhooks: boolean;
   private readonly signatureAlgorithm: "sha256" | "sha512";
   private readonly now: () => number;
   private readonly sessionStates = new Map<string, InMemorySessionState>();
@@ -131,6 +134,7 @@ export class InMemoryChannelDriver implements ChannelDriver {
   constructor(options: InMemoryChannelDriverOptions) {
     this.sessions = normalizeSessionsConfig(options.sessions);
     this.webhookSecret = options.webhookSecret;
+    this.allowUnsignedWebhooks = options.allowUnsignedWebhooks === true;
     this.signatureAlgorithm = options.signatureAlgorithm ?? "sha512";
     this.now = options.now ?? (() => Date.now());
     this.botPhone = (options.botPhone ?? "5562900000000").replace(/\D/g, "");
@@ -183,10 +187,11 @@ export class InMemoryChannelDriver implements ChannelDriver {
   }
 
   verifyWebhookSignature(input: WebhookSignatureVerificationInput): boolean {
-    if (!this.webhookSecret && !input.secret) {
-      return true;
+    const secret = input.secret ?? this.webhookSecret;
+    if (!secret) {
+      return this.allowUnsignedWebhooks;
     }
-    return verifyHmacSignature(input, this.webhookSecret, this.signatureAlgorithm);
+    return verifyHmacSignature(input, secret, this.signatureAlgorithm);
   }
 
   parseWebhookEvent(payload: unknown): ChannelWebhookEvent {

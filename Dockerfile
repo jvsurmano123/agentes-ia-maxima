@@ -10,6 +10,7 @@ COPY packages/tool-registry/package.json packages/tool-registry/
 COPY packages/channel-whatsapp/package.json packages/channel-whatsapp/
 COPY packages/sop-engine/package.json packages/sop-engine/
 COPY packages/evals/package.json packages/evals/
+COPY packages/pdf-reports/package.json packages/pdf-reports/
 COPY apps/mastra-server/package.json apps/mastra-server/
 COPY apps/admin-web/package.json apps/admin-web/
 
