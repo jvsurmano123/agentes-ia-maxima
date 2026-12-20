@@ -414,7 +414,8 @@ describe("Equipes por tipo de Organização + Modelo Fazenda (ADR-0012)", () => 
       (h.runtime.config as { env: string }).env = "production";
       h.runtime.agentManager.invalidate();
       const semLogin = await call(h, "PUT", orgPath(h.fx.agua, "/agentes/fazenda-confinamento"), { nome: "Sem login" });
-      expect(semLogin.status).toBe(403);
+      expect(semLogin.status).toBe(401);
+      expect(semLogin.body).toMatchObject({ error: "OPERADOR_OBRIGATORIO" });
       expect((await call(h, "PUT", orgPath(h.fx.agua, "/agentes/fazenda-confinamento"), { nome: "Local" }, "local")).status).toBe(403);
       expect((await call(h, "PUT", orgPath(h.fx.agua, "/agentes/fazenda-confinamento"), { nome: "Com login" }, LOGIN.marcelo)).status).toBe(200);
     });
