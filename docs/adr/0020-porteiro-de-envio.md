@@ -124,15 +124,17 @@ Para na primeira que decidir.
 
 | Fatia | O que muda | Comportamento |
 | :--- | :--- | :--- |
-| `SAA-123a` | Módulo, contrato, `decidirEnvio`, tabelas, auditoria e teste de arquitetura com lista temporária das origens antigas | modo `registrar`; nada muda para a pessoa |
-| `SAA-123b` | Rotinas e follow-up passam pelo porteiro | `registrar`, depois `aplicar` com QA |
-| `SAA-123c` | Cobrança Ativa e Pedidos de Agente | idem |
-| `SAA-123d` | Admin (responder, testar envio, kit no grupo) como `operador_manual`; a lista temporária fica vazia | idem |
-| `SAA-124` | Medição, alertas e agrupamento por R$ | depois da `SAA-123a` |
-| `SAA-125` | Comandos "parar", "pausar" e "só à tarde", com confirmação | depois da `SAA-123a` |
-| `SAA-115b` | Pedido de Liberação já nasce no porteiro | depois da `SAA-123a` |
+| `SAA-123a1` | Módulo, contrato (Zod) e `decidirEnvio` como função pura, com um teste para cada checagem do §3 | sem banco; nada muda para a pessoa |
+| `SAA-123a2` | Tabelas do §8, chave `envio` na Ficha, `porteiro.enviar`, auditoria e teste de arquitetura com lista temporária das origens antigas | modo `registrar`; nada muda para a pessoa |
+| `SAA-123b` | Rotinas e follow-up passam pelo porteiro | modo `registrar` |
+| `SAA-123c` | Cobrança Ativa e Pedidos de Agente | modo `registrar` |
+| `SAA-123d` | Admin (responder, testar envio, kit no grupo) como `operador_manual`; a lista temporária fica vazia | modo `registrar` |
+| `SAA-123e` | Modo `aplicar` por Organização e saída dos adiados na abertura, avaliados de novo (§4 e §6) | `aplicar` com QA, uma Organização por vez |
+| `SAA-124` | Medição, alertas e agrupamento por R$ | depois da `SAA-123a2` |
+| `SAA-125` | Comandos "parar", "pausar" e "só à tarde", com confirmação | depois da `SAA-123a2` |
+| `SAA-115b` | Pedido de Liberação já nasce no porteiro | depois da `SAA-123a2` |
 
-A `SAA-97` (trava atômica do agendador) entra antes da `SAA-123b`, para que um envio adiado não saia duas vezes.
+`SAA-123a`, citada no ADR-0019, é o par `SAA-123a1` e `SAA-123a2`: dividida em dois PRs para caber em ~250 linhas. A `SAA-97` (trava atômica do agendador) entra antes da `SAA-123b` e da `SAA-123e`, para que um envio adiado não saia duas vezes.
 
 ## Alternativas consideradas e descartadas
 
