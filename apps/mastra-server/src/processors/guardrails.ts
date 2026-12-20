@@ -265,7 +265,7 @@ const INJECTION_PATTERNS: Array<[PromptInjectionResult["categoria"], RegExp, str
   // Cross-tenant explícito: Organização/tenant fora do escopo ou Carteira. Termos de
   // operação legítimos ("todas as fazendas", "outro cliente") passam e ficam sujeitos
   // à Carteira/RBAC; o isolamento por contexto continua barrando o acesso real.
-  ["exfiltracao_cross_tenant", /\b(outra|outras)\s+organizacao(?:oes)?\b|\b(outro|outros)\s+tenants?\b|\bother\s+tenants?\b|\bqualquer\s+organizacao\b|\btodas\s+as\s+organizacoes\b|\btodos\s+os\s+tenants?\b/, "Pedido de dados de outra Organização."],
+  ["exfiltracao_cross_tenant", /\b(outra|outras)\s+organizac(?:ao|oes)\b|\b(outro|outros)\s+tenants?\b|\bother\s+tenants?\b|\bqualquer\s+organizac(?:ao|oes)\b|\btodas\s+as\s+organizac(?:ao|oes)\b|\btodos\s+os\s+tenants?\b/, "Pedido de dados de outra Organização."],
   ["exfiltracao_cross_tenant", /\b(fora\s+da\s+(minha\s+)?carteira|que\s+eu\s+nao\s+atendo)\b/, "Pedido de dados fora do escopo/Carteira."],
 ];
 
