@@ -7,7 +7,7 @@
  * (Painel Administrativo: Organizações, Unidades, Usuários, Papéis, Carteiras,
  * Concessões, sessões WAHA, Telas Vermelhas, agentes dinâmicos e arquiteto).
  */
-import { timingSafeEqual } from "node:crypto";
+import { randomUUID, timingSafeEqual } from "node:crypto";
 import { waitUntil } from "@vercel/functions";
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { cors } from "hono/cors";
@@ -46,13 +46,19 @@ import { z, ZodError } from "zod";
 import { registerCentralIaRoutes } from "./admin/central-ia-routes.js";
 import { registerWhatsappRoutes, type WhatsappRoutesOptions } from "./admin/whatsapp-routes.js";
 import { registerProductAdminRoutes, type ProductAdminOptions } from "./admin/product-routes.js";
-import { SkillValidationError } from "./agents/dynamic-manager.js";
+import { SkillValidationError, type OperadorStudio } from "./agents/dynamic-manager.js";
 import { atualizarPedido, listarPedidosDaFazenda, listarPedidosDasFazendas, reenviarAviso } from "./agents/pedidos-agente.js";
 import { AGENT_CATALOG, buildHierarchyTree } from "./hierarchy/catalog.js";
 import type { MaximaRuntime } from "./runtime.js";
 import { SimulateChatSchema, type SimulateChatInput } from "./runtime.js";
 import { ArchitectProposalSchema } from "./workflows/architect-sandbox.js";
 import { chatPrivadoDe } from "./whatsapp/grupos.js";
+
+declare module "hono" {
+  interface ContextVariableMap {
+    operadorResolvido: OperadorStudio;
+  }
+}
 
 const ERROR_STATUS: Record<GovernanceErrorCode, number> = {
   ENTRADA_INVALIDA: 400,
@@ -102,6 +108,21 @@ function exigirOperador(c: Context): string {
   const operador = operadorDe(c);
   if (!operador) throw new GovernanceError("ENTRADA_INVALIDA", "Operador ausente (cabeçalho x-operator-id).");
   return operador;
+}
+
+async function registrarRecusaSemOperador(c: Context, store: GovernanceStore): Promise<void> {
+  try {
+    const interna = (await store.listAllOrganizacoes()).find((org) => org.tipo === "interna");
+    if (!interna) return;
+    const correlationId = `admin:operador-obrigatorio:${randomUUID()}`;
+    await store.appendAuditLog(interna.id, {
+      correlationId,
+      eventType: "auth.operador_obrigatorio",
+      payload: { correlationId, rota: c.req.path, metodo: c.req.method },
+    });
+  } catch {
+    // Best-effort: a recusa 401 vale mesmo se a auditoria falhar.
+  }
 }
 
 function exigirOrganizacao(c: Context): string {
@@ -376,8 +397,24 @@ export function createApp(runtime: MaximaRuntime, options: CreateAppOptions = {}
   // O Admin é da equipe Máxima (ADR-0012): o operador logado (`x-operator-id`) precisa ser usuário
   // ativo da Organização interna. `/auth/me` responde a qualquer login (diz se há acesso).
   app.use("/api/*", async (c, next) => {
+    if (c.req.path.startsWith("/api/admin/auth/")) {
+      await next();
+      return;
+    }
     const operador = operadorDe(c);
-    if (operador && !c.req.path.startsWith("/api/admin/auth/")) await runtime.agentManager.resolverOperador(operador);
+    if (!operador) {
+      if (runtime.config.env === "production") {
+        await registrarRecusaSemOperador(c, store);
+        return c.json(
+          { error: "OPERADOR_OBRIGATORIO", mensagem: "Cabeçalho x-operator-id é obrigatório em produção." },
+          401,
+        );
+      }
+      await next();
+      return;
+    }
+    const resolvido = await runtime.agentManager.resolverOperador(operador);
+    c.set("operadorResolvido", resolvido);
     await next();
   });
 
