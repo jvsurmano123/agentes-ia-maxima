@@ -290,8 +290,33 @@ function camposAplicaveis(def: Pick<AgentDefinition, "id" | "tier">): CampoAjust
   });
 }
 
+/** Salvaguardas imutáveis de um agente canônico (ADR-0017): piso de nível, cross-model e Ações Irreversíveis. */
+interface SalvaguardasCanonicas {
+  minNivelPermissao: NivelPermissao;
+  requiresCrossModelAudit: boolean;
+  irreversibleActions: AcaoIrreversivelTipo[];
+  popNames: string[];
+}
+
+function salvaguardasCanonicasDoAgente(agentId: string, canonicalSkills: readonly SkillPopDocument[]): SalvaguardasCanonicas | null {
+  const canonical = getAgentDefinition(agentId);
+  if (!canonical) return null;
+  const pops = canonicalSkills.filter((s) => s.frontmatter.agentId === agentId || canonical.skillIds.includes(s.frontmatter.name));
+  const acoesPop = pops.map((p) => p.frontmatter.irreversibleAction).filter((a): a is AcaoIrreversivelTipo => a !== null);
+  return {
+    minNivelPermissao: Math.max(canonical.minNivelPermissao, ...pops.map((p) => p.frontmatter.minNivelPermissao)) as NivelPermissao,
+    requiresCrossModelAudit: canonical.requiresCrossModelAudit || pops.some((p) => p.frontmatter.requiresCrossModelAudit === true),
+    irreversibleActions: [...new Set([...canonical.irreversibleActions, ...acoesPop])],
+    popNames: pops.map((p) => p.frontmatter.name),
+  };
+}
+
 /** Aplica um ajuste (campos presentes + status quando ajustado) sobre a definição herdada. */
-function aplicarAjusteDefinicao(base: MaximaAgentDefinition, rec: AgenteDinamicoRecord): MaximaAgentDefinition {
+function aplicarAjusteDefinicao(
+  base: MaximaAgentDefinition,
+  rec: AgenteDinamicoRecord,
+  salvaguardas: SalvaguardasCanonicas | null,
+): MaximaAgentDefinition {
   const ajuste = rec.definition as Record<string, unknown>;
   const out: MaximaAgentDefinition = { ...base, subordinateIds: [] };
   for (const campo of camposAplicaveis(base)) {
@@ -300,6 +325,12 @@ function aplicarAjusteDefinicao(base: MaximaAgentDefinition, rec: AgenteDinamico
   }
   if (isStructuralAgentId(base.id)) out.status = "ativo";
   else if (rec.status !== null) out.status = rec.status;
+  // Salvaguardas canônicas (ADR-0017): nem um ajuste legado gravado abaixo do piso reduz a trava.
+  if (salvaguardas) {
+    out.minNivelPermissao = Math.max(salvaguardas.minNivelPermissao, out.minNivelPermissao) as NivelPermissao;
+    out.requiresCrossModelAudit = salvaguardas.requiresCrossModelAudit || out.requiresCrossModelAudit === true;
+    out.irreversibleActions = [...new Set([...salvaguardas.irreversibleActions, ...out.irreversibleActions])];
+  }
   // Ações Irreversíveis vêm do código/POP: um ajuste nunca remove a trava HITL.
   out.hasIrreversibleActions = out.irreversibleActions.length > 0 || out.hasIrreversibleActions;
   return out;
@@ -589,7 +620,7 @@ export class DynamicAgentManager {
           const base = defs.get(rec.agentId);
           // Ajuste de agente fora da equipe (ou removido na camada de cima): ignorado.
           if (!base) continue;
-          defs.set(rec.agentId, aplicarAjusteDefinicao(base, rec));
+          defs.set(rec.agentId, aplicarAjusteDefinicao(base, rec, salvaguardasCanonicasDoAgente(rec.agentId, this.deps.canonicalSkills)));
           treinos.set(rec.agentId, aplicarAjusteTreinamento(treinos.get(rec.agentId) ?? emptyTrainingConfig(), rec.trainingConfig));
           nomes.set(rec.agentId, defs.get(rec.agentId)!.nome);
           if (!atual && camada.escopo === "modelo_fazenda") ajustadoNoModelo.add(rec.agentId);
@@ -719,6 +750,33 @@ export class DynamicAgentManager {
     };
   }
 
+  /** Recusa (HTTP 422) tentativa de desligar/remover salvaguarda canônica ou baixar o piso de nível (ADR-0017). */
+  private assertCanonicalSafeguards(agentId: string, patch: Partial<AgentDefinition>, rawIrreversibleActions?: unknown): void {
+    const guard = salvaguardasCanonicasDoAgente(agentId, this.deps.canonicalSkills);
+    if (!guard) return;
+    const pops = guard.popNames.length ? guard.popNames.map((n) => `'${n}'`).join(", ") : "canônico";
+    const origem = `POP ${pops} + catálogo canônico (AGENT_CATALOG, agente '${agentId}')`;
+    const recusar = (motivo: string): never => {
+      throw new GovernanceError("SALVAGUARDA_CANONICA_PROTEGIDA", `Salvaguarda canônica: ${motivo} (origem: ${origem}).`);
+    };
+    if (patch.requiresCrossModelAudit === false && guard.requiresCrossModelAudit) {
+      recusar(`'requiresCrossModelAudit' do agente '${agentId}' é obrigatória e não pode ser desligada por ajuste`);
+    }
+    if (patch.hasIrreversibleActions === false && guard.irreversibleActions.length > 0) {
+      recusar(`'hasIrreversibleActions' de '${agentId}' não pode ser desligada; Ações Irreversíveis: ${guard.irreversibleActions.join(", ")}`);
+    }
+    if (rawIrreversibleActions !== undefined) {
+      const lista = Array.isArray(rawIrreversibleActions) ? rawIrreversibleActions.filter((v): v is string => typeof v === "string") : [];
+      const removidas = guard.irreversibleActions.filter((a) => !lista.includes(a));
+      if (!Array.isArray(rawIrreversibleActions) || removidas.length > 0) {
+        recusar(`remover Ações Irreversíveis herdadas (${removidas.join(", ") || guard.irreversibleActions.join(", ")}) de '${agentId}' não é permitido`);
+      }
+    }
+    if (patch.minNivelPermissao !== undefined && patch.minNivelPermissao < guard.minNivelPermissao) {
+      recusar(`'minNivelPermissao' de '${agentId}' não pode ficar abaixo do piso canônico ${guard.minNivelPermissao} (recebido: ${patch.minNivelPermissao})`);
+    }
+  }
+
   /** Agente criado numa camada: Ações Irreversíveis e palavras-chave vêm dos POPs e do treinamento. */
   private derivarDosPops(
     def: MaximaAgentDefinition,
@@ -726,9 +784,13 @@ export class DynamicAgentManager {
     skillsOf: (def: Pick<AgentDefinition, "id" | "skillIds">) => SkillPopFrontmatter[],
   ): MaximaAgentDefinition {
     const skills = skillsOf(def);
-    // Ações Irreversíveis declaradas nos POPs do agente mantêm a trava HITL também em customizados/clones.
+    const guard = salvaguardasCanonicasDoAgente(def.id, this.deps.canonicalSkills);
+    // Ações Irreversíveis declaradas nos POPs (e no catálogo canônico) mantêm a trava HITL também em customizados/clones.
     const irreversibleActions = [
-      ...new Set(skills.map((s) => s.irreversibleAction).filter((a): a is AcaoIrreversivelTipo => a !== null)),
+      ...new Set([
+        ...(guard?.irreversibleActions ?? []),
+        ...skills.map((s) => s.irreversibleAction).filter((a): a is AcaoIrreversivelTipo => a !== null),
+      ]),
     ];
     const keywords = [
       normalizeKeyword(def.nome),
@@ -739,6 +801,8 @@ export class DynamicAgentManager {
     return {
       ...def,
       subordinateIds: [],
+      minNivelPermissao: guard ? (Math.max(guard.minNivelPermissao, def.minNivelPermissao) as NivelPermissao) : def.minNivelPermissao,
+      requiresCrossModelAudit: guard ? guard.requiresCrossModelAudit || def.requiresCrossModelAudit : def.requiresCrossModelAudit,
       hasIrreversibleActions: def.hasIrreversibleActions || irreversibleActions.length > 0,
       irreversibleActions,
       requiresDualApproval: irreversibleActions.includes("confirmacao_pedido_b2b"),
@@ -1181,6 +1245,7 @@ export class DynamicAgentManager {
     catalog: EffectiveCatalog,
     current: MaximaAgentDefinition,
     patch: UpdateAgentInput,
+    rawIrreversibleActions?: unknown,
   ): { next: AgentDefinition; treinoNovo: AgentTrainingConfig; defined: Partial<AgentDefinition> } {
     const agentId = current.id;
     const structural = isStructuralAgentId(agentId);
@@ -1197,6 +1262,7 @@ export class DynamicAgentManager {
     }
     const { ator: _ator, trainingConfig, aplicarEmTodas: _todas, ...fields } = patch;
     const defined = Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined)) as Partial<AgentDefinition>;
+    this.assertCanonicalSafeguards(agentId, defined, rawIrreversibleActions);
     if (current.tier === 1 && defined.parentDirectorId !== undefined && defined.parentDirectorId !== null) {
       throw new GovernanceError("ENTRADA_INVALIDA", "Diretores (Nível 1) não têm Diretor superior: use parentDirectorId null.");
     }
@@ -1255,7 +1321,13 @@ export class DynamicAgentManager {
     return { definition: { ...diff, id: agentId, ...(status ? { status } : {}) }, trainingConfig, status, vazio };
   }
 
-  async updateAgent(organizationId: string, agentId: string, patch: UpdateAgentInput, opts: OpcoesEscrita = {}): Promise<EffectiveAgent> {
+  async updateAgent(
+    organizationId: string,
+    agentId: string,
+    patch: UpdateAgentInput,
+    opts: OpcoesEscrita = {},
+    raw?: { irreversibleActions?: unknown },
+  ): Promise<EffectiveAgent> {
     const escopo = opts.escopo ?? "organizacao";
     const catalog = await this.getCatalog(organizationId, { escopo });
     const current = catalog.byId.get(agentId);
@@ -1263,7 +1335,7 @@ export class DynamicAgentManager {
     if (patch.aplicarEmTodas && catalog.equipe !== "modelo_fazenda") {
       throw new GovernanceError("ENTRADA_INVALIDA", "'Aplicar também nas fazendas' só vale para mudanças no Modelo Fazenda.");
     }
-    const { next, treinoNovo } = this.proposta(catalog, current, patch);
+    const { next, treinoNovo } = this.proposta(catalog, current, patch, raw?.irreversibleActions);
     const record = catalog.records.get(agentId);
     const nascidoAqui = catalog.origem.get(agentId) === camadaDoEscopo(escopo);
     const ajuste = nascidoAqui ? null : this.ajusteContraHerdado(catalog, agentId, next, treinoNovo, patch.status);

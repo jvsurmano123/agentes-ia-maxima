@@ -19,6 +19,7 @@ import {
   PlaygroundStreamEventSchema,
   SkillCatalogEntrySchema,
   SkillVersionRecordSchema,
+  type AgentDefinition,
   type EffectiveAgent,
   type NivelPermissao,
   type PlaygroundPersona,
@@ -1093,6 +1094,99 @@ describe("Máxima Agent Studio", () => {
       expect((await req("op-ana", "PATCH", base, { titulo: "" })).status).toBe(400);
       expect((await req("op-ana", "DELETE", base)).status).toBe(204);
       expect((await req("op-ana", "GET", base)).status).toBe(404);
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  describe("SAA-40a — salvaguardas canônicas imutáveis (ADR-0017)", () => {
+    const CANONICOS_COM_CROSS_MODEL: Array<[string, "agua" | "maxima"]> = [
+      ["fazenda-confinamento", "agua"],
+      ["fazenda-pdca-resultado", "agua"],
+      ["max-orcamento-fazenda", "maxima"],
+      ["fazenda-questionador", "agua"],
+    ];
+
+    it("PUT requiresCrossModelAudit:false em canônico → 422 com origem canônica e trava preservada", async () => {
+      for (const [id, org] of CANONICOS_COM_CROSS_MODEL) {
+        const orgId = org === "maxima" ? h.fx.maxima : h.fx.aguaChapada;
+        const antes = await call<EffectiveAgent>(h, "GET", orgPath(orgId, `/agentes/${id}`));
+        expect(antes.body.requiresCrossModelAudit).toBe(true);
+        const r = await call<{ error: string; mensagem: string }>(h, "PUT", orgPath(orgId, `/agentes/${id}`), {
+          requiresCrossModelAudit: false,
+        });
+        expect(r.status).toBe(422);
+        expect(r.body.error).toBe("SALVAGUARDA_CANONICA_PROTEGIDA");
+        expect(r.body.mensagem).toContain(id);
+        expect(r.body.mensagem).toMatch(/POP|catálogo canônico/i);
+        const depois = await call<EffectiveAgent>(h, "GET", orgPath(orgId, `/agentes/${id}`));
+        expect(depois.body.requiresCrossModelAudit).toBe(true);
+      }
+      // Também bloqueia no Modelo Fazenda (camada que vale para todas as fazendas).
+      const modelo = await call<{ error: string }>(h, "PUT", orgPath(h.fx.maxima, "/agentes/fazenda-confinamento?escopo=modelo_fazenda"), {
+        requiresCrossModelAudit: false,
+      });
+      expect(modelo.status).toBe(422);
+      expect(modelo.body.error).toBe("SALVAGUARDA_CANONICA_PROTEGIDA");
+    });
+
+    it("PUT hasIrreversibleActions:false ou irreversibleActions vazio em canônico → 422 e mantém ações", async () => {
+      const r1 = await call<{ error: string; mensagem: string }>(h, "PUT", orgPath(h.fx.aguaChapada, "/agentes/ponte-reposicao-pedido"), {
+        hasIrreversibleActions: false,
+      });
+      expect(r1.status).toBe(422);
+      expect(r1.body.error).toBe("SALVAGUARDA_CANONICA_PROTEGIDA");
+      expect(r1.body.mensagem).toContain("confirmacao_pedido_b2b");
+      const r2 = await call<{ error: string; mensagem: string }>(h, "PUT", orgPath(h.fx.aguaChapada, "/agentes/ponte-reposicao-pedido"), {
+        irreversibleActions: [],
+      });
+      expect(r2.status).toBe(422);
+      expect(r2.body.error).toBe("SALVAGUARDA_CANONICA_PROTEGIDA");
+      const depois = await call<EffectiveAgent>(h, "GET", orgPath(h.fx.aguaChapada, "/agentes/ponte-reposicao-pedido"));
+      expect(depois.body.hasIrreversibleActions).toBe(true);
+      expect(depois.body.irreversibleActions).toContain("confirmacao_pedido_b2b");
+    });
+
+    it("PUT minNivelPermissao abaixo do piso canônico → 422; acima é aceito", async () => {
+      const r = await call<{ error: string; mensagem: string }>(h, "PUT", orgPath(h.fx.aguaChapada, "/agentes/fazenda-confinamento"), {
+        minNivelPermissao: 0,
+      });
+      expect(r.status).toBe(422);
+      expect(r.body.error).toBe("SALVAGUARDA_CANONICA_PROTEGIDA");
+      expect(r.body.mensagem).toContain("fazenda-confinamento");
+      expect(r.body.mensagem).toMatch(/piso canônico|POP|catálogo/i);
+      const depois = await call<EffectiveAgent>(h, "GET", orgPath(h.fx.aguaChapada, "/agentes/fazenda-confinamento"));
+      expect(depois.body.minNivelPermissao).toBe(1);
+      const acima = await call<EffectiveAgent>(h, "PUT", orgPath(h.fx.aguaChapada, "/agentes/fazenda-confinamento"), { minNivelPermissao: 4 });
+      expect(acima.status).toBe(200);
+      expect(acima.body.minNivelPermissao).toBe(4);
+      const edicao = await call<EffectiveAgent>(h, "PUT", orgPath(h.fx.aguaChapada, "/agentes/fazenda-confinamento"), { nome: "Confinamento (editado)" });
+      expect(edicao.status).toBe(200);
+      expect(edicao.body.requiresCrossModelAudit).toBe(true);
+    });
+
+    it("ajuste legado no store abaixo do piso/trava desligada não reduz a salvaguarda efetiva", async () => {
+      const atual = await call<EffectiveAgent>(h, "GET", orgPath(h.fx.aguaChapada, "/agentes/fazenda-confinamento"));
+      await h.store.upsertAgente(h.fx.aguaChapada, {
+        definition: {
+          id: "fazenda-confinamento",
+          minNivelPermissao: 0,
+          requiresCrossModelAudit: false,
+          hasIrreversibleActions: false,
+        } as unknown as AgentDefinition,
+        identidade: {
+          nome: atual.body.nome,
+          tier: atual.body.tier,
+          front: atual.body.front,
+          parentDirectorId: atual.body.parentDirectorId,
+        },
+        origin: "canonical_override",
+        escopo: "organizacao",
+        atorUserId: h.fx.users.vitor,
+      });
+      h.runtime.agentManager.invalidate(h.fx.aguaChapada);
+      const efetivo = await call<EffectiveAgent>(h, "GET", orgPath(h.fx.aguaChapada, "/agentes/fazenda-confinamento"));
+      expect(efetivo.body.minNivelPermissao).toBe(1);
+      expect(efetivo.body.requiresCrossModelAudit).toBe(true);
     });
   });
 });
