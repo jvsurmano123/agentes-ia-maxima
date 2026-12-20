@@ -777,7 +777,7 @@ pre,
   height: 24px;
 }
 .icon-btn.is-bordered {
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-control);
   border-radius: 999px;
   background: var(--bg-canvas);
 }
@@ -2329,6 +2329,10 @@ kbd,
   .textarea, .tag-input input, .prop-select, .prop-input { font-size: 16px; }
   .prop-select, .prop-input { min-height: 44px; }
   .tag-input { min-height: 44px; }
+  .tag { height: auto; min-height: 44px; padding: 0 4px 0 10px; }
+  .tag button { width: 44px; height: 44px; }
+  .tag-input input { height: auto; min-height: 44px; }
+  .chip-select .chip { height: auto; min-height: 44px; min-width: 44px; justify-content: center; }
   .pill-tab, .utab, .check, .menu-item, .nav-item, .ws-trigger { min-height: 44px; }
   .utabs { height: auto; min-height: 44px; }
   .toggle { min-width: 44px; min-height: 44px; }

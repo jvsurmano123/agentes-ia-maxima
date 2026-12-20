@@ -71,6 +71,15 @@ describe("Admin do Max · contraste WCAG AA e alvos de toque (SAA-32a)", () => {
     expect(toque).toMatch(/\.toggle[^{]*\{[^}]*min-width:\s*44px/);
   });
 
+  it("tags, input de tags e chips clicáveis têm alvo >= 44 px e borda de controle usa --border-control", () => {
+    const toque = css.slice(css.indexOf("@media (max-width: 820px), (any-pointer: coarse)"));
+    expect(toque).toMatch(/\.tag\s*\{[^}]*min-height:\s*44px/);
+    expect(toque).toMatch(/\.tag button\s*\{[^}]*width:\s*44px;[^}]*height:\s*44px/);
+    expect(toque).toMatch(/\.tag-input input\s*\{[^}]*height:\s*auto;[^}]*min-height:\s*44px/);
+    expect(toque).toMatch(/\.chip-select \.chip\s*\{[^}]*min-height:\s*44px;[^}]*min-width:\s*44px/);
+    expect(css).toMatch(/\.icon-btn\.is-bordered\s*\{[^}]*border:\s*1px solid var\(--border-control\)/);
+  });
+
   it("mini DESIGN.md registra a decisão de marca e as seções 1.1 a 1.8", () => {
     expect(design).toContain("Decisão ratificada pelo dono");
     for (const secao of ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "1.7", "1.8"]) expect(design).toContain(`## ${secao}`);
