@@ -434,10 +434,11 @@
 .chip-select .chip {
   cursor: pointer;
   border-style: solid;
+  border-color: var(--border-control);
 }
 .chip-select .chip[aria-pressed="true"] {
   background: var(--accent-soft);
-  border-color: var(--accent-ring);
+  border-color: var(--accent-text);
   color: var(--accent-text);
 }
 

@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 
 const css = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
 const design = readFileSync(new URL("../../DESIGN.md", import.meta.url), "utf8");
+const pagina = (nome: string) => readFileSync(new URL(`../styles/pages/${nome}.css`, import.meta.url), "utf8");
+const PAGINAS = ["governanca", "playground", "whatsapp", "conversas", "admin", "mapa"].map((nome) => [nome, pagina(nome)] as const);
 
 function bloco(seletor: string): string {
   const inicio = css.indexOf(seletor);
@@ -34,7 +36,7 @@ function luminancia(hex: string): number {
 
 const contraste = (a: string, b: string) => (Math.max(luminancia(a), luminancia(b)) + 0.05) / (Math.min(luminancia(a), luminancia(b)) + 0.05);
 const TEMAS = { claro: variaveis(":root {"), escuro: variaveis(':root[data-theme="dark"]') };
-const SUPERFICIES = ["--bg-canvas", "--bg-shell", "--bg-subtle", "--bg-muted", "--bg-active"];
+const SUPERFICIES = ["--bg-canvas", "--bg-shell", "--bg-subtle", "--bg-muted", "--bg-active", "--bg-input"];
 const TEXTOS = ["--text-1", "--text-2", "--text-3", "--accent-text", "--green-text", "--amber-text", "--red-text"];
 
 describe("Admin do Max · contraste WCAG AA e alvos de toque (SAA-32a)", () => {
@@ -67,8 +69,8 @@ describe("Admin do Max · contraste WCAG AA e alvos de toque (SAA-32a)", () => {
     expect(toque).toMatch(/\.btn[^{]*\{[^}]*min-height:\s*44px/);
     expect(toque).toMatch(/\.icon-btn[^{]*\{[^}]*width:\s*44px/);
     expect(toque).toMatch(/\.input,\s*\n?\s*\.select[^{]*\{[^}]*font-size:\s*16px/);
-    expect(toque).toMatch(/@media \(any-pointer: coarse\)/);
-    expect(toque).toMatch(/\.toggle[^{]*\{[^}]*min-width:\s*44px/);
+    expect(toque).toMatch(/@media \(max-width: 820px\), \(any-pointer: coarse\)/);
+    expect(toque).toMatch(/\.toggle\s*\{[^}]*width:\s*44px;[^}]*height:\s*44px/);
   });
 
   it("tags, input de tags e chips clicáveis têm alvo >= 44 px e borda de controle usa --border-control", () => {
@@ -78,6 +80,43 @@ describe("Admin do Max · contraste WCAG AA e alvos de toque (SAA-32a)", () => {
     expect(toque).toMatch(/\.tag-input input\s*\{[^}]*height:\s*auto;[^}]*min-height:\s*44px/);
     expect(toque).toMatch(/\.chip-select \.chip\s*\{[^}]*min-height:\s*44px;[^}]*min-width:\s*44px/);
     expect(css).toMatch(/\.icon-btn\.is-bordered\s*\{[^}]*border:\s*1px solid var\(--border-control\)/);
+  });
+
+  it("foco visível >= 3:1 em menus, listas, inspetor, campos e CSS de página", () => {
+    expect(bloco(".menu-item:focus-visible {")).toMatch(/outline:\s*2px solid var\(--accent-text\)/);
+    expect(bloco(".list-row:focus-visible {")).toMatch(/outline:\s*2px solid var\(--accent-text\)/);
+    expect(bloco(".inspector-title-input:focus {")).toMatch(/outline:\s*2px solid var\(--accent-text\)/);
+    expect(bloco(".inspector-desc-input:focus {")).toMatch(/outline:\s*2px solid var\(--accent-text\)/);
+    expect(bloco(".rule-add input {")).not.toMatch(/outline:\s*none/);
+    for (const [nome, fonte] of PAGINAS) expect(fonte, `${nome}: foco com --accent-ring`).not.toMatch(/outline:\s*2px solid var\(--accent-ring\)/);
+    const pg = pagina("playground");
+    expect(pg).not.toMatch(/\.pg-composer textarea\s*\{[^}]*outline:\s*none/);
+    expect(pg).toMatch(/\.pg-composer:focus-within\s*\{[^}]*border-color:\s*var\(--accent\)/);
+    expect(pg).toMatch(/\.pg-agent:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--accent-text\)/);
+    expect(pagina("whatsapp")).toMatch(/\.wa-tabela-row:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--accent-text\)/);
+  });
+
+  it("toque cobre alvos de página, campos 16 px, toggle 32x18 com área 44 e contraste de estados", () => {
+    const toque = css.slice(css.indexOf("@media (max-width: 820px), (any-pointer: coarse)"));
+    expect(bloco(".toggle {")).toMatch(/width:\s*32px;[\s\S]*?height:\s*18px/);
+    expect(toque).toMatch(/\.toggle::before\s*\{[^}]*width:\s*32px;[^}]*height:\s*18px/);
+    expect(toque).not.toMatch(/\.toggle\s*\{[^}]*min-width/);
+    expect(toque).toMatch(/\.collapse-btn[^{]*\.ajuste-voltar[^{]*\{[^}]*width:\s*44px;[^}]*height:\s*44px/);
+    for (const seletor of [".list-row", ".rule-input", ".rule-add input", ".wa-search input", ".wa-filter-toggle", ".pg-seg-btn", ".segmented-item", ".xr-tool > summary", ".pp-row-btn", ".pp-head"]) expect(toque, seletor).toMatch(new RegExp(`${seletor.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[^{]*\\{[^}]*min-height:\\s*44px`));
+    for (const campo of [".textarea.is-doc", ".textarea.input-mono", ".rule-input", ".rule-add input", ".inspector-desc-input", ".wa-search input", ".wa-filter-toggle", ".wa-composer textarea", ".wa-notes-panel textarea", ".pg-composer textarea", ".wa-filtros .select"]) expect(toque, `16px ${campo}`).toContain(campo);
+    const pg = pagina("playground");
+    expect(pg).toMatch(/\.pg-send \.kbd\s*\{[^}]*color:\s*var\(--accent-foreground\)/);
+    expect(pg).not.toMatch(/\.pg-send \.kbd\s*\{[^}]*#fff/i);
+    expect(pagina("whatsapp")).toMatch(/\.wa-passo\.is-ativo \.wa-passo-num\s*\{[^}]*color:\s*var\(--accent-foreground\)/);
+    expect(pagina("admin")).toMatch(/\.chip-select \.chip\s*\{[^}]*border-color:\s*var\(--border-control\)/);
+    expect(pagina("admin")).toMatch(/\.chip-select \.chip\[aria-pressed="true"\]\s*\{[^}]*border-color:\s*var\(--accent-text\)/);
+    expect(pagina("conversas")).toMatch(/\.wa-search input\s*\{[^}]*border:\s*1px solid var\(--border-control\)/);
+    expect(pagina("conversas")).toMatch(/\.wa-composer textarea\s*\{[^}]*border:\s*1px solid var\(--border-control\)/);
+    expect(bloco(".pill-tab.is-active {")).toMatch(/border-color:\s*var\(--border-control\)/);
+    expect(bloco(".input:hover,\n.select:hover,\n.textarea:hover {")).toMatch(/border-color:\s*var\(--text-2\)/);
+    expect(css).not.toMatch(/\.badge::before/);
+    expect(css).not.toMatch(/\.btn \+ \.btn/);
+    expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\)/);
   });
 
   it("mini DESIGN.md registra a decisão de marca e as seções 1.1 a 1.8", () => {
