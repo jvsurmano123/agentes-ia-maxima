@@ -46,6 +46,7 @@ import {
   SkillCatalogEntrySchema,
   SkillPopFrontmatterSchema,
   SkillVersionRecordSchema,
+  SkillVersionsResponseSchema,
   agenteNaEquipe,
   aplicarAjusteTreinamento,
   camposDoAjuste,
@@ -88,11 +89,12 @@ import {
   type SkillPopDocument,
   type SkillPopFrontmatter,
   type SkillVersionRecord,
+  type SkillVersionsResponse,
   type UpdateAgentRequestSchema,
   type UpsertSkillRequestSchema,
   type VoltarAoPadraoRequestSchema,
 } from "@maxima/shared-types";
-import { parseSkillMarkdown, SkillParseError, validateSkillPopDocument, type ValidationIssue } from "@maxima/sop-engine";
+import { parseSkillMarkdown, serializeSkillMarkdown, SkillParseError, validateSkillPopDocument, type ValidationIssue } from "@maxima/sop-engine";
 import type { z } from "zod";
 import { DEFAULT_EXECUTOR_MODEL, type MaximaServerConfig } from "../config.js";
 import { getAgentDefinition, type MaximaAgentDefinition } from "../hierarchy/catalog.js";
@@ -2181,15 +2183,27 @@ export class DynamicAgentManager {
     organizationId: string,
     skillName: string,
     opts: OpcoesCamada = {},
-  ): Promise<{ skillName: string; versoes: SkillVersionRecord[] }> {
+  ): Promise<SkillVersionsResponse> {
     const escopo = opts.escopo ?? "organizacao";
     const catalog = await this.getCatalog(organizationId, { escopo });
     const rows = await this.deps.store.listSkillVersions(organizationId, skillName, { escopo });
-    if (rows.length === 0 && !this.canonicalSkill(skillName) && !(await this.versoesDoModelo(catalog)).has(skillName)) {
+    const canonical = this.canonicalSkill(skillName);
+    const doModelo = await this.versoesDoModelo(catalog);
+    if (rows.length === 0 && !canonical && !doModelo.has(skillName)) {
       throw new GovernanceError("NAO_ENCONTRADO", `POP '${skillName}' não encontrado nesta equipe.`);
     }
     const versoes = [...rows].sort((a, b) => b.versao - a.versao).map((r) => this.toVersionRecord(r));
-    return { skillName, versoes };
+    const canonico = canonical
+      ? {
+          origem: "canonical_git" as const,
+          skillName,
+          frontmatter: canonical.frontmatter,
+          instructions: canonical.instructions,
+          references: canonical.references ?? {},
+          rawMarkdown: serializeSkillMarkdown(canonical.frontmatter, canonical.instructions),
+        }
+      : null;
+    return SkillVersionsResponseSchema.parse({ skillName, versoes, canonico });
   }
 
   private toVersionRecord(r: SkillDinamicaRecord): SkillVersionRecord {
