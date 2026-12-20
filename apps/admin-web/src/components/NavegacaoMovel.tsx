@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type KeyboardEvent as TeclaReact, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { usePathname } from "next/navigation";
 import { Menu, X } from "lucide-react";
 import { ID_GAVETA_NAVEGACAO, abrirGaveta, aoTeclarNaGaveta, estadoInicialGaveta, fecharGaveta } from "@/lib/navegacao-movel";
@@ -56,28 +56,43 @@ export function GavetaNavegacao() {
   }, [aberta]);
 
   useEffect(() => {
+    if (!aberta) return;
+    const aoTeclar = (event: KeyboardEvent) => {
+      const focaveis = Array.from(painelRef.current?.querySelectorAll<HTMLElement>(FOCAVEIS) ?? []).filter((el) => el.getClientRects().length > 0);
+      const ativo = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      const indice = ativo && painelRef.current?.contains(ativo) ? focaveis.indexOf(ativo) : -1;
+      const passo = aoTeclarNaGaveta(event.key, focaveis.length, indice, event.shiftKey);
+      if (passo.prevenir) event.preventDefault();
+      if (!passo.estado.aberta) fechar();
+      else if (passo.moverPara !== null) focaveis[passo.moverPara]?.focus();
+    };
+    const consulta = window.matchMedia("(max-width: 820px)");
+    const aoMudarFaixa = (evento: MediaQueryListEvent) => {
+      if (!evento.matches) fechar();
+    };
+    document.addEventListener("keydown", aoTeclar);
+    consulta.addEventListener("change", aoMudarFaixa);
+    return () => {
+      document.removeEventListener("keydown", aoTeclar);
+      consulta.removeEventListener("change", aoMudarFaixa);
+    };
+  }, [aberta, fechar]);
+
+  useEffect(() => {
     if (rotaAnterior.current !== pathname && aberta) fechar();
     rotaAnterior.current = pathname;
   }, [pathname, aberta, fechar]);
 
   if (!aberta) return null;
 
-  function aoTeclar(event: TeclaReact<HTMLElement>) {
-    const focaveis = Array.from(painelRef.current?.querySelectorAll<HTMLElement>(FOCAVEIS) ?? []).filter((el) => el.getClientRects().length > 0);
-    const passo = aoTeclarNaGaveta(event.key, focaveis.length, focaveis.indexOf(document.activeElement as HTMLElement), event.shiftKey);
-    if (passo.prevenir) event.preventDefault();
-    if (!passo.estado.aberta) fechar();
-    else if (passo.moverPara !== null) focaveis[passo.moverPara]?.focus();
-  }
-
   return (
     <div className="drawer-overlay" onMouseDown={(event) => { if (event.target === event.currentTarget) fechar(); }}>
-      <aside ref={painelRef} id={ID_GAVETA_NAVEGACAO} className="drawer" role="dialog" aria-modal="true" aria-labelledby="titulo-gaveta" onKeyDown={aoTeclar}>
+      <aside ref={painelRef} id={ID_GAVETA_NAVEGACAO} className="drawer" role="dialog" aria-modal="true" aria-labelledby="titulo-gaveta" tabIndex={-1}>
         <header className="drawer-header">
           <h2 id="titulo-gaveta" className="drawer-title">Navegação</h2>
           <button type="button" className="icon-btn" data-autofocus aria-label="Fechar navegação" onClick={fechar}><X size={20} aria-hidden="true" /></button>
         </header>
-        <div className="drawer-panel" onClick={(event) => { if ((event.target as HTMLElement).closest("a[href]")) fechar(); }}>
+        <div className="drawer-panel" onClick={(event) => { if (event.target instanceof Element && event.target.closest("a[href]")) fechar(); }}>
           <SidebarConteudo />
         </div>
       </aside>

@@ -7,6 +7,8 @@ const css = ler("../styles/navegacao-movel.css");
 const topbar = ler("../components/Topbar.tsx");
 const gaveta = ler("../components/NavegacaoMovel.tsx");
 const sidebar = ler("../components/Sidebar.tsx");
+const layout = ler("../app/layout.tsx");
+const globals = ler("../app/globals.css");
 
 describe("Admin do Max · gaveta de navegação mobile (SAA-32b)", () => {
   it("abre com foco em Fechar, alterna e fecha devolvendo foco ao gatilho", () => {
@@ -39,5 +41,27 @@ describe("Admin do Max · gaveta de navegação mobile (SAA-32b)", () => {
     for (const trecho of ["SidebarConteudo", "aoTeclarNaGaveta", "focoAnterior", "onMouseDown"]) expect(gaveta).toContain(trecho);
     expect(css).toMatch(/\.drawer\s*\{[^}]*width:\s*min\(320px,\s*88vw\)[\s\S]*height:\s*100dvh/);
     for (const trecho of ["env(safe-area-inset-bottom)", "env(safe-area-inset-top)", "prefers-reduced-motion: reduce"]) expect(css).toContain(trecho);
+  });
+
+  it("carrega a gaveta depois do CSS base e protege gatilho, ícones, topbar e sidebar-top na cascata", () => {
+    expect(globals).not.toContain('@import "../styles/navegacao-movel.css"');
+    expect(layout.indexOf('import "./globals.css"')).toBeGreaterThan(-1);
+    expect(layout.indexOf('import "../styles/navegacao-movel.css"')).toBeGreaterThan(layout.indexOf('import "./globals.css"'));
+    expect(css).toMatch(/\.topbar \.icon-btn\.mobile-nav-trigger\s*\{[^}]*display:\s*none/);
+    expect(css).toMatch(/@media \(max-width: 820px\)[\s\S]*\.topbar \.icon-btn\.mobile-nav-trigger\s*\{[^}]*display:\s*inline-grid;[^}]*width:\s*44px;[^}]*height:\s*44px;/);
+    expect(css).toMatch(/\.drawer \.icon-btn,\s*\.drawer \.icon-btn\.is-sm\s*\{[^}]*width:\s*44px;[^}]*height:\s*44px;/);
+    expect(css).toMatch(/\.canvas \.topbar\s*\{[^}]*min-height:\s*52px;[^}]*height:\s*auto;/);
+    expect(css).toMatch(/\.drawer \.sidebar-top\s*\{[^}]*height:\s*auto;[^}]*min-height:\s*44px;[^}]*align-items:\s*flex-start;/);
+  });
+
+  it("trata Esc/Tab no documento e fecha a gaveta ao cruzar para desktop", () => {
+    expect(aoTeclarNaGaveta("Tab", 5, -1, false)).toMatchObject({ moverPara: 0, prevenir: true });
+    expect(aoTeclarNaGaveta("Escape", 5, -1, false)).toMatchObject({ estado: { aberta: false }, moverPara: null, prevenir: true });
+    expect(gaveta).toContain('document.addEventListener("keydown"');
+    expect(gaveta).toContain('document.removeEventListener("keydown"');
+    expect(gaveta).toContain('window.matchMedia("(max-width: 820px)")');
+    expect(gaveta).toContain('consulta.addEventListener("change"');
+    expect(gaveta).toContain('consulta.removeEventListener("change"');
+    expect(gaveta).not.toContain("onKeyDown={aoTeclar}");
   });
 });
