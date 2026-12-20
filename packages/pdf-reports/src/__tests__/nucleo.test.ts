@@ -6,7 +6,6 @@ import {
 } from "../index.js";
 
 const origem = (tipo: string) => ({ tipo, fonte: "MaxSync, pesagem de 12/12/2026" });
-
 describe("decidirGeracaoPdf", () => {
   it.each(["RelatorioExecutivo", "TelaVermelha"] as const)("%s sempre gera PDF", (tipo) => {
     expect(decidirGeracaoPdf(tipo)).toMatchObject({ permitido: true, modo: "sempre", motivo: "SEMPRE_PDF" });
@@ -34,7 +33,6 @@ describe("decidirGeracaoPdf", () => {
     expect(TIPOS_DE_DOCUMENTO_PDF).toContain("AnexoConsulta");
   });
 });
-
 describe("gerarNomeArquivoPdf", () => {
   it("gera o nome canônico com data ISO ou Date", () => {
     expect(gerarNomeArquivoPdf({ tipo: "RelatorioExecutivo", organizacao: "Santa Clara", data: "2026-11-05", versao: 1 }))
@@ -83,6 +81,7 @@ describe("SeloDeStatusSchema", () => {
   });
   it.each([
     { palavra: "", cor: "verde" }, { palavra: "🔴 crítico", cor: "vermelho" }, { palavra: "123", cor: "verde" },
+    { palavra: "🇧🇷 crítico", cor: "vermelho" }, { palavra: "1️⃣ meta", cor: "verde" }, { palavra: "👨‍👩‍👧 família", cor: "neutro" },
     { cor: "verde" }, { palavra: "na meta", cor: "azul" }, { palavra: "na meta", cor: "#3d6b35" },
   ])("rejeita selo inválido %#", (selo) => { expect(SeloDeStatusSchema.safeParse(selo).success).toBe(false); });
 });
@@ -97,7 +96,10 @@ describe("MetadadosDoDocumentoPdfSchema e versão", () => {
       expect(MetadadosDoDocumentoPdfSchema.safeParse(sem).success).toBe(false);
     }
     expect(MetadadosDoDocumentoPdfSchema.safeParse({ ...valido, versao: 0 }).success).toBe(false);
-    expect(MetadadosDoDocumentoPdfSchema.safeParse({ ...valido, data: "20/12/2026" }).success).toBe(false);
+    for (const data of ["20/12/2026", "2026-02-31", "2026-13-01", "2026-04-31"]) {
+      expect(MetadadosDoDocumentoPdfSchema.safeParse({ ...valido, data }).success).toBe(false);
+    }
+    expect(NumeroComOrigemSchema.safeParse({ valor: 1, origem: { tipo: "ferramenta_externa", fonte: "MaxSync", data: "2026-02-31" } }).success).toBe(false);
   });
   it("formata versão como v{n}", () => {
     expect(rotuloDaVersao(3)).toBe("v3");

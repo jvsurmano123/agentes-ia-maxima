@@ -4,8 +4,13 @@ export const ORIGENS_DO_NUMERO = ["ferramenta_externa", "ferramenta_deterministi
 export type OrigemDoNumeroTipo = (typeof ORIGENS_DO_NUMERO)[number];
 
 const TextoNaoVazio = z.string().trim().min(1);
-const DataIsoSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "use o formato AAAA-MM-DD");
-const EMOJI = /\p{Extended_Pictographic}/u;
+/** Data ISO AAAA-MM-DD que existe no calendário (round-trip em UTC). */
+export function dataIsoValida(v: string): boolean {
+  const d = new Date(`${v}T00:00:00.000Z`);
+  return /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v;
+}
+const DataIsoSchema = z.string().refine(dataIsoValida, "use uma data AAAA-MM-DD de calendário válido");
+const EMOJI = /[\p{Extended_Pictographic}\p{Regional_Indicator}\p{Emoji_Modifier}\uFE0F\u20E3\u200D]/u;
 
 export const VersaoDoDocumentoSchema = z.number().int().min(1);
 export const rotuloDaVersao = (versao: number): string => `v${VersaoDoDocumentoSchema.parse(versao)}`;

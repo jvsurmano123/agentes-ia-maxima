@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { VersaoDoDocumentoSchema } from "./esquemas.js";
+import { dataIsoValida, VersaoDoDocumentoSchema } from "./esquemas.js";
 import { TIPOS_DE_DOCUMENTO_PDF, type TipoDeDocumentoPdf } from "./politica.js";
 
 export const NOME_ARQUIVO_PDF_REGEX = /^Max_[A-Za-z0-9]+_[A-Za-z0-9]+_\d{8}_v[1-9]\d*\.pdf$/;
@@ -16,13 +16,8 @@ const EntradaNomeArquivoPdfSchema = z.object({
 
 function formatarData(data: Date | string): string {
   if (typeof data === "string") {
-    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(data.trim());
-    if (!m) throw new Error("data deve estar no formato ISO AAAA-MM-DD");
-    const iso = `${m[1]}-${m[2]}-${m[3]}`;
-    const dt = new Date(`${iso}T00:00:00.000Z`);
-    if (Number.isNaN(dt.getTime()) || dt.toISOString().slice(0, 10) !== iso) {
-      throw new Error(`data inválida: ${data}`);
-    }
+    const iso = data.trim();
+    if (!dataIsoValida(iso)) throw new Error(`data inválida: ${data} (use AAAA-MM-DD)`);
     return iso.replace(/-/g, "");
   }
   if (Number.isNaN(data.getTime())) throw new Error("data inválida");
