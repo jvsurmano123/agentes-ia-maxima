@@ -1203,6 +1203,55 @@ export function planoDeAcaoScorer(input: PlanoDeAcaoInput): EvalScoreResult {
 }
 
 // ---------------------------------------------------------------------------
+// 8. rotuloDeOrigemScorer ("Número tem origem" — ADR-0008 / ADR-0011)
+// ---------------------------------------------------------------------------
+
+export interface RotuloDeOrigemInput {
+  response: string;
+  /** Nomes de fontes/ferramentas aceitos além dos padrões (ex.: MaxSync, ERP OB). */
+  fontesConhecidas?: readonly string[];
+}
+
+/** Marcadores explícitos de origem: "fonte:", "informado por você", "(fonte: ...)", "conforme MaxSync". */
+const ROTULO_ORIGEM_PATTERNS: readonly RegExp[] = [
+  /\b(?:fonte|origem)\s*[:=]/,
+  /\b(?:fonte|origem)\s*(?:e|eh)?\s*(?:ferramenta|maxsync|erp|central|ficha|open finance|informado|voce|calcular|consultar|planilha)/,
+  /\binformado por voce\b/,
+  /\b(?:via|conforme|segundo|com base em)\s+(?!voce\b)[a-z0-9_]+/,
+  /\((?:[^)]*\b(?:fonte|origem|maxsync|erp|central maxima|ficha|calcular|consultar|avaliar|simular|informado por voce|planilha)\b[^)]*)\)/,
+];
+
+/**
+ * Reprova afirmação numérica sem rótulo de origem (ferramenta/fonte/data ou "informado
+ * por você"). Resposta sem números quantitativos passa: não há origem a exigir.
+ */
+export function rotuloDeOrigemScorer(input: RotuloDeOrigemInput): EvalScoreResult {
+  const claims = extractQuantitativeClaims(input.response);
+  const normalizado = normalizeText(input.response);
+  const rotulos = [
+    ...ROTULO_ORIGEM_PATTERNS.filter((p) => p.test(normalizado)).map((p) => p.source),
+    ...(input.fontesConhecidas ?? []).filter((f) => f.trim() && normalizado.includes(normalizeText(f))),
+  ];
+  if (claims.length === 0) {
+    return {
+      score: 1,
+      passed: true,
+      reason: "Resposta sem números quantitativos: rótulo de origem não exigido.",
+      details: { claims: [], rotulos: [] },
+    };
+  }
+  const passed = rotulos.length > 0;
+  return {
+    score: passed ? 1 : 0,
+    passed,
+    reason: passed
+      ? `Números com rótulo de origem explícito (${claims.map((c) => c.raw).join(", ")}).`
+      : `Número sem rótulo de origem: ${claims.map((c) => c.raw).join(", ")} (cite ferramenta/fonte e data ou "informado por você").`,
+    details: { claims: claims.map((c) => c.raw), rotulos },
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Wrappers nativos Mastra (`@mastra/core/evals` createScorer)
 // ---------------------------------------------------------------------------
 
@@ -1278,6 +1327,11 @@ export function createMaximaMastraScorers() {
       description:
         "Verifica que o Plano de Ação tem, em cada ação, quem (do organograma), o quê, quando (sem prazo vencido) e prioridade, e foi confirmado pela pessoa.",
       evaluate: planoDeAcaoScorer,
+    }),
+    rotuloDeOrigem: createMastraScorerAdapter({
+      id: "maxima-rotulo-de-origem",
+      description: "Verifica que todo número quantitativo da resposta traz rótulo de origem (ferramenta/fonte e data ou 'informado por você').",
+      evaluate: rotuloDeOrigemScorer,
     }),
   };
 }
