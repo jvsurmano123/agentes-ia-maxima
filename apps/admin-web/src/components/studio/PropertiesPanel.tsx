@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { AlertTriangle, ChevronDown, Copy, Lock, Trash2 } from "lucide-react";
 import {
   CANONICAL_AGENT_IDS,
@@ -19,6 +19,8 @@ import {
   ROTULOS_CAMPOS_AGENTE,
   ROTULOS_STATUS_AGENTE,
   avisoCrossModel,
+  capacidadesExternasCanonicas,
+  capacidadesForaDoCatalogo,
   familiasDaPlataforma,
   guardaExclusaoAgente,
   rotuloOcultar,
@@ -156,6 +158,11 @@ export function PropertiesPanel({
       />
     ) : null;
   const modelos = useStudioModelos();
+  const sugestoesCapacidades = useMemo(() => capacidadesExternasCanonicas(agentes), [agentes]);
+  const capacidadesDesconhecidas = useMemo(
+    () => capacidadesForaDoCatalogo(rascunho.requiredExternalCapabilities, sugestoesCapacidades),
+    [rascunho.requiredExternalCapabilities, sugestoesCapacidades],
+  );
   const padraoExecutor = agente.modeloPadrao ? { valor: agente.modeloPadrao, funcao: agente.funcaoIa ?? "executor" } : null;
   // O modelo auditor do agente segue o Auditor da plataforma quando vazio ou no valor padrão do auditor.
   const auditorDaPlataforma = agentes.find((item) => item.id === CANONICAL_AGENT_IDS.AUDITOR_CROSS_MODEL)?.modeloPadrao;
@@ -390,10 +397,18 @@ export function PropertiesPanel({
             onChange={(requiredExternalCapabilities) => onChange({ requiredExternalCapabilities })}
             placeholder="ex.: erp_ob_financeiro"
             disabled={travado}
+            sugestoes={sugestoesCapacidades}
           />
           <p className="field-hint" style={{ marginTop: 6 }}>
-            Resolvidas por Concessões de Ferramenta da Organização.
+            Este campo apenas documenta a intenção do agente: as sugestões vêm do catálogo efetivo carregado. O acesso
+            real às ferramentas externas é controlado em <strong>Concessões de Ferramenta</strong> da Organização.
           </p>
+          {capacidadesDesconhecidas.length > 0 ? (
+            <p className="field-hint" role="alert" style={{ marginTop: 6, color: "var(--red-text)" }}>
+              Capacidade fora do catálogo canônico: <strong>{capacidadesDesconhecidas.join(", ")}</strong>. Confira o nome
+              ou remova: salvar não concede acesso, o controle real é em Concessões de Ferramenta.
+            </p>
+          ) : null}
         </div>
       </Secao>
 

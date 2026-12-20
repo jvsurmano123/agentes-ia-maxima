@@ -40,7 +40,9 @@ export type ValidationIssueCode =
   | "INVALID_FRONTMATTER_SCHEMA"
   | "INVALID_MASTRA_SKILL_METADATA"
   | "IRREVERSIBLE_ACTION_REQUIRES_HITL"
+  | "HITL_REQUIRES_IRREVERSIBLE_ACTION"
   | "UNKNOWN_DETERMINISTIC_TOOL"
+  | "UNKNOWN_EXTERNAL_CAPABILITY"
   | "DIRECTOR_MISMATCH"
   | "CUSTOM_AGENT_SANDBOX_WARNING"
   | "MISSING_POP_SECTION";
@@ -57,6 +59,11 @@ export interface ValidateSkillOptions {
    * Por padrão utiliza `CANONICAL_DETERMINISTIC_TOOLS`.
    */
   knownDeterministicTools?: ReadonlySet<string> | readonly string[];
+  /**
+   * Lista/Set canônico de capacidades externas (ex.: união das capabilities declaradas em
+   * `AGENT_CATALOG`). Quando informado, capacidades fora da lista acusam erro.
+   */
+  knownExternalCapabilities?: ReadonlySet<string> | readonly string[];
   /**
    * Nome do diretório onde o SKILL.md vive (para validar aderência à especificação Agent Skills).
    */
@@ -97,6 +104,10 @@ function toToolSet(tools?: ReadonlySet<string> | readonly string[]): ReadonlySet
     return new Set<string>(CANONICAL_DETERMINISTIC_TOOLS);
   }
   return tools instanceof Set ? tools : new Set<string>(tools);
+}
+
+function toCapabilitySet(caps: ReadonlySet<string> | readonly string[]): ReadonlySet<string> {
+  return caps instanceof Set ? caps : new Set<string>(caps);
 }
 
 /**
@@ -179,6 +190,15 @@ export function validateSkillPopDocument(
     });
   }
 
+  // 3b. Regra inversa de governança: requiresHitl sem Ação Irreversível declarada é inconsistência
+  if (frontmatter.requiresHitl && frontmatter.irreversibleAction === null) {
+    errors.push({
+      code: "HITL_REQUIRES_IRREVERSIBLE_ACTION",
+      field: "frontmatter.irreversibleAction",
+      message: "requiresHitl: true exige uma Ação Irreversível declarada em irreversibleAction (null não é permitido).",
+    });
+  }
+
   // 4. Verificação de existência das Ferramentas Determinísticas referenciadas
   const knownTools = toToolSet(options.knownDeterministicTools);
   for (const toolId of frontmatter.requiredDeterministicTools) {
@@ -189,6 +209,20 @@ export function validateSkillPopDocument(
         field: "frontmatter.requiredDeterministicTools",
         message: `Ferramenta Determinística "${toolId}" não está implementada/registrada em código. Sinalize a necessidade de implementação antes de ativar em produção.`,
       });
+    }
+  }
+
+  // 4b. Capacidades externas contra a lista canônica (quando o chamador informa o catálogo)
+  if (options.knownExternalCapabilities) {
+    const knownCapabilities = toCapabilitySet(options.knownExternalCapabilities);
+    for (const capability of frontmatter.requiredExternalCapabilities) {
+      if (!knownCapabilities.has(capability)) {
+        errors.push({
+          code: "UNKNOWN_EXTERNAL_CAPABILITY",
+          field: "frontmatter.requiredExternalCapabilities",
+          message: `Capacidade externa "${capability}" não consta na lista canônica do catálogo.`,
+        });
+      }
     }
   }
 

@@ -21,9 +21,12 @@ com o Nível real dele. Esse usuário é o **ator de toda escrita** e aparece na
   disso → `NIVEL_INSUFICIENTE` 403.
 - Status `ativo` continua exigindo Aprovação Humana de Nível 4 efetivo na Organização (o
   `GovernanceStore` recalcula o nível, nunca confia no chamador).
-- Sem login (`x-operator-id` ausente ou `local`): em produção → `NAO_AUTORIZADO`. Fora de
-  produção vale o ator automático de desenvolvimento, que usa o `ator` do corpo ou um usuário
-  Nível 4 da Organização (ou da interna, com Carteira Nível 4 para a fazenda).
+- Sem login: fora de `/api/admin/auth/*`, em produção, a falta de `x-operator-id` responde
+  `401 OPERADOR_OBRIGATORIO` e registra a recusa na auditoria da Organização interna (só rota,
+  método e `correlationId`). Com o cabeçalho presente, `local` ou identificador que não seja
+  usuário ativo da Organização interna → `403 NAO_AUTORIZADO`. Fora de produção vale o ator
+  automático de desenvolvimento, que usa o `ator` do corpo ou um usuário Nível 4 da Organização
+  (ou da interna, com Carteira Nível 4 para a fazenda).
 - `GET /api/admin/auth/me` devolve `acessoAdmin` (`false` para usuário de fazenda) e as
   `organizacoes` que o operador vê, com `via`: `propria` (a Máxima), `carteira` ou `nivel4`
   (o Nível 4 interno vê todas as fazendas).

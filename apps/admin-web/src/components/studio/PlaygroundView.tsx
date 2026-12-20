@@ -23,6 +23,7 @@ import {
   Loader2,
   MessagesSquare,
   PanelRight,
+  Play,
   RotateCcw,
   ShieldAlert,
   ShieldBan,
@@ -52,17 +53,23 @@ import {
   CENARIOS_RAPIDOS,
   aplicarCenario,
   aplicarEventoStream,
+  avaliarCenario,
   encerrarExecucao,
   etapaAtual,
   execucaoInicial,
+  identificarCenario,
   montarRequisicaoSimulacao,
   novoIdConversa,
   personaTemGrupo,
   reconstruirExecucao,
+  resumirConformidade,
   rotuloNivel,
   tocarConversaNaLista,
+  verificarPrerequisitosDosCenarios,
+  type AplicacaoCenario,
   type CenarioRapidoId,
   type ExecucaoAoVivo,
+  type PreRequisitosCenario,
 } from "@/lib/playground";
 import type { ApiErrorInfo, ApiSource } from "@/lib/types";
 import { RespostaMarkdown } from "./RespostaMarkdown";
@@ -82,6 +89,8 @@ interface Turno {
   resposta?: PlaygroundSimulateResponse;
   fonte?: ApiSource;
   erro?: ApiErrorInfo;
+  /** Cenário rápido que originou o turno (habilita o selo Conforme/Divergente). */
+  cenarioId?: CenarioRapidoId;
   /** Timeline da execução — mantida após o `final` para revisão. */
   aoVivo?: ExecucaoAoVivo;
 }
@@ -190,6 +199,7 @@ export function PlaygroundView() {
   const [turnos, setTurnos] = useState<Turno[]>([]);
   const [selecionadoId, setSelecionadoId] = useState<string | null>(null);
   const [avisoCenario, setAvisoCenario] = useState<string | null>(null);
+  const [executandoLote, setExecutandoLote] = useState(false);
   const [erroForm, setErroForm] = useState<string | null>(null);
   const [sessoes, setSessoes] = useState<Record<string, string>>({});
   const [threadId, setThreadId] = useState<string>(() =>
@@ -210,6 +220,7 @@ export function PlaygroundView() {
   const pertoDoFimRef = useRef(true);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const execucaoRef = useRef<AbortController | null>(null);
+  const loteAbortadoRef = useRef(false);
 
   // Sair da página cancela a execução em andamento.
   useEffect(() => () => execucaoRef.current?.abort(), []);
@@ -490,7 +501,15 @@ export function PlaygroundView() {
 
   const turnoSelecionado =
     turnos.find((turno) => turno.id === selecionadoId) ?? [...turnos].reverse().find((turno) => turno.resposta) ?? null;
-  const enviando = turnos.some((turno) => turno.estado === "streaming");
+  const enviando = turnos.some((turno) => turno.estado === "streaming") || executandoLote;
+  const preRequisitos = useMemo(() => verificarPrerequisitosDosCenarios(personas, organizacoes, agentes), [personas, organizacoes, agentes]);
+  const todosCenariosProntos = CENARIOS_RAPIDOS.every((cenario) => preRequisitos[cenario.id].pronto);
+  const avaliacoesCenarios = useMemo(() => {
+    const ultima = new Map<CenarioRapidoId, ReturnType<typeof avaliarCenario>>();
+    for (const turno of turnos) if (turno.cenarioId && turno.resposta) ultima.set(turno.cenarioId, avaliarCenario(turno.cenarioId, turno.resposta.status));
+    return [...ultima.values()];
+  }, [turnos]);
+  const resumoConformidade = resumirConformidade(avaliacoesCenarios);
 
   function aplicar(cenarioId: CenarioRapidoId) {
     const aplicacao = aplicarCenario(cenarioId, personas, organizacoes);
@@ -504,22 +523,29 @@ export function PlaygroundView() {
     composerRef.current?.focus();
   }
 
-  async function enviar(event?: FormEvent<HTMLFormElement>, textoForcado?: string) {
+  async function enviar(event?: FormEvent<HTMLFormElement>, textoForcado?: string, override?: { readonly cenarioId: CenarioRapidoId; readonly aplicacao: AplicacaoCenario }) {
     event?.preventDefault();
     if (enviando) return;
-    const conteudo = textoForcado ?? texto;
-    const chaveSessao = canal === "whatsapp_group" ? `${personaId}:${canal}:${grupoChatId}` : `${personaId}:${canal}`;
+    const personaTurno = override ? override.aplicacao.persona : persona;
+    const canalTurno = override ? override.aplicacao.canal : canal;
+    const alvoTurno = override ? override.aplicacao.alvo : alvo;
+    const orgAlvoTurno = override ? "" : orgAlvoCarteira;
+    const grupoTurno = override ? "" : grupoChatId;
+    const pessoaChave = override?.aplicacao.persona?.userId ?? personaId;
+    const conteudo = override ? override.aplicacao.texto : (textoForcado ?? texto);
+    const cenarioId = override?.cenarioId ?? identificarCenario(conteudo, canalTurno, alvoTurno);
+    const chaveSessao = canalTurno === "whatsapp_group" ? `${pessoaChave}:${canalTurno}:${grupoTurno}` : `${pessoaChave}:${canalTurno}`;
     let requisicao: ReturnType<typeof montarRequisicaoSimulacao>;
     try {
       requisicao = montarRequisicaoSimulacao({
-        persona,
-        canal,
-        alvo,
+        persona: personaTurno,
+        canal: canalTurno,
+        alvo: alvoTurno,
         texto: conteudo,
-        targetOrganizationId: orgAlvoCarteira || null,
+        targetOrganizationId: orgAlvoTurno || null,
         sessionThreadId: threadId,
-        grupoChatId: grupoChatId || null,
-        orgTemGrupoConfigurado,
+        grupoChatId: grupoTurno || null,
+        orgTemGrupoConfigurado: override ? false : orgTemGrupoConfigurado,
         ...(sessoes[chaveSessao] ? { sessionId: sessoes[chaveSessao] } : {}),
       });
     } catch (erro) {
@@ -527,35 +553,36 @@ export function PlaygroundView() {
       return;
     }
     // Salva o turno na Conversa do Playground (o servidor só grava com ids UUID).
-    if (persona && UUID_RE.test(threadId) && UUID_RE.test(activeOrg.id)) {
+    if (personaTurno && UUID_RE.test(threadId) && UUID_RE.test(activeOrg.id)) {
       requisicao.playgroundConversa = {
         organizationId: activeOrg.id,
-        personaUserId: UUID_RE.test(persona.userId) ? persona.userId : null,
-        personaNome: persona.nome,
+        personaUserId: UUID_RE.test(personaTurno.userId) ? personaTurno.userId : null,
+        personaNome: personaTurno.nome,
         alvo: requisicao.targetAgentId ?? ALVO_ORQUESTRADOR,
-        targetOrganizationId: orgAlvoCarteira || null,
+        targetOrganizationId: orgAlvoTurno || null,
       };
     }
     setErroForm(null);
     setAvisoCenario(null);
     setAvisoConversa(null);
-    const id = `turno-${Date.now()}-${turnos.length}`;
+    const id = `turno-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     const controller = new AbortController();
     execucaoRef.current = controller;
     const novo: Turno = {
       id,
-      personaNome: persona?.nome ?? "",
-      canal,
-      alvo,
+      personaNome: personaTurno?.nome ?? "",
+      canal: canalTurno,
+      alvo: alvoTurno,
       texto: requisicao.text,
       enviadoEm: new Date().toISOString(),
       estado: "streaming",
+      ...(cenarioId ? { cenarioId } : {}),
       aoVivo: execucaoInicial(Date.now(), { targetAgentId: requisicao.targetAgentId ?? null }),
     };
     pertoDoFimRef.current = true;
     setTurnos((atual) => [...atual, novo]);
     setSelecionadoId(id);
-    if (textoForcado === undefined) setTexto("");
+    if (textoForcado === undefined && !override) setTexto("");
 
     const atualizarAoVivo = (aplicar: (estado: ExecucaoAoVivo) => ExecucaoAoVivo) =>
       setTurnos((atual) =>
@@ -566,6 +593,7 @@ export function PlaygroundView() {
       onEvent: (evento) => atualizarAoVivo((estado) => aplicarEventoStream(estado, evento)),
     });
     if (execucaoRef.current === controller) execucaoRef.current = null;
+    if (override && !resultado.ok) loteAbortadoRef.current = true;
     const agora = Date.now();
     setTurnos((atual) =>
       atual.map((turno) => {
@@ -609,11 +637,11 @@ export function PlaygroundView() {
           id: threadId,
           organizationId: activeOrg.id,
           titulo: existente?.titulo ?? (requisicao.text.replace(/\s+/g, " ").trim().slice(0, 80) || "Conversa"),
-          personaUserId: persona?.userId ?? null,
-          personaNome: persona?.nome ?? null,
-          canal,
-          alvo,
-          targetOrganizationId: orgAlvoCarteira || null,
+          personaUserId: personaTurno?.userId ?? null,
+          personaNome: personaTurno?.nome ?? null,
+          canal: canalTurno,
+          alvo: alvoTurno,
+          targetOrganizationId: orgAlvoTurno || null,
           sessoes: existente?.sessoes ?? {},
           totalTurnos: (existente?.totalTurnos ?? 0) + 1,
           criadoEm: existente?.criadoEm ?? new Date().toISOString(),
@@ -637,7 +665,23 @@ export function PlaygroundView() {
     }
   }
 
+  async function rodarOsQuatro() {
+    if (enviando) return;
+    loteAbortadoRef.current = false;
+    setExecutandoLote(true); setErroForm(null); setAvisoCenario(null);
+    try {
+      for (const cenario of CENARIOS_RAPIDOS) {
+        if (loteAbortadoRef.current) break;
+        const aplicacao = aplicarCenario(cenario.id, personas, organizacoes);
+        if (aplicacao.persona) await enviar(undefined, undefined, { cenarioId: cenario.id, aplicacao });
+      }
+    } finally {
+      loteAbortadoRef.current = false; setExecutandoLote(false);
+    }
+  }
+
   function parar() {
+    loteAbortadoRef.current = true;
     execucaoRef.current?.abort();
   }
 
@@ -864,20 +908,18 @@ export function PlaygroundView() {
             <span className="pg-scenarios-label">Cenários</span>
             {CENARIOS_RAPIDOS.map((cenario) => {
               const Icone = ICONES_CENARIO[cenario.id];
+              const pendente = preRequisitos[cenario.id];
               return (
-                <button
-                  key={cenario.id}
-                  type="button"
-                  className="btn btn-sm btn-pill pg-scenario"
-                  onClick={() => aplicar(cenario.id)}
-                  title={`${cenario.titulo}\n${cenario.descricao}`}
-                  disabled={carregandoPersonas || personas.length === 0}
-                >
+                <button key={cenario.id} type="button" className="btn btn-sm btn-pill pg-scenario" onClick={() => aplicar(cenario.id)} title={pendente.pronto ? `${cenario.titulo}\n${cenario.descricao}` : `Indisponível: ${pendente.pendencias.join(" ")}`} disabled={!pendente.pronto || enviando}>
                   <Icone size={12} />
                   {ROTULO_CURTO_CENARIO[cenario.id]}
                 </button>
               );
             })}
+            <button type="button" className="btn btn-sm btn-primary" onClick={() => void rodarOsQuatro()} disabled={!todosCenariosProntos || enviando} title={todosCenariosProntos ? "Executa os 4 cenários em sequência e mostra a conformidade" : "Resolva os pré-requisitos pendentes dos cenários para rodar os 4"}>
+              <Play size={12} /> Rodar os 4
+            </button>
+            {avaliacoesCenarios.length > 0 ? <span className={`badge ${resumoConformidade.divergentes > 0 ? "is-red" : resumoConformidade.pendentes > 0 ? "is-amber" : "is-green"}`} role="status" title="Resumo de conformidade dos cenários executados">{resumoConformidade.texto}</span> : null}
           </div>
 
           {/* Stream */}
@@ -906,7 +948,8 @@ export function PlaygroundView() {
                   carregando={carregandoPersonas}
                   nomeOrganizacao={nomeOrganizacao}
                   onCenario={aplicar}
-                  desabilitado={carregandoPersonas || personas.length === 0}
+                  desabilitado={carregandoPersonas || enviando}
+                  preRequisitos={preRequisitos}
                 />
               ) : (
                 turnos.map((turno) => (
@@ -1017,12 +1060,14 @@ function EstadoVazio({
   nomeOrganizacao,
   onCenario,
   desabilitado,
+  preRequisitos,
 }: {
   persona: PlaygroundPersona | null;
   carregando: boolean;
   nomeOrganizacao: (id: string) => string | null;
   onCenario: (id: CenarioRapidoId) => void;
   desabilitado: boolean;
+  preRequisitos: Record<CenarioRapidoId, PreRequisitosCenario>;
 }) {
   return (
     <div className="pg-empty">
@@ -1071,7 +1116,8 @@ function EstadoVazio({
               type="button"
               className="pg-hint"
               onClick={() => onCenario(cenario.id)}
-              disabled={desabilitado}
+              disabled={desabilitado || !preRequisitos[cenario.id].pronto}
+              title={preRequisitos[cenario.id].pendencias.join(" ") || cenario.descricao}
             >
               <span className="card-row-icon">
                 <Icone size={13} />
@@ -1113,6 +1159,7 @@ function MensagemTurno({
   bloqueado: boolean;
 }) {
   const resposta = turno.resposta;
+  const avaliacao = turno.cenarioId && resposta ? avaliarCenario(turno.cenarioId, resposta.status) : null;
   const aoVivo = turno.aoVivo;
   const trilhaViva = aoVivo?.trilha ?? [];
   const agenteFinal = resposta
@@ -1234,6 +1281,12 @@ function MensagemTurno({
             {botaoRaioX}
           </div>
           {timeline}
+          {avaliacao ? (
+            <div className="row" style={{ gap: 6, margin: "4px 0 2px", flexWrap: "wrap" }} title={avaliacao.titulo}>
+              <span className={`badge ${avaliacao.veredito === "conforme" ? "is-green" : "is-red"}`}>{avaliacao.rotulo}</span>
+              <span className="text-sm text-3">{avaliacao.detalhe}</span>
+            </div>
+          ) : null}
           {resposta.resposta ? (
             <RespostaMarkdown texto={resposta.resposta} />
           ) : (

@@ -188,6 +188,13 @@ describe("Camada WhatsApp — Evolution API + áudio Whisper + rotas admin", () 
     });
     expect(unauthWebhook.status).toBe(401);
 
+    const badSecretWebhook = await app.request("/webhooks/whatsapp", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-webhook-secret": "segredo-errado" },
+      body: JSON.stringify({ event: "messages.upsert", instance: "fazenda-01", data: {} }),
+    });
+    expect(badSecretWebhook.status).toBe(401);
+
     // 6. Webhook de áudio com telefone SEM 9º dígito (556294725360) + @lid => reconhece usuário cadastrado com 13 dígitos!
     const audioPayload = JSON.stringify({
       event: "messages.upsert",
