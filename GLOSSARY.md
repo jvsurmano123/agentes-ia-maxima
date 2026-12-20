@@ -1,6 +1,6 @@
 # Ecossistema Máxima IA
 
-Plataforma independente, multi-tenant e agnóstica a dados e ferramentas que executa agentes de inteligência artificial orientados pela metodologia da Máxima Agronegócios, atendendo simultaneamente a operação interna corporativa e as operações agropecuárias de clientes.
+Plataforma independente, multi-tenant e agnóstica a dados e ferramentas que executa agentes de inteligência artificial orientados pela metodologia da Máxima Agronegócios, atendendo simultaneamente a operação interna corporativa e as operações agropecuárias de clientes — 100% no WhatsApp para os usuários, com configuração e operação centralizadas no **Painel Admin Interno** da equipe Máxima.
 
 ## Estrutura Multi-Tenant e Governança
 
@@ -27,6 +27,10 @@ _Avoid_: Cargo fixo, usuário
 **Nível de Permissão**:
 A faixa de autoridade atribuída a um **Papel** em uma escala de 0 a 4 (`0-Leitura`, `1-Coleta`, `2-Gestão/Técnico`, `3-Controladoria/Pré-Lançamento`, `4-Master/Aprovação`), sempre delimitada por escopo de **Unidade** e **Centro de Custo**.
 _Avoid_: Acesso solto, perfil admin
+
+**Painel Admin Interno**:
+O único painel web da plataforma, de acesso exclusivo da equipe da Máxima Agronegócios (nunca de usuários ou clientes externos), usado para conectar MCPs e **Ferramentas Externas**, configurar a **Ficha da Organização** e os **POPs**, testar no Playground e monitorar exceções, custos e auditoria.
+_Avoid_: Painel do cliente, portal do produtor, tela de aprovação do cliente
 
 ## Domínio Financeiro Matricial
 
@@ -65,7 +69,7 @@ O histórico persistido pelo agente contendo contexto conversacional, preferênc
 _Avoid_: Banco de dados da fazenda, espelho de ERP
 
 **Conversa do Playground**:
-Uma simulação do Playground salva no histórico do operador do Admin Web que a criou, com as mensagens, o Raio-X de cada resposta e o mesmo thread de **Memória de Contexto e Decisões**, para ser retomada depois. Nunca é enviada ao WhatsApp e só o próprio operador a vê.
+Uma simulação do Playground salva no histórico do operador do **Painel Admin Interno** que a criou, com as mensagens, o Raio-X de cada resposta e o mesmo thread de **Memória de Contexto e Decisões**, para ser retomada depois. Nunca é enviada ao WhatsApp e só o próprio operador a vê.
 _Avoid_: Chat salvo, sessão, histórico compartilhado
 
 **Ação Irreversível**:
@@ -73,12 +77,12 @@ Qualquer operação com efeito financeiro, fiscal ou contratual definitivo (como
 _Avoid_: Execução direta, ação crítica vaga
 
 **Aprovação Humana**:
-O aceite explícito e auditável de uma pessoa com **Nível de Permissão** autorizado, obrigatório para liberar uma **Ação Irreversível** ou resolver uma **Tela Vermelha**.
-_Avoid_: OK informal, confirmação implícita
+O aceite explícito e auditável de uma pessoa com **Nível de Permissão** autorizado, obrigatório para liberar uma **Ação Irreversível** ou resolver um **Pedido de Liberação** — realizado 100% no privado do WhatsApp, sem tela externa para o usuário.
+_Avoid_: OK informal, confirmação implícita, aprovação por link externo
 
-**Tela Vermelha**:
-O estado de bloqueio automático acionado quando uma **Ferramenta Determinística** ou auditoria independente detecta divergência, risco ou violação de **POP**, exigindo revisão e **Aprovação Humana**.
-_Avoid_: Erro genérico, alerta comum
+**Pedido de Liberação**:
+A trava automática acionada quando uma **Ação Irreversível**, **Ferramenta Determinística** ou auditoria independente exige revisão e **Aprovação Humana**. Para o usuário, acontece 100% no privado do WhatsApp (mensagem ao responsável autorizado com código do pedido, opção de ver o PDF "Detalhes do pedido" e confirmação em 2 passos; silêncio nunca libera). O termo legado *Tela Vermelha* não é usado em mensagens ou materiais voltados ao usuário, ficando restrito a identificadores internos do código enquanto existir compatibilidade.
+_Avoid_: Tela Vermelha (em texto ao usuário), erro genérico, alerta comum, página de aprovação
 
 ## Equipes de Agentes
 
@@ -125,6 +129,10 @@ _Avoid_: Número da fazenda, sessão por cliente, bot
 **Grupo de Área**:
 Um grupo de WhatsApp de uma **Organização** (e, se escolhida, de uma **Unidade**) em que o Max atende só as **Áreas** definidas para ele, ou todas.
 _Avoid_: Grupo da fazenda, grupo do bot
+
+**Porteiro de Envio**:
+O ponto único pelo qual toda mensagem ativa do Max no WhatsApp (rotinas, **Cobrança Ativa**, alertas, avisos e **Pedidos de Liberação**) passa para checar permissão, limite diário por papel (Regra do Balde), horário permitido e registro na auditoria.
+_Avoid_: Disparo direto, fila solta de rotina
 
 ## Metodologia Máxima
 

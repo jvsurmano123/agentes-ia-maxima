@@ -1,19 +1,21 @@
 # Documentação — Ecossistema Máxima IA
 
-Vocabulário em [GLOSSARY.md](../GLOSSARY.md). Decisões difíceis de reverter em [adr/](adr/).
+Vocabulário em [GLOSSARY.md](../GLOSSARY.md). Visão e regras do produto em [PRODUTO.md](PRODUTO.md). Decisões difíceis de reverter em [adr/](adr/).
 
 ## Por onde começar
 
-1. [01 — Arquitetura do ecossistema](01-arquitetura-ecossistema-ia.md): visão geral, camadas, governança e catálogo resumido.
-2. [Metodologia Máxima — núcleo](metodologia/00-nucleo.md): postura, PDCA, Indicadores Sagrados, quem usa a IA e como.
-3. [Visão e arquitetura do Cérebro Máxima](metodologia/01-visao-e-arquitetura.md): como a metodologia vira agentes, Ficha da Organização e Plano de Ação no Mastra.
-4. [05 — Mapa de tarefas, entregas e metodologia](05-mapa-tarefas-entregas-metodologia.md): o que cada área resolve, tipos de entrega, lacunas e decisões em aberto.
-5. [03 — Catálogo de agentes e POPs](03-catalogo-agentes-e-pops.md): todos os agentes, com POP, Nível mínimo, ferramentas e travas.
+1. [PRODUTO.md](PRODUTO.md): princípios do produto (100% WhatsApp, Painel Admin Interno, Pedido de Liberação), públicos e fora de escopo.
+2. [01 — Arquitetura do ecossistema](01-arquitetura-ecossistema-ia.md): visão geral, camadas, governança e catálogo resumido.
+3. [Metodologia Máxima — núcleo](metodologia/00-nucleo.md): postura, PDCA, Indicadores Sagrados, quem usa a IA e como.
+4. [Visão e arquitetura do Cérebro Máxima](metodologia/01-visao-e-arquitetura.md): como a metodologia vira agentes, Ficha da Organização e Plano de Ação no Mastra.
+5. [05 — Mapa de tarefas, entregas e metodologia](05-mapa-tarefas-entregas-metodologia.md): o que cada área resolve, tipos de entrega, lacunas e decisões em aberto.
+6. [03 — Catálogo de agentes e POPs](03-catalogo-agentes-e-pops.md): todos os agentes, com POP, Nível mínimo, ferramentas e travas.
 
 ## Mapa dos documentos
 
 | Documento | Para quê | Manutenção |
 |---|---|---|
+| [PRODUTO.md](PRODUTO.md) | Princípios do produto, públicos, fluxo de Pedido de Liberação e fora de escopo | Manual (Produto) |
 | [01-arquitetura-ecossistema-ia.md](01-arquitetura-ecossistema-ia.md) | Arquitetura, camadas, governança e estrutura do monorepo | Manual; a seção 5 é gerada |
 | [02-guia-stack-opensource.md](02-guia-stack-opensource.md) | Stack adotada e alternativas avaliadas | Manual |
 | [03-catalogo-agentes-e-pops.md](03-catalogo-agentes-e-pops.md) | Catálogo completo de agentes e POPs | **Gerado** (`pnpm docs:catalogo`) |

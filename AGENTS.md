@@ -12,4 +12,4 @@ Default five-role vocabulary (`needs-triage`, `needs-info`, `ready-for-agent`, `
 
 ### Domain docs
 
-Single-context layout (`GLOSSARY.md` + `docs/adr/` at the repo root). See `docs/agents/domain.md`.
+Single-context layout (`docs/PRODUTO.md` + `GLOSSARY.md` + `docs/adr/`). See `docs/agents/domain.md`.
