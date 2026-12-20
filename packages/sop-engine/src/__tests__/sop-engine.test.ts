@@ -388,6 +388,30 @@ Teste.
       expect(broken.errors[0]?.code).toBe("INVALID_MARKDOWN_OR_YAML");
     });
 
+    it("catches requiresHitl: true without an irreversibleAction", () => {
+      const base = loadCanonicalSkills({ forceReload: true })[0]!;
+      const result = validateSkillPopDocument({
+        ...base,
+        frontmatter: { ...base.frontmatter, requiresHitl: true, irreversibleAction: null },
+      });
+      expect(result.valid).toBe(false);
+      expect(result.errors.some((e) => e.code === "HITL_REQUIRES_IRREVERSIBLE_ACTION")).toBe(true);
+    });
+
+    it("validates requiredExternalCapabilities against the canonical list when informed", () => {
+      const todos = loadCanonicalSkills({ forceReload: true });
+      const capacidades = [...new Set(todos.flatMap((s) => s.frontmatter.requiredExternalCapabilities))];
+      const base = todos[0]!;
+      const valido = validateSkillPopDocument(base, { knownExternalCapabilities: capacidades });
+      expect(valido.errors).toEqual([]);
+      const invalido = validateSkillPopDocument(
+        { ...base, frontmatter: { ...base.frontmatter, requiredExternalCapabilities: ["capacidade_fora_da_lista"] } },
+        { knownExternalCapabilities: capacidades },
+      );
+      expect(invalido.valid).toBe(false);
+      expect(invalido.errors.some((e) => e.code === "UNKNOWN_EXTERNAL_CAPABILITY")).toBe(true);
+    });
+
     it("verifies DEFAULT_SOPS_DIR resolves to repository sops directory", () => {
       expect(path.basename(DEFAULT_SOPS_DIR)).toBe("sops");
     });
