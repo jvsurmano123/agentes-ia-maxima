@@ -30,6 +30,8 @@ export interface WahaGowsDriverOptions {
   apiKey?: string;
   /** HMAC secret configured on WAHA webhooks (`config.webhooks[].hmac.key`). */
   webhookSecret?: string;
+  /** Accept unsigned webhooks only in dev/test when no secret is configured. */
+  allowUnsignedWebhooks?: boolean;
   /** Public webhook URL configured when creating/starting sessions. */
   webhookUrl?: string;
   /** Algorithm used when the signature header has no `sha256=`/`sha512=` prefix. */
@@ -590,6 +592,7 @@ export class WahaGowsDriver implements ChannelDriver {
   private readonly baseUrl: string;
   private readonly apiKey: string | undefined;
   private readonly webhookSecret: string | undefined;
+  private readonly allowUnsignedWebhooks: boolean;
   private readonly webhookUrl: string | undefined;
   private readonly signatureAlgorithm: "sha256" | "sha512";
   private readonly sessions: Map<string, SessionRiskProfile>;
@@ -602,6 +605,7 @@ export class WahaGowsDriver implements ChannelDriver {
     this.baseUrl = options.baseUrl.replace(/\/+$/, "");
     this.apiKey = options.apiKey;
     this.webhookSecret = options.webhookSecret;
+    this.allowUnsignedWebhooks = options.allowUnsignedWebhooks === true;
     this.webhookUrl = options.webhookUrl;
     this.signatureAlgorithm = options.signatureAlgorithm ?? "sha512";
     this.sessions = normalizeSessionsConfig(options.sessions);
@@ -659,6 +663,9 @@ export class WahaGowsDriver implements ChannelDriver {
   }
 
   verifyWebhookSignature(input: WebhookSignatureVerificationInput): boolean {
+    if (!(input.secret ?? this.webhookSecret)) {
+      return this.allowUnsignedWebhooks;
+    }
     return verifyHmacSignature(
       input,
       this.webhookSecret,
