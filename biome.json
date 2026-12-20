@@ -1,0 +1,66 @@
+{
+  "$schema": "https://biomejs.dev/schemas/2.6.11/schema.json",
+  "files": {
+    "includes": [
+      "apps/**",
+      "packages/**",
+      "!!**/node_modules",
+      "!!**/dist",
+      "!!**/.next",
+      "!!**/drizzle",
+      "!!sops"
+    ]
+  },
+  "linter": {
+    "enabled": true,
+    "rules": {
+      "preset": "recommended",
+      "a11y": {
+        "useSemanticElements": "warn",
+        "useAriaPropsSupportedByRole": "warn",
+        "noStaticElementInteractions": "warn",
+        "useKeyWithClickEvents": "warn",
+        "noAriaHiddenOnFocusable": "warn",
+        "noSvgWithoutTitle": "warn",
+        "noAutofocus": "warn",
+        "useFocusableInteractive": "warn"
+      },
+      "correctness": {
+        "useExhaustiveDependencies": "warn"
+      },
+      "suspicious": {
+        "useIterableCallbackReturn": "warn",
+        "noAssignInExpressions": "warn",
+        "noArrayIndexKey": "warn",
+        "noNonNullAssertedOptionalChain": "warn",
+        "noImplicitAnyLet": "warn",
+        "noMisleadingCharacterClass": "warn"
+      }
+    }
+  },
+  "overrides": [
+    {
+      "includes": [
+        "apps/admin-web/src/lib/auth/redirect.ts",
+        "packages/channel-whatsapp/src/formatting.ts"
+      ],
+      "linter": {
+        "rules": {
+          "suspicious": {
+            "noControlCharactersInRegex": "warn"
+          }
+        }
+      }
+    },
+    {
+      "includes": ["apps/admin-web/src/app/layout.tsx"],
+      "linter": {
+        "rules": {
+          "security": {
+            "noDangerouslySetInnerHtml": "warn"
+          }
+        }
+      }
+    }
+  ]
+}
