@@ -19,7 +19,7 @@ Ele não é um ERP nem um sistema de cadastro: opera como **serviço gerenciado 
 | P5 | **Meta é sempre da própria Organização** | Nenhum benchmark universal ou comparativo entre fazendas como meta (ADR-0011). Todo desvio é julgado contra a **Meta** e a tolerância da **Ficha da Organização**. |
 | P6 | **Cálculo em ferramenta, nunca de cabeça** | Todo número de resultado vem de **Ferramenta Externa** ou **Ferramenta Determinística**, sempre com origem rotulada. |
 | P7 | **Mídia confirmada antes de gravar** | Áudio, foto, planilha ou PDF enviados pelo usuário exigem confirmação explícita antes de virar dado ou registro. |
-| P8 | **Proatividade governada pelo Porteiro de Envio** | Toda mensagem ativa (rotinas, **Cobrança Ativa**, alertas e avisos) passa por um **Porteiro de Envio** único com checagem de permissão, limite diário por papel (Regra do Balde), horário permitido e auditoria. |
+| P8 | **Proatividade governada pelo Porteiro de Envio** | Toda mensagem ativa (rotinas, **Cobrança Ativa**, alertas e avisos) passa por um **Porteiro de Envio** único com checagem de permissão, regras anti-transbordamento configuráveis por Organização e Agente (sem cota fixa por papel), horário permitido e auditoria. O volume por pessoa é medido e gera alerta no Admin quando alguém silencia ou pede "parar"; o **Pedido de Liberação** nunca é barrado por volume, horário ou pausa. |
 | P9 | **Ações críticas de plataforma** | Envio real a pessoas, pagamento, exclusão de dados e migration destrutiva exigem aprovação explícita do dono. |
 
 ## 3. Públicos e canais
@@ -51,6 +51,12 @@ Não fazem parte do produto (qualquer exceção exige nova decisão do dono e AD
 - Ranking ou comparativo de desempenho entre fazendas como meta.
 - Banco próprio espelhando dados transacionais de ERPs ou sistemas do cliente.
 
-## 6. Decisões em aberto (aguardando validação do dono)
+## 6. Decisões do dono para o piloto (20/12/2026)
 
-Os parâmetros operacionais do piloto (escolha da Organização piloto, recorte inicial de POPs, limites numéricos da Regra do Balde, prazos de lembrete/escalonamento/expiração, valor de dupla liberação, matriz final de responsável por tipo de trava e confirmação final do nome "Pedido de Liberação") estão consolidados no PRD 02 (`Shared/empresa/produto/specs/max-prd-02-whatsapp-100-e-melhorias.md`, §10) e serão incorporados após confirmação formal.
+Não há pendência bloqueante do dono. As respostas consolidadas no PRD 02 (§10) valem para o piloto:
+
+- **Pilotos e POPs:** os dois pilotos (fazenda da Central e Financeiro interno) e todos os 44 POPs, cada um com pelo menos 1 caso de eval verde antes de ligar.
+- **Proatividade:** alta, sem cota fixa de mensagens por papel (o "Balde"); o Porteiro mede o volume por pessoa e alerta no Admin. Se mais de 10% das pessoas do piloto pedirem "parar" ou silenciarem o Max numa semana, o limite volta a ser avaliado pelo dono.
+- **Pedido de Liberação:** lembrete em 1 h, escalonamento ao nível acima em 3 h, expiração em 12 h (silêncio nunca libera); dupla liberação por 2 pessoas diferentes acima de R$ 50 mil; responsável por tipo de trava: pagamento/compra → dono, margem/piso → gerente e auditoria discordante → equipe Máxima.
+- **Nome e métricas de sucesso:** "Pedido de Liberação" e a tabela de métricas do PRD 02 (§7) seguem o padrão definido pelo Boss; o dono pode alterar.
+- **LGPD:** épico adiado pelo dono em 20/12/2026; valem as regras mínimas já vigentes (credencial só em cofre, Admin só da equipe Máxima e nenhum dado pessoal em log, chat ou tabela compartilhada).

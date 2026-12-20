@@ -131,8 +131,8 @@ Um grupo de WhatsApp de uma **Organização** (e, se escolhida, de uma **Unidade
 _Avoid_: Grupo da fazenda, grupo do bot
 
 **Porteiro de Envio**:
-O ponto único pelo qual toda mensagem ativa do Max no WhatsApp (rotinas, **Cobrança Ativa**, alertas, avisos e **Pedidos de Liberação**) passa para checar permissão, limite diário por papel (Regra do Balde), horário permitido e registro na auditoria.
-_Avoid_: Disparo direto, fila solta de rotina
+O ponto único pelo qual toda mensagem ativa do Max no WhatsApp (rotinas, **Cobrança Ativa**, alertas e avisos) passa para checar permissão, regras anti-transbordamento configuráveis por Organização e Agente (sem cota fixa por papel), horário permitido e registro na auditoria. O volume por pessoa é medido e gera alerta no Admin quando alguém silencia ou pede "parar"; o aviso e as respostas do **Pedido de Liberação** nunca são barrados por volume, horário ou pausa.
+_Avoid_: Disparo direto, fila solta de rotina, cota fixa por papel
 
 ## Metodologia Máxima
 
