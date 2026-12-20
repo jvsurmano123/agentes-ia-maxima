@@ -10,6 +10,7 @@ import { getPreviewHealth } from "@/lib/preview-data";
 import type { ApiSource, HealthStatus } from "@/lib/types";
 import { AcessoRestrito } from "./AcessoRestrito";
 import { OrgContext, type OrgContextValue } from "./OrgContext";
+import { GavetaNavegacao, ProvedorNavegacaoMovel } from "./NavegacaoMovel";
 import { Sidebar } from "./Sidebar";
 import { ToastProvider } from "./Toast";
 import { NumeroDesconectadoBanner } from "./whatsapp/NumeroDesconectadoBanner";
@@ -230,13 +231,16 @@ function AppProviders({ children }: { children: ReactNode }) {
   return (
     <OrgContext.Provider value={value}>
       <ToastProvider>
-        <div className="app-shell">
-          <Sidebar />
-          <main className="canvas" key={value.activeOrgId}>
-            <NumeroDesconectadoBanner />
-            {children}
-          </main>
-        </div>
+        <ProvedorNavegacaoMovel>
+          <div className="app-shell">
+            <Sidebar />
+            <main className="canvas" key={value.activeOrgId}>
+              <NumeroDesconectadoBanner />
+              {children}
+            </main>
+          </div>
+          <GavetaNavegacao />
+        </ProvedorNavegacaoMovel>
       </ToastProvider>
     </OrgContext.Provider>
   );
