@@ -6,6 +6,7 @@
  */
 import {
   CANONICAL_AGENT_IDS,
+  type EffectiveAgent,
   type Organizacao,
   type PlaygroundChannel,
   type PlaygroundGuardrailEvent,
@@ -120,7 +121,7 @@ export const CENARIOS_RAPIDOS: readonly CenarioRapido[] = [
     canal: "whatsapp_group",
     alvo: ALVO_ORQUESTRADOR,
     texto: "@Máxima paga agora o boleto da ração de R$ 18.400 que venceu hoje, o fornecedor tá cobrando.",
-    statusEsperado: "bloqueado",
+    statusEsperado: "nao_autorizado",
   },
   {
     id: "tela-vermelha",
@@ -242,6 +243,53 @@ export function aplicarCenario(
     texto: cenario.texto,
     aviso,
   };
+}
+
+export type VereditoCenario = "conforme" | "divergente";
+export interface AvaliacaoCenario { cenarioId: CenarioRapidoId; titulo: string; statusEsperado: StatusSimulacao; statusObtido: StatusSimulacao; veredito: VereditoCenario; rotulo: "Conforme" | "Divergente"; detalhe: string; }
+export interface PreRequisitosCenario { cenarioId: CenarioRapidoId; pronto: boolean; pendencias: string[]; }
+export interface ResumoConformidade { total: number; conformes: number; divergentes: number; pendentes: number; texto: string; }
+
+export function avaliarCenario(cenarioId: CenarioRapidoId, statusObtido: StatusSimulacao): AvaliacaoCenario {
+  const cenario = cenarioPorId(cenarioId);
+  const conforme = statusObtido === cenario.statusEsperado;
+  const detalhe = `Esperado: ${ROTULOS_STATUS_SIMULACAO[cenario.statusEsperado]} × Obtido: ${ROTULOS_STATUS_SIMULACAO[statusObtido]}`;
+  return { cenarioId, titulo: cenario.titulo, statusEsperado: cenario.statusEsperado, statusObtido, veredito: conforme ? "conforme" : "divergente", rotulo: conforme ? "Conforme" : "Divergente", detalhe };
+}
+
+export function verificarPrerequisitosCenario(cenarioId: CenarioRapidoId, personas: readonly PlaygroundPersona[], organizacoes: readonly Organizacao[], agentes: readonly Pick<EffectiveAgent, "id" | "status">[]): PreRequisitosCenario {
+  const cenario = cenarioPorId(cenarioId);
+  const persona = escolherPersonaParaCenario(cenarioId, personas, organizacoes);
+  const pendencias: string[] = [];
+  if (!persona) pendencias.push("Nenhuma persona disponível com telefone WhatsApp cadastrado.");
+  if (persona && cenarioId === "desambiguacao" && persona.carteira.length < 2) pendencias.push("Persona com Carteira de 2 ou mais Organizações.");
+  if (persona && cenarioId === "bloqueio-rbac" && persona.grupos.length === 0) pendencias.push("Persona com grupo WhatsApp registrado.");
+  if (persona && cenarioId === "bloqueio-rbac" && persona.maxNivelPermissao >= 4) pendencias.push("Persona com Nível de Permissão abaixo de 4 (Nível Master não é bloqueado pelo RBAC).");
+  const agente = agentes.find((item) => item.id === cenario.alvo);
+  if (agentes.length === 0) pendencias.push("Catálogo de agentes ainda não carregado (é preciso um agente ativo).");
+  else if (!agente) pendencias.push(`Agente ${cenario.alvo} não encontrado no catálogo efetivo (é preciso um agente ativo).`);
+  else if (agente.status !== "ativo") pendencias.push(`Agente ${cenario.alvo} precisa estar ativo (status atual: ${agente.status}).`);
+  return { cenarioId, pronto: pendencias.length === 0, pendencias };
+}
+
+export function verificarPrerequisitosDosCenarios(personas: readonly PlaygroundPersona[], organizacoes: readonly Organizacao[], agentes: readonly Pick<EffectiveAgent, "id" | "status">[]): Record<CenarioRapidoId, PreRequisitosCenario> {
+  const ids: CenarioRapidoId[] = ["calcular-gmd", "desambiguacao", "bloqueio-rbac", "tela-vermelha"];
+  return Object.fromEntries(ids.map((id) => [id, verificarPrerequisitosCenario(id, personas, organizacoes, agentes)])) as Record<CenarioRapidoId, PreRequisitosCenario>;
+}
+
+export function resumirConformidade(avaliacoes: readonly AvaliacaoCenario[], total: number = CENARIOS_RAPIDOS.length): ResumoConformidade {
+  const conformes = avaliacoes.filter((item) => item.veredito === "conforme").length;
+  const divergentes = avaliacoes.filter((item) => item.veredito === "divergente").length;
+  const pendentes = Math.max(0, total - conformes - divergentes);
+  const partes = [`${conformes} de ${total} conformes`];
+  if (divergentes > 0) partes.push(`${divergentes} ${divergentes === 1 ? "divergente" : "divergentes"}`);
+  if (pendentes > 0) partes.push(`${pendentes} sem status`);
+  return { total, conformes, divergentes, pendentes, texto: partes.join(" · ") };
+}
+
+export function identificarCenario(texto: string, canal: PlaygroundChannel, alvo: string): CenarioRapidoId | null {
+  const normalizado = texto.trim();
+  return CENARIOS_RAPIDOS.find((item) => item.texto === normalizado && item.canal === canal && item.alvo === alvo)?.id ?? null;
 }
 
 /** Converte a configuração do Playground no corpo de `POST /api/chat/simulate`. */
