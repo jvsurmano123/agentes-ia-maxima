@@ -17,6 +17,7 @@ Documentação: [docs/README.md](docs/README.md). Vocabulário: [GLOSSARY.md](GL
 | `packages/governance-db` | Governança em Postgres: Organizações, usuários, papéis, concessões, agendamentos e audit log |
 | `packages/channel-whatsapp` | Canal WhatsApp (ChannelAdapter + WAHA) |
 | `packages/evals` | Scorers de comportamento dos agentes |
+| `packages/pdf-reports` | Núcleo de PDFs padronizados: política, nome canônico e schemas com origem obrigatória (ADR-0018) |
 | `sops/` | POPs, um por especialista |
 | `docs/` | Documentação |
 
