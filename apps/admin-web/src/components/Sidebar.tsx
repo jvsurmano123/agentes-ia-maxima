@@ -151,14 +151,14 @@ function WorkspaceSwitcher() {
   );
 }
 
-export function Sidebar() {
+export function SidebarConteudo() {
   const pathname = usePathname();
   const { source, telasAbertas, health } = useOrg();
   const { theme, toggle } = useTheme();
   const online = source === "live";
 
   return (
-    <aside className="sidebar" aria-label="Navegação principal">
+    <>
       <div className="sidebar-top">
         <WorkspaceSwitcher />
         <Link href="/playground" className="icon-btn is-bordered" title="Novo teste no Playground" aria-label="Novo teste no Playground">
@@ -214,6 +214,14 @@ export function Sidebar() {
           <Plug size={15} />
         </Link>
       </div>
+    </>
+  );
+}
+
+export function Sidebar() {
+  return (
+    <aside className="sidebar" aria-label="Navegação principal">
+      <SidebarConteudo />
     </aside>
   );
 }
