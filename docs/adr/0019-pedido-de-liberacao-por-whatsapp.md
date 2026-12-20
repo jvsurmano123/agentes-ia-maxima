@@ -1,9 +1,11 @@
 # ADR-0019: Pedido de Liberação por WhatsApp
 
-- **Status:** Proposta (vira Aceita no merge; risco alto: o merge exige OK do dono no Portão 2)
+- **Status:** Proposta (vira Aceita no merge; risco alto com checagem dupla no Portão 2: CI verde no SHA + QA com banco/E2E + revisão de segurança do Revisor. OK do dono só para migration destrutiva, envio real a pessoas e pagamento.)
 - **Data:** 2026-12-20
 - **Autor:** Tech Lead Máxima
 - **Issue Linear:** `SAA-113` (mãe `SAA-102`)
+- **Modelo de ameaças:** `/var/lib/openbot/OpenBot/Shared/empresa/produto/specs/max-saa-121-modelo-ameaca-liberacao-whatsapp.md` (`SAA-121`, anexo obrigatório; critério de aceite de `SAA-115..118`)
+- **Plano de testes e ataque:** `/var/lib/openbot/OpenBot/Shared/empresa/produto/specs/max-saa-120-plano-teste-ataque-liberacao-whatsapp.md` (`SAA-120`)
 - **Spec de referência:** `/var/lib/openbot/OpenBot/Shared/empresa/produto/specs/max-prd-02-whatsapp-100-e-melhorias.md` (§5.1 e §10), `/var/lib/openbot/OpenBot/Shared/empresa/produto/specs/max-saa-114-fluxo-pedido-de-liberacao.md` (Design) e `/var/lib/openbot/OpenBot/Shared/empresa/produto/specs/max-saa-131-confirmacao-e-pendencias.md`
 - **Decisões do dono:** `/var/lib/openbot/OpenBot/Shared/empresa/cerebro/10-decisoes/2026-12-20-max-100-whatsapp-admin-interno.md` (D1 a D18)
 - **Relação com outros ADRs:** complementa o ADR-0007 (auditoria em 3 camadas) e o ADR-0017 (salvaguardas); altera em parte o ADR-0018 (PDF da trava); todo envio usa o ADR-0020 (Porteiro de Envio).
@@ -25,26 +27,34 @@ Como o cliente não entra no Admin, toda trava dele fica parada. Levar a decisã
 ### 1. Regras que valem sempre
 
 1. O Pedido de Liberação acontece só no **privado**. Nada é decidido em grupo.
-2. Só vale resposta do número cadastrado (`usuarios.telefone_whatsapp`) de um **usuário ativo**, que esteja na lista de responsáveis do pedido e tenha o nível exigido **na hora da decisão**. Um identificador LID do WhatsApp só vale se resolver para esse número.
-3. Só vale **texto digitado**. Áudio, reação, figurinha, mensagem editada e frases soltas ("pode sim", "ok") nunca liberam.
+2. A identidade é só o telefone canônico (`usuarios.telefone_whatsapp`) de um **usuário ativo**, que esteja na lista de responsáveis do pedido e tenha o nível exigido **na hora da decisão**.
+   - O 9º dígito é canonicalizado **na escrita** (E.164 com 9º dígito): um número tem um único cadastro e o lookup casa um único usuário, sem casamento por variante (`gerarVariantesTelefoneBr`, `rules.ts:90`, deixa de ser regra de identidade).
+   - `@lid` **nunca** vira telefone por extração de dígitos: só vale se o payload trouxer o telefone alternativo confiável (`remoteJidAlt`/`senderPn`) ou o mapeamento de participante existente, e o número resolvido for o cadastrado. `pushName` nunca autoriza.
+   - Número novo ou trocado só fica elegível depois de **verificação de posse** e **quarentena de 24 h** (§4).
+3. Só vale **texto puro digitado pela própria pessoa**. O leitor recusa mensagem encaminhada (`isForwarded`), editada (`isEdited`), resposta citada, qualquer mídia (inclusive legenda de foto), transcrição de áudio, reação e figurinha; frases soltas ("pode sim", "ok") nunca liberam. Os campos novos entram em `InboundChannelMessage` (`packages/shared-types/src/channel.ts`) e nos drivers.
 4. Liberar tem **2 passos** (`LIBERA <código>` e depois `SIM`). Negar tem **1 passo** (`NEGA <código>`).
 5. **Silêncio nunca libera.** Sem resposta, o pedido expira e nada é feito.
 6. **Uma liberação vale para uma ação com um conteúdo.** Se o conteúdo mudar, o pedido cai e nasce outro com código novo.
 7. "parar" e "pausar" (ADR-0020) **não** desligam o Pedido de Liberação.
 8. Nenhuma mensagem ao cliente fala em tela, link, painel, Admin ou "Tela Vermelha". O nome visível é **Pedido de Liberação** (D3).
+9. Responsáveis e escalonamento vêm **só** da configuração reservada `liberacao` + `usuarios`/`papeis` ativos; nunca do `organograma` que `registrar_na_ficha` grava (ameaça D4). Mudança de `liberacao` é só pelo Admin, com operador auditado; trocar responsáveis ou limite da dupla exige dupla aprovação interna e invalida esperas e pedidos abertos.
+10. **Privacidade:** turnos de comando e mensagens do fluxo não entram no histórico de conversas (`whatsapp_mensagens`) nem em log técnico; a auditoria guarda telefone mascarado e nunca o texto livre.
+11. **Execução:** `payloadHash` é obrigatório na liberação vinda do WhatsApp; o consumo do token e a execução são atômicos no banco. `falhou` ou `incerto` nunca repetem sozinhos.
 
 ### 2. Leitor determinístico antes do agente
 
 - Toda mensagem privada recebida passa, logo depois da identificação da pessoa (`resolveRequestContext`, `runtime.ts:1215`), por um **leitor determinístico de comandos**. Se for comando de liberação, ele responde e **o agente de IA não é chamado**.
+- O leitor só aceita texto puro digitado no privado: recusa `isForwarded`, `isEdited`, resposta citada, mídia (inclusive legenda), transcrição de áudio, reação e figurinha (M24 ou silêncio), e ignora eco `fromMe` (ameaça A13). A transcrição de áudio (`channel-whatsapp/src/media.ts:56-120`) nunca chega ao leitor.
+- **Replay:** dedup atômico por `(organização, sessão, messageId)` persistido no banco e retido por **≥ 30 dias** (hoje a retenção é de 7 dias, `repository.ts:5594`); comando com `timestamp` mais antigo que a janela de frescor (15 min) é recusado sem alterar estado.
 - Gramática fechada, sem diferença de maiúscula ou acento: `LIBERA <cód>`, `NEGA <cód>`, `DETALHES <cód>`, `SIM`, `SIM <cód>`, `NÃO`/`NAO`. Fora disso a mensagem segue o fluxo normal, com as exceções da tabela do §6.
 - **Nenhuma ferramenta do agente libera ou nega.** Um teste de arquitetura falha se alguma tool registrada chamar a decisão de liberação.
 - Idempotência: a mesma mensagem reenviada pelo WhatsApp não decide duas vezes (`whatsapp_inbound_dedup`, `schema.ts:262`) e cada pessoa decide uma vez por pedido (`APROVADOR_DUPLICADO`, `rules.ts:20`).
 
 ### 3. Código do pedido
 
-- 4 caracteres de um alfabeto de 31 símbolos (dígitos 2 a 9 e letras sem `I`, `L` e `O`), sorteados com gerador criptográfico e **únicos entre os pedidos abertos** (índice único parcial).
+- 4 caracteres de um alfabeto de 31 símbolos (dígitos 2 a 9 e letras sem `I`, `L` e `O`), sorteados com gerador criptográfico, **únicos entre todos os pedidos abertos de todas as Organizações** (índice único parcial) e **não reutilizados na mesma Organização por 30 dias** (histórico).
 - Código errado, de outra pessoa, de outra Organização ou sem permissão recebem **a mesma resposta neutra** (M20) e vão para a auditoria. A resposta não revela se o código existe.
-- 5 códigos errados do mesmo número em 1 hora geram alerta para a equipe Máxima na lista de exceções do Admin (`SAA-148`). Não há bloqueio automático do número, porque travaria liberações legítimas; endurecer isso é tema do modelo de ameaças (`SAA-121`).
+- 5 códigos errados do mesmo número em 1 hora, persistidos no banco, geram alerta para a equipe Máxima na lista de exceções do Admin (`SAA-148`). Não há bloqueio automático do número, porque travaria liberações legítimas.
 
 ### 4. Quem decide
 
@@ -64,10 +74,12 @@ Padrão por tipo de trava (D15 e Design `SAA-114` §3). A Ficha da Organização
 "Padrão provisório" vale até o dono confirmar ou trocar; a troca é feita na Ficha, sem código novo.
 
 - **Ordem:** se o auditor discordou, a equipe Máxima resolve primeiro. Se ela liberar e a ação também for irreversível, nasce um Pedido de Liberação normal para o responsável do cliente (código novo, mesmo conteúdo). Se ela negar, nada é feito e quem pediu é avisado. Para isso o pedido passa a guardar `auditor_divergiu`, porque hoje o motivo de ação irreversível esconde a divergência (`three-layer-audit.ts:284`).
-- **Quem é quem:** "Dono" são as pessoas marcadas como dono no Organograma da Ficha; sem marcação, todos os usuários ativos com Nível 4 da Organização. "Gerente" é o papel indicado na Ficha; sem indicação, vale o Dono. "Equipe Máxima" são os consultores com Carteira sobre a Organização (`carteiras`, `schema.ts:193`). "Gestor da Máxima" é o papel indicado na Ficha da Organização interna.
+- **Quem é quem (fonte de autoridade):** a lista de responsáveis e o escalonamento vêm só da configuração reservada `liberacao` (validada por Zod, server-only) + `usuarios`/`papeis` ativos. "Dono" são as pessoas indicadas como dono nessa configuração; sem indicação, todos os usuários ativos com Nível 4 da Organização. "Gerente" é o papel indicado nela; sem indicação, vale o Dono. "Equipe Máxima" são os consultores com Carteira sobre a Organização (`carteiras`, `schema.ts:193`). "Gestor da Máxima" é o papel indicado na Ficha da Organização interna. O `organograma` gravado por `registrar_na_ficha` **não** dá autoridade (ameaça D4).
+- **Número novo ou trocado:** só via Admin, nunca por mensagem nem pelo agente; registro com operador autenticado, motivo e números antigo/novo mascarados; **dupla aprovação interna** (2 operadores) para trocar telefone ou conceder Nível 4; **verificação de posse** do número novo (desafio de uso único, TTL curto, sem valor/pedido no texto); **quarentena de 24 h**; aviso ao número antigo e à fila de exceções; a troca **invalida esperas e pedidos abertos** do usuário, e o número antigo para de decidir. Responsável sem número verificado não recebe o aviso (M01): quem pediu recebe M22 e o pedido vai para a fila do Admin.
 - **Nível:** o nível mínimo do pedido passa a ser o do papel responsável (hoje é sempre 4, `three-layer-audit.ts:566`), nunca abaixo de 2. Nível 0 (Leitura) e Nível 1 (Coleta) nunca liberam. O nível é conferido de novo no `SIM`.
+- **Revalidação:** no `LIBERA`, no `SIM` e na 2ª aprovação o servidor relê do banco usuário ativo, telefone, nível, papel, responsabilidade e hash. Desativar o usuário ou revogar papel limpa as esperas abertas e invalida os pedidos em que ele é responsável (ameaças A2, A9 e E7).
 - **Vários responsáveis:** quando o pedido vai para mais de uma pessoa (ex.: dois donos), a primeira decisão válida resolve e as outras recebem M18.
-- **Quem pediu** pode liberar o próprio pedido se for responsável; conta como uma pessoa. Acima do limite da dupla continua precisando de uma segunda pessoa. Reavaliar no `SAA-121`.
+- **Quem pediu** pode liberar o próprio pedido se for responsável; conta como uma pessoa. Acima do limite da dupla continua precisando de uma segunda pessoa. O Admin marca "quem pediu = quem liberou" como exceção visível.
 - **Sem nível acima** (já é o dono): novo lembrete e o pedido aparece na fila do Admin. A equipe Máxima cobra, mas não aprova.
 - **Sem responsável ou sem número cadastrado:** quem pediu recebe M22 e o pedido vai para a fila do Admin. Depois de corrigir o cadastro, a equipe Máxima pode **reenviar o aviso**. O Admin nunca libera nem nega pedido de cliente.
 
@@ -76,7 +88,7 @@ Padrão por tipo de trava (D15 e Design `SAA-114` §3). A Ficha da Organização
 - Valor **acima de R$ 50.000,00** (D17) exige **2 pessoas diferentes**: R$ 50.000,00 exatos pedem 1 pessoa, R$ 50.000,01 pedem 2. As duas recebem o aviso juntas. A mesma pessoa conta uma vez.
 - O valor é lido de forma determinística do conteúdo da ação, em centavos (`valor_centavos`), nunca pelo modelo. Se a ação mexe com dinheiro e o valor não pode ser lido, conta como acima do limite.
 - Segunda pessoa: a indicada na Ficha; sem indicação, outro usuário com Nível 4; sem ninguém de Nível 4, um de Nível 3. Sem segunda pessoa, o pedido fica aberto, vai para a fila do Admin e expira. **Nunca libera com uma pessoa só.**
-- B2B continua exigindo uma pessoa de cada Organização (`B2B_ORGANIZACAO_DUPLICADA`, `rules.ts:21`).
+- B2B continua exigindo uma pessoa de cada Organização (`B2B_ORGANIZACAO_DUPLICADA`, `rules.ts:21`). B2B acima de R$ 50.000,00 junta as duas regras e continua bastando 1 pessoa da fazenda + 1 da Máxima, porque já são 2 pessoas diferentes (resposta Q3 da `SAA-120`).
 - Qualquer `NEGA` derruba o pedido, mesmo depois da primeira liberação.
 - O limite é configurável por Organização (`SAA-118`); o padrão é R$ 50.000,00.
 
@@ -91,6 +103,8 @@ Padrão por tipo de trava (D15 e Design `SAA-114` §3). A Ficha da Organização
 | Negado | `rejeitada` | decisão aplicada |
 | Expirado | `expirada` | prazo de 12 h vencido |
 | Substituído | `substituida` (valor novo) | o conteúdo mudou (§7) |
+
+- Transições que faltavam no diagrama do Design (Q2 da `SAA-120`): **Confirmando → Expirado** (o prazo de 12 h vence com uma espera aberta: a espera é cancelada e o pedido vira `expirada`) e **Falta a 2ª pessoa → Substituído** (o conteúdo muda depois de uma aprovação parcial: o pedido vira `substituida` e as aprovações parciais não valem). Qualquer estado aberto vai a `expirada` quando o prazo vence e a `substituida` quando o hash muda.
 
 Depois de liberado, a execução grava `resultado_execucao`: `concluido`, `falhou` ou `incerto`.
 
@@ -114,8 +128,8 @@ Depois de liberado, a execução grava `resultado_execucao`: `concluido`, `falho
 
 - O pedido guarda `payload_hash` (mesmo cálculo de `hashPayload`, `hitl.ts:25`) quando nasce.
 - O hash é recalculado antes de mandar M05 e de novo no `SIM`. Se mudou, o pedido vira `substituida`, a pessoa recebe M26 e nasce um pedido novo com código e prazo novos.
-- A execução continua de uso único, com token e conferência do hash no `step-5-liberacao`.
-- `falhou`: quem liberou e quem pediu recebem M08; nova tentativa precisa de **novo pedido**.
+- A execução continua de uso único, com token e conferência do hash no `step-5-liberacao`. **Endurecimento obrigatório (C3, G1 e G2):** `payloadHash` deixa de ser opcional em `hitl.ts:80` e passa a ser obrigatório; o consumo do token e a execução são **atômicos no banco** (`executada_em`, `resultado_execucao`, único por pedido) em vez do `Set` em memória (`hitl.ts:82`); o claim acontece antes de chamar o executor; conferir `toolId`, Organização e hash.
+- `falhou`: quem liberou e quem pediu recebem M08; nova tentativa precisa de **novo pedido**, sem retry automático.
 - `incerto` (não se sabe se a ação saiu): **nunca** repetir sozinho; avisar quem liberou e abrir exceção no Admin para a equipe Máxima conferir.
 
 ### 8. Prazos e horário
@@ -131,10 +145,11 @@ Depois de liberado, a execução grava `resultado_execucao`: `concluido`, `falho
 - Todo envio passa pelo Porteiro (ADR-0020) com as classes `liberacao` (aviso e respostas, sai na hora) e `liberacao_relogio` (lembrete, subida e expiração). Volume, "parar" e "pausar" **nunca** barram essas classes.
 - Textos M01 a M26 e limites de preenchimento são os do Design (`SAA-114` §5 e §8): até 600 caracteres e nunca conta bancária, CPF, chave Pix, senha ou dado de saúde.
 - Botões do WhatsApp ficam para o futuro: o canal só manda texto e anexo (`OutboundChannelMessageSchema`, `packages/shared-types/src/channel.ts:53`), e botão nunca substitui o `SIM` digitado.
+- **Privacidade (ameaça D8):** turnos de comando e mensagens do fluxo não são gravados no histórico de conversas nem em log técnico; a auditoria não guarda o texto livre e usa telefone mascarado.
 
 ### 10. PDF "Detalhes do pedido"
 
-- O tipo interno `TelaVermelha` continua no código. A política (`packages/pdf-reports/src/politica.ts:19`) passa de "sempre" para "quando pedido", e o pedido é o comando `DETALHES <código>`.
+- O tipo interno `TelaVermelha` continua no código. A política (`packages/pdf-reports/src/politica.ts:19`) passa de "sempre" para "quando pedido", e o pedido é o comando `DETALHES <código>`, respondido só no privado, só para responsável, nunca em grupo e nunca sem pedido (ameaça D7).
 - Nome do arquivo que a pessoa vê: `Max_DetalhesDoPedido_{Organizacao}_{AAAAMMDD}_v{n}.pdf` (hoje sairia `Max_TelaVermelha_...`, `packages/pdf-reports/src/nomeDoArquivo.ts`). Faixa do cabeçalho `PEDIDO DE LIBERAÇÃO · NADA FOI FEITO`, os 8 blocos do Design §6, sem link e sem "abra o painel".
 - O arquivo vai como documento no próprio chat. O endereço interno usado pelo canal (`mediaUrl`) é de curta duração e nunca aparece para a pessoa.
 - O gerador é a `SAA-76`; o envio como documento é a `SAA-130`.
@@ -147,32 +162,38 @@ Depois de liberado, a execução grava `resultado_execucao`: `concluido`, `falho
 ### 12. Auditoria
 
 - Eventos `liberacao.*`: `aviso_enviado`, `comando_recebido`, `comando_recusado` (com motivo), `confirmacao_pedida`, `liberada`, `negada`, `motivo_recebido`, `lembrete`, `subida`, `expirada`, `substituida` e `execucao` (com resultado).
-- Cada evento leva Organização, pedido, código, `usuarioId` e telefone mascarado. Nunca leva segredo nem o texto da conversa.
+- Cada evento leva Organização, pedido, código, `usuarioId` e telefone mascarado. Nunca leva segredo, texto livre nem o texto da conversa; a auditoria é append-only.
 
 ### 13. Dados (mudança só aditiva)
 
-- `telas_vermelhas` ganha `codigo`, `payload_hash`, `valor_centavos`, `solicitante_usuario_id`, `origem` (`privado | grupo | rotina`), `auditor_divergiu`, `responsaveis` (jsonb), `expira_em`, `lembrete_em`, `subida_em`, `resultado_execucao` e `substituida_por`; o status ganha `substituida`. Índice único parcial de `codigo` entre os pedidos abertos.
+- `telas_vermelhas` ganha `codigo`, `payload_hash`, `valor_centavos`, `solicitante_usuario_id`, `origem` (`privado | grupo | rotina`), `auditor_divergiu`, `responsaveis` (jsonb), `expira_em`, `lembrete_em`, `subida_em`, `executada_em`, `resultado_execucao` e `substituida_por`; o status ganha `substituida`. Índice único parcial de `codigo` entre todos os pedidos abertos e verificação de não reuso na mesma Organização em 30 dias. Trigger de decisão definitiva estendido a `substituida` e `expirada`; RLS FORCE nas tabelas novas; auditoria append-only.
 - Tabela nova `liberacao_esperas`: pedido, usuário, tipo (`confirmar | motivo`), `criada_em`, `expira_em` e `resolvida_em`; no máximo uma espera aberta por pedido, pessoa e tipo.
-- Regras por Organização ficam na Ficha, chave reservada `liberacao` (validada por Zod): responsáveis por tipo, segunda pessoa, limite da dupla e prazos. **A ferramenta do agente `registrar_na_ficha` (`apps/mastra-server/src/metodologia/tools.ts:245`) não grava essa chave** (trava no servidor, como no ADR-0017); só o Admin grava, com auditoria `ficha.liberacao`.
+- `usuarios` ganha os campos de verificação de posse e quarentena (aditivos) e a migration de canonicalização do telefone (9º dígito na escrita, sem variantes duplicadas).
+- Regras por Organização ficam na Ficha, chave reservada `liberacao` (validada por Zod): responsáveis por tipo, segunda pessoa, limite da dupla e prazos. **A ferramenta do agente `registrar_na_ficha` (`apps/mastra-server/src/metodologia/tools.ts:245`) não grava essa chave** (trava no servidor, como no ADR-0017); só o Admin grava, com operador auditado, dupla aprovação para responsáveis e limite, auditoria `ficha.liberacao` e invalidação de esperas e pedidos abertos.
 - Nada é renomeado. No código novo, `PedidoLiberacao` é um apelido de `TelaVermelhaRecord`.
-- A migration é aditiva, mas mexe em trava humana: o merge precisa do OK do dono.
+- A migration é aditiva e segue o Portão 2 com checagem dupla (QA com banco/E2E no SHA + revisão de segurança do Revisor). Envio real a pessoas continua exigindo OK do dono; migration destrutiva nunca entra aqui.
 
 ### 14. Pré-requisitos para construir
 
-- Já na `main`: `SAA-96` (assinatura obrigatória do webhook, #20) e `SAA-95a` (operador obrigatório no Admin, #21).
-- Faltam: `SAA-97` (trava atômica do agendador), ADR-0020 aceito, modelo de ameaças `SAA-121` e casos de ataque do QA `SAA-120`.
+- Já na `main`: `SAA-96` (assinatura obrigatória do webhook, #20), `SAA-95a` (operador obrigatório no Admin, #21) e `SAA-94` (CI com Postgres 16, #19).
+- Faltam: `SAA-97` (trava atômica do agendador) e o ADR-0020 (Porteiro de Envio, PR #24) aceito.
+- Publicados e obrigatórios: modelo de ameaças `SAA-121` (30 ameaças, critérios por fatia em §7) e plano de testes e ataque `SAA-120` (123 casos). Cada PR de `SAA-115..118` cita seus critérios obrigatórios e anexa o caso do QA verde.
 - OK do dono para construir (D18), confirmado pelo Boss. Envio real para pessoas continua exigindo OK do dono.
 
 ### 15. Fatias de construção (PR de até ~250 linhas)
 
 | Fatia | Conteúdo | Depende de |
 | :--- | :--- | :--- |
-| `SAA-115a` | Chave `liberacao` na Ficha com trava contra o agente, gerador de código, colunas novas e `liberacao_esperas` (migration aditiva) | este ADR; OK do dono |
-| `SAA-115b` | Aviso pelo Porteiro (M01, M03, M04, M22), entrada na fila do Admin e troca dos textos que ainda falam "Tela Vermelha" para a pessoa (`runtime.ts:1874`, `hierarchy/identidades.ts`, `metodologia/nucleo.ts`, `hierarchy/default-training.ts`) | `SAA-115a`; `SAA-123a` |
-| `SAA-116a` | Leitor determinístico e validações (M19, M20, M21, M24, M25) | `SAA-115a` |
-| `SAA-116b` | `LIBERA`, `SIM`, `NEGA` e motivo, com retomada e cancelamento do workflow | `SAA-116a` |
+| `SAA-115a1` | Identidade canônica e LID: canonicalização E.164 com 9º dígito na escrita (migration aditiva), proibição de variantes duplicadas, lookup casa um único usuário, `@lid` nunca vira telefone e `pushName` nunca autoriza | este ADR; OK do dono |
+| `SAA-115a2` | Posse e troca de número: verificação de posse, quarentena de 24 h, troca só via Admin com operador, dupla aprovação interna, motivo mascarado, aviso ao número antigo e invalidação de esperas/pedidos | `SAA-115a1` |
+| `SAA-115a` | Base do Pedido de Liberação: chave `liberacao` na Ficha fora de `registrar_na_ficha`, gerador de código global + não reuso 30 dias, colunas novas, `liberacao_esperas`, trigger estendido e RLS FORCE (migration aditiva) | `SAA-115a1`; OK do dono |
+| `SAA-115b` | Aviso pelo Porteiro (M01, M03, M04, M22), entrada na fila do Admin e troca dos textos que ainda falam "Tela Vermelha" para a pessoa (`runtime.ts:1874`, `hierarchy/identidades.ts`, `metodologia/nucleo.ts`, `hierarchy/default-training.ts`) | `SAA-115a`, `SAA-115a2`; `SAA-123a1` + `SAA-123a2` |
+| `SAA-116a1` | Campos de procedência e recusa: `isForwarded`, `isEdited`, citação, mídia/legenda e eco `fromMe` em `InboundChannelMessage` e nos 3 drivers (WAHA, Evolution, memória) | `SAA-115a` |
+| `SAA-116a` | Leitor determinístico e validações (M19, M20, M21, M24, M25), com dedup ≥ 30 dias e janela de frescor de 15 min | `SAA-115a1`, `SAA-115a2`, `SAA-116a1` |
+| `SAA-116b1` | `LIBERA`, `SIM`, `NÃO`, `NEGA` e motivo, revalidação no SIM, retomada e cancelamento do workflow, `substituida` | `SAA-116a` |
+| `SAA-116b2` | Execução atômica: `payloadHash` obrigatório, consumo/execução no banco, claim antes do executor, `resultado_execucao` com `incerto` sem retry | `SAA-116b1` |
 | `SAA-116c` | `DETALHES` com o PDF | `SAA-116a`, `SAA-76`, `SAA-130` |
-| `SAA-117`, `SAA-118`, `SAA-119` | Prazos, dupla liberação e fila do Admin (já pequenas) | `SAA-115a` |
+| `SAA-117`, `SAA-118`, `SAA-119` | Prazos, dupla liberação e fila do Admin (já pequenas; critérios do modelo de ameaças) | `SAA-115a`, `SAA-116a`/`SAA-116b1` |
 
 ## Termos
 
