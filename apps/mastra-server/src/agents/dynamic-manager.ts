@@ -777,6 +777,19 @@ export class DynamicAgentManager {
     }
   }
 
+  /** Recusa (HTTP 422) POP que tente reduzir salvaguardas do baseline canônico do Git (ADR-0017). */
+  private assertCanonicalPopSafeguards(name: string, fm: SkillPopFrontmatter): void {
+    const c = this.canonicalSkill(name)?.frontmatter;
+    if (!c) return;
+    const motivo =
+      c.requiresCrossModelAudit && !fm.requiresCrossModelAudit ? "'requiresCrossModelAudit' não pode ser desligada"
+      : c.requiresHitl && !fm.requiresHitl ? "'requiresHitl' não pode ser desligada"
+      : c.irreversibleAction !== null && fm.irreversibleAction !== c.irreversibleAction ? `'irreversibleAction' canônica '${c.irreversibleAction}' não pode ser removida ou trocada (recebido: ${fm.irreversibleAction ?? "null"})`
+      : fm.minNivelPermissao < c.minNivelPermissao ? `'minNivelPermissao' não pode ficar abaixo do piso canônico ${c.minNivelPermissao} (recebido: ${fm.minNivelPermissao})`
+      : null;
+    if (motivo) throw new GovernanceError("SALVAGUARDA_CANONICA_PROTEGIDA", `Salvaguarda canônica do POP '${name}': ${motivo} (origem: POP canônico no Git).`);
+  }
+
   /** Agente criado numa camada: Ações Irreversíveis e palavras-chave vêm dos POPs e do treinamento. */
   private derivarDosPops(
     def: MaximaAgentDefinition,
@@ -785,13 +798,12 @@ export class DynamicAgentManager {
   ): MaximaAgentDefinition {
     const skills = skillsOf(def);
     const guard = salvaguardasCanonicasDoAgente(def.id, this.deps.canonicalSkills);
-    // Ações Irreversíveis declaradas nos POPs (e no catálogo canônico) mantêm a trava HITL também em customizados/clones.
-    const irreversibleActions = [
-      ...new Set([
-        ...(guard?.irreversibleActions ?? []),
-        ...skills.map((s) => s.irreversibleAction).filter((a): a is AcaoIrreversivelTipo => a !== null),
-      ]),
-    ];
+    // POP canônico referenciado via skillIds é piso imutável, mesmo com override relaxado no store.
+    const popsCanon = this.deps.canonicalSkills.filter((s) => s.frontmatter.agentId === def.id || def.skillIds.includes(s.frontmatter.name)).map((s) => s.frontmatter);
+    const acoes = (lista: readonly SkillPopFrontmatter[]) => lista.map((s) => s.irreversibleAction).filter((a): a is AcaoIrreversivelTipo => a !== null);
+    const irreversibleActions = [...new Set([...def.irreversibleActions, ...(guard?.irreversibleActions ?? []), ...acoes(popsCanon), ...acoes(skills)])];
+    const minNivelPermissao = Math.max(def.minNivelPermissao, guard?.minNivelPermissao ?? 0, ...popsCanon.map((s) => s.minNivelPermissao)) as NivelPermissao;
+    const requiresCrossModelAudit = def.requiresCrossModelAudit || guard?.requiresCrossModelAudit === true || popsCanon.some((s) => s.requiresCrossModelAudit);
     const keywords = [
       normalizeKeyword(def.nome),
       normalizeKeyword(def.id.replace(ID_PREFIXES, "").replace(/-/g, " ")),
@@ -801,8 +813,8 @@ export class DynamicAgentManager {
     return {
       ...def,
       subordinateIds: [],
-      minNivelPermissao: guard ? (Math.max(guard.minNivelPermissao, def.minNivelPermissao) as NivelPermissao) : def.minNivelPermissao,
-      requiresCrossModelAudit: guard ? guard.requiresCrossModelAudit || def.requiresCrossModelAudit : def.requiresCrossModelAudit,
+      minNivelPermissao,
+      requiresCrossModelAudit,
       hasIrreversibleActions: def.hasIrreversibleActions || irreversibleActions.length > 0,
       irreversibleActions,
       requiresDualApproval: irreversibleActions.includes("confirmacao_pedido_b2b"),
@@ -2067,6 +2079,7 @@ export class DynamicAgentManager {
         source: "organization_override",
       };
     }
+    this.assertCanonicalPopSafeguards(doc.frontmatter.name, doc.frontmatter);
     const result = validateSkillPopDocument(doc, { knownDeterministicTools: [...this.toolIds] });
     if (!result.valid || !result.document) {
       throw new SkillValidationError(

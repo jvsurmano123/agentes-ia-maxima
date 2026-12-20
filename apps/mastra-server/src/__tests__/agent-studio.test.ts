@@ -37,6 +37,7 @@ import type { ModelResolver } from "../models/model-resolver.js";
 import { createScriptedModel, type ScriptedCall, type ScriptedReply } from "../models/scripted-model.js";
 import { createMaximaRuntime, type MaximaRuntime } from "../runtime.js";
 import { catalogoCanonicoDaEquipe, tamanhoDaEquipe } from "../hierarchy/equipes.js";
+import { detectIrreversibleAction } from "../hierarchy/router.js";
 
 /**
  * Equipes por tipo de Organização (ADR-0012): a fazenda recebe Max, Auditor, as áreas da fazenda
@@ -1187,6 +1188,36 @@ describe("Máxima Agent Studio", () => {
       const efetivo = await call<EffectiveAgent>(h, "GET", orgPath(h.fx.aguaChapada, "/agentes/fazenda-confinamento"));
       expect(efetivo.body.minNivelPermissao).toBe(1);
       expect(efetivo.body.requiresCrossModelAudit).toBe(true);
+    });
+
+    it("PUT /skills de POP canônico que reduz salvaguarda → 422 e não grava override", async () => {
+      const canonical = h.runtime.canonicalSkills.find((s) => s.frontmatter.name === "reposicao-nucleo-pedido-b2b")!;
+      const relaxado = { requiresCrossModelAudit: false, requiresHitl: false, irreversibleAction: null, minNivelPermissao: 0 };
+      const mudancas: Array<Record<string, unknown>> = [{ requiresHitl: false, irreversibleAction: null }, { irreversibleAction: null }, { irreversibleAction: "fechamento_compra" }, { minNivelPermissao: 0 }, relaxado];
+      for (const [org, query, todas] of [[h.fx.aguaChapada, "", true], [h.fx.maxima, "?escopo=modelo_fazenda", false]] as const) for (const mudanca of todas ? mudancas : [relaxado]) {
+        const r = await call<{ error: string; mensagem: string }>(h, "PUT", orgPath(org, `/skills/reposicao-nucleo-pedido-b2b${query}`), {
+          frontmatter: { ...canonical.frontmatter, ...mudanca }, instructions: canonical.instructions, status: "ativo",
+        });
+        expect(r).toMatchObject({ status: 422, body: { error: "SALVAGUARDA_CANONICA_PROTEGIDA" } });
+        expect(r.body.mensagem).toContain("reposicao-nucleo-pedido-b2b");
+      }
+      expect((await call<{ versoes: unknown[] }>(h, "GET", orgPath(h.fx.aguaChapada, "/skills/reposicao-nucleo-pedido-b2b/versoes"))).body.versoes).toEqual([]);
+      expect((await call<{ versoes: unknown[] }>(h, "GET", orgPath(h.fx.maxima, "/skills/reposicao-nucleo-pedido-b2b/versoes?escopo=modelo_fazenda"))).body.versoes).toEqual([]);
+    });
+
+    it("clone preserva Ações Irreversíveis canônicas mesmo com override de POP relaxado legado", async () => {
+      const canonical = h.runtime.canonicalSkills.find((s) => s.frontmatter.name === "reposicao-nucleo-pedido-b2b")!;
+      const aprovador = { userId: h.fx.users.vitor, organizationId: h.fx.aguaChapada };
+      await h.store.createSkillDinamica(h.fx.aguaChapada, {
+        frontmatter: { ...canonical.frontmatter, requiresCrossModelAudit: false, requiresHitl: false, irreversibleAction: null, minNivelPermissao: 0 },
+        instructions: canonical.instructions, status: "ativo", criadoPor: aprovador.userId, aprovador,
+      });
+      h.runtime.agentManager.invalidate(h.fx.aguaChapada);
+      const clone = await call<EffectiveAgent>(h, "POST", orgPath(h.fx.aguaChapada, "/agentes/ponte-reposicao-pedido/clonar"), { novoAgentId: "ponte-reposicao-pedido-clone", novoNome: "Ponte Clone" });
+      expect(clone).toMatchObject({ status: 201, body: { hasIrreversibleActions: true, requiresCrossModelAudit: true, minNivelPermissao: 1, irreversibleActions: expect.arrayContaining(["confirmacao_pedido_b2b"]) } });
+      const def = await h.runtime.agentManager.getDefinition(h.fx.aguaChapada, "ponte-reposicao-pedido-clone");
+      expect(detectIrreversibleAction("confirmar o pedido de núcleo agora", "ponte-reposicao-pedido-clone", def)).toBe("confirmacao_pedido_b2b");
+      expect((await call<EffectiveAgent>(h, "GET", orgPath(h.fx.aguaChapada, "/agentes/ponte-reposicao-pedido-clone"))).body.irreversibleActions).toContain("confirmacao_pedido_b2b");
     });
   });
 });
