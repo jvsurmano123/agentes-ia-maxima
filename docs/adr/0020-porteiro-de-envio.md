@@ -118,7 +118,7 @@ Para na primeira que decidir.
 - Tabela `preferencias_envio`: `usuario_id`, `organization_id`, `parado_em`, `pausado_ate`, `so_tarde` e `atualizado_em`.
 - Horário e modo por Organização ficam na Ficha, chave reservada `envio` (Zod). O agente não grava essa chave (`registrar_na_ficha` bloqueado, como no ADR-0019); só o Admin grava, com auditoria `ficha.envio`.
 - Retenção: sem regra nova agora (LGPD adiada pelo dono, D14); a tabela não guarda texto depois do envio.
-- A migration é aditiva: o merge precisa do OK do dono.
+- A migration é aditiva e segue o Portão 2 com checagem dupla (CI verde no SHA + QA com banco/E2E + revisão de segurança do Revisor); envio real a pessoas continua exigindo OK do dono.
 
 ### 9. Plano de migração (PR de até ~250 linhas)
 
@@ -158,5 +158,5 @@ Para na primeira que decidir.
 
 - Um passo a mais e uma escrita no banco por envio.
 - Texto guardado por pouco tempo enquanto a mensagem está adiada.
-- Migration aditiva com OK do dono.
+- Migration aditiva com checagem dupla no Portão 2.
 - Uma regra errada pode calar mensagens; mitigado pelo modo `registrar` e pelo alerta de pico de bloqueios.
