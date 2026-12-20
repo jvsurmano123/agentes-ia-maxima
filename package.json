@@ -13,6 +13,7 @@
     "build": "pnpm -r build",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
+    "evals:ci": "pnpm --filter @maxima/evals test",
     "db:generate": "pnpm --filter @maxima/governance-db db:generate",
     "db:migrate": "pnpm --filter @maxima/governance-db db:migrate",
     "docs:catalogo": "pnpm --filter @maxima/mastra-server docs:catalogo"
