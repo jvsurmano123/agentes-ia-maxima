@@ -30,15 +30,16 @@
   --bg-overlay: rgba(15, 16, 18, 0.28);
 
   /* Bordas */
-  --border: #e6e6e9; /* contorno do canvas, inputs */
+  --border: #e6e6e9; /* divisória decorativa */
+  --border-control: #7d818a; /* borda de controle (>= 3:1) */
   --border-card: #ececee; /* cartões de configuração */
   --hairline: #f0f0f2; /* divisórias internas */
   --border-strong: #d9d9de;
 
   /* Texto */
   --text-1: #171717;
-  --text-2: #6b6f76;
-  --text-3: #8a8f98;
+  --text-2: #55585f;
+  --text-3: #63666d;
   --text-inverse: #ffffff;
 
   /* Ação e estados */
@@ -47,16 +48,20 @@
   --accent-soft: rgba(94, 106, 210, 0.1);
   --accent-ring: rgba(94, 106, 210, 0.28);
   --accent-text: #4e57c0;
+  --accent-foreground: #ffffff;
+  --danger-solid: #c9373b;
+  --danger-solid-hover: #b52f33;
+  --danger-solid-foreground: #ffffff;
 
   --green: #4cb782;
-  --green-text: #2f8a5c;
+  --green-text: #1e6b45;
   --green-soft: rgba(76, 183, 130, 0.12);
   --amber: #f2994a;
-  --amber-text: #b4651d;
+  --amber-text: #8a4b10;
   --amber-soft: rgba(242, 153, 74, 0.13);
   --yellow: #f2c94c;
   --red: #eb5757;
-  --red-text: #d1363a;
+  --red-text: #b3262b;
   --red-soft: rgba(235, 87, 87, 0.1);
   --red-border: rgba(235, 87, 87, 0.28);
   --blue: #4ea7fc;
@@ -88,19 +93,24 @@
   --bg-overlay: rgba(0, 0, 0, 0.55);
 
   --border: #26272b;
+  --border-control: #70747d;
   --border-card: #26272b;
   --hairline: #212226;
   --border-strong: #34353a;
 
   --text-1: #ededef;
   --text-2: #9a9ca3;
-  --text-3: #6e7079;
+  --text-3: #8f9199;
 
   --accent: #6e79d6;
   --accent-hover: #7c86dd;
   --accent-soft: rgba(110, 121, 214, 0.16);
   --accent-ring: rgba(110, 121, 214, 0.4);
   --accent-text: #9aa2ec;
+  --accent-foreground: #0f1012;
+  --danger-solid: #eb5757;
+  --danger-solid-hover: #dc4848;
+  --danger-solid-foreground: #0f1012;
 
   --green-text: #63c99a;
   --amber-text: #f0a768;
@@ -172,8 +182,8 @@ pre,
 }
 
 :focus-visible {
-  outline: 2px solid var(--accent-ring);
-  outline-offset: 1px;
+  outline: 2px solid var(--accent-text);
+  outline-offset: 2px;
 }
 
 ::selection {
@@ -675,7 +685,7 @@ pre,
   gap: 6px;
   height: 28px;
   padding: 0 11px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-control);
   border-radius: var(--radius-sm);
   background: var(--bg-canvas);
   color: var(--text-1);
@@ -696,7 +706,7 @@ pre,
 .btn-primary {
   background: var(--accent);
   border-color: transparent;
-  color: #fff;
+  color: var(--accent-foreground);
   box-shadow: 0 1px 2px rgba(56, 66, 170, 0.25);
 }
 .btn-primary:hover:not(:disabled) {
@@ -713,12 +723,12 @@ pre,
   color: var(--text-1);
 }
 .btn-danger {
-  background: var(--red);
+  background: var(--danger-solid);
   border-color: transparent;
-  color: #fff;
+  color: var(--danger-solid-foreground);
 }
 .btn-danger:hover:not(:disabled) {
-  background: #dc4848;
+  background: var(--danger-solid-hover);
 }
 .btn-danger-text {
   background: transparent;
@@ -785,7 +795,7 @@ pre,
   gap: 6px;
   height: 28px;
   padding: 0 11px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-control);
   border-radius: 999px;
   background: var(--bg-canvas);
   font-size: 13px;
@@ -861,7 +871,7 @@ pre,
   min-width: 0;
   height: 32px;
   padding: 0 10px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-control);
   border-radius: var(--radius-sm);
   background: var(--bg-input);
   color: var(--text-1);
@@ -1056,7 +1066,7 @@ pre,
   gap: 5px;
   min-height: 32px;
   padding: 4px 6px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-control);
   border-radius: var(--radius-sm);
   background: var(--bg-input);
 }
@@ -1444,7 +1454,7 @@ kbd,
   min-width: 0;
   height: 28px;
   padding: 0 8px;
-  border: 1px solid transparent;
+  border: 1px solid var(--border-control);
   border-radius: var(--radius-sm);
   background-color: transparent;
   color: var(--text-1);
@@ -2309,4 +2319,25 @@ kbd,
   .form-grid .span-2 {
     grid-column: auto;
   }
+}
+
+/* Toque (<= 820 px ou ponteiro grosso): alvos >= 44 px e campos com 16 px */
+@media (max-width: 820px), (any-pointer: coarse) {
+  .btn, .btn-sm, .btn-lg { min-height: 44px; padding: 0 14px; font-size: 14px; }
+  .icon-btn, .icon-btn.is-sm { width: 44px; height: 44px; }
+  .input, .select, .input-sm { min-height: 44px; height: auto; font-size: 16px; }
+  .textarea, .tag-input input, .prop-select, .prop-input { font-size: 16px; }
+  .prop-select, .prop-input { min-height: 44px; }
+  .tag-input { min-height: 44px; }
+  .pill-tab, .utab, .check, .menu-item, .nav-item, .ws-trigger { min-height: 44px; }
+  .utabs { height: auto; min-height: 44px; }
+  .toggle { min-width: 44px; min-height: 44px; }
+  .list-row .row-actions { display: flex; }
+  .topbar { min-height: 52px; height: auto; }
+  .btn + .btn, .icon-btn + .icon-btn { margin-left: 8px; }
+}
+
+@media (any-pointer: coarse) {
+  .chip, .badge { position: relative; }
+  .chip::before, .badge::before { content: ""; position: absolute; inset: -11px 0; }
 }
