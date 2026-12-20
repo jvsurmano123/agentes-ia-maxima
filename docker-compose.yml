@@ -1,6 +1,6 @@
 services:
   waha:
-    image: devlikeapro/waha-plus:latest
+    image: devlikeapro/waha:gows-2026.11.1
     restart: unless-stopped
     ports:
       # Publicado apenas em loopback do host (nunca 0.0.0.0).
@@ -8,8 +8,9 @@ services:
     environment:
       WHATSAPP_DEFAULT_ENGINE: GOWS
       WAHA_API_KEY: ${WAHA_API_KEY:-waha-secret-key}
-      WAHA_WEBHOOK_URL: http://mastra-server:4111/webhooks/waha
-      WAHA_WEBHOOK_EVENTS: message,session.status
+      WHATSAPP_HOOK_URL: http://mastra-server:4111/webhooks/waha
+      WHATSAPP_HOOK_EVENTS: message,session.status
+      WHATSAPP_HOOK_HMAC_KEY: ${WHATSAPP_WEBHOOK_SECRET:-${WAHA_WEBHOOK_SECRET:?defina WHATSAPP_WEBHOOK_SECRET ou WAHA_WEBHOOK_SECRET}}
     volumes:
       - waha_sessions:/app/.sessions
 

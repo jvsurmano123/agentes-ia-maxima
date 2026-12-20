@@ -5,6 +5,7 @@ import {
   PlaygroundPersonaSchema,
   PlaygroundSimulateResponseSchema,
   SkillCatalogEntrySchema,
+  SkillPopFrontmatterSchema,
   SkillVersionRecordSchema,
   formatarModeloDeConexao,
   type EffectiveAgent,
@@ -28,6 +29,8 @@ import {
   FILTRO_AGENTES_PADRAO,
   avisoCrossModel,
   calcularPatchAgente,
+  capacidadesExternasCanonicas,
+  capacidadesForaDoCatalogo,
   camposAlterados,
   confirmacaoExclusaoValida,
   construirOrganograma,
@@ -687,6 +690,59 @@ describe("studio — organograma, filtros e diff", () => {
     expect(override && guardaExclusaoSkill(override)).toMatchObject({ permitido: true });
     expect(override && guardaExclusaoSkill(override).motivo).toContain("restaura");
     expect(custom && guardaExclusaoSkill(custom).permitido).toBe(true);
+  });
+
+  it("nunca gera POP com requiresHitl true e irreversibleAction null (S7)", () => {
+    const base = agentePorId(CANONICAL_AGENT_IDS.FAZENDA_CONFINAMENTO);
+    const semAcao = frontmatterPadraoSkill({ ...base, hasIrreversibleActions: true, irreversibleActions: [] });
+    expect(semAcao).toMatchObject({ requiresHitl: false, irreversibleAction: null });
+    const acaoInvalida = frontmatterPadraoSkill({
+      ...base,
+      hasIrreversibleActions: true,
+      irreversibleActions: ["acao_que_nao_existe"],
+    });
+    expect(acaoInvalida).toMatchObject({ requiresHitl: false, irreversibleAction: null });
+    const comAcao = frontmatterPadraoSkill({
+      ...base,
+      hasIrreversibleActions: true,
+      irreversibleActions: ["acao_que_nao_existe", "pagamento_bancario", "emissao_boleto"],
+    });
+    expect(comAcao).toMatchObject({ requiresHitl: true, irreversibleAction: "pagamento_bancario" });
+    for (const frontmatter of [semAcao, acaoInvalida, comAcao]) {
+      expect(frontmatter.requiresHitl && frontmatter.irreversibleAction === null).toBe(false);
+      expect(
+        SkillPopFrontmatterSchema.safeParse({ ...frontmatter, description: "POP de teste com descrição longa." }).success,
+      ).toBe(true);
+    }
+    const markdown = montarSkillMarkdown(
+      { ...comAcao, description: "POP de teste com descrição longa." },
+      "# Corpo\n\nPasso a passo do POP.",
+    );
+    expect(markdown).toContain("requiresHitl: true");
+    expect(markdown).toContain("irreversibleAction: pagamento_bancario");
+    expect(validarSkillMarkdownBruto(markdown)).toBeNull();
+  });
+
+  it("deriva sugestões canônicas de capacidades externas do catálogo efetivo carregado (S6)", () => {
+    const sugestoes = capacidadesExternasCanonicas(agentesMaxima);
+    expect(sugestoes.length).toBeGreaterThan(0);
+    expect(sugestoes).toEqual([...new Set(sugestoes)].sort());
+    const esperadas = [...new Set(agentesMaxima.flatMap((agente) => agente.requiredExternalCapabilities))].sort();
+    expect(sugestoes).toEqual(esperadas);
+    expect(
+      capacidadesExternasCanonicas([
+        { requiredExternalCapabilities: ["zeta", " alfa ", "", "alfa"] },
+        { requiredExternalCapabilities: ["beta"] },
+      ]),
+    ).toEqual(["alfa", "beta", "zeta"]);
+  });
+
+  it("acusa capacidades externas fora do catálogo canônico para exibir aviso na tela (S6)", () => {
+    expect(
+      capacidadesForaDoCatalogo(["erp_ob_financeiro", "capacidade_xyz", " capacidade_xyz ", ""], ["erp_ob_financeiro"]),
+    ).toEqual(["capacidade_xyz"]);
+    expect(capacidadesForaDoCatalogo(["qualquer"], [])).toEqual([]);
+    expect(capacidadesForaDoCatalogo(["erp_ob_financeiro"], ["erp_ob_financeiro"])).toEqual([]);
   });
 });
 

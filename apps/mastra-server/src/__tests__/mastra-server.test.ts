@@ -247,7 +247,7 @@ async function createHarness(): Promise<Harness> {
   const resolveSpy = vi.spyOn(toolRegistry, "resolveToolsForContext");
   const script: Script = { auditor: () => APROVADO };
   const { resolver, executor, auditor } = createScriptedResolver(script);
-  const driver = new InMemoryChannelDriver({ sessions: config.waha.sessions });
+  const driver = new InMemoryChannelDriver({ sessions: config.waha.sessions, allowUnsignedWebhooks: true });
   const queue = new InMemoryMessageQueue();
   const runtime = await createMaximaRuntime({
     config,

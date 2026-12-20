@@ -30,7 +30,9 @@ export type GovernanceErrorCode =
   /** Tentativa de criar uma segunda Organização `interna`: a Máxima é a única (ADR-0012). */
   | "ORGANIZACAO_INTERNA_UNICA"
   /** Gravar chave sem chave-mestra persistente no servidor: ficaria ilegível após reiniciar (ADR-0014). */
-  | "COFRE_SEM_CHAVE_MESTRA";
+  | "COFRE_SEM_CHAVE_MESTRA"
+  /** Tentativa de reduzir/desligar salvaguarda herdada do catálogo/POP canônico (ADR-0017). */
+  | "SALVAGUARDA_CANONICA_PROTEGIDA";
 
 export class GovernanceError extends Error {
   readonly code: GovernanceErrorCode;
