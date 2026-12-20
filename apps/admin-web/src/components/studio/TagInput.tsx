@@ -10,14 +10,17 @@ export function TagInput({
   onChange,
   placeholder,
   disabled = false,
+  sugestoes = [],
 }: {
   id: string;
   value: string[];
   onChange: (tags: string[]) => void;
   placeholder?: string;
   disabled?: boolean;
+  sugestoes?: readonly string[];
 }) {
   const [rascunho, setRascunho] = useState("");
+  const listaId = sugestoes.length > 0 ? `${id}-sugestoes` : undefined;
 
   function confirmar() {
     if (!rascunho.trim()) return;
@@ -52,14 +55,24 @@ export function TagInput({
         </span>
       ))}
       {!disabled ? (
-        <input
-          id={id}
-          value={rascunho}
-          onChange={(event) => setRascunho(event.target.value)}
-          onKeyDown={onKeyDown}
-          onBlur={confirmar}
-          placeholder={value.length === 0 ? placeholder : "Adicionar…"}
-        />
+        <>
+          <input
+            id={id}
+            list={listaId}
+            value={rascunho}
+            onChange={(event) => setRascunho(event.target.value)}
+            onKeyDown={onKeyDown}
+            onBlur={confirmar}
+            placeholder={value.length === 0 ? placeholder : "Adicionar…"}
+          />
+          {listaId ? (
+            <datalist id={listaId}>
+              {sugestoes.map((sugestao) => (
+                <option key={sugestao} value={sugestao} />
+              ))}
+            </datalist>
+          ) : null}
+        </>
       ) : value.length === 0 ? (
         <span className="text-3">Nenhuma</span>
       ) : null}
