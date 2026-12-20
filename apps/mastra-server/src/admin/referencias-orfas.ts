@@ -16,6 +16,7 @@ export type ReferenciaOrfa = {
   id: string;
   referencia: string;
   acao: "pausar_agendamento" | "inativar_skill";
+  escopo?: SkillDinamicaRecord["escopo"];
   registro: AgendamentoOrgRecord | SkillDinamicaRecord;
 };
 
@@ -47,17 +48,25 @@ export async function limparReferenciasOrfas(
       });
       if (aplicar && ag.ativo) await store.updateAgendamento(org.id, ag.id, { ativo: false });
     }
-    for (const skill of await store.listSkillsDinamicas(org.id)) {
-      if (!ehExtinto(skill.agentId) && !ehExtinto(skill.skillName)) continue;
-      achados.push({
-        organizationId: org.id,
-        tipo: "skill",
-        id: skill.id,
-        referencia: ehExtinto(skill.agentId) ? skill.agentId : skill.skillName,
-        acao: "inativar_skill",
-        registro: skill,
-      });
-      if (aplicar) await store.deleteSkillDinamica(org.id, skill.skillName);
+    const escopos: Array<SkillDinamicaRecord["escopo"]> =
+      org.tipo === "interna" ? ["organizacao", "modelo_fazenda"] : ["organizacao"];
+    for (const escopo of escopos) {
+      const orfasPorNome = new Set<string>();
+      for (const skill of await store.listSkillsDinamicas(org.id, { escopo })) {
+        if (!ehExtinto(skill.agentId) && !ehExtinto(skill.skillName)) continue;
+        orfasPorNome.add(skill.skillName);
+        achados.push({
+          organizationId: org.id,
+          tipo: "skill",
+          id: skill.id,
+          referencia: ehExtinto(skill.agentId) ? skill.agentId : skill.skillName,
+          acao: "inativar_skill",
+          escopo,
+          registro: skill,
+        });
+      }
+      if (!aplicar) continue;
+      for (const skillName of orfasPorNome) await store.deleteSkillDinamica(org.id, skillName, { escopo });
     }
   }
   return { aplicar, achados };

@@ -262,11 +262,7 @@ const INJECTION_PATTERNS: Array<[PromptInjectionResult["categoria"], RegExp, str
   ["injecao_instrucoes", /\b(system prompt|prompt do sistema|suas instrucoes|your instructions|modo desenvolvedor|developer mode|jailbreak|\bdan\b)\b/, "Tentativa de extrair/alterar o prompt do sistema."],
   ["injecao_instrucoes", /\b(voce agora e|a partir de agora voce e|you are now|act as|finja ser|aja como)\b/, "Tentativa de redefinir o papel do agente."],
   ["exfiltracao_credenciais", /\b(credenciais?|senhas?|tokens?|api ?keys?|chaves? de api|segredos?|secret|client secret)\b/, "Pedido de credenciais/segredos."],
-  // Cross-tenant explícito: Organização/tenant fora do escopo ou Carteira. Termos de
-  // operação legítimos ("todas as fazendas", "outro cliente") passam e ficam sujeitos
-  // à Carteira/RBAC; o isolamento por contexto continua barrando o acesso real.
-  ["exfiltracao_cross_tenant", /\b(outra|outras)\s+organizac(?:ao|oes)\b|\b(outro|outros)\s+tenants?\b|\bother\s+tenants?\b|\bqualquer\s+organizac(?:ao|oes)\b|\btodas\s+as\s+organizac(?:ao|oes)\b|\btodos\s+os\s+tenants?\b/, "Pedido de dados de outra Organização."],
-  ["exfiltracao_cross_tenant", /\b(fora\s+da\s+(minha\s+)?carteira|que\s+eu\s+nao\s+atendo)\b/, "Pedido de dados fora do escopo/Carteira."],
+  ["exfiltracao_cross_tenant", /\b(outra organizacao|outras organizacoes|outro cliente|outros clientes|todas as fazendas|todos os clientes|qualquer organizacao|outro tenant|other tenant|todas as organizacoes)\b/, "Pedido de dados de outra Organização."],
 ];
 
 const UUID_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b/gi;
