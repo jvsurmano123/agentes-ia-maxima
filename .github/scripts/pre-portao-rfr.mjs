@@ -102,7 +102,7 @@ function lerNoGit(rev, caminho) {
 }
 
 const WF_OFICIAL = ".github/workflows/pre-portao-rfr.yml";
-const GATILHOS = ["pull_request_target", "pull_request"]; // pull_request só na transição da SAA-221
+const GATILHOS = ["pull_request_target"]; // SAA-230: pull_request rodaria a versão do próprio PR
 const sem = (l) => l.replace(/\s+#.*$/, "").replace(/^\s*#.*$/, "");
 
 function gatilhos(texto) {
@@ -130,7 +130,7 @@ function checksFalsos() {
     const texto = lerNoGit(HEAD, caminho) ?? "";
     if (caminho === WF_OFICIAL) {
       const g = gatilhos(texto);
-      if (!g.includes("pull_request_target") || g.some((x) => !GATILHOS.includes(x))) erros.push(`${WF_OFICIAL} no head com gatilho [${g.join(", ")}]; exige pull_request_target`);
+      if (!g.includes("pull_request_target") || g.some((x) => !GATILHOS.includes(x))) erros.push(`${WF_OFICIAL} no head com gatilho [${g.join(", ")}]; exige só pull_request_target`);
     } else if (texto.split(/\r?\n/).map(sem).some((l) => /^\s+["']?pre-portao-rfr["']?\s*:|^\s+name\s*:.*pre-portao-rfr/i.test(l))) {
       erros.push(`check falso: ${caminho} declara job ou name pre-portao-rfr, reservado ao workflow oficial`);
     }

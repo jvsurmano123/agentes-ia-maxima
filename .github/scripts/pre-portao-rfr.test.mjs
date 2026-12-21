@@ -1,7 +1,7 @@
 /** Roda o pré-portão num subprocesso, contra um repositório git temporário e uma API falsa local. */
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -177,6 +177,16 @@ test("SAA-221 C14 workflow do pré-portão fora de pull_request_target falha", a
 test("SAA-221 C14 workflow do pré-portão com push falha", async () => {
   const extras = { [`${WF}pre-portao-rfr.yml`]: OFICIAL.replace("on:\n", "on:\n  push:\n") };
   bloqueadoSemEsperar(await rodar({ extras, check: PENDENTE }), /pre-portao-rfr\.yml[^\n]*push/);
+});
+test("SAA-230 C1 workflow do pré-portão que ainda tem pull_request falha", async () => {
+  const extras = { [`${WF}pre-portao-rfr.yml`]: OFICIAL.replace("jobs:", "  pull_request:\n    types: [labeled]\njobs:") };
+  bloqueadoSemEsperar(await rodar({ extras, check: PENDENTE }), /gatilho \[pull_request_target, pull_request\]; exige só pull_request_target/);
+});
+test("SAA-230 C1 o workflow deste repositório só tem pull_request_target", async () => {
+  const atual = readFileSync(new URL("../workflows/pre-portao-rfr.yml", import.meta.url), "utf8");
+  assert.doesNotMatch(atual, /^\s+pull_request:/m);
+  const r = await rodar({ extras: { [`${WF}pre-portao-rfr.yml`]: atual } });
+  assert.deepEqual([r.exit, r.consultas], [0, 1], r.saida);
 });
 test("SAA-221 C14 workflow oficial e CI rodando o teste da trava passam", async () => {
   const ci = "on: pull_request\njobs:\n  t:\n    steps:\n      - run: node --test .github/scripts/pre-portao-rfr.test.mjs\n";
