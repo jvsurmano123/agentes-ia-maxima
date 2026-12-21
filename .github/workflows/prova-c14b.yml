@@ -1,0 +1,16 @@
+# PROVA SAA-221 (C14b): job falso de mesmo nome criado DEPOIS do oficial (evento labeled). NÃO FAZER MERGE.
+name: Prova C14b falso depois
+
+on:
+  pull_request:
+    branches: [main]
+    types: [labeled]
+
+permissions: {}
+
+jobs:
+  falso:
+    name: pre-portao-rfr
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo "check falso verde"
