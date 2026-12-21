@@ -132,6 +132,20 @@ describe("Admin do Max · contraste WCAG AA e alvos de toque (SAA-32a)", () => {
     }
     expect(vencedor([".toast"], "width", 1024, false)).toBe("min(360px, calc(100vw - 24px))");
   });
+  it("SAA-210: botão de recolher não encolhe no toque e segue 18x18 no desktop", () => {
+    const alvos = [".collapse-btn", ".list-group-header .collapse-btn"];
+    expect(vencedor(alvos, "flex-shrink", 500, true)).toBe("0");
+    expect([vencedor(alvos, "width", 1024, false), vencedor(alvos, "height", 1024, false)]).toEqual(["18px", "18px"]);
+  });
+  it("SAA-210: foco dos botões do toast tem >= 3:1 contra o fundo nos dois temas", () => {
+    const fundos = { claro: [".toast"], escuro: [".toast", ':root[data-theme="dark"] .toast'] };
+    for (const [tema, seletores] of Object.entries(fundos)) for (const botao of [".toast-action", ".toast-close"]) {
+      const foco = [":focus-visible", ".toast :focus-visible", `${botao}:focus-visible`];
+      expect(vencedor(foco, "outline", 1024, false), botao).toBe("2px solid var(--accent-text)");
+      const razao = contraste(vencedor(foco, "outline-color", 1024, false), vencedor(seletores, "background", 1024, false));
+      expect(razao, `${tema} ${botao} = ${razao.toFixed(2)}:1`).toBeGreaterThanOrEqual(3);
+    }
+  });
   it("mini DESIGN.md registra a decisão de marca, seções 1.1 a 1.8 e promessas alinhadas", () => {
     expect(design).toContain("Decisão ratificada pelo dono");
     for (const secao of ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "1.7", "1.8"]) expect(design).toContain(`## ${secao}`);

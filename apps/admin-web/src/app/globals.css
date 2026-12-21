@@ -1643,6 +1643,9 @@ kbd,
   border: 0;
   padding: 0;
 }
+.toast :focus-visible {
+  outline-color: #b8beff;
+}
 @keyframes toast-in {
   from { opacity: 0; transform: translateY(6px); }
   to { opacity: 1; transform: translateY(0); }
@@ -2337,6 +2340,7 @@ kbd,
   .prop-select, .prop-input { min-height: 44px; }
   .wa-search input, .wa-filter-toggle, .wa-composer textarea, .wa-kit-item, .wa-kit-admin, .rule-input, .rule-add input, .inspector-title-input, .inspector-desc-input, .pg-control { min-height: 44px; height: auto; }
   .collapse-btn, .list-group-header .collapse-btn, .ajuste-voltar, .toast-close, .wa-kit-item input[type="checkbox"] { width: 44px; height: 44px; min-height: 44px; }
+  .collapse-btn { flex-shrink: 0; }
   .list-group-header, .ov .list-group-header.ov-group-header, .sidebar-top, .xr-head, .aside-title { height: auto; min-height: 44px; }
   .list-row, .ov .list-row.ov-row, .pg-seg-btn, .segmented-item, .xr-tool > summary, .pp-row-btn, .pp-head, .xr-toggle, .pg-history-open, .pg-hint, .toast-action, .gov-row-select, button.wa-pill, label.row { min-height: 44px; height: auto; }
   .toast-action { min-width: 44px; padding: 0 10px; }
