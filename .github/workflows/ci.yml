@@ -43,3 +43,5 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm test
+      - name: Teste da trava de pré-portão
+        run: node --test .github/scripts/pre-portao-rfr.test.mjs
