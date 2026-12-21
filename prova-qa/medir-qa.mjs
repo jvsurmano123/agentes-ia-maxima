@@ -28,7 +28,7 @@ const medir = () => { const de = document.documentElement, vis = (e) => { const 
     return { grupo: h.innerText.replace(/\s+/g, " ").slice(0, 60), w: +r.width.toFixed(2), h: +r.height.toFixed(2), shrink: cs.flexShrink, oculto: !!h.closest(".ocultos-panel"), cab: [h.scrollWidth, h.clientWidth], filhosFora: [...h.children].filter((c) => c.getBoundingClientRect().right > hr.right + 0.5).length, tituloW: +tr.width.toFixed(1), idW: h.querySelector('.id-mono') ? +h.querySelector('.id-mono').getBoundingClientRect().width.toFixed(1) : null, idCortado: (() => { const i = h.querySelector('.id-mono'); return !!i && i.scrollWidth > i.clientWidth; })(), sobrepoe: tr.left < r.right - 0.5 }; }) }; };
 // Critério extra: parte visível do "+" de cada Diretor, descontando a janela e todo ancestral que corta; e toque no centro do botão.
 const LARGURAS = [320, 344, 360, 375, 390, 412, 430, 460, 500];
-const medirMais = () => [...document.querySelectorAll('.list-group-header button[aria-label^="Novo especialista sob "]')].map((e) => { e.scrollIntoView({ block: "center" });
+const medirMais = () => [...document.querySelectorAll('.list-group-header button[aria-label^="Novo especialista sob "]')].map((e) => { e.scrollIntoView({ block: "center" }); for (let p = e.parentElement; p; p = p.parentElement) p.scrollLeft = 0; // sem rolagem lateral: ela esconderia o corte
   const r = e.getBoundingClientRect(); let l = Math.max(r.left, 0), t = Math.max(r.top, 0), d = Math.min(r.right, innerWidth), b = Math.min(r.bottom, innerHeight);
   for (let p = e.parentElement; p && p !== document.body; p = p.parentElement) { const c = getComputedStyle(p), q = p.getBoundingClientRect(); if (c.overflowX !== "visible") { l = Math.max(l, q.left); d = Math.min(d, q.right); } if (c.overflowY !== "visible") { t = Math.max(t, q.top); b = Math.min(b, q.bottom); } }
   const alvo = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2), n = (x) => +x.toFixed(2);
@@ -65,7 +65,7 @@ for (const [rot, v] of Object.entries(saida)) { for (const k of ["toque500", "mo
     console.log(rot, k, n, `coarse=${m.coarse} pagina ${m.pagina.join("<=")} ${ok(m.pagina)} | botoes ${b.length} (ocultos ${b.filter((x) => x.oculto).length}) | >=44: ${b.filter((x) => x.w >= 44 && x.h >= 44).length} | 18x18: ${b.filter((x) => x.w === 18 && x.h === 18).length} | cabecalhos com transbordo: ${b.filter((x) => !ok(x.cab)).length} | filhos fora: ${b.filter((x) => x.filhosFora).length} | sobreposto: ${b.filter((x) => x.sobrepoe).length} | menor titulo ${Math.min(...b.map((x) => x.tituloW))} | ${[...new Set(b.map((x) => `${x.w}x${x.h}`))].join(" ")}`); }
   for (const f of v.foco) console.log(rot, "foco", JSON.stringify(f)); console.log(rot, "compartilhada", JSON.stringify(v.compartilhada), "tapAbre", v.tapAbre); }
 
-const { main, pr } = saida, lug = (v, k) => Object.values(v[k]), todos = (l, f) => l.length > 0 && l.every(f), g44 = (b) => b.w >= 44 && b.h >= 44;
+const { main, pr, antigo } = saida, lug = (v, k) => Object.values(v[k]), todos = (l, f) => l.length > 0 && l.every(f), g44 = (b) => b.w >= 44 && b.h >= 44;
 const hier = (v) => v.toque500.hierarquia.botoes.filter((b) => !b.oculto), ocultos = pr.toque500.hierarquia.botoes.filter((b) => b.oculto);
 const inteiro = (b) => b.w >= 44 && b.h >= 44 && b.visW >= 44 && b.visH >= 44 && b.recebeToque, totalMais = Math.max(...LARGURAS.map((l) => main.mais[l].length));
 for (const [rot, v] of Object.entries(saida)) for (const l of LARGURAS) { const m = v.mais[l], pior = [...m].sort((a, b) => a.visW - b.visW)[0]; console.log(rot, `"+" a ${l}px: ${m.filter(inteiro).length}/${m.length} inteiros | pior ${pior?.visW}x${pior?.visH} ${pior?.botao}`); }
@@ -76,6 +76,7 @@ console.log("desktop main x PR, diferencas:", difDesktop.length, difDesktop.slic
 const c = {
   controle_main_reproduz: hier(main).length === 13 && hier(main).some((b) => !g44(b)),
   controle_ponteiro: [main, pr].every((v) => lug(v, "toque500").every((m) => m.coarse) && [...lug(v, "mouse1280"), ...lug(v, "mouse821")].every((m) => !m.coarse)),
+  controle_antigo_corta_o_mais: [360, 375, 390].every((l) => antigo.mais[l].some((b) => !inteiro(b))),
   C1: hier(pr).length === 13 && hier(pr).every(g44),
   C2: lug(pr, "toque500").length === 4 && ocultos.length > 0 && lug(pr, "toque500").every((m) => m.pagina[0] <= m.pagina[1] && todos(m.botoes.filter((b) => !b.oculto), (b) => b.cab[0] <= b.cab[1])) && ocultos.every((b) => b.cab[0] <= b.cab[1]),
   C3: pr.foco.length === 4 && pr.foco.every((f) => f.fv && f.ativo.includes(f.botao.slice(1)) && !/none|^0px/.test(f.contorno) && f.contraste >= 3),
@@ -85,5 +86,7 @@ const c = {
   extra_desktop_igual: Object.keys(main.desktop).length === 8 && difDesktop.length === 0,
   regra_compartilhada_igual: JSON.stringify(main.compartilhada) === JSON.stringify(pr.compartilhada),
 };
+const fora18 = (v) => JSON.stringify(["mouse1280", "mouse821"].flatMap((k) => Object.entries(v[k]).flatMap(([n, m]) => m.botoes.filter((b) => b.w !== 18 || b.h !== 18).map((b) => [k, n, b.grupo, b.w, b.h]))));
+console.log("C5 botoes fora de 18x18, main:", fora18(main), "| PR:", fora18(pr), "| iguais:", fora18(main) === fora18(pr));
 console.log("barra Lista/Mapa (informativo) main", JSON.stringify(main.toque500.hierarquia.barra), "pr", JSON.stringify(pr.toque500.hierarquia.barra));
 writeFileSync(`${dir}/resultado.json`, JSON.stringify(c, null, 1)); for (const [k, v] of Object.entries(c)) console.log(k, v ? "passou" : "FALHOU"); process.exit(Object.values(c).every(Boolean) ? 0 : 1);

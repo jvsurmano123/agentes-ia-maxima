@@ -20,24 +20,28 @@ jobs:
         with: { path: pr, ref: e0893b2e964920f61757e1e4cee166310bab1890, persist-credentials: false }
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with: { path: main, ref: 0b8df85579ecfd67e0b1fd34e4339eba4caaf789, persist-credentials: false }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0, controle: SHA anterior do PR, com o corte do botão +
+        with: { path: antigo, ref: 9e417af8f04fc7d809cd6391b5bc8c6944cae95c, persist-credentials: false }
       - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
         with: { package_json_file: pr/package.json }
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with: { node-version: 22 }
-      - name: Build de produção dos dois SHAs
+      - name: Build de produção dos três SHAs
         run: |
-          for d in main pr; do
-            git -C $d rev-parse HEAD
-            (cd $d && pnpm install --frozen-lockfile && cd apps/admin-web && npx next build --webpack)
+          for d in main pr antigo; do
+            echo "$d $(git -C $d rev-parse HEAD)"
+            (cd $d && pnpm install --frozen-lockfile && cd apps/admin-web && npx next build --webpack) > build-$d.log 2>&1 & pids="$pids $!"
           done
+          falhou=0; for p in $pids; do wait $p || falhou=1; done; tail -n 4 build-*.log; exit $falhou
       - name: Medir main x PR
         run: |
           mkdir -p ferramentas && (cd ferramentas && npm init -y >/dev/null && npm i --no-audit --no-fund playwright-core@1.58.2)
           (cd main/apps/admin-web && exec npx next start -H 127.0.0.1 -p 3150) > main.log 2>&1 &
           (cd pr/apps/admin-web && exec npx next start -H 127.0.0.1 -p 3149) > pr.log 2>&1 &
-          for p in 3150 3149; do curl -sf --retry 60 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:$p/login; done
+          (cd antigo/apps/admin-web && exec npx next start -H 127.0.0.1 -p 3148) > antigo.log 2>&1 &
+          for p in 3150 3149 3148; do curl -sf --retry 60 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:$p/login; done
           google-chrome --version
-          PLAYWRIGHT_DE=ferramentas node prova/prova-qa/medir-qa.mjs saida main=3150 pr=3149
+          PLAYWRIGHT_DE=ferramentas node prova/prova-qa/medir-qa.mjs saida main=3150 pr=3149 antigo=3148
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: saida-qa-saa210, path: "saida\n*.log", if-no-files-found: warn }
