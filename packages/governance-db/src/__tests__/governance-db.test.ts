@@ -895,6 +895,7 @@ function contratoGovernanceStore(nome: string, obterStore: () => GovernanceStore
       ["horário", "simulacao", "cronExpr", { cronExpr: "0 8 * * *" }],
       ["fuso", "simulacao", "timezone", { timezone: "America/Cuiaba" }],
       ["POP", "real", "sopId", { sopId: "pop-b" }],
+      ["POP removido", "real", "sopId", { sopId: null }],
     ] as const)("mudar %s em rotina %s bloqueia e audita", async (_caso, modo, campo, patch) => {
       const r = await preparar(modo);
       expect(await r.editar(patch)).toMatchObject({ ...patch, modoEnvio: "bloqueada", modoAlteradoPor: r.autor });
