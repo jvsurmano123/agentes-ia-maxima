@@ -5,7 +5,8 @@
  *   daquela Organização (`listAgendamentos(orgId)`); cada disparo recebe um
  *   `RequestContext` `cron` próprio, sem Carteira e sem `targetOrganizationId` —
  *   portanto nenhum job consegue ler dados de outro tenant.
- * - Deduplicação por minuto (`ultimaExecucaoEm`) e isolamento de falhas por job.
+ * - Deduplicação por minuto com reivindicação atômica no store (uma só instância dispara) e
+ *   isolamento de falhas por job.
  * - Rastreador de follow-up: workflow Mastra com `.sleepUntil()` que dispara a
  *   mensagem de acompanhamento na data marcada (durável quando há storage Postgres).
  */
@@ -235,7 +236,8 @@ export class CronDispatcher {
           }
           if (!due) continue;
           if (ag.ultimaExecucaoEm && minuteKey(new Date(ag.ultimaExecucaoEm)) === minuteKey(at)) continue;
-          results.push(await this.fire(ag, at));
+          const resultado = await this.fire(ag, at);
+          if (resultado) results.push(resultado);
         }
       }
     } finally {
@@ -244,12 +246,13 @@ export class CronDispatcher {
     return results;
   }
 
-  private async fire(ag: AgendamentoOrgRecord, at: Date): Promise<CronJobResult> {
+  /** `null` = outra instância já reivindicou este minuto; nada foi executado aqui. */
+  private async fire(ag: AgendamentoOrgRecord, at: Date): Promise<CronJobResult | null> {
     const base = { organizationId: ag.organizationId, agendamentoId: ag.id, agentId: ag.agentId };
     const ctx = await this.buildCronContext(ag, at);
     if (!ctx) return { ...base, ok: false, erro: "Organização do agendamento não encontrada." };
     const job: CronJobContext = { agendamento: ag, requestContext: ctx, firedAt: at };
-    await this.options.store.registrarExecucaoAgendamento(ag.organizationId, ag.id, at);
+    if (!(await this.options.store.reivindicarExecucaoAgendamento(ag.organizationId, ag.id, at))) return null;
     try {
       const out = await this.options.execute(job);
       await this.options.store.appendAuditLog(ag.organizationId, {
