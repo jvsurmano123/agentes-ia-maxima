@@ -234,7 +234,6 @@ async function main() {
   if (pr.head?.sha !== HEAD) erros.push(`Head do PR mudou (${String(pr.head?.sha).slice(0, 8)}); resultado do SHA ${HEAD.slice(0, 8)} não vale para o SHA atual`);
   const diff = diffFormatado(pr);
   const linhas = diff.adds + diff.dels;
-  erros.push(...(await esperarChecks()));
   erros.push(...validarCorpo(pr, pr.body ?? "", arquivos.length, diff.adds, diff.dels));
   if (linhas > 400) erros.push(`Diff formatado com ${linhas} linhas > 400: bloqueado sempre, mesmo com exceção`);
   else if (linhas > 250) {
@@ -246,6 +245,8 @@ async function main() {
     const conteudo = lerNoGit(HEAD, a.filename);
     if (conteudo !== null) erros.push(...validarAdr(a.filename, conteudo));
   }
+  // Corpo, tamanho e ADR não dependem do CI: com erro neles, avisa na hora, sem esperar os checks.
+  if (!erros.length) erros.push(...(await esperarChecks()));
   const unicos = [...new Set(erros)];
   for (const erro of unicos) console.log(`::error title=pre-portao-rfr::${limpar(erro)}`);
   const resumo = unicos.length
