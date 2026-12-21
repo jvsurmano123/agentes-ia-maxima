@@ -70,7 +70,9 @@ import {
   gerarVariantesTelefoneBr,
   isUuid,
   maxNivelDosPapeis,
+  nivelMaximoDosPapeis,
   normalizarTelefone,
+  type EscopoNivel,
   prepararNovaTelaVermelha,
   secretAad,
   uniao,
@@ -321,8 +323,8 @@ export interface GovernanceStore {
 
   // Identidade
   resolveRequestContext(input: ResolveRequestContextInput): Promise<ResolveRequestContextResult>;
-  /** Nível efetivo de uma pessoa na Organização alvo (papéis próprios ou Carteira). null = sem vínculo. */
-  resolverNivelEfetivo(aprovador: AprovadorRef, targetOrganizationId: string): Promise<NivelPermissao | null>;
+  /** Nível efetivo de uma pessoa na Organização alvo (papéis próprios com recorte de escopo ou Carteira). null = sem vínculo. */
+  resolverNivelEfetivo(aprovador: AprovadorRef, targetOrganizationId: string, escopo?: EscopoNivel): Promise<NivelPermissao | null>;
 
   // Concessões de Ferramenta + cofre
   createConcessao(organizationId: string, input: CreateConcessaoInput): Promise<ConcessaoFerramentaRecord>;
@@ -675,7 +677,7 @@ async function resolverContextoGrupo(
           organizationTipo: org.tipo,
           targetOrganizationId: null,
           papeis: papeisDe(papeis),
-          maxNivelPermissao: maxNivelDosPapeis(papeis),
+          maxNivelPermissao: nivelMaximoDosPapeis(papeis),
           unitScopes: uniao(papeis.map((p) => p.unidadeIds)),
           costCenterScopes: uniao(papeis.map((p) => p.centroCustoIds)),
         });
@@ -790,7 +792,7 @@ export async function resolverRequestContext(
     unitId: null,
     papeis: papeisCtx,
     // Sob Carteira, a autoridade é a da Carteira (escopo = Organização alvo inteira).
-    maxNivelPermissao: entradaCarteira ? entradaCarteira.nivelPermissao : maxNivelDosPapeis(papeisUsuario),
+    maxNivelPermissao: entradaCarteira ? entradaCarteira.nivelPermissao : nivelMaximoDosPapeis(papeisUsuario),
     unitScopes: entradaCarteira ? [] : uniao(papeisUsuario.map((p) => p.unidadeIds)),
     costCenterScopes: entradaCarteira ? [] : uniao(papeisUsuario.map((p) => p.centroCustoIds)),
     carteira,
@@ -805,6 +807,7 @@ export async function resolverNivelEfetivoCom(
   store: GovernanceStore,
   aprovador: AprovadorRef,
   targetOrganizationId: string,
+  escopo?: EscopoNivel,
 ): Promise<NivelPermissao | null> {
   assertUuid(aprovador.userId, "aprovador.userId");
   assertUuid(aprovador.organizationId, "aprovador.organizationId");
@@ -814,7 +817,7 @@ export async function resolverNivelEfetivoCom(
   const orgAprovador = await store.getOrganizacao(aprovador.organizationId);
   if (!orgAprovador || !orgAprovador.ativa) return null;
   if (aprovador.organizationId === targetOrganizationId) {
-    return maxNivelDosPapeis(await store.listPapeisDoUsuario(aprovador.organizationId, aprovador.userId));
+    return maxNivelDosPapeis(await store.listPapeisDoUsuario(aprovador.organizationId, aprovador.userId), escopo);
   }
   if (orgAprovador.tipo !== "interna") return null;
   const carteira = await store.listCarteiraDoUsuario(aprovador.organizationId, aprovador.userId);
@@ -3269,8 +3272,8 @@ export class InMemoryGovernanceStore implements GovernanceStore {
     return resolverRequestContext(this, input);
   }
 
-  resolverNivelEfetivo(aprovador: AprovadorRef, targetOrganizationId: string): Promise<NivelPermissao | null> {
-    return resolverNivelEfetivoCom(this, aprovador, targetOrganizationId);
+  resolverNivelEfetivo(aprovador: AprovadorRef, targetOrganizationId: string, escopo?: EscopoNivel): Promise<NivelPermissao | null> {
+    return resolverNivelEfetivoCom(this, aprovador, targetOrganizationId, escopo);
   }
 
   // ---- Concessões + cofre -------------------------------------------------
@@ -5993,8 +5996,8 @@ export class PostgresGovernanceStore implements GovernanceStore {
     return resolverRequestContext(this, input);
   }
 
-  resolverNivelEfetivo(aprovador: AprovadorRef, targetOrganizationId: string): Promise<NivelPermissao | null> {
-    return resolverNivelEfetivoCom(this, aprovador, targetOrganizationId);
+  resolverNivelEfetivo(aprovador: AprovadorRef, targetOrganizationId: string, escopo?: EscopoNivel): Promise<NivelPermissao | null> {
+    return resolverNivelEfetivoCom(this, aprovador, targetOrganizationId, escopo);
   }
 
   // ---- Concessões + cofre -------------------------------------------------

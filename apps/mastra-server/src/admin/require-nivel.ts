@@ -8,7 +8,7 @@
  * Toda decisão com operador resolvido é auditada; `NIVEL_INSUFICIENTE` responde 403.
  */
 import { randomUUID } from "node:crypto";
-import { GovernanceError, type GovernanceStore } from "@maxima/governance-db";
+import { GovernanceError, type EscopoNivel, type GovernanceStore } from "@maxima/governance-db";
 import type { NivelPermissao } from "@maxima/shared-types";
 import type { Context, MiddlewareHandler } from "hono";
 import type { DynamicAgentManager } from "../agents/dynamic-manager.js";
@@ -21,6 +21,8 @@ export interface RequireNivelDeps {
 export interface RequireNivelOptions {
   /** Organização cujo nível efetivo vale; omitido = nível interno (rotas de plataforma). */
   readonly organizationId?: string | ((c: Context) => string);
+  /** Alvo de Unidade/Centro de Custo (ADR-0023); omitido = plataforma/Organização inteira (só Papéis irrestritos). */
+  readonly escopo?: EscopoNivel | ((c: Context) => EscopoNivel | undefined);
   /** Nome da ação para a auditoria e a mensagem de 403 (padrão: método + rota). */
   readonly acao?: string;
 }
@@ -34,7 +36,8 @@ export function requireNivel(nivel: NivelPermissao, deps: RequireNivelDeps, opts
     }
     const organizationId =
       typeof opts.organizationId === "function" ? opts.organizationId(c) : (opts.organizationId ?? operador.ref.organizationId);
-    const nivelEfetivo = await deps.manager.nivelDoOperador(operador, organizationId);
+    const escopoAlvo = typeof opts.escopo === "function" ? opts.escopo(c) : opts.escopo;
+    const nivelEfetivo = await deps.manager.nivelDoOperador(operador, organizationId, escopoAlvo);
     const permitido = nivelEfetivo >= nivel;
     const acao = opts.acao ?? `${c.req.method} ${c.req.path}`;
     const escopo = organizationId === operador.ref.organizationId ? "interno" : "organizacao";
@@ -50,6 +53,8 @@ export function requireNivel(nivel: NivelPermissao, deps: RequireNivelDeps, opts
         nivelEfetivo,
         escopo,
         organizationId,
+        ...(escopoAlvo?.unidadeId !== undefined ? { unidadeId: escopoAlvo.unidadeId } : {}),
+        ...(escopoAlvo?.centroCustoId !== undefined ? { centroCustoId: escopoAlvo.centroCustoId } : {}),
         metodo: c.req.method,
         rota: c.req.path,
         acao,

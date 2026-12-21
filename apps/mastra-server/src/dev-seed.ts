@@ -94,7 +94,7 @@ export async function seedInitialEnvironment(runtime: MaximaRuntime): Promise<vo
   runtime.registerOrganization(santaLuzia.id);
 
   // 2. Unidades
-  const fabrica = await store.createUnidade(maxima.id, { nome: "Fábrica Goiânia", tipo: "fabrica" });
+  await store.createUnidade(maxima.id, { nome: "Fábrica Goiânia", tipo: "fabrica" });
   const sede = await store.createUnidade(maxima.id, { nome: "Sede Consultoria Goiânia", tipo: "filial" });
   const confAgua = await store.createUnidade(aguaChapada.id, { nome: "Retiro Confinamento Central", tipo: "fazenda" });
   await store.createUnidade(santaLuzia.id, { nome: "Unidade Pastagem Sul", tipo: "fazenda" });
@@ -103,7 +103,7 @@ export async function seedInitialEnvironment(runtime: MaximaRuntime): Promise<vo
   const papelDiretor = await store.createPapel(maxima.id, {
     nome: "Diretor Executivo",
     nivelPermissao: 4,
-    unidadeIds: [fabrica.id, sede.id],
+    unidadeIds: [],
   });
   const papelConsultor = await store.createPapel(maxima.id, {
     nome: "Consultor Técnico-Financeiro",
@@ -134,7 +134,7 @@ export async function seedInitialEnvironment(runtime: MaximaRuntime): Promise<vo
   const papelProdutor = await store.createPapel(aguaChapada.id, {
     nome: "Produtor / Gestor Geral",
     nivelPermissao: 4,
-    unidadeIds: [confAgua.id],
+    unidadeIds: [],
   });
   const papelVaqueiro = await store.createPapel(aguaChapada.id, {
     nome: "Vaqueiro / Coleta de Campo",

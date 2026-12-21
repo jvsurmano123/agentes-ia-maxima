@@ -646,6 +646,52 @@ function contratoCrudCompleto(nome: string, obterStore: () => GovernanceStore) {
       expect(reg.status).toBe("STOPPED");
     });
   });
+
+  describe(`${nome} — SAA-195: recorte de Nível por Unidade/Centro de Custo`, () => {
+    it("plataforma/Organização inteira só conta Papel irrestrito; Unidade/CC aplicam recorte fail-closed", async () => {
+      const store = obterStore();
+      const m = await semear(store);
+      const unidadeA = await store.createUnidade(m.maxima.id, { nome: "Unidade A", tipo: "fabrica" });
+      const unidadeB = await store.createUnidade(m.maxima.id, { nome: "Unidade B", tipo: "filial" });
+      const ccX = randomUUID();
+      const criar = async (nome: string, escopo: { unidadeIds?: string[]; centroCustoIds?: string[] }) => {
+        const u = await store.createUsuario(m.maxima.id, { nome, telefoneWhatsapp: telefone() });
+        const p = await store.createPapel(m.maxima.id, { nome: `${nome} papel`, nivelPermissao: 4, ...escopo });
+        await store.atribuirPapel(m.maxima.id, u.id, p.id);
+        return { userId: u.id, organizationId: m.maxima.id };
+      };
+      const refUnidade = await criar("Dir Unidade", { unidadeIds: [unidadeA.id] });
+      const refCc = await criar("Dir CC", { centroCustoIds: [ccX] });
+      expect(await store.resolverNivelEfetivo(refUnidade, m.maxima.id)).toBe(0);
+      expect(await store.resolverNivelEfetivo(refUnidade, m.maxima.id, {})).toBe(0);
+      expect(await store.resolverNivelEfetivo(refUnidade, m.maxima.id, { unidadeId: unidadeA.id })).toBe(4);
+      expect(await store.resolverNivelEfetivo(refUnidade, m.maxima.id, { unidadeId: unidadeA.id.toUpperCase() })).toBe(4);
+      expect(await store.resolverNivelEfetivo(refUnidade, m.maxima.id, { unidadeId: unidadeB.id })).toBe(0);
+      expect(await store.resolverNivelEfetivo(refCc, m.maxima.id, { centroCustoId: ccX })).toBe(4);
+      expect(await store.resolverNivelEfetivo(refCc, m.maxima.id, { centroCustoId: randomUUID() })).toBe(0);
+      expect(await store.resolverNivelEfetivo(refCc, m.maxima.id, { unidadeId: unidadeA.id })).toBe(0);
+      const refIrrestrito = { userId: m.diretorA.id, organizationId: m.fazA.id };
+      expect(await store.resolverNivelEfetivo(refIrrestrito, m.fazA.id)).toBe(4);
+      expect(await store.resolverNivelEfetivo(refIrrestrito, m.fazA.id, { unidadeId: m.unidadeA2.id })).toBe(4);
+      expect(await store.resolverNivelEfetivo(refIrrestrito, m.fazA.id, { centroCustoId: randomUUID() })).toBe(4);
+      expect(await store.resolverNivelEfetivo({ userId: m.consultor.id, organizationId: m.maxima.id }, m.fazA.id)).toBe(3);
+    });
+
+    it("Tela Vermelha B2B: N4 de cliente restrito falha e N4 irrestrito conclui com Carteira interna", async () => {
+      const store = obterStore();
+      const m = await semear(store);
+      const u = await store.createUsuario(m.maxima.id, { nome: "Dir B2B", telefoneWhatsapp: telefone() });
+      const p = await store.createPapel(m.maxima.id, { nome: "Dir B2B", nivelPermissao: 4 });
+      await store.atribuirPapel(m.maxima.id, u.id, p.id); await store.createCarteira(m.maxima.id, { usuarioId: u.id, targetOrganizationId: m.fazA.id, nivelPermissao: 4 });
+      const tela = await store.abrirTelaVermelha(m.fazA.id, { workflowRunId: `b2b-${m.s}`, agentId: "ponte-reposicao-pedido", motivo: "dupla_aprovacao_b2b", acaoIrreversivel: "confirmacao_pedido_b2b", resumo: "Pedido B2B", requiredApprovers: 2 });
+      await store.updatePapel(m.fazA.id, m.papelDiretorA.id, { unidadeIds: [m.unidadeA2.id] });
+      await expectGovErr(store.decidirTelaVermelha(m.fazA.id, { telaId: tela.id, aprovador: { userId: m.diretorA.id, organizationId: m.fazA.id }, decisao: "aprovada" }), "NIVEL_INSUFICIENTE");
+      await store.updatePapel(m.fazA.id, m.papelDiretorA.id, { unidadeIds: [] });
+      const p1 = await store.decidirTelaVermelha(m.fazA.id, { telaId: tela.id, aprovador: { userId: m.diretorA.id, organizationId: m.fazA.id }, decisao: "aprovada" });
+      const p2 = await store.decidirTelaVermelha(m.fazA.id, { telaId: tela.id, aprovador: { userId: u.id, organizationId: m.maxima.id }, decisao: "aprovada" });
+      expect([p1.status, p1.aprovacoes[0]?.nivelPermissaoEfetivo, p2.status]).toEqual(["aberta", 4, "aprovada"]);
+    });
+  });
 }
 
 contratoCrudCompleto("InMemoryGovernanceStore", () => new InMemoryGovernanceStore({ vaultKey: KEY_HEX }));

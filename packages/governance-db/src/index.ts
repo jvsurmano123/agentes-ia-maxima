@@ -7,10 +7,13 @@ export {
   gerarVariantesTelefoneBr,
   isUuid,
   maxNivelDosPapeis,
+  nivelMaximoDosPapeis,
   normalizarTelefone,
+  papelCobreEscopo,
   prepararNovaTelaVermelha,
   secretAad,
   type DecisaoAprovador,
+  type EscopoNivel,
   type GovernanceErrorCode,
 } from "./rules.js";
 export {

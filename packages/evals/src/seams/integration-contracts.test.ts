@@ -195,6 +195,7 @@ describe("Integração End-to-End sobre Testing Seams (Wave 1 + Scorers)", () =>
   });
 
   it("isola Organizações de ponta a ponta (WhatsApp -> GovernanceStore -> ToolRegistry -> Fake MCP -> sop-engine)", async () => {
+    expect([fixture.papeis.aguaChapada.nivel4Produtor.unidadeIds, fixture.papeis.santaLuzia.nivel4Produtor.unidadeIds]).toEqual([[], []]);
     // 1) Conversa solta no grupo é ignorada pelo pacing anti-ban do ChannelAdapter
     const idleMsg = fixture.channelDriver.simulateInboundMessage({
       sessionId: CANONICAL_SESSION_IDS.FARM,
