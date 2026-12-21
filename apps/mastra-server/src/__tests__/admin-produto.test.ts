@@ -849,6 +849,17 @@ describe("SAA-237 · criar, editar, apagar e executar rotina só com Nível 4 na
     expect(log).toMatchObject({ userId: renanId, payload: { anterior: "real", novo: "bloqueada", campos: ["cronExpr"] } });
   });
 
+  it("religar rotina já liberada exige Nível 4, mantém `real` e audita quem religou", async () => {
+    await h.store.updateAgendamento(h.orgs.agua, agId, { ativo: false });
+    await nivelNaFazenda(3);
+    expect(await chamar(h.orgs.agua, "PUT", "/:id", { ativo: true })).toMatchObject({ status: 403, body: { error: "NIVEL_INSUFICIENTE" } });
+    expect(await h.store.getAgendamento(h.orgs.agua, agId)).toMatchObject({ ativo: false });
+    await nivelNaFazenda(4);
+    expect(await chamar(h.orgs.agua, "PUT", "/:id", { ativo: true })).toMatchObject({ status: 200, body: { ativo: true, modoEnvio: "real" } });
+    const [log] = await h.store.listAuditLogs(h.orgs.agua, { eventType: "agendamento.atualizado", limit: 1 });
+    expect(log).toMatchObject({ userId: renanId, payload: { agendamentoId: agId, campos: ["ativo"], ativo: true } });
+  });
+
   it.each(ROTAS.slice(1))("%s rotina de outra Organização responde 404", async (_acao, metodo, sufixo, payload) => {
     await nivelNaFazenda(4);
     const outra = await h.store.createAgendamento(h.orgs.luzia, NOVA);

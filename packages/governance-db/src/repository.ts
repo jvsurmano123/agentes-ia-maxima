@@ -4649,6 +4649,7 @@ export class InMemoryGovernanceStore implements GovernanceStore {
     bucket.agendamentos.set(agendamentoId, clone(record));
     this.registrarAudit(organizationId, {
       correlationId: `governance:${agendamentoId}`,
+      userId: autorId,
       eventType: "agendamento.atualizado",
       agentId: record.agentId,
       sopId: record.sopId,
@@ -7500,6 +7501,7 @@ export class PostgresGovernanceStore implements GovernanceStore {
         .returning();
       await this.audit(tx, organizationId, {
         correlationId: `governance:${agendamentoId}`,
+        userId: autorId,
         eventType: "agendamento.atualizado",
         agentId: dados.agentId,
         sopId: dados.sopId,
