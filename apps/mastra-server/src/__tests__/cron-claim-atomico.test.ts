@@ -35,6 +35,7 @@ function contrato(nome: string, criarInstancias: () => Promise<[GovernanceStore,
       const sufixo = randomUUID().slice(0, 8);
       const org = await storeA.createOrganizacao({ slug: `saa97-${sufixo}`, nome: `SAA-97 ${sufixo}`, tipo: "cliente" });
       const ag = await storeA.createAgendamento(org.id, { agentId: "fazenda-recria-suplementacao", cronExpr: "* * * * *" });
+      await storeA.alterarModoEnvioAgendamento(org.id, ag.id, "real", null);
       const execucoes: string[] = [];
       const chegar = barreira(2);
       const [a, b] = instancias.map(
@@ -70,7 +71,8 @@ function contrato(nome: string, criarInstancias: () => Promise<[GovernanceStore,
       const [store] = instancias;
       const sufixo = randomUUID().slice(0, 8);
       const org = await store.createOrganizacao({ slug: `saa204-${sufixo}`, nome: `SAA-204 ${sufixo}`, tipo: "cliente" });
-      await store.createAgendamento(org.id, { agentId: "fazenda-recria-suplementacao", cronExpr: "* * * * *" });
+      const ag = await store.createAgendamento(org.id, { agentId: "fazenda-recria-suplementacao", cronExpr: "* * * * *" });
+      await store.alterarModoEnvioAgendamento(org.id, ag.id, "real", null);
       const execute = vi.fn(async () => ({ text: "não deveria executar" }));
       const reivindicar = vi.spyOn(store, "reivindicarExecucaoAgendamento").mockRejectedValueOnce(new Error("banco indisponível"));
       const dispatcher = new CronDispatcher({ store, listOrganizationIds: () => [org.id], modoEnvio: () => "real", execute });
@@ -80,6 +82,25 @@ function contrato(nome: string, criarInstancias: () => Promise<[GovernanceStore,
       reivindicar.mockRestore();
       expect(execute).not.toHaveBeenCalled();
       expect(await store.listAuditLogs(org.id, { eventType: "cron.execucao" })).toEqual([]);
+    });
+
+    it.each(["bloqueada", "simulacao"] as const)("rotina passa a %s entre a listagem e a reivindicação: nada executa (SAA-226)", async (modo) => {
+      const [store, outra] = instancias;
+      const sufixo = randomUUID().slice(0, 8);
+      const org = await store.createOrganizacao({ slug: `saa226-${sufixo}`, nome: `SAA-226 ${sufixo}`, tipo: "cliente" });
+      const ag = await store.createAgendamento(org.id, { agentId: "fazenda-recria-suplementacao", cronExpr: "* * * * *" });
+      await store.alterarModoEnvioAgendamento(org.id, ag.id, "real", null);
+      const execute = vi.fn(async () => ({ text: "não deveria executar" }));
+      const resolveDefinition = vi.fn(async () => {
+        await outra.alterarModoEnvioAgendamento(org.id, ag.id, modo, null);
+        return undefined;
+      });
+      const dispatcher = new CronDispatcher({ store, listOrganizationIds: () => [org.id], modoEnvio: (a) => (a.modoEnvio === "real" ? "real" : "desligado"), resolveDefinition, execute });
+
+      expect(await dispatcher.tick(new Date("2026-12-17T09:00:05Z"))).toEqual([]);
+      expect(resolveDefinition).toHaveBeenCalledOnce();
+      expect(execute).not.toHaveBeenCalled();
+      expect((await store.getAgendamento(org.id, ag.id))?.ultimaExecucaoEm).toBeNull();
     });
   });
 }

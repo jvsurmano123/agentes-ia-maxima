@@ -194,6 +194,7 @@ export function normalizarAgendamento(raw: unknown): AgendamentoResponse | null 
     timezone: str(raw.timezone) ?? "America/Sao_Paulo",
     payload: isRecord(raw.payload) ? raw.payload : {},
     ativo: bool(raw.ativo) ?? true,
+    modoEnvio: raw.modoEnvio === "real" || raw.modoEnvio === "simulacao" ? raw.modoEnvio : "bloqueada",
     ultimaExecucaoEm: strOuNull(raw.ultimaExecucaoEm),
   };
 }

@@ -719,6 +719,13 @@ export const UpdateAgendamentoRequestSchema = z
   .refine((v) => Object.keys(v).length > 0, { message: "Informe ao menos um campo para atualizar." });
 export type UpdateAgendamentoRequest = z.input<typeof UpdateAgendamentoRequestSchema>;
 
+export const ModoEnvioRotinaSchema = z.enum(["bloqueada", "simulacao", "real"]);
+export type ModoEnvioRotina = z.infer<typeof ModoEnvioRotinaSchema>;
+
+/** Rota própria, só Nível 4: a edição comum da rotina não muda o modo de envio. */
+export const AlterarModoEnvioRequestSchema = z.strictObject({ modoEnvio: ModoEnvioRotinaSchema });
+export type AlterarModoEnvioRequest = z.input<typeof AlterarModoEnvioRequestSchema>;
+
 export const AgendamentoResponseSchema = z.object({
   id: Uuid,
   organizationId: Uuid,
@@ -728,6 +735,7 @@ export const AgendamentoResponseSchema = z.object({
   timezone: z.string(),
   payload: z.record(z.string(), z.unknown()),
   ativo: z.boolean(),
+  modoEnvio: ModoEnvioRotinaSchema,
   ultimaExecucaoEm: IsoDate.nullable(),
 });
 export type AgendamentoResponse = z.infer<typeof AgendamentoResponseSchema>;

@@ -12,6 +12,7 @@ function agendamento(parcial: Partial<AgendamentoResponse> = {}): AgendamentoRes
     timezone: "America/Sao_Paulo",
     payload: { rotina: ROTINA_COBRANCA_PLANO_ACAO },
     ativo: true,
+    modoEnvio: "bloqueada",
     ultimaExecucaoEm: null,
     ...parcial,
   };

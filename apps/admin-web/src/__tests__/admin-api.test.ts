@@ -368,6 +368,7 @@ describe("AdminApiClient · Rotinas e Auditoria", () => {
     timezone: "America/Sao_Paulo",
     payload: {},
     ativo: true,
+    modoEnvio: "bloqueada" as const,
     ultimaExecucaoEm: null,
   };
 

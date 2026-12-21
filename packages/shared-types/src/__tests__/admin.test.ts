@@ -348,6 +348,7 @@ describe("Admin — Rotinas (agendamentos)", () => {
       timezone: "America/Sao_Paulo",
       payload: {},
       ativo: true,
+      modoEnvio: "bloqueada",
       ultimaExecucaoEm: null,
     });
     const r = ExecutarAgendamentoResponseSchema.parse({
