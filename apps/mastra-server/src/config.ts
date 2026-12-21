@@ -10,6 +10,7 @@
 import { randomBytes } from "node:crypto";
 import { familiaDoValorDeModelo, type SessionRiskProfile } from "@maxima/shared-types";
 import { z } from "zod";
+import { ROTINAS_MODOS, type RotinasModo } from "./scheduler/modo-envio.js";
 
 export const DEFAULT_EXECUTOR_MODEL = "anthropic/claude-sonnet-5-5";
 export const DEFAULT_EXECUTOR_FALLBACK_MODEL = "openai/gpt-5.2";
@@ -88,6 +89,8 @@ export const MaximaEnvSchema = z.object({
     .default("false")
     .transform((v) => v === "true"),
   MAXIMA_CRON_TICK_MS: z.coerce.number().int().min(1000).default(60_000),
+  /** Trava geral das rotinas automáticas (ADR-0024 §2). Ausente ou inválida = `desligado`. */
+  MAXIMA_ROTINAS_MODO: z.enum(ROTINAS_MODOS).catch("desligado"),
   /** E-mail do primeiro operador (Supabase Auth) vinculado ao Nível 4 da Organização interna. */
   MAXIMA_BOOTSTRAP_ADMIN_EMAIL: OptionalString,
   /** Schema dedicado (fora do `public` exposto pelo PostgREST) para as tabelas do Mastra. */
@@ -144,6 +147,7 @@ export interface MaximaServerConfig {
   };
   observationalMemory: boolean;
   cronTickMs: number;
+  rotinasModo: RotinasModo;
   /** E-mail do operador bootstrap (vínculo inicial do Supabase Auth). */
   bootstrapAdminEmail: string | undefined;
   /** Schema Postgres das tabelas do Mastra (nunca `public`). */
@@ -255,6 +259,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     },
     observationalMemory: e.MAXIMA_OBSERVATIONAL_MEMORY,
     cronTickMs: e.MAXIMA_CRON_TICK_MS,
+    rotinasModo: e.MAXIMA_ROTINAS_MODO,
     bootstrapAdminEmail: e.MAXIMA_BOOTSTRAP_ADMIN_EMAIL?.toLowerCase(),
     mastraStorageSchema: e.MASTRA_STORAGE_SCHEMA,
   };

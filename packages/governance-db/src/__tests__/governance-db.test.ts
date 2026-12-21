@@ -26,6 +26,7 @@ const MIGRATION_0008_URL = new URL("../../drizzle/0008_equipes_modelo_fazenda.sq
 const MIGRATION_0009_URL = new URL("../../drizzle/0009_whatsapp_conversas.sql", import.meta.url);
 const MIGRATION_0010_URL = new URL("../../drizzle/0010_central_de_ia.sql", import.meta.url);
 const MIGRATION_0011_URL = new URL("../../drizzle/0011_numero_maxima_grupos.sql", import.meta.url);
+const MIGRATION_0012_URL = new URL("../../drizzle/0012_rotinas_modo_envio.sql", import.meta.url);
 
 async function expectGovErr(p: Promise<unknown>, code: GovernanceError["code"]): Promise<void> {
   await expect(p).rejects.toSatisfy((e: unknown) => e instanceof GovernanceError && e.code === code);
@@ -839,6 +840,15 @@ function contratoGovernanceStore(nome: string, obterStore: () => GovernanceStore
       expect(await ultima()).toBeNull();
     });
   });
+
+  it(`${nome} — rotina nova nasce bloqueada, sem autor de mudança de modo (SAA-212)`, async () => {
+    const store = obterStore();
+    const { fazA } = await semear(store);
+    const ag = await store.createAgendamento(fazA.id, { agentId: "fazenda-recria-suplementacao", cronExpr: "* * * * *" });
+    const esperado = { modoEnvio: "bloqueada", modoAlteradoEm: null, modoAlteradoPor: null };
+    expect(ag).toMatchObject(esperado);
+    expect((await store.listAgendamentos(fazA.id))[0]).toMatchObject(esperado);
+  });
 }
 
 contratoGovernanceStore("InMemoryGovernanceStore", () => new InMemoryGovernanceStore({ vaultKey: KEY_HEX }));
@@ -1005,7 +1015,7 @@ describe("InMemoryGovernanceStore — garantias específicas", () => {
 // ===========================================================================
 // 5. Verificação estrutural da migration SQL (RLS + zero dados de negócio)
 // ===========================================================================
-describe("migrations 0001 + 0002 + 0003 + 0006 + 0007 + 0008 + 0009 + 0010 + 0011 — verificação estrutural", () => {
+describe("migrations 0001 + 0002 + 0003 + 0006 + 0007 + 0008 + 0009 + 0010 + 0011 + 0012 — verificação estrutural", () => {
   const sqlText = readFileSync(MIGRATION_URL, "utf8");
   const sql0001 = sqlText.replace(/--.*$/gm, "");
   const sql0002 = readFileSync(MIGRATION_0002_URL, "utf8").replace(/--.*$/gm, "");
@@ -1016,10 +1026,11 @@ describe("migrations 0001 + 0002 + 0003 + 0006 + 0007 + 0008 + 0009 + 0010 + 001
   const sql0009 = readFileSync(MIGRATION_0009_URL, "utf8").replace(/--.*$/gm, "");
   const sql0010 = readFileSync(MIGRATION_0010_URL, "utf8").replace(/--.*$/gm, "");
   const sql0011 = readFileSync(MIGRATION_0011_URL, "utf8").replace(/--.*$/gm, "");
-  /** Esquema final = 0001..0011 (o schema Drizzle reflete o estado após todas as migrations). */
-  const semComentarios = `${sql0001}\n${sql0002}\n${sql0003}\n${sql0006}\n${sql0007}\n${sql0008}\n${sql0009}\n${sql0010}\n${sql0011}`;
+  const sql0012 = readFileSync(MIGRATION_0012_URL, "utf8").replace(/--.*$/gm, "");
+  /** Esquema final = 0001..0012 (o schema Drizzle reflete o estado após todas as migrations). */
+  const semComentarios = `${sql0001}\n${sql0002}\n${sql0003}\n${sql0006}\n${sql0007}\n${sql0008}\n${sql0009}\n${sql0010}\n${sql0011}\n${sql0012}`;
   const todasMigracoes = semComentarios;
-  const posteriores = `${sql0002}\n${sql0003}\n${sql0006}\n${sql0007}\n${sql0008}\n${sql0009}\n${sql0010}\n${sql0011}`;
+  const posteriores = `${sql0002}\n${sql0003}\n${sql0006}\n${sql0007}\n${sql0008}\n${sql0009}\n${sql0010}\n${sql0011}\n${sql0012}`;
   const tabelasCriadas = [...semComentarios.matchAll(/CREATE TABLE public\.([a-z_]+)\s*\(/g)].map((x) => x[1]!);
 
   function blocoTabela(nome: string): string {
@@ -1222,6 +1233,28 @@ describe.skipIf(!PG_URL)("PostgresGovernanceStore (Postgres real)", () => {
       await poolCruzado.end();
     }
   }, 30_000);
+
+  it("0012 bloqueia toda rotina já existente, ativa ou pausada, e recusa modo fora da lista (SAA-212)", async () => {
+    const m = await semear(store);
+    const c = await pool.connect();
+    try {
+      await c.query("begin");
+      // Volta a tabela ao estado da 0011, cria rotinas e aplica o arquivo 0012 por cima delas.
+      await c.query("alter table public.agendamentos_org drop column modo_envio, drop column modo_alterado_em, drop column modo_alterado_por");
+      await c.query(
+        `insert into public.agendamentos_org (organization_id, agent_id, cron_expr, ativo)
+         values ($1, 'a', '* * * * *', true), ($1, 'b', '0 6 * * *', false), ($2, 'c', '0 7 * * *', true)`,
+        [m.fazA.id, m.fazB.id],
+      );
+      await c.query(readFileSync(MIGRATION_0012_URL, "utf8"));
+      const { rows } = await c.query("select distinct modo_envio, modo_alterado_em, modo_alterado_por from public.agendamentos_org");
+      expect(rows).toEqual([{ modo_envio: "bloqueada", modo_alterado_em: null, modo_alterado_por: null }]);
+      await expect(c.query("update public.agendamentos_org set modo_envio = 'ligada'")).rejects.toMatchObject({ code: "23514" });
+    } finally {
+      await c.query("rollback");
+      c.release();
+    }
+  });
 
   contratoGovernanceStore("PostgresGovernanceStore", () => store);
 });

@@ -42,6 +42,7 @@ function contrato(nome: string, criarInstancias: () => Promise<[GovernanceStore,
           new CronDispatcher({
             store,
             listOrganizationIds: () => [org.id],
+            modoEnvio: () => "real",
             // Roda entre a leitura do agendamento e a reivindicação.
             resolveDefinition: async () => {
               await chegar();
@@ -72,7 +73,7 @@ function contrato(nome: string, criarInstancias: () => Promise<[GovernanceStore,
       await store.createAgendamento(org.id, { agentId: "fazenda-recria-suplementacao", cronExpr: "* * * * *" });
       const execute = vi.fn(async () => ({ text: "não deveria executar" }));
       const reivindicar = vi.spyOn(store, "reivindicarExecucaoAgendamento").mockRejectedValueOnce(new Error("banco indisponível"));
-      const dispatcher = new CronDispatcher({ store, listOrganizationIds: () => [org.id], execute });
+      const dispatcher = new CronDispatcher({ store, listOrganizationIds: () => [org.id], modoEnvio: () => "real", execute });
 
       await dispatcher.tick(new Date("2026-12-17T09:00:05Z")).catch(() => undefined);
       expect(reivindicar).toHaveBeenCalledOnce();

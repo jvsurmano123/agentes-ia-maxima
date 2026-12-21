@@ -36,6 +36,7 @@ import {
   InMemoryGovernanceStore,
   PostgresGovernanceStore,
   type GovernanceStore,
+  type ModoEnvioRotina,
   type TelaVermelhaRecord,
 } from "@maxima/governance-db";
 import {
@@ -100,6 +101,7 @@ import {
   PROMPT_INJECTION_REFUSAL,
 } from "./processors/guardrails.js";
 import { CronDispatcher, createFollowUpWorkflow, FOLLOW_UP_WORKFLOW_ID, type CronJobContext } from "./scheduler/cron-dispatcher.js";
+import { modoEfetivo } from "./scheduler/modo-envio.js";
 import {
   ARCHITECT_SANDBOX_WORKFLOW_ID,
   ArchitectProposalSchema,
@@ -690,9 +692,12 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     },
   });
   const architect = createArchitectSandboxWorkflow({ store, knownDeterministicTools: Object.keys(ALL_DETERMINISTIC_TOOLS) });
+  // ADR-0024 §2: até a SAA-177, nenhuma Organização tem o porteiro em `aplicar`, então nada sai como `real`.
+  const modoAutomatico = (rotina: ModoEnvioRotina | null) => modoEfetivo({ geral: config.rotinasModo, rotina, porteiroAplicando: false });
   const followUp = createFollowUpWorkflow({
     store,
     now,
+    modoEnvio: () => modoAutomatico(null),
     send: async (m) => {
       await channel.sendMessage({ sessionId: m.sessionId, chatId: m.chatId, text: m.text, correlationId: m.correlationId });
     },
@@ -2071,6 +2076,8 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
   }
 
   async function runScheduledJob(job: CronJobContext): Promise<{ text: string }> {
+    const modo = job.origem === "manual" ? "real" : modoAutomatico(job.agendamento.modoEnvio);
+    if (modo !== "real") throw new Error(`Envio automático barrado pela trava geral das rotinas (modo ${modo}).`);
     const agentId = job.agendamento.agentId;
     const orgId = job.agendamento.organizationId;
     // Cobrança ativa do Plano de Ação: rotina determinística (sem LLM) — a IA envia e cobra.
@@ -2213,6 +2220,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     store,
     listOrganizationIds: () => [...knownOrgs],
     execute: (job) => runScheduledJob(job),
+    modoEnvio: (ag) => modoAutomatico(ag.modoEnvio),
     resolveDefinition: (orgId, agentId) => agentManager.getDefinition(orgId, agentId),
     now,
     tickMs: config.cronTickMs,

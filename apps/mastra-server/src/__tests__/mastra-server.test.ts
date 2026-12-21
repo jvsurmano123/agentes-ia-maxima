@@ -720,9 +720,11 @@ describe("@maxima/mastra-server", () => {
       await h.store.createAgendamento(h.fx.boaVista, { agentId: "fazenda-recria-suplementacao", cronExpr: "0 6 * * *", timezone: "America/Sao_Paulo" });
       await h.store.createAgendamento(h.fx.maxima, { agentId: "max-caixa-orcamento", cronExpr: "0 6 * * 1-5", timezone: "America/Sao_Paulo" });
       const seen: Array<{ org: string; ctxOrg: string; target: string | null; carteira: number; user: string }> = [];
+      // Trava aberta só neste dispatcher: o teste cobre o roteamento, que é o mesmo do "Executar agora".
       const dispatcher = new CronDispatcher({
         store: h.store,
         listOrganizationIds: () => h.runtime.listOrganizationIds(),
+        modoEnvio: () => "real",
         execute: async (job) => {
           seen.push({
             org: job.agendamento.organizationId,
@@ -731,7 +733,7 @@ describe("@maxima/mastra-server", () => {
             carteira: job.requestContext.carteira.length,
             user: job.requestContext.userId,
           });
-          return h.runtime.runScheduledJob(job);
+          return h.runtime.runScheduledJob({ ...job, origem: "manual" });
         },
       });
       // 2026-12-17 (quinta) 06:00 em São Paulo = 09:00Z.
@@ -760,7 +762,8 @@ describe("@maxima/mastra-server", () => {
       const dispatcher = new CronDispatcher({
         store: h.store,
         listOrganizationIds: () => h.runtime.listOrganizationIds(),
-        execute: (job) => h.runtime.runScheduledJob(job),
+        modoEnvio: () => "real",
+        execute: (job) => h.runtime.runScheduledJob({ ...job, origem: "manual" }),
       });
       // A Máxima não tem Grupo de Área: a rotina falha antes de chamar o modelo.
       await h.store.createAgendamento(h.fx.maxima, { agentId: "max-caixa-orcamento", cronExpr: "0 6 * * *", timezone: "America/Sao_Paulo" });
@@ -802,7 +805,7 @@ describe("@maxima/mastra-server", () => {
       expect(grupoPausado?.erro).toContain("O grupo escolhido como destino não existe, está pausado ou não foi configurado.");
     });
 
-    it("rastreador de follow-up (sleepUntil) envia o acompanhamento na data marcada", async () => {
+    it("rastreador de follow-up (sleepUntil) não envia sem MAXIMA_ROTINAS_MODO e registra o bloqueio (SAA-212)", async () => {
       const run = await h.runtime.mastra.getWorkflow(FOLLOW_UP_WORKFLOW_ID).createRun();
       const res = await run.start({
         inputData: {
@@ -815,9 +818,11 @@ describe("@maxima/mastra-server", () => {
           followUpAt: new Date(Date.now() + 50).toISOString(),
         },
       });
-      expect(res.status).toBe("success");
+      expect(res.status === "success" && res.result.enviado).toBe(false);
       await h.queue.flush();
-      expect(h.driver.getSentMessages("maxima-fazendas").map((m) => m.text)).toContain("Lembrete: a cotação de sal vence hoje.");
+      expect(h.driver.getSentMessages("maxima-fazendas").map((m) => m.text)).not.toContain("Lembrete: a cotação de sal vence hoje.");
+      const bloqueio = await h.store.listAuditLogs(h.fx.boaVista, { eventType: "follow_up.bloqueado" });
+      expect(bloqueio.map((l) => l.payload)).toEqual([{ chatId: `${PHONES.carlos}@c.us`, modo: "desligado" }]);
     });
   });
 

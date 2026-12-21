@@ -1236,7 +1236,7 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
     let texto = "";
     let erro: string | undefined;
     try {
-      const out = await runtime.runScheduledJob({ agendamento: ag, requestContext: { ...ctx, correlationId }, firedAt: executadoEm });
+      const out = await runtime.runScheduledJob({ agendamento: ag, requestContext: { ...ctx, correlationId }, firedAt: executadoEm, origem: "manual" });
       texto = out.text;
     } catch (error) {
       erro = redactSecrets(error instanceof Error ? error.message : String(error)).slice(0, 500) || "Falha ao executar a rotina.";

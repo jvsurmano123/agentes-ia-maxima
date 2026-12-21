@@ -339,7 +339,13 @@ export interface AgendamentoOrgRecord {
   payload: Record<string, unknown>;
   ativo: boolean;
   ultimaExecucaoEm: string | null;
+  /** Trava da rotina (ADR-0024 §2): nasce `bloqueada`; só Nível 4 libera. */
+  modoEnvio: ModoEnvioRotina;
+  modoAlteradoEm: string | null;
+  modoAlteradoPor: string | null;
 }
+
+export type ModoEnvioRotina = "bloqueada" | "simulacao" | "real";
 
 export interface AuditLogRecord {
   id: string;
