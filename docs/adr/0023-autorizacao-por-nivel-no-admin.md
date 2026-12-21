@@ -75,3 +75,16 @@ Hoje `exigirGestao` libera Nível 4 interno ou qualquer Organização na Carteir
 - As demais rotas não mudam neste PR: a matriz é o contrato para `SAA-100` e follow-ups. As linhas vigentes registram a regra atual (Central de IA e Número da Máxima `I4`; Studio `C4`/`E4`); as linhas de `product-routes`, `POST …/concessoes` e `O2`/`O3`/`O4` (inclusive WhatsApp, onde `O2`/`O4` são mais restritivos que `exigirGestao` hoje) são alvo a implementar, não comportamento atual.
 - **Unidade/Centro de Custo (`SAA-195`/`SAA-95b2`):** a decisão formal do Tech Lead na `SAA-99` (21/12/2026 00:16 UTC) tirou o recorte da `SAA-99` e o colocou na fatia própria [`SAA-195`](https://linear.app/saasjvsurmano/issue/SAA-195), obrigatória e bloqueante antes de `SAA-100`/`SAA-95c`. Com a regra do item 4, o risco residual deixa de existir: Papel Nível 4 interno restrito a Unidade/Centro de Custo não passa como `I4` em rota de plataforma nem vira `I4` em Organização cliente. **Compatibilidade:** `dev-seed.ts` (`Diretor Executivo`) e `scenario-fixtures.ts` (`Diretoria Executiva Máxima`) passam a usar `unidadeIds: []` (Toda a Organização); antes do deploy em produção, conferir no banco se o Papel da diretoria real está com `unidadeIds: []`.
 - **Risco alto:** QA com banco/E2E rodados no SHA e Revisor com revisão de segurança explícita no PR; merge pelo Tech Lead.
+
+## Checklist de seções
+
+- [x] Contexto e problema: risco residual de Nível 4 restrito descrito no topo e no item 4.
+- [x] Decisão: regra única de recorte por Unidade/Centro de Custo, auditoria e matriz rota × nível.
+- [x] Alternativas consideradas: manter o risco residual ou antecipar o recorte; o TL optou por `SAA-195`.
+- [x] Consequências e riscos: risco residual removido, compatibilidade da diretoria e limites do PR.
+- [x] Dados/PII: não se aplica: sem novos dados pessoais; auditoria registra apenas IDs de Unidade/CC.
+- [x] Acesso e permissões: regra fail-closed para alvo e só Papel irrestrito em plataforma/Organização.
+- [x] Retenção e expurgo: não se aplica: nenhum novo dado persistido além da auditoria existente.
+- [x] Rollback/reversão: não se aplica: reverter o PR restaura o comportamento anterior, sem migration.
+- [x] Dependências e impacto: pré-requisito de `SAA-100`/`SAA-95c`; ADR-0007 e `SAA-95a` referenciados.
+- [x] Plano de migração/adoção: sem migration; conferir `unidadeIds: []` da diretoria real antes do deploy.
