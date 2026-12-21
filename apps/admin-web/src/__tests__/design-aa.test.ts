@@ -106,7 +106,7 @@ describe("Admin do Max · contraste WCAG AA e alvos de toque (SAA-32a)", () => {
     expect([vencedor([".toggle"], "width", 1024, false), vencedor([".toggle"], "height", 1024, false)]).toEqual(["32px", "18px"]);
     expect([vencedor([".toggle::before"], "width", 500, true), vencedor([".toggle::before"], "height", 500, true)]).toEqual(["32px", "18px"]);
     expect(toque).not.toMatch(/\.toggle\s*\{[^}]*min-width/);
-    expect([vencedor([".collapse-btn", ".ajuste-voltar"], "width", 500, true), vencedor([".collapse-btn", ".ajuste-voltar"], "height", 500, true)]).toEqual(["44px", "44px"]);
+    for (const alvos of [[".collapse-btn"], [".collapse-btn", ".list-group-header .collapse-btn"], [".ajuste-voltar"]]) expect([vencedor(alvos, "width", 500, true), vencedor(alvos, "height", 500, true)], alvos.join(" / ")).toEqual(["44px", "44px"]);
     for (const seletor of [".list-row", ".rule-input", ".rule-add input", ".wa-search input", ".wa-filter-toggle", ".pg-seg-btn", ".segmented-item", ".xr-tool > summary", ".pp-row-btn", ".pp-head"]) expect(vencedor([seletor], "min-height", 500, true), seletor).toBe("44px");
     expect([vencedor([".pg-hint"], "min-height", 500, true), vencedor([".pg-control"], "min-height", 500, true), vencedor([".wa-kit-item input[type=\"checkbox\"]"], "width", 500, true)]).toEqual(["44px", "44px", "44px"]);
     for (const campo of [".textarea.is-doc", ".textarea.input-mono", ".rule-input", ".rule-add input", ".inspector-desc-input", ".wa-search input", ".wa-filter-toggle", ".wa-composer textarea", ".wa-notes-panel textarea", ".pg-composer textarea", ".wa-filtros .select"]) expect(vencedor([campo], "font-size", 500, true), `16px ${campo}`).toBe("16px");
