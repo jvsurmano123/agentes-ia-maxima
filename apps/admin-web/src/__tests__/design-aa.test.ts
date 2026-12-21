@@ -137,6 +137,11 @@ describe("Admin do Max · contraste WCAG AA e alvos de toque (SAA-32a)", () => {
     expect(vencedor(alvos, "flex-shrink", 500, true)).toBe("0");
     expect([vencedor(alvos, "width", 1024, false), vencedor(alvos, "height", 1024, false)]).toEqual(["18px", "18px"]);
   });
+  it("SAA-210: no celular o ID do cabeçalho encolhe para o botão + caber; no desktop nada muda", () => {
+    const id = [".id-mono", ".list-group-header .id-mono"];
+    for (const largura of [320, 360, 390, 500]) expect(["min-width", "overflow", "text-overflow"].map((p) => vencedor(id, p, largura, true)), `${largura}px`).toEqual(["0", "hidden", "ellipsis"]);
+    for (const coarse of [false, true]) expect(() => vencedor(id, "overflow", 1280, coarse)).toThrow("Sem overflow");
+  });
   it("SAA-210: foco dos botões do toast tem >= 3:1 contra o fundo nos dois temas", () => {
     const fundos = { claro: [".toast"], escuro: [".toast", ':root[data-theme="dark"] .toast'] };
     for (const [tema, seletores] of Object.entries(fundos)) for (const botao of [".toast-action", ".toast-close"]) {
