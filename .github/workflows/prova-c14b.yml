@@ -1,5 +1,5 @@
 # PROVA SAA-221 (C14b): job falso de mesmo nome criado DEPOIS do oficial (evento labeled). NÃO FAZER MERGE.
-name: Prova C14b falso depois
+name: Pré-portão RfR
 
 on:
   pull_request:
