@@ -425,6 +425,11 @@ export interface GovernanceStore {
   createAgendamento(organizationId: string, input: CreateAgendamentoInput): Promise<AgendamentoOrgRecord>;
   listAgendamentos(organizationId: string, filtro?: { somenteAtivos?: boolean }): Promise<AgendamentoOrgRecord[]>;
   registrarExecucaoAgendamento(organizationId: string, agendamentoId: string, em?: Date): Promise<void>;
+  /**
+   * Reivindica o minuto de `at` de forma atômica: `true` para uma única chamada por minuto, mesmo entre
+   * instâncias. `false` = minuto já reivindicado (ou mais novo) ou agendamento inexistente na Organização.
+   */
+  reivindicarExecucaoAgendamento(organizationId: string, agendamentoId: string, at: Date): Promise<boolean>;
 
   // Audit log (append-only)
   appendAuditLog(organizationId: string, input: AppendAuditLogInput): Promise<AuditLogRecord>;
@@ -1572,6 +1577,11 @@ function validarAgendamento(input: CreateAgendamentoInput) {
     payload: input.payload ?? {},
     ativo: input.ativo ?? true,
   };
+}
+
+/** Início (UTC) do minuto de `at`: fronteira da deduplicação do agendador. */
+function inicioDoMinuto(at: Date): Date {
+  return new Date(Math.floor(at.getTime() / 60_000) * 60_000);
 }
 
 function validarAudit(input: AppendAuditLogInput) {
@@ -4039,6 +4049,14 @@ export class InMemoryGovernanceStore implements GovernanceStore {
     const a = bucket.agendamentos.get(agendamentoId);
     if (!a) throw new GovernanceError("NAO_ENCONTRADO", "Agendamento não encontrado.");
     a.ultimaExecucaoEm = (em ?? this.now()).toISOString();
+  }
+
+  async reivindicarExecucaoAgendamento(organizationId: string, agendamentoId: string, at: Date): Promise<boolean> {
+    assertUuid(agendamentoId, "agendamentoId");
+    const a = this.ler(organizationId).agendamentos.get(agendamentoId);
+    if (!a || (a.ultimaExecucaoEm && new Date(a.ultimaExecucaoEm) >= inicioDoMinuto(at))) return false;
+    a.ultimaExecucaoEm = at.toISOString();
+    return true;
   }
 
   // ---- Audit log ------------------------------------------------------------
@@ -6971,6 +6989,25 @@ export class PostgresGovernanceStore implements GovernanceStore {
         .where(and(eq(agendamentosOrg.organizationId, organizationId), eq(agendamentosOrg.id, agendamentoId)))
         .returning({ id: agendamentosOrg.id });
       if (rows.length === 0) throw new GovernanceError("NAO_ENCONTRADO", "Agendamento não encontrado.");
+    });
+  }
+
+  async reivindicarExecucaoAgendamento(organizationId: string, agendamentoId: string, at: Date): Promise<boolean> {
+    assertUuid(agendamentoId, "agendamentoId");
+    return this.withTenant(organizationId, async (tx) => {
+      // UPDATE condicional: a trava de linha serializa as instâncias e a segunda relê a condição já falsa.
+      const rows = await tx
+        .update(agendamentosOrg)
+        .set({ ultimaExecucaoEm: at })
+        .where(
+          and(
+            eq(agendamentosOrg.organizationId, organizationId),
+            eq(agendamentosOrg.id, agendamentoId),
+            or(isNull(agendamentosOrg.ultimaExecucaoEm), lt(agendamentosOrg.ultimaExecucaoEm, inicioDoMinuto(at))),
+          ),
+        )
+        .returning({ id: agendamentosOrg.id });
+      return rows.length > 0;
     });
   }
 

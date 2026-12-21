@@ -770,6 +770,28 @@ function contratoGovernanceStore(nome: string, obterStore: () => GovernanceStore
       expect(ativas.map((s) => s.versao)).toEqual([2]);
     });
   });
+
+  describe(`${nome} — reivindicação atômica de agendamento (SAA-97)`, () => {
+    it("chamadas simultâneas no mesmo minuto: uma só vence; o minuto seguinte libera; outra Organização não reivindica", async () => {
+      const store = obterStore();
+      const m = await semear(store);
+      const ag = await store.createAgendamento(m.fazA.id, { agentId: "fazenda-recria-suplementacao", cronExpr: "* * * * *" });
+      const reivindicar = (orgId: string, iso: string) => store.reivindicarExecucaoAgendamento(orgId, ag.id, new Date(iso));
+      const ultima = async () => (await store.listAgendamentos(m.fazA.id))[0]!.ultimaExecucaoEm;
+
+      expect(await reivindicar(m.fazB.id, "2026-12-17T09:00:00Z")).toBe(false);
+      expect(await ultima()).toBeNull();
+
+      const simultaneas = Array.from({ length: 8 }, (_, i) => reivindicar(m.fazA.id, `2026-12-17T09:00:0${i}Z`));
+      expect((await Promise.all(simultaneas)).filter(Boolean)).toHaveLength(1);
+      expect(await reivindicar(m.fazA.id, "2026-12-17T09:00:59.999Z")).toBe(false);
+
+      expect(await reivindicar(m.fazA.id, "2026-12-17T09:01:00Z")).toBe(true);
+      // Instância atrasada não retoma um minuto anterior ao já reivindicado.
+      expect(await reivindicar(m.fazA.id, "2026-12-17T09:00:30Z")).toBe(false);
+      expect(await ultima()).toBe("2026-12-17T09:01:00.000Z");
+    });
+  });
 }
 
 contratoGovernanceStore("InMemoryGovernanceStore", () => new InMemoryGovernanceStore({ vaultKey: KEY_HEX }));
