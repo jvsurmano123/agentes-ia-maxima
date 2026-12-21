@@ -351,19 +351,19 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
     );
     return c.json({ usuarios: out });
   });
-  admin.post("/organizacoes/:orgId/usuarios", async (c) => {
+  admin.post("/organizacoes/:orgId/usuarios", requireNivel(4, { store, manager }, { acao: "Criar usuário" }), async (c) => {
     const orgId = c.req.param("orgId");
     const input = await body(c, CreateUsuarioRequestSchema);
     await requireOrg(orgId);
     return c.json(toUsuario(await store.createUsuario(orgId, input)), 201);
   });
-  admin.put("/organizacoes/:orgId/usuarios/:userId", async (c) => {
+  admin.put("/organizacoes/:orgId/usuarios/:userId", requireNivel(4, { store, manager }, { acao: "Atualizar usuário" }), async (c) => {
     const orgId = c.req.param("orgId");
     const input = await body(c, UpdateUsuarioRequestSchema);
     await requireOrg(orgId);
     return c.json(toUsuario(await store.updateUsuario(orgId, c.req.param("userId"), input)));
   });
-  admin.delete("/organizacoes/:orgId/usuarios/:userId", async (c) => {
+  admin.delete("/organizacoes/:orgId/usuarios/:userId", requireNivel(4, { store, manager }, { acao: "Excluir usuário" }), async (c) => {
     const orgId = c.req.param("orgId");
     await requireOrg(orgId);
     // Cascata: `usuario_papeis` e Carteiras do usuário.
@@ -373,11 +373,11 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
   admin.get("/organizacoes/:orgId/usuarios/:userId/papeis", async (c) =>
     c.json({ papeis: (await store.listPapeisDoUsuario(c.req.param("orgId"), c.req.param("userId"))).map(toPapel) }),
   );
-  admin.post("/organizacoes/:orgId/usuarios/:userId/papeis", async (c) => {
+  admin.post("/organizacoes/:orgId/usuarios/:userId/papeis", requireNivel(4, { store, manager }, { acao: "Atribuir papel ao usuário" }), async (c) => {
     const input = await body(c, AtribuirPapelRequestSchema);
     return c.json(await store.atribuirPapel(c.req.param("orgId"), c.req.param("userId"), input.papelId), 201);
   });
-  admin.delete("/organizacoes/:orgId/usuarios/:userId/papeis/:papelId", async (c) => {
+  admin.delete("/organizacoes/:orgId/usuarios/:userId/papeis/:papelId", requireNivel(4, { store, manager }, { acao: "Revogar papel do usuário" }), async (c) => {
     await store.revogarPapel(c.req.param("orgId"), c.req.param("userId"), c.req.param("papelId"));
     return c.json({ ok: true });
   });
@@ -390,17 +390,17 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
     await requireOrg(orgId);
     return c.json({ papeis: (await store.listPapeis(orgId)).map(toPapel) });
   });
-  admin.post("/organizacoes/:orgId/papeis", async (c) => {
+  admin.post("/organizacoes/:orgId/papeis", requireNivel(4, { store, manager }, { acao: "Criar papel" }), async (c) => {
     const input = await body(c, CreatePapelRequestSchema);
     return c.json(toPapel(await store.createPapel(c.req.param("orgId"), input)), 201);
   });
-  admin.put("/organizacoes/:orgId/papeis/:papelId", async (c) => {
+  admin.put("/organizacoes/:orgId/papeis/:papelId", requireNivel(4, { store, manager }, { acao: "Atualizar papel" }), async (c) => {
     const orgId = c.req.param("orgId");
     const input = await body(c, UpdatePapelRequestSchema);
     await requireOrg(orgId);
     return c.json(toPapel(await store.updatePapel(orgId, c.req.param("papelId"), input)));
   });
-  admin.delete("/organizacoes/:orgId/papeis/:papelId", async (c) => {
+  admin.delete("/organizacoes/:orgId/papeis/:papelId", requireNivel(4, { store, manager }, { acao: "Excluir papel" }), async (c) => {
     const orgId = c.req.param("orgId");
     await requireOrg(orgId);
     // Cascata: `usuario_papeis`.
@@ -568,7 +568,7 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
     return c.json({ ...enrichSessaoResponse(sessao), registradoNoCanal });
   });
 
-  admin.delete("/organizacoes/:orgId/sessoes-waha/:sessionName", async (c) => {
+  admin.delete("/organizacoes/:orgId/sessoes-waha/:sessionName", requireNivel(4, { store, manager }, { acao: "Excluir sessão WAHA" }), async (c) => {
     const orgId = c.req.param("orgId");
     const sessionName = c.req.param("sessionName");
     await requireOrg(orgId);
@@ -1084,18 +1084,18 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
   // -------------------------------------------------------------------------
   // Concessões de Ferramenta — edição, exclusão e teste de conexão
   // -------------------------------------------------------------------------
-  admin.put("/organizacoes/:orgId/concessoes/:concessaoId", async (c) => {
+  admin.put("/organizacoes/:orgId/concessoes/:concessaoId", requireNivel(4, { store, manager }, { acao: "Editar concessão" }), async (c) => {
     const input = await body(c, UpdateConcessaoRequestSchema);
     // Concessão por agente só para quem atende esta Organização (a equipe dela; numa fazenda, também a Consultoria).
     if (input.agentId) await runtime.agentManager.assertAgenteAtendeOrganizacao(c.req.param("orgId"), input.agentId);
     // O segredo (rotação) é cifrado pelo store e nunca volta na resposta (apenas `hasSecret`).
     return c.json(await store.updateConcessao(c.req.param("orgId"), c.req.param("concessaoId"), input));
   });
-  admin.delete("/organizacoes/:orgId/concessoes/:concessaoId", async (c) => {
+  admin.delete("/organizacoes/:orgId/concessoes/:concessaoId", requireNivel(4, { store, manager }, { acao: "Excluir concessão" }), async (c) => {
     await store.deleteConcessao(c.req.param("orgId"), c.req.param("concessaoId"));
     return c.json({ ok: true });
   });
-  admin.post("/organizacoes/:orgId/concessoes/:concessaoId/testar", async (c) => {
+  admin.post("/organizacoes/:orgId/concessoes/:concessaoId/testar", requireNivel(4, { store, manager }, { acao: "Testar concessão" }), async (c) => {
     const orgId = c.req.param("orgId");
     const concessaoId = c.req.param("concessaoId");
     await requireOrg(orgId);
@@ -1138,7 +1138,7 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
   // -------------------------------------------------------------------------
   // OAuth 2.1 para Concessões MCP / HTTP
   // -------------------------------------------------------------------------
-  admin.post("/organizacoes/:orgId/concessoes/:concessaoId/oauth/start", async (c) => {
+  admin.post("/organizacoes/:orgId/concessoes/:concessaoId/oauth/start", requireNivel(4, { store, manager }, { acao: "Iniciar OAuth da concessão" }), async (c) => {
     const orgId = c.req.param("orgId");
     const concessaoId = c.req.param("concessaoId");
     await requireOrg(orgId);
@@ -1152,7 +1152,7 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
     });
     return c.json(res);
   });
-  admin.post("/organizacoes/:orgId/concessoes/:concessaoId/oauth/disconnect", async (c) => {
+  admin.post("/organizacoes/:orgId/concessoes/:concessaoId/oauth/disconnect", requireNivel(4, { store, manager }, { acao: "Desconectar OAuth da concessão" }), async (c) => {
     const orgId = c.req.param("orgId");
     const concessaoId = c.req.param("concessaoId");
     await requireOrg(orgId);

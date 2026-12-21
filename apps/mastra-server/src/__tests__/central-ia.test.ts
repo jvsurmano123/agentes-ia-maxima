@@ -853,6 +853,31 @@ describe("Central de IA — Admin", () => {
     expect((await call(h, "GET", `/api/admin/organizacoes/${randomUUID()}/studio/modelos`)).status).toBe(404);
     await semSegredos(h);
   });
+
+  it("SAA-100 · requireNivel(4) nas 4 escritas de conexões, com 403 ao Nível 3 e auditoria", async () => {
+    const acoes = ["Salvar conexão de IA", "Atualizar conexão de IA", "Excluir conexão de IA", "Testar conexão de IA"];
+    const semNivel = [
+      await call(h, "POST", "/api/admin/ia/conexoes", { provider: "groq", nome: "Sem nível", apiKey: GROQ_KEY }, LOGIN.gestor),
+      await call(h, "PUT", `/api/admin/ia/conexoes/${randomUUID()}`, { nome: "Sem nível" }, LOGIN.gestor),
+      await call(h, "DELETE", `/api/admin/ia/conexoes/${randomUUID()}`, undefined, LOGIN.gestor),
+      await call(h, "POST", `/api/admin/ia/conexoes/${randomUUID()}/testar`, undefined, LOGIN.gestor),
+    ];
+    expect(semNivel.map((r) => r.status)).toEqual([403, 403, 403, 403]);
+
+    h.setFetch(async () => Response.json({ data: [{ id: "llama-3.3-70b-versatile" }] }));
+    const criada = await call(h, "POST", "/api/admin/ia/conexoes", { provider: "groq", nome: "SAA-100", apiKey: GROQ_KEY }, LOGIN.diretor);
+    expect(criada.status).toBe(201);
+    const id = (criada.body as { conexao: { id: string } }).conexao.id;
+    expect((await call(h, "PUT", `/api/admin/ia/conexoes/${id}`, { nome: "SAA-100 editada" }, LOGIN.diretor)).status).toBe(200);
+    expect((await call(h, "POST", `/api/admin/ia/conexoes/${id}/testar`, undefined, LOGIN.diretor)).status).toBe(200);
+    expect((await call(h, "DELETE", `/api/admin/ia/conexoes/${id}`, undefined, LOGIN.diretor)).status).toBe(200);
+
+    const logs = await h.store.listAuditLogs(h.fx.maxima, { eventType: "admin.autorizacao_nivel", limit: 100 });
+    for (const acao of acoes) {
+      const daAcao = logs.filter((l) => (l.payload as { acao?: string }).acao === acao);
+      expect(daAcao.map((l) => (l.payload as { decisao?: string }).decisao).sort()).toEqual(["negado", "permitido"]);
+    }
+  });
 });
 
 describe("Central de IA — chave-mestra efêmera", () => {

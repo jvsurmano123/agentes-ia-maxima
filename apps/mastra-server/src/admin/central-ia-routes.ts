@@ -14,6 +14,7 @@
 import type { Context, Hono } from "hono";
 import { WhisperTranscriber } from "@maxima/channel-whatsapp";
 import { GovernanceError, type AtorAlteracao, type IaFuncaoRecord, type ProvedorLlmRecord } from "@maxima/governance-db";
+import { requireNivel } from "./require-nivel.js";
 import {
   CreateConexaoIaRequestSchema,
   IA_FUNCAO_LABELS,
@@ -173,6 +174,12 @@ export function registerCentralIaRoutes(admin: Hono, runtime: MaximaRuntime, bod
     return { nome: operador.nome, usuarioId: operador.ref.userId };
   }
 
+  /** Ator da escrita já autorizada pelo `requireNivel` (operador resolvido no contexto). */
+  async function atorAtual(c: Context): Promise<AtorAlteracao> {
+    const operador = c.get("operadorResolvido") ?? (await runtime.agentManager.resolverOperador(options.operadorDe(c)));
+    return operador.tipo === "dev" ? { nome: "Operador local (desenvolvimento)" } : { nome: operador.nome, usuarioId: operador.ref.userId };
+  }
+
   async function interna(): Promise<string> {
     const id = await central.organizacaoInterna();
     if (!id) throw new GovernanceError("NAO_ENCONTRADO", "Cadastre a Organização interna (Máxima) antes de configurar a IA.");
@@ -301,8 +308,8 @@ export function registerCentralIaRoutes(admin: Hono, runtime: MaximaRuntime, bod
   // -------------------------------------------------------------------------
   // Conexões
   // -------------------------------------------------------------------------
-  admin.post("/ia/conexoes", async (c) => {
-    const ator = await exigirNivel4(c);
+  admin.post("/ia/conexoes", requireNivel(4, { store, manager: runtime.agentManager }, { acao: "Salvar conexão de IA" }), async (c) => {
+    const ator = await atorAtual(c);
     const input = await body(c, CreateConexaoIaRequestSchema);
     exigirCofrePersistente();
     const orgId = await interna();
@@ -313,8 +320,8 @@ export function registerCentralIaRoutes(admin: Hono, runtime: MaximaRuntime, bod
     return c.json(resposta, 201);
   });
 
-  admin.put("/ia/conexoes/:id", async (c) => {
-    const ator = await exigirNivel4(c);
+  admin.put("/ia/conexoes/:id", requireNivel(4, { store, manager: runtime.agentManager }, { acao: "Atualizar conexão de IA" }), async (c) => {
+    const ator = await atorAtual(c);
     const patch = await body(c, UpdateConexaoIaRequestSchema);
     if (patch.apiKey !== undefined) exigirCofrePersistente();
     const orgId = await interna();
@@ -328,8 +335,8 @@ export function registerCentralIaRoutes(admin: Hono, runtime: MaximaRuntime, bod
     return c.json(resposta);
   });
 
-  admin.delete("/ia/conexoes/:id", async (c) => {
-    const ator = await exigirNivel4(c);
+  admin.delete("/ia/conexoes/:id", requireNivel(4, { store, manager: runtime.agentManager }, { acao: "Excluir conexão de IA" }), async (c) => {
+    const ator = await atorAtual(c);
     const orgId = await interna();
     const conexaoId = c.req.param("id");
     // Agentes que escolheram um modelo desta conexão no Studio (em qualquer Organização).
@@ -359,8 +366,7 @@ export function registerCentralIaRoutes(admin: Hono, runtime: MaximaRuntime, bod
     return c.json({ ok: true });
   });
 
-  admin.post("/ia/conexoes/:id/testar", async (c) => {
-    await exigirNivel4(c);
+  admin.post("/ia/conexoes/:id/testar", requireNivel(4, { store, manager: runtime.agentManager }, { acao: "Testar conexão de IA" }), async (c) => {
     const orgId = await interna();
     return c.json(await testarConexao(orgId, c.req.param("id")));
   });

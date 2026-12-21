@@ -122,10 +122,16 @@ async function createHarness(opts: HarnessOptions = {}): Promise<Harness> {
   };
 }
 
-async function call<T = Record<string, unknown>>(h: Harness, method: string, path: string, payload?: unknown): Promise<{ status: number; body: T }> {
+async function call<T = Record<string, unknown>>(
+  h: Harness,
+  method: string,
+  path: string,
+  payload?: unknown,
+  operador?: string,
+): Promise<{ status: number; body: T }> {
   const res = await h.app.request(path, {
     method,
-    headers: { ...AUTH, ...(payload !== undefined ? { "content-type": "application/json" } : {}) },
+    headers: { ...AUTH, ...(operador ? { "x-operator-id": operador } : {}), ...(payload !== undefined ? { "content-type": "application/json" } : {}) },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
   const text = await res.text();
@@ -592,5 +598,120 @@ describe("Probes e utilitários de boot", () => {
     expect(out).toEqual({ arquivos: [file], aplicadas: 1 });
     expect(target).toEqual({ MAXIMA_TESTE_A: "do-shell", MAXIMA_TESTE_B: "b-arquivo" });
     expect(redactSecrets("falha em postgresql://user:senha@host/db com Bearer abc.def")).toBe("falha em postgresql://*** com Bearer ***");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// SAA-100 — Nível 4 nas escritas de usuários, papéis, concessões e WAHA
+// ---------------------------------------------------------------------------
+describe("SAA-100 · Nível 4 nas escritas de usuários, papéis, concessões e sessões WAHA", () => {
+  const N4 = "11111111-1111-4111-8111-111111111111";
+  const N2 = "22222222-2222-4222-8222-222222222222";
+  let h: Harness;
+  let auditados: Array<{ metodo: string; rota: string; decisao: string }>;
+
+  beforeEach(async () => {
+    h = await createHarness();
+    auditados = [];
+    for (const [nome, authUserId] of [
+      ["Marcelo", N4],
+      ["Renan", N2],
+    ] as const) {
+      const u = (await h.store.listUsuarios(h.orgs.maxima)).find((x) => x.nome.startsWith(nome))!;
+      await h.store.updateUsuario(h.orgs.maxima, u.id, { authUserId });
+    }
+  });
+  afterEach(async () => {
+    await h.runtime.stop();
+  });
+
+  async function callNivel(metodo: string, rota: string, operador: string, payload?: unknown) {
+    const r = await call(h, metodo, rota, payload, operador);
+    auditados.push({ metodo, rota, decisao: r.status === 403 ? "negado" : "permitido" });
+    return r;
+  }
+
+  async function conferirAuditoria(): Promise<void> {
+    const logs = await h.store.listAuditLogs(h.orgs.maxima, { eventType: "admin.autorizacao_nivel", limit: 500 });
+    for (const e of auditados) {
+      const achou = logs.some((l) => {
+        const p = l.payload as { metodo?: string; rota?: string; decisao?: string };
+        return p.metodo === e.metodo && p.rota === e.rota && p.decisao === e.decisao;
+      });
+      expect(achou, `auditoria ausente: ${e.metodo} ${e.rota} ${e.decisao}`).toBe(true);
+    }
+  }
+
+  it("usuários: 403 para Nível 2 e 2xx para Nível 4 em POST/PUT/DELETE, com auditoria", async () => {
+    const base = org(h.orgs.agua, "/usuarios");
+    const vitor = (await h.store.listUsuarios(h.orgs.agua)).find((x) => x.nome.startsWith("Vitor"))!;
+    const novo = { nome: "Usuário SAA-100", telefoneWhatsapp: "+5562999990901" };
+    expect((await callNivel("POST", base, N2, novo)).status).toBe(403);
+    expect((await callNivel("PUT", `${base}/${vitor.id}`, N2, { nome: "Invasão" })).status).toBe(403);
+    expect((await callNivel("DELETE", `${base}/${vitor.id}`, N2)).status).toBe(403);
+
+    const criado = await callNivel("POST", base, N4, novo);
+    expect(criado.status).toBe(201);
+    const id = (criado.body as { id: string }).id;
+    expect((await callNivel("PUT", `${base}/${id}`, N4, { nome: "Usuário SAA-100 editado" })).status).toBe(200);
+    expect((await callNivel("DELETE", `${base}/${id}`, N4)).status).toBe(200);
+    await conferirAuditoria();
+  });
+
+  it("papéis e papéis do usuário: 403 para Nível 2 e 2xx para Nível 4 nas 5 rotas, com auditoria", async () => {
+    const papeis = org(h.orgs.agua, "/papeis");
+    const usuarios = org(h.orgs.agua, "/usuarios");
+    const vitor = (await h.store.listUsuarios(h.orgs.agua)).find((x) => x.nome.startsWith("Vitor"))!;
+    const papel = (await h.store.listPapeis(h.orgs.agua)).find((x) => x.nome.startsWith("Vaqueiro"))!;
+    expect((await callNivel("POST", papeis, N2, { nome: "Papel SAA-100", nivelPermissao: 1 })).status).toBe(403);
+    expect((await callNivel("PUT", `${papeis}/${papel.id}`, N2, { nome: "Invasão" })).status).toBe(403);
+    expect((await callNivel("DELETE", `${papeis}/${papel.id}`, N2)).status).toBe(403);
+    expect((await callNivel("POST", `${usuarios}/${vitor.id}/papeis`, N2, { papelId: papel.id })).status).toBe(403);
+    expect((await callNivel("DELETE", `${usuarios}/${vitor.id}/papeis/${papel.id}`, N2)).status).toBe(403);
+
+    const criado = await callNivel("POST", papeis, N4, { nome: "Papel SAA-100", nivelPermissao: 1 });
+    expect(criado.status).toBe(201);
+    const papelId = (criado.body as { id: string }).id;
+    expect((await callNivel("PUT", `${papeis}/${papelId}`, N4, { nome: "Papel SAA-100 editado" })).status).toBe(200);
+    expect((await callNivel("POST", `${usuarios}/${vitor.id}/papeis`, N4, { papelId })).status).toBe(201);
+    expect((await callNivel("DELETE", `${usuarios}/${vitor.id}/papeis/${papelId}`, N4)).status).toBe(200);
+    expect((await callNivel("DELETE", `${papeis}/${papelId}`, N4)).status).toBe(200);
+    await conferirAuditoria();
+  });
+
+  it("concessões: 403 para Nível 2 e 2xx para Nível 4 em PUT/DELETE/testar/OAuth, com auditoria", async () => {
+    const concessoes = org(h.orgs.agua, "/concessoes");
+    const lista = (await call<{ concessoes: Array<{ id: string; toolKey: string }> }>(h, "GET", concessoes)).body.concessoes;
+    const base = `${concessoes}/${lista.find((c) => c.toolKey === "maxsync-mcp")!.id}`;
+    const redirect = { redirectUri: "https://admin.maxima.example/oauth/callback" };
+    expect((await callNivel("PUT", base, N2, { nome: "Invasão" })).status).toBe(403);
+    expect((await callNivel("POST", `${base}/testar`, N2)).status).toBe(403);
+    expect((await callNivel("POST", `${base}/oauth/start`, N2, redirect)).status).toBe(403);
+    expect((await callNivel("POST", `${base}/oauth/disconnect`, N2)).status).toBe(403);
+    expect((await callNivel("DELETE", base, N2)).status).toBe(403);
+
+    h.setFetch(async () => new Response("{}", { status: 200 }));
+    const config = {
+      auth: {
+        authorizationEndpoint: "https://auth.maxima.example/authorize",
+        tokenEndpoint: "https://auth.maxima.example/token",
+        clientId: "cid-saa100",
+      },
+    };
+    expect((await callNivel("PUT", base, N4, { nome: "MaxSync (N4)", config })).status).toBe(200);
+    expect((await callNivel("POST", `${base}/testar`, N4)).status).toBe(200);
+    expect((await callNivel("POST", `${base}/oauth/start`, N4, redirect)).status).toBe(200);
+    expect((await callNivel("POST", `${base}/oauth/disconnect`, N4)).status).toBe(200);
+    expect((await callNivel("DELETE", base, N4)).status).toBe(200);
+    await conferirAuditoria();
+  });
+
+  it("sessões WAHA: DELETE 403 para Nível 2 e 2xx para Nível 4, com auditoria", async () => {
+    const rota = org(h.orgs.maxima, "/sessoes-waha/maxima-comercial");
+    expect((await callNivel("DELETE", rota, N2)).status).toBe(403);
+    expect(h.runtime.channel.getRiskProfile("maxima-comercial")).toBe("commercial");
+    expect((await callNivel("DELETE", rota, N4)).status).toBe(200);
+    expect(h.runtime.channel.getRiskProfile("maxima-comercial")).toBeUndefined();
+    await conferirAuditoria();
   });
 });
