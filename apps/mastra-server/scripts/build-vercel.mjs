@@ -5,7 +5,7 @@ import { build } from "esbuild";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const appRoot = resolve(here, "..");
-const outFile = resolve(appRoot, "api/index.mjs");
+const outFile = resolve(appRoot, "dist/vercel-entry.mjs");
 mkdirSync(dirname(outFile), { recursive: true });
 
 await build({
