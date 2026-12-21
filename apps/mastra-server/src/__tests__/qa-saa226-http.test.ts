@@ -25,7 +25,12 @@ async function lojaPg(): Promise<PostgresGovernanceStore> {
     c.release();
     await pool.end();
   }
-  return new PostgresGovernanceStore({ connectionString: PG_URL!, vaultKey: KEY });
+  const store = new PostgresGovernanceStore({ connectionString: PG_URL!, vaultKey: KEY });
+  // Os dois runtimes dividem o store e cada `stop()` o fecha: fecha uma vez só.
+  const fechar = store.close.bind(store);
+  let fechado: Promise<void> | undefined;
+  store.close = () => (fechado ??= fechar());
+  return store;
 }
 
 function suite(nome: string, criar: () => Promise<GovernanceStore>, pular = false) {
@@ -89,7 +94,6 @@ function suite(nome: string, criar: () => Promise<GovernanceStore>, pular = fals
     afterAll(async () => {
       await runtime?.stop();
       await runtimeProducao?.stop();
-      if (store instanceof PostgresGovernanceStore) await store.close();
     });
 
     const nova = () => store.createAgendamento(orgA, { agentId: "fazenda-campo-rotina", cronExpr: "* * * * *" });
