@@ -3,7 +3,7 @@
   "outputDirectory": "public",
   "regions": ["gru1"],
   "functions": {
-    "api/index.mjs": {
+    "api/index.js": {
       "maxDuration": 60,
       "includeFiles": "../../sops/**"
     }

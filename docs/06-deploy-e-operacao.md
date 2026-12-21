@@ -1,12 +1,12 @@
 # Deploy e operação
 
-> Como o código chega à produção. **Push no GitHub não publica nada:** os projetos da Vercel não estão ligados ao repositório, e o deploy é feito pela CLI.
+> Como o código chega à produção. **Push no GitHub não publica nada:** os projetos da Vercel não estão ligados ao repositório, e a Vercel só compila o SHA da `main` que a Infra pedir.
 
 ## Branches
 
 `main` é a única branch de produção e é protegida no GitHub: merge só via pull request, com os checks obrigatórios verdes (Lint, Evals e Typecheck e testes com Postgres 16), sem push direto, force-push ou exclusão. A antiga `master` é legado, está protegida e não recebe deploy.
 
-O fluxo de publicação é disparado pelo Boss, sempre a partir da `main` verde: o Boss pede o deploy e a Infra executa pela CLI da Vercel (seção [Publicar](#publicar)). Não publique por conta própria.
+O fluxo de publicação é disparado pelo Boss, sempre a partir da `main` verde: o Boss passa o SHA e a Infra pede à Vercel que compile esse SHA (seção [Publicar](#publicar)). Não publique por conta própria.
 
 ## Onde roda
 
@@ -38,7 +38,7 @@ Chaves, endpoints e modelos de IA são configurados no Admin, em **Ferramentas &
 
 ## Antes de publicar
 
-1. O commit a publicar está em `main` e o worktree está limpo (`git status` vazio).
+1. O SHA a publicar está em `main`, com o CI verde.
 2. `pnpm typecheck`, `pnpm test` e `pnpm build` passam.
 3. Se houver migration nova no `governance-db`, rode `pnpm db:migrate` contra o banco de produção antes de publicar a API.
 4. Se algum id de agente mudou ou saiu do catálogo, confira as rotinas e os POPs das Organizações que apontam para ele.
@@ -46,20 +46,47 @@ Chaves, endpoints e modelos de IA são configurados no Admin, em **Ferramentas &
 
 ## Publicar
 
-Sempre da raiz do monorepo, com a CLI logada (`vercel whoami`). Publique a API primeiro, porque o Admin depende das rotas dela.
+O Boss dispara e informa o SHA completo da `main`. A Infra cria um deploy por projeto com `create_deployment` (MCP ou API da Vercel) e `gitSource`, usando **o mesmo SHA nos dois**. A Vercel busca o código no GitHub e compila; nenhum arquivo local entra no deploy. Publique a API primeiro, porque o Admin depende das rotas dela.
 
-```bash
-# 1. API: gera o bundle (apps/mastra-server/api/index.mjs) e publica
-pnpm --filter @maxima/mastra-server build
-VERCEL_ORG_ID=team_ndhFCg3fEeT54N5OMicQA9rw VERCEL_PROJECT_ID=prj_rZaUBTft2n93M7G0AyqLxU0IjK9X \
-  vercel deploy --prod --yes
+```jsonc
+// 1. API (teamId: team_ndhFCg3fEeT54N5OMicQA9rw, skipAutoDetectionConfirmation: "1")
+{
+  "name": "agentes-ia-maxima-api",
+  "project": "prj_rZaUBTft2n93M7G0AyqLxU0IjK9X",
+  "target": "production",
+  "gitSource": { "type": "github", "org": "jvsurmano123", "repo": "agentes-ia-maxima", "ref": "main", "sha": "<SHA da main>" },
+  "projectSettings": {
+    "rootDirectory": "apps/mastra-server",
+    "framework": null,
+    "installCommand": "pnpm install --frozen-lockfile",
+    "buildCommand": "pnpm run build",
+    "outputDirectory": "public",
+    "nodeVersion": "22.x",
+    "sourceFilesOutsideRootDirectory": true
+  }
+}
 
-# 2. Admin
-VERCEL_ORG_ID=team_ndhFCg3fEeT54N5OMicQA9rw VERCEL_PROJECT_ID=prj_3LzjRyf04v1nus9hfyRGMRiaKSrW \
-  vercel deploy --prod --yes
+// 2. Admin: mesmo teamId e mesmo gitSource, só depois de a API passar em "Conferir"
+{
+  "name": "agentes-ia-maxima",
+  "project": "prj_3LzjRyf04v1nus9hfyRGMRiaKSrW",
+  "target": "production",
+  "gitSource": { "type": "github", "org": "jvsurmano123", "repo": "agentes-ia-maxima", "ref": "main", "sha": "<mesmo SHA>" },
+  "projectSettings": {
+    "rootDirectory": "apps/admin-web",
+    "framework": "nextjs",
+    "installCommand": "pnpm install --frozen-lockfile",
+    "buildCommand": "pnpm run build",
+    "nodeVersion": "22.x",
+    "sourceFilesOutsideRootDirectory": true
+  }
+}
 ```
 
-`VERCEL_ORG_ID` e `VERCEL_PROJECT_ID` escolhem o projeto sem `vercel link`, já que os dois partem da mesma raiz.
+- Envie sempre o `projectSettings` completo. Sem o `installCommand`, o build falha.
+- Na API, `api/index.js` é versionado e só reexporta `dist/vercel-entry.mjs`, que o build gera. Toda chave de `functions` em `vercel.json` precisa ser um arquivo versionado, porque a Vercel a confere antes de compilar (`vercel-config.test.ts` cobra isso no CI).
+- Publique **uma vez por projeto** a cada rodada: o rollback do plano atual só alcança o deploy de produção imediatamente anterior.
+- Não use preview para testar a API: o ambiente tem banco e credenciais próprios, e parte das credenciais é a mesma da produção.
 
 ## Conferir
 
@@ -77,12 +104,16 @@ curl -s -o /dev/null -w "%{http_code}\n" https://agentes-ia-maxima.vercel.app/lo
 
 ## Voltar atrás
 
-No painel da Vercel, use **Instant Rollback** no deploy anterior de cada projeto, ou pela CLI:
+Use `request_rollback` (MCP ou API da Vercel) ou o **Instant Rollback** do painel. O tráfego volta para um deploy já pronto, **sem novo build**. Alvos da versão `eb9f8cc`, em produção até a próxima publicação:
 
-```bash
-vercel rollback <url-do-deploy-anterior> --scope jvsurmanos-projects
-```
+| Projeto | `projectId` | `deploymentId` de volta |
+|---|---|---|
+| API | `prj_rZaUBTft2n93M7G0AyqLxU0IjK9X` | `dpl_4ucVSVHds1k23fFVxuMrtrcvzQam` |
+| Admin | `prj_3LzjRyf04v1nus9hfyRGMRiaKSrW` | `dpl_8L3N2g8FCi3W8YefwKPguTe7ei7S` |
 
+- Antes de cada publicação, anote na issue do deploy qual é o deploy de produção em uso: ele é o alvo da próxima volta.
+- Depois de um rollback, um deploy novo não assume o domínio sozinho: promova-o com `request_promote`.
+- O rollback não desfaz migration, e o deploy antigo roda com as variáveis de ambiente de quando foi criado.
 - Se o Admin novo depende de rota nova da API, volte o Admin antes da API.
 
 ## Gateway WhatsApp (Evolution API v2 na VPS)
