@@ -13,6 +13,7 @@ import {
 } from "../lib/central-ia";
 import { agruparPorDia, categoriaEvento, diaLocal, resumoPayload, rotuloDia } from "../lib/auditoria";
 import { normalizarAuthMe } from "../lib/normalizadores-admin";
+import { resumoErro } from "../components/ErrorAlert";
 import type { AuditLogView, FetchLike } from "../lib/types";
 
 const BASE = "http://mastra.local:4111";
@@ -395,6 +396,21 @@ describe("AdminApiClient · Rotinas e Auditoria", () => {
       latencyMs: 15321,
       agendamento: { ultimaExecucaoEm: "2026-12-17T13:59:00.000Z" },
     });
+  });
+
+  it("403 de nível chega à tela com a mensagem do servidor nas 4 escritas (SAA-237)", async () => {
+    const mensagem = "Editar rotina exige Nível de Permissão 4 (o operador tem Nível 3).";
+    const { client } = cliente(() => json({ error: "NIVEL_INSUFICIENTE", mensagem }, 403));
+    const respostas = await Promise.all([
+      client.criarAgendamento(ORG, { agentId: "diretor-financeiro", cronExpr: "0 7 * * *" }),
+      client.atualizarAgendamento(ORG, "a-1", { ativo: false }),
+      client.apagarAgendamento(ORG, "a-1"),
+      client.executarAgendamento(ORG, AGENDAMENTO),
+    ]);
+    for (const r of respostas) {
+      expect(r).toMatchObject({ ok: false, error: { status: 403, code: "NIVEL_INSUFICIENTE", offline: false, mensagem } });
+      if (!r.ok) expect(resumoErro(r.error)).toContain(mensagem);
+    }
   });
 
   it("filtros de auditoria vão para a query string (server-side)", async () => {
