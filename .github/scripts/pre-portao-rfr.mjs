@@ -101,6 +101,43 @@ function lerNoGit(rev, caminho) {
   return r.stdout.includes(0) ? null : r.stdout.toString("utf8");
 }
 
+const WF_OFICIAL = ".github/workflows/pre-portao-rfr.yml";
+const GATILHOS = ["pull_request_target", "pull_request"]; // pull_request só na transição da SAA-221
+const sem = (l) => l.replace(/\s+#.*$/, "").replace(/^\s*#.*$/, "");
+
+function gatilhos(texto) {
+  const linhas = texto.split(/\r?\n/).map(sem);
+  const i = linhas.findIndex((l) => /^["']?on["']?\s*:/.test(l));
+  if (i < 0) return [];
+  const inline = linhas[i].replace(/^[^:]+:/, "").trim();
+  if (inline) return inline.replace(/[[\]]/g, "").split(",").map((g) => g.trim()).filter(Boolean);
+  const filhos = [];
+  for (const l of linhas.slice(i + 1)) {
+    if (/^\S/.test(l)) break;
+    const m = /^(\s+)([\w-]+)\s*:/.exec(l);
+    if (m) filhos.push(m);
+  }
+  const recuo = Math.min(...filhos.map((m) => m[1].length));
+  return filhos.filter((m) => m[1].length === recuo).map((m) => m[2]);
+}
+
+// C14: só o workflow oficial (pull_request_target, da main) pode produzir o check pre-portao-rfr.
+function checksFalsos() {
+  const r = spawnSync("git", ["ls-tree", "-r", "--name-only", HEAD, ".github/workflows/"], { encoding: "utf8" });
+  if (r.status !== 0) throw new Error("não foi possível listar os workflows do head");
+  const erros = [];
+  for (const caminho of r.stdout.split("\n").filter((c) => /\.ya?ml$/.test(c))) {
+    const texto = lerNoGit(HEAD, caminho) ?? "";
+    if (caminho === WF_OFICIAL) {
+      const g = gatilhos(texto);
+      if (!g.includes("pull_request_target") || g.some((x) => !GATILHOS.includes(x))) erros.push(`${WF_OFICIAL} no head com gatilho [${g.join(", ")}]; exige pull_request_target`);
+    } else if (texto.split(/\r?\n/).map(sem).some((l) => /^\s+["']?pre-portao-rfr["']?\s*:|^\s+name\s*:.*pre-portao-rfr/i.test(l))) {
+      erros.push(`check falso: ${caminho} declara job ou name pre-portao-rfr, reservado ao workflow oficial`);
+    }
+  }
+  return erros;
+}
+
 function validarCorpo(pr, corpo, arquivos, adds, dels) {
   const erros = [];
   if (!/(\bSAA-\d+\b|linear\.app\/\S+\/issue\/[A-Z]+-\d+|github\.com\/[\w.-]+\/[\w.-]+\/issues\/\d+|\b(?:closes|fixes|refs?|issue)\s*:?\s*#\d+|(?:^|\s)#\d+\b)/i.test(corpo)) {
@@ -245,6 +282,7 @@ async function main() {
     const conteudo = lerNoGit(HEAD, a.filename);
     if (conteudo !== null) erros.push(...validarAdr(a.filename, conteudo));
   }
+  erros.push(...checksFalsos());
   // Corpo, tamanho e ADR não dependem do CI: com erro neles, avisa na hora, sem esperar os checks.
   if (!erros.length) erros.push(...(await esperarChecks()));
   const unicos = [...new Set(erros)];
