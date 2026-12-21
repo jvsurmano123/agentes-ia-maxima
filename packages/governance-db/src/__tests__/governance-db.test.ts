@@ -792,6 +792,53 @@ function contratoGovernanceStore(nome: string, obterStore: () => GovernanceStore
       expect(await ultima()).toBe("2026-12-17T09:01:00.000Z");
     });
   });
+
+  describe(`${nome} — última execução e pausa do agendamento (SAA-204)`, () => {
+    const AS_09_00_30 = "2026-12-17T09:00:30.000Z";
+    const AS_09_01_00 = "2026-12-17T09:01:00.000Z";
+    const preparar = async (ativo = true) => {
+      const store = obterStore();
+      const { fazA, fazB } = await semear(store);
+      const ag = await store.createAgendamento(fazA.id, { agentId: "fazenda-recria-suplementacao", cronExpr: "* * * * *", ativo });
+      return {
+        registrar: (iso: string, orgId = fazA.id, id = ag.id) => store.registrarExecucaoAgendamento(orgId, id, new Date(iso)),
+        reivindicar: (iso: string) => store.reivindicarExecucaoAgendamento(fazA.id, ag.id, new Date(iso)),
+        ultima: async () => (await store.listAgendamentos(fazA.id))[0]!.ultimaExecucaoEm,
+        outraOrg: fazB.id,
+      };
+    };
+
+    it("registrar grava o primeiro horário e os posteriores, nunca um anterior", async () => {
+      const { registrar, ultima } = await preparar();
+      await registrar(AS_09_00_30);
+      expect(await ultima()).toBe(AS_09_00_30);
+      await registrar(AS_09_01_00);
+      expect(await ultima()).toBe(AS_09_01_00);
+      await registrar(AS_09_00_30);
+      expect(await ultima()).toBe(AS_09_01_00);
+    });
+
+    it("execução manual que termina depois do disparo automático não libera o minuto já reivindicado", async () => {
+      const { registrar, reivindicar, ultima } = await preparar();
+      expect(await reivindicar(AS_09_01_00)).toBe(true);
+      await registrar(AS_09_00_30); // manual: começou às 09:00:30 e só gravou agora
+      expect(await reivindicar("2026-12-17T09:01:40Z")).toBe(false);
+      expect(await ultima()).toBe(AS_09_01_00);
+    });
+
+    it("registrar em agendamento inexistente ou de outra Organização devolve NAO_ENCONTRADO", async () => {
+      const { registrar, ultima, outraOrg } = await preparar();
+      await expectGovErr(registrar(AS_09_01_00, undefined, "6f1c1d3e-2b9a-4c1f-9d2e-0a1b2c3d4e5f"), "NAO_ENCONTRADO");
+      await expectGovErr(registrar(AS_09_01_00, outraOrg), "NAO_ENCONTRADO");
+      expect(await ultima()).toBeNull();
+    });
+
+    it("agendamento pausado não é reivindicado nem muda a última execução", async () => {
+      const { reivindicar, ultima } = await preparar(false);
+      expect(await reivindicar(AS_09_01_00)).toBe(false);
+      expect(await ultima()).toBeNull();
+    });
+  });
 }
 
 contratoGovernanceStore("InMemoryGovernanceStore", () => new InMemoryGovernanceStore({ vaultKey: KEY_HEX }));
@@ -1149,6 +1196,32 @@ describe.skipIf(!PG_URL)("PostgresGovernanceStore (Postgres real)", () => {
       client.release();
     }
   });
+
+  it("reivindicações cruzadas à força: todas partem do mesmo estado e só uma vence (SAA-204)", async () => {
+    const m = await semear(store);
+    const ag = await store.createAgendamento(m.fazA.id, { agentId: "fazenda-recria-suplementacao", cronExpr: "* * * * *" });
+    const application_name = `saa204-${randomBytes(6).toString("hex")}`;
+    const poolCruzado = new pg.Pool({ connectionString: PG_URL, application_name });
+    const cruzado = new PostgresGovernanceStore({ pool: poolCruzado, vaultKey: KEY_HEX });
+    const trava = await pool.connect();
+    try {
+      // Com a linha travada, ninguém grava: cada chamada decide o que puder decidir e para na escrita.
+      await trava.query("begin");
+      await trava.query("select 1 from public.agendamentos_org where id = $1 for update", [ag.id]);
+      const chamadas = Promise.all(
+        Array.from({ length: 4 }, () => cruzado.reivindicarExecucaoAgendamento(m.fazA.id, ag.id, new Date("2026-12-17T09:00:00Z"))),
+      );
+      const bloqueadas = async () =>
+        (await pool.query("select 1 from pg_stat_activity where application_name = $1 and wait_event_type = 'Lock'", [application_name]))
+          .rowCount;
+      await expect.poll(bloqueadas, { timeout: 10_000 }).toBe(4);
+      await trava.query("commit");
+      expect((await chamadas).filter(Boolean)).toHaveLength(1);
+    } finally {
+      trava.release(true);
+      await poolCruzado.end();
+    }
+  }, 30_000);
 
   contratoGovernanceStore("PostgresGovernanceStore", () => store);
 });

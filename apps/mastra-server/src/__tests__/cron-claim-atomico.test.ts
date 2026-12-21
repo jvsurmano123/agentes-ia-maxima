@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import { type GovernanceStore, InMemoryGovernanceStore, PostgresGovernanceStore, runMigrations } from "@maxima/governance-db";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { CronDispatcher } from "../scheduler/cron-dispatcher.js";
 
 const KEY = "0123456789abcdef".repeat(4);
@@ -63,6 +63,22 @@ function contrato(nome: string, criarInstancias: () => Promise<[GovernanceStore,
       const minuto2 = await Promise.all([a.tick(new Date("2026-12-17T09:01:00Z")), b.tick(new Date("2026-12-17T09:01:00Z"))]);
       expect(execucoes).toEqual([`${ag.id}@2026-12-17T09:00`, `${ag.id}@2026-12-17T09:01`]);
       expect(minuto2.flat()).toHaveLength(1);
+    });
+
+    it("erro de banco na reivindicação: nada executa e nenhuma execução é registrada (SAA-204)", async () => {
+      const [store] = instancias;
+      const sufixo = randomUUID().slice(0, 8);
+      const org = await store.createOrganizacao({ slug: `saa204-${sufixo}`, nome: `SAA-204 ${sufixo}`, tipo: "cliente" });
+      await store.createAgendamento(org.id, { agentId: "fazenda-recria-suplementacao", cronExpr: "* * * * *" });
+      const execute = vi.fn(async () => ({ text: "não deveria executar" }));
+      const reivindicar = vi.spyOn(store, "reivindicarExecucaoAgendamento").mockRejectedValueOnce(new Error("banco indisponível"));
+      const dispatcher = new CronDispatcher({ store, listOrganizationIds: () => [org.id], execute });
+
+      await dispatcher.tick(new Date("2026-12-17T09:00:05Z")).catch(() => undefined);
+      expect(reivindicar).toHaveBeenCalledOnce();
+      reivindicar.mockRestore();
+      expect(execute).not.toHaveBeenCalled();
+      expect(await store.listAuditLogs(org.id, { eventType: "cron.execucao" })).toEqual([]);
     });
   });
 }

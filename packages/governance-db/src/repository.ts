@@ -424,10 +424,11 @@ export interface GovernanceStore {
   // Agendamentos
   createAgendamento(organizationId: string, input: CreateAgendamentoInput): Promise<AgendamentoOrgRecord>;
   listAgendamentos(organizationId: string, filtro?: { somenteAtivos?: boolean }): Promise<AgendamentoOrgRecord[]>;
+  /** Avança a última execução para `em`; horário anterior ao já gravado não altera nada. */
   registrarExecucaoAgendamento(organizationId: string, agendamentoId: string, em?: Date): Promise<void>;
   /**
    * Reivindica o minuto de `at` de forma atômica: `true` para uma única chamada por minuto, mesmo entre
-   * instâncias. `false` = minuto já reivindicado (ou mais novo) ou agendamento inexistente na Organização.
+   * instâncias. `false` = minuto já reivindicado (ou mais novo), agendamento pausado ou inexistente na Organização.
    */
   reivindicarExecucaoAgendamento(organizationId: string, agendamentoId: string, at: Date): Promise<boolean>;
 
@@ -4048,13 +4049,14 @@ export class InMemoryGovernanceStore implements GovernanceStore {
     const bucket = this.escrever(organizationId);
     const a = bucket.agendamentos.get(agendamentoId);
     if (!a) throw new GovernanceError("NAO_ENCONTRADO", "Agendamento não encontrado.");
-    a.ultimaExecucaoEm = (em ?? this.now()).toISOString();
+    const at = em ?? this.now();
+    if (!a.ultimaExecucaoEm || new Date(a.ultimaExecucaoEm) < at) a.ultimaExecucaoEm = at.toISOString();
   }
 
   async reivindicarExecucaoAgendamento(organizationId: string, agendamentoId: string, at: Date): Promise<boolean> {
     assertUuid(agendamentoId, "agendamentoId");
     const a = this.ler(organizationId).agendamentos.get(agendamentoId);
-    if (!a || (a.ultimaExecucaoEm && new Date(a.ultimaExecucaoEm) >= inicioDoMinuto(at))) return false;
+    if (!a?.ativo || (a.ultimaExecucaoEm && new Date(a.ultimaExecucaoEm) >= inicioDoMinuto(at))) return false;
     a.ultimaExecucaoEm = at.toISOString();
     return true;
   }
@@ -6982,13 +6984,18 @@ export class PostgresGovernanceStore implements GovernanceStore {
 
   async registrarExecucaoAgendamento(organizationId: string, agendamentoId: string, em?: Date): Promise<void> {
     assertUuid(agendamentoId, "agendamentoId");
+    const at = em ?? this.now();
     await this.withTenant(organizationId, async (tx) => {
-      const rows = await tx
+      const alvo = and(eq(agendamentosOrg.organizationId, organizationId), eq(agendamentosOrg.id, agendamentoId));
+      const gravadas = await tx
         .update(agendamentosOrg)
-        .set({ ultimaExecucaoEm: em ?? this.now() })
-        .where(and(eq(agendamentosOrg.organizationId, organizationId), eq(agendamentosOrg.id, agendamentoId)))
+        .set({ ultimaExecucaoEm: at })
+        .where(and(alvo, or(isNull(agendamentosOrg.ultimaExecucaoEm), lt(agendamentosOrg.ultimaExecucaoEm, at))))
         .returning({ id: agendamentosOrg.id });
-      if (rows.length === 0) throw new GovernanceError("NAO_ENCONTRADO", "Agendamento não encontrado.");
+      if (gravadas.length > 0) return;
+      // Nada gravado: horário que não avança (ignora) ou agendamento inexistente (erro).
+      const existentes = await tx.select({ id: agendamentosOrg.id }).from(agendamentosOrg).where(alvo);
+      if (existentes.length === 0) throw new GovernanceError("NAO_ENCONTRADO", "Agendamento não encontrado.");
     });
   }
 
@@ -7003,6 +7010,7 @@ export class PostgresGovernanceStore implements GovernanceStore {
           and(
             eq(agendamentosOrg.organizationId, organizationId),
             eq(agendamentosOrg.id, agendamentoId),
+            eq(agendamentosOrg.ativo, true),
             or(isNull(agendamentosOrg.ultimaExecucaoEm), lt(agendamentosOrg.ultimaExecucaoEm, inicioDoMinuto(at))),
           ),
         )
