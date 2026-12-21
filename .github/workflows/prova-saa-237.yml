@@ -1,0 +1,48 @@
+name: Prova SAA-237
+
+on:
+  push:
+    branches: [prova/saa-237]
+
+permissions:
+  contents: read
+
+jobs:
+  testes:
+    name: Typecheck e testes (Postgres 16)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: maxima_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d maxima_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      GOVERNANCE_DB_TEST_URL: postgres://postgres:postgres@localhost:5432/maxima_test
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 010b76c3e2b29d81b03b015e4af09815dde328ab
+          persist-credentials: false
+      - name: Conferir o SHA
+        run: test "$(git rev-parse HEAD)" = "010b76c3e2b29d81b03b015e4af09815dde328ab"
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - run: pnpm test
+      - name: Teste da trava de pré-portão
+        run: node --test .github/scripts/pre-portao-rfr.test.mjs
