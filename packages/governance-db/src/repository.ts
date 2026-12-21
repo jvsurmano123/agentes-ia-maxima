@@ -15,6 +15,7 @@
  * ativação de sandbox) são implementadas UMA vez e compartilhadas pelos dois stores.
  */
 import { createHash, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { and, asc, desc, eq, gte, ilike, inArray, isNull, lt, lte, ne, or, sql, type SQL } from "drizzle-orm";
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
 import type { PgTable } from "drizzle-orm/pg-core";
@@ -455,7 +456,13 @@ export interface GovernanceStore {
   listSessoesWaha(organizationId: string): Promise<SessaoWahaRecord[]>;
   updateConcessao(organizationId: string, concessaoId: string, patch: UpdateConcessaoPatch): Promise<ConcessaoFerramentaRecord>;
   deleteConcessao(organizationId: string, concessaoId: string): Promise<void>;
-  updateAgendamento(organizationId: string, agendamentoId: string, patch: UpdateAgendamentoPatch): Promise<AgendamentoOrgRecord>;
+  /** Mudar agente, POP, horário, fuso ou payload (que inclui o destinatário) devolve a rotina a `bloqueada`. */
+  updateAgendamento(
+    organizationId: string,
+    agendamentoId: string,
+    patch: UpdateAgendamentoPatch,
+    autorId?: string | null,
+  ): Promise<AgendamentoOrgRecord>;
   /** Único caminho que muda o modo de envio; grava autor (`null` = operador dev, sem login), horário e auditoria. */
   alterarModoEnvioAgendamento(organizationId: string, agendamentoId: string, modo: ModoEnvioRotina, autorId: string | null): Promise<AgendamentoOrgRecord>;
   deleteAgendamento(organizationId: string, agendamentoId: string): Promise<void>;
@@ -1793,6 +1800,20 @@ function auditModoEnvio(anterior: AgendamentoOrgRecord, novo: ModoEnvioRotina, a
     sopId: anterior.sopId,
     payload: { agendamentoId: anterior.id, autor: autorId ?? "dev", anterior: anterior.modoEnvio, novo },
   };
+}
+
+const CAMPOS_SENSIVEIS_ROTINA = ["agentId", "sopId", "cronExpr", "timezone", "payload"] as const;
+
+/** Compara valores, não presença: o formulário reenvia todos os campos. `null` = o modo de envio não muda. */
+function prepararBloqueioPorEdicao(
+  atual: AgendamentoOrgRecord,
+  dados: ReturnType<typeof prepararPatchAgendamento>,
+  autorId: string | null,
+) {
+  const campos = CAMPOS_SENSIVEIS_ROTINA.filter((campo) => !isDeepStrictEqual(atual[campo], dados[campo]));
+  if (atual.modoEnvio === "bloqueada" || campos.length === 0) return null;
+  const audit = auditModoEnvio(atual, "bloqueada", autorId);
+  return { mudanca: prepararModoEnvio("bloqueada", autorId), audit: { ...audit, payload: { ...audit.payload, campos } } };
 }
 
 function prepararPatchAgendamento(atual: AgendamentoOrgRecord, patch: UpdateAgendamentoPatch) {
@@ -4612,12 +4633,19 @@ export class InMemoryGovernanceStore implements GovernanceStore {
     organizationId: string,
     agendamentoId: string,
     patch: UpdateAgendamentoPatch,
+    autorId: string | null = null,
   ): Promise<AgendamentoOrgRecord> {
     assertUuid(agendamentoId, "agendamentoId");
     const bucket = this.escrever(organizationId);
     const atual = bucket.agendamentos.get(agendamentoId);
     if (!atual) throw new GovernanceError("NAO_ENCONTRADO", "Agendamento não encontrado.");
-    const record: AgendamentoOrgRecord = { ...atual, ...prepararPatchAgendamento(atual, patch) };
+    const dados = prepararPatchAgendamento(atual, patch);
+    const bloqueio = prepararBloqueioPorEdicao(atual, dados, autorId);
+    const record: AgendamentoOrgRecord = {
+      ...atual,
+      ...dados,
+      ...(bloqueio && { ...bloqueio.mudanca, modoAlteradoEm: this.now().toISOString() }),
+    };
     bucket.agendamentos.set(agendamentoId, clone(record));
     this.registrarAudit(organizationId, {
       correlationId: `governance:${agendamentoId}`,
@@ -4626,6 +4654,7 @@ export class InMemoryGovernanceStore implements GovernanceStore {
       sopId: record.sopId,
       payload: { agendamentoId, campos: camposDoPatch(patch), ativo: record.ativo, cronExpr: record.cronExpr },
     });
+    if (bloqueio) this.registrarAudit(organizationId, bloqueio.audit);
     return clone(record);
   }
 
@@ -7453,6 +7482,7 @@ export class PostgresGovernanceStore implements GovernanceStore {
     organizationId: string,
     agendamentoId: string,
     patch: UpdateAgendamentoPatch,
+    autorId: string | null = null,
   ): Promise<AgendamentoOrgRecord> {
     assertUuid(agendamentoId, "agendamentoId");
     assertObjeto(patch as unknown, "patch");
@@ -7460,8 +7490,14 @@ export class PostgresGovernanceStore implements GovernanceStore {
       const where = and(eq(agendamentosOrg.organizationId, organizationId), eq(agendamentosOrg.id, agendamentoId));
       const [row] = await tx.select().from(agendamentosOrg).where(where).for("update");
       if (!row) throw new GovernanceError("NAO_ENCONTRADO", "Agendamento não encontrado.");
-      const dados = prepararPatchAgendamento(toAgendamento(row), patch);
-      const [salvo] = await tx.update(agendamentosOrg).set(dados).where(where).returning();
+      const atual = toAgendamento(row);
+      const dados = prepararPatchAgendamento(atual, patch);
+      const bloqueio = prepararBloqueioPorEdicao(atual, dados, autorId);
+      const [salvo] = await tx
+        .update(agendamentosOrg)
+        .set({ ...dados, ...(bloqueio && { ...bloqueio.mudanca, modoAlteradoEm: this.now() }) })
+        .where(where)
+        .returning();
       await this.audit(tx, organizationId, {
         correlationId: `governance:${agendamentoId}`,
         eventType: "agendamento.atualizado",
@@ -7469,6 +7505,7 @@ export class PostgresGovernanceStore implements GovernanceStore {
         sopId: dados.sopId,
         payload: { agendamentoId, campos: camposDoPatch(patch), ativo: dados.ativo, cronExpr: dados.cronExpr },
       });
+      if (bloqueio) await this.audit(tx, organizationId, bloqueio.audit);
       return toAgendamento(salvo!);
     });
   }
