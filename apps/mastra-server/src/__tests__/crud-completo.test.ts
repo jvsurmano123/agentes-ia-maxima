@@ -225,6 +225,68 @@ describe("CRUD completo (migration 0004)", () => {
     });
   });
 
+  it("SAA-99 · operador de nível baixo em DELETE /organizacoes/:orgId recebe 403 e o audit registra negado", async () => {
+    const authUserId = "77777777-7777-4777-8777-777777777777";
+    const renan = (await h.store.listUsuarios(h.orgs.maxima)).find((u) => u.nome.startsWith("Renan"))!;
+    await h.store.updateUsuario(h.orgs.maxima, renan.id, { authUserId });
+
+    const res = await h.app.request(org(h.orgs.luzia), {
+      method: "DELETE",
+      headers: { ...AUTH, "x-operator-id": authUserId },
+    });
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ error: "NIVEL_INSUFICIENTE" });
+    expect((await call(h, "GET", org(h.orgs.luzia))).status).toBe(200);
+
+    const logs = await h.store.listAuditLogs(h.orgs.maxima, { eventType: "admin.autorizacao_nivel" });
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toMatchObject({
+      userId: renan.id,
+      payload: {
+        operadorId: renan.id,
+        operador: expect.stringMatching(/^Renan/),
+        decisao: "negado",
+        nivelExigido: 4,
+        nivelEfetivo: 2,
+        metodo: "DELETE",
+        rota: org(h.orgs.luzia),
+        escopo: "interno",
+      },
+    });
+  });
+
+  it("SAA-99 · operador Nível 4 interno exclui a Organização e o audit registra permitido", async () => {
+    const authUserId = "88888888-8888-4888-8888-888888888888";
+    const marcelo = (await h.store.listUsuarios(h.orgs.maxima)).find((u) => u.nome.startsWith("Marcelo"))!;
+    await h.store.updateUsuario(h.orgs.maxima, marcelo.id, { authUserId });
+
+    const res = await h.app.request(org(h.orgs.luzia), {
+      method: "DELETE",
+      headers: { ...AUTH, "x-operator-id": authUserId },
+    });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ ok: true, organizationId: h.orgs.luzia });
+    expect(await h.store.getOrganizacao(h.orgs.luzia)).toBeNull();
+    expect(h.runtime.listOrganizationIds()).not.toContain(h.orgs.luzia);
+
+    const logs = await h.store.listAuditLogs(h.orgs.maxima, { eventType: "admin.autorizacao_nivel" });
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toMatchObject({
+      userId: marcelo.id,
+      payload: {
+        operadorId: marcelo.id,
+        operador: expect.stringMatching(/^Marcelo/),
+        decisao: "permitido",
+        nivelExigido: 4,
+        nivelEfetivo: 4,
+        metodo: "DELETE",
+        rota: org(h.orgs.luzia),
+        escopo: "interno",
+      },
+    });
+    expect(await h.store.listAuditLogs(h.orgs.maxima, { eventType: "organizacao.excluida" })).toHaveLength(1);
+  });
+
   // -------------------------------------------------------------------------
   // Unidades
   // -------------------------------------------------------------------------

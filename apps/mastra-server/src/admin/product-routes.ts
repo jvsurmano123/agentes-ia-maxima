@@ -68,6 +68,7 @@ import {
 } from "./mcp-oauth.js";
 import type { MaximaRuntime } from "../runtime.js";
 import { CronParseError, parseCron } from "../scheduler/cron-dispatcher.js";
+import { requireNivel } from "./require-nivel.js";
 import { probeConcessao, type FetchLike, type LookupLike } from "./probes.js";
 import { dadosDoNumeroInformados } from "../whatsapp/grupos.js";
 
@@ -286,7 +287,7 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
     manager.invalidate(orgId);
     return c.json(toOrganizacao(org));
   });
-  admin.delete("/organizacoes/:orgId", async (c) => {
+  admin.delete("/organizacoes/:orgId", requireNivel(4, { store, manager }, { acao: "Excluir Organização" }), async (c) => {
     const orgId = c.req.param("orgId");
     const alvo = await requireOrg(orgId);
     const sessoes = await store.listSessoesWaha(orgId);
