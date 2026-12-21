@@ -134,7 +134,7 @@ export async function seedInitialEnvironment(runtime: MaximaRuntime): Promise<vo
   const papelProdutor = await store.createPapel(aguaChapada.id, {
     nome: "Produtor / Gestor Geral",
     nivelPermissao: 4,
-    unidadeIds: [confAgua.id],
+    unidadeIds: [],
   });
   const papelVaqueiro = await store.createPapel(aguaChapada.id, {
     nome: "Vaqueiro / Coleta de Campo",

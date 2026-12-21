@@ -296,8 +296,7 @@ describe("CRUD completo (migration 0004)", () => {
       const unidadeB = (await h.store.listUnidades(maxima)).find((u) => u.nome === "Sede Consultoria Goiânia")!;
       const ccX = randomUUID();
       const criar = async (nome: string, escopo: { unidadeIds?: string[]; centroCustoIds?: string[] }) => {
-        const telefone = `5562${String(randomBytes(4).readUInt32BE(0) % 1_000_000_000).padStart(9, "0")}`;
-        const u = await h.store.createUsuario(maxima, { nome, telefoneWhatsapp: telefone });
+        const u = await h.store.createUsuario(maxima, { nome, telefoneWhatsapp: `5562${String(randomBytes(4).readUInt32BE(0) % 1_000_000_000).padStart(9, "0")}` });
         const p = await h.store.createPapel(maxima, { nome: `${nome} papel`, nivelPermissao: 4, ...escopo });
         await h.store.atribuirPapel(maxima, u.id, p.id);
         const authUserId = randomUUID();
@@ -315,20 +314,13 @@ describe("CRUD completo (migration 0004)", () => {
 
     function appComEscopo(authUserId: string, nivel: 2 | 4, organizationId: string) {
       const app = new Hono();
-      app.onError((err, c) =>
-        c.json({ error: err instanceof GovernanceError ? err.code : "ERRO" }, err instanceof GovernanceError && err.code === "NIVEL_INSUFICIENTE" ? 403 : 500),
-      );
-      app.use("*", async (c, next) => {
-        c.set("operadorResolvido", await h.runtime.agentManager.resolverOperador(authUserId));
-        await next();
-      });
+      app.onError((err, c) => c.json({ error: err instanceof GovernanceError ? err.code : "ERRO" }, err instanceof GovernanceError && err.code === "NIVEL_INSUFICIENTE" ? 403 : 500));
+      app.use("*", async (c, next) => { c.set("operadorResolvido", await h.runtime.agentManager.resolverOperador(authUserId)); await next(); });
       const escopo = (c: Context) => ({
         ...(c.req.query("unidadeId") ? { unidadeId: c.req.query("unidadeId") } : {}),
         ...(c.req.query("centroCustoId") ? { centroCustoId: c.req.query("centroCustoId") } : {}),
       });
-      app.post("/nivel", requireNivel(nivel, { store: h.store, manager: h.runtime.agentManager }, { organizationId, escopo }), (c) =>
-        c.json({ ok: true }),
-      );
+      app.post("/nivel", requireNivel(nivel, { store: h.store, manager: h.runtime.agentManager }, { organizationId, escopo }), (c) => c.json({ ok: true }));
       return app;
     }
 
@@ -376,6 +368,12 @@ describe("CRUD completo (migration 0004)", () => {
       await h.store.updateUsuario(h.orgs.maxima, renan.id, { authUserId: authR });
       expect((await appComEscopo(authR, 2, h.orgs.agua).request("/nivel", { method: "POST" })).status).toBe(200);
       expect((await appComEscopo(authR, 4, h.orgs.agua).request("/nivel", { method: "POST" })).status).toBe(403);
+      expect((await h.store.listPapeis(h.orgs.agua)).find((x) => x.nome === "Produtor / Gestor Geral")?.unidadeIds).toEqual([]);
+      const telaB2B = (await h.store.listTelasVermelhas(h.orgs.agua)).find((t) => t.workflowRunId === "wf-demo-b2b-002")!;
+      const vitor = (await h.store.listUsuarios(h.orgs.agua)).find((x) => x.nome.startsWith("Vitor"))!;
+      const b2b1 = await h.store.decidirTelaVermelha(h.orgs.agua, { telaId: telaB2B.id, aprovador: { userId: vitor.id, organizationId: h.orgs.agua }, decisao: "aprovada" });
+      const b2b2 = await h.store.decidirTelaVermelha(h.orgs.agua, { telaId: telaB2B.id, aprovador: { userId: marcelo.id, organizationId: h.orgs.maxima }, decisao: "aprovada" });
+      expect([b2b1.status, b2b2.status]).toEqual(["aberta", "aprovada"]);
     });
   });
 

@@ -139,10 +139,7 @@ export function secretAad(organizationId: string, concessaoId: string): string {
 }
 
 /** Alvo do recorte por Unidade/Centro de Custo (ADR-0023); omitido = plataforma/Organização inteira. */
-export interface EscopoNivel {
-  unidadeId?: string;
-  centroCustoId?: string;
-}
+export type EscopoNivel = { unidadeId?: string; centroCustoId?: string };
 
 type PapelComEscopo = Pick<PapelRecord, "nivelPermissao" | "unidadeIds" | "centroCustoIds">;
 

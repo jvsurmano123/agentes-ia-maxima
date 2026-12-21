@@ -890,15 +890,9 @@ export class DynamicAgentManager {
   }
 
   /** Nível do operador na Organização da camada: próprio (Máxima), Carteira, ou Nível 4 interno irrestrito. */
-  async nivelDoOperador(
-    operador: Extract<OperadorStudio, { tipo: "equipe" }>,
-    organizationId: string,
-    escopo?: EscopoNivel,
-  ): Promise<number> {
-    if (organizationId === operador.ref.organizationId) {
-      if (escopo) return (await this.deps.store.resolverNivelEfetivo(operador.ref, organizationId, escopo)) ?? 0;
-      return operador.nivelInterno;
-    }
+  async nivelDoOperador(operador: Extract<OperadorStudio, { tipo: "equipe" }>, organizationId: string, escopo?: EscopoNivel): Promise<number> {
+    if (organizationId === operador.ref.organizationId)
+      return escopo ? ((await this.deps.store.resolverNivelEfetivo(operador.ref, organizationId, escopo)) ?? 0) : operador.nivelInterno;
     const carteira = (await this.deps.store.resolverNivelEfetivo(operador.ref, organizationId, escopo)) ?? 0;
     return Math.max(carteira, operador.nivelInterno === 4 ? 4 : 0);
   }

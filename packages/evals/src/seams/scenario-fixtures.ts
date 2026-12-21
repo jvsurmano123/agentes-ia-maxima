@@ -386,7 +386,7 @@ export async function createCanonicalScenarioFixture(
     nivel4Produtor: await store.createPapel(aguaChapada.id, {
       nome: "Produtor Proprietário",
       nivelPermissao: 4,
-      unidadeIds: [aguaChapadaSede.id],
+      unidadeIds: [],
     }),
   };
 
@@ -404,7 +404,7 @@ export async function createCanonicalScenarioFixture(
     nivel4Produtor: await store.createPapel(santaLuzia.id, {
       nome: "Proprietário Santa Luzia",
       nivelPermissao: 4,
-      unidadeIds: [santaLuziaRetiroNorte.id],
+      unidadeIds: [],
     }),
   };
 

@@ -676,6 +676,21 @@ function contratoCrudCompleto(nome: string, obterStore: () => GovernanceStore) {
       expect(await store.resolverNivelEfetivo(refIrrestrito, m.fazA.id, { centroCustoId: randomUUID() })).toBe(4);
       expect(await store.resolverNivelEfetivo({ userId: m.consultor.id, organizationId: m.maxima.id }, m.fazA.id)).toBe(3);
     });
+
+    it("Tela Vermelha B2B: N4 de cliente restrito falha e N4 irrestrito conclui com Carteira interna", async () => {
+      const store = obterStore();
+      const m = await semear(store);
+      const u = await store.createUsuario(m.maxima.id, { nome: "Dir B2B", telefoneWhatsapp: telefone() });
+      const p = await store.createPapel(m.maxima.id, { nome: "Dir B2B", nivelPermissao: 4 });
+      await store.atribuirPapel(m.maxima.id, u.id, p.id); await store.createCarteira(m.maxima.id, { usuarioId: u.id, targetOrganizationId: m.fazA.id, nivelPermissao: 4 });
+      const tela = await store.abrirTelaVermelha(m.fazA.id, { workflowRunId: `b2b-${m.s}`, agentId: "ponte-reposicao-pedido", motivo: "dupla_aprovacao_b2b", acaoIrreversivel: "confirmacao_pedido_b2b", resumo: "Pedido B2B", requiredApprovers: 2 });
+      await store.updatePapel(m.fazA.id, m.papelDiretorA.id, { unidadeIds: [m.unidadeA2.id] });
+      await expectGovErr(store.decidirTelaVermelha(m.fazA.id, { telaId: tela.id, aprovador: { userId: m.diretorA.id, organizationId: m.fazA.id }, decisao: "aprovada" }), "NIVEL_INSUFICIENTE");
+      await store.updatePapel(m.fazA.id, m.papelDiretorA.id, { unidadeIds: [] });
+      const p1 = await store.decidirTelaVermelha(m.fazA.id, { telaId: tela.id, aprovador: { userId: m.diretorA.id, organizationId: m.fazA.id }, decisao: "aprovada" });
+      const p2 = await store.decidirTelaVermelha(m.fazA.id, { telaId: tela.id, aprovador: { userId: u.id, organizationId: m.maxima.id }, decisao: "aprovada" });
+      expect([p1.status, p1.aprovacoes[0]?.nivelPermissaoEfetivo, p2.status]).toEqual(["aberta", 4, "aprovada"]);
+    });
   });
 }
 
