@@ -58,7 +58,13 @@ async function rodar({ linhas = 10, adr, corpo, check = {}, comentarios = [], he
     [`/pulls/${PR}/commits`]: [{ sha, parents: [{ sha: BASE }] }],
     [`/commits/${sha}`]: { files, commit: { committer: { date: "2026-01-02T00:00:00Z" } } },
     [`/commits/${sha}/check-runs`]: {
-      check_runs: CHECKS.map((name, id) => ({ id, name, status: "completed", conclusion: "success", ...(id === 0 && check) })),
+      check_runs: CHECKS.map((name, id) => ({
+        id,
+        name,
+        status: "completed",
+        conclusion: "success",
+        ...(id === 0 && check),
+      })),
     },
   };
   let consultas = 0;
@@ -94,7 +100,8 @@ function bloqueadoSemEsperar(r, ...mensagens) {
 }
 
 const PENDENTE = { status: "in_progress", conclusion: null };
-const CORPO = /Falta link\/identificador da issue[\s\S]*Falta campo Arquivos[\s\S]*Falta campo Testes[\s\S]*Falta bloco de checklist/;
+const CORPO =
+  /Falta link\/identificador da issue[\s\S]*Falta campo Arquivos[\s\S]*Falta campo Testes[\s\S]*Falta bloco de checklist/;
 const TAMANHO = /linhas \(251–400\) sem exceção válida/;
 const ADR = /falta o bloco ## Checklist de seções/;
 
