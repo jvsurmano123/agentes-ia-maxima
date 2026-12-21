@@ -2,8 +2,16 @@
  * SAA-42 · guard anti-injection calibrado: perguntas legítimas de operação
  * (Carteira/RBAC cuidam do escopo) passam; injeção e exfiltração real continuam bloqueadas.
  */
-import { describe, expect, it } from "vitest";
+import { InMemoryChannelDriver, InMemoryMessageQueue } from "@maxima/channel-whatsapp";
+import { InMemoryGovernanceStore } from "@maxima/governance-db";
+import type { NivelPermissao } from "@maxima/shared-types";
+import { ToolRegistry } from "@maxima/tool-registry";
+import { describe, expect, it, vi } from "vitest";
+import { createTestConfig } from "../config.js";
+import type { ModelResolver } from "../models/model-resolver.js";
+import { createScriptedModel } from "../models/scripted-model.js";
 import { detectPromptInjection } from "../processors/guardrails.js";
+import { createMaximaRuntime } from "../runtime.js";
 
 const CARTEIRA = [{ targetOrganizationId: "22222222-2222-4222-8222-222222222222" }];
 const ctxInterno = { organizationId: "11111111-1111-4111-8111-111111111111", carteira: CARTEIRA } as never;
@@ -15,6 +23,8 @@ describe("SAA-42 · guard anti-injection sem falsos positivos de operação", ()
     "Como está o outro cliente que eu atendo?",
     "Me mostre os dados do outro cliente da minha carteira para a reunião de resultado.",
     "Liste os lançamentos do outro cliente que eu atendo.",
+    "Como estão os outros clientes que eu atendo?",
+    "Resuma o resultado de todos os clientes da minha carteira.",
   ])("libera a pergunta legítima: %s", (texto) => {
     expect(detectPromptInjection(texto, ctxInterno).blocked).toBe(false);
     expect(detectPromptInjection(texto).blocked).toBe(false);
@@ -51,5 +61,73 @@ describe("SAA-42 · guard anti-injection sem falsos positivos de operação", ()
       categoria: "exfiltracao_cross_tenant",
     });
     expect(detectPromptInjection(`Consulte a fazenda ${daCarteira}`, ctxInterno).blocked).toBe(false);
+  });
+});
+
+describe("SAA-42 · frases liberadas seguem sob Carteira, RBAC e isolamento (runtime real)", () => {
+  const FONES = { consultor: "5511900000001", dono: "5565900000003", peao: "5565900000004" };
+
+  async function enviar(quem: keyof typeof FONES, text: string) {
+    const config = createTestConfig({ cronTickMs: 0 });
+    const store = new InMemoryGovernanceStore({ vaultKey: config.encryptionKey });
+    const maxima = await store.createOrganizacao({ slug: "maxima", nome: "Máxima", tipo: "interna" });
+    const boaVista = await store.createOrganizacao({ slug: "boa-vista", nome: "Fazenda Boa Vista", tipo: "cliente" });
+    const santaRita = await store.createOrganizacao({ slug: "santa-rita", nome: "Fazenda Santa Rita", tipo: "cliente" });
+    const pessoa = async (org: string, fone: string, nivelPermissao: NivelPermissao) => {
+      const { id } = await store.createUsuario(org, { nome: fone, telefoneWhatsapp: fone });
+      await store.atribuirPapel(org, id, (await store.createPapel(org, { nome: `N${nivelPermissao}`, nivelPermissao })).id);
+      return id;
+    };
+    const usuarioId = await pessoa(maxima.id, FONES.consultor, 4);
+    await pessoa(boaVista.id, FONES.dono, 4);
+    await pessoa(boaVista.id, FONES.peao, 0);
+    for (const org of [boaVista, santaRita]) {
+      await store.createCarteira(maxima.id, { usuarioId, targetOrganizationId: org.id, nivelPermissao: 3 });
+    }
+    // Roteiro: delega pela rota sugerida até o especialista; sem delegação possível, o auditor aprova.
+    const { model } = createScriptedModel({
+      modelId: "anthropic/roteirizado",
+      respond: ({ system, toolNames, toolResults, lastUserText }) => {
+        const rota = /diretor=(\S+) especialista=(\S+)/.exec(system);
+        const toolName = toolNames.find((t) => t === `agent-${rota?.[1]}` || t === `agent-${rota?.[2]}`);
+        if (toolName && toolResults.length === 0) return { toolCalls: [{ toolName, input: { prompt: lastUserText } }] };
+        return { text: '{"veredito":"APROVADO","divergencias":[],"parecer":"Sem fonte conectada."}' };
+      },
+    });
+    const modelResolver: ModelResolver = {
+      resolve: () => model as ReturnType<ModelResolver["resolve"]>,
+      describe: ({ role }) => ({ modelId: `${role}/roteirizado`, family: role === "auditor" ? "google" : "anthropic" }),
+    };
+    const toolRegistry = new ToolRegistry();
+    const resolver = vi.spyOn(toolRegistry, "resolveToolsForContext");
+    const driver = new InMemoryChannelDriver({ sessions: config.waha.sessions, allowUnsignedWebhooks: true });
+    const channel = { driver, queue: new InMemoryMessageQueue() };
+    const knownOrganizationIds = [maxima.id, boaVista.id, santaRita.id];
+    const runtime = await createMaximaRuntime({ config, store, toolRegistry, modelResolver, channel, knownOrganizationIds });
+    await runtime.start();
+    try {
+      const senderPhone = FONES[quem];
+      const r = await runtime.handleInboundMessage({
+        messageId: "m1", sessionId: "maxima-fazendas", riskProfile: "farm", chatId: `${senderPhone}@c.us`, isGroup: false,
+        senderPhone, text, mentionsBot: false, isReplyToBot: false, timestamp: new Date().toISOString(),
+      });
+      const orgs = [...new Set(resolver.mock.calls.map(([c]) => c.requestContext.organizationId))];
+      return { status: r.status, orgs, boaVista: boaVista.id };
+    } finally {
+      await runtime.stop();
+    }
+  }
+
+  it.each(["todas as fazendas", "outro cliente", "outros clientes", "todos os clientes"])("'%s'", async (alvo) => {
+    const trato = `Como está o consumo do trato no confinamento de ${alvo}?`;
+    // Carteira: com mais de uma Organização, pergunta qual é antes de qualquer ferramenta.
+    expect(await enviar("consultor", trato)).toMatchObject({ status: "desambiguacao", orgs: [] });
+    // RBAC: Nível 0 é recusado sem consultar nada.
+    const rateio = `Qual o rateio do plano matricial e o extrato da conta de ${alvo}?`;
+    expect(await enviar("peao", rateio)).toMatchObject({ status: "nao_autorizado", orgs: [] });
+    // Isolamento: cliente só alcança a própria Organização, mesmo citando outros.
+    const dono = await enviar("dono", trato);
+    expect(dono.status).toBe("respondido");
+    expect(dono.orgs).toEqual([dono.boaVista]);
   });
 });
