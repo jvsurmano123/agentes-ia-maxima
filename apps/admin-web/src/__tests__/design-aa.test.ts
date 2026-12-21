@@ -1,0 +1,140 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+const css = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
+const design = readFileSync(new URL("../../DESIGN.md", import.meta.url), "utf8");
+const pagina = (nome: string) => readFileSync(new URL(`../styles/pages/${nome}.css`, import.meta.url), "utf8");
+const PAGINAS = ["governanca", "playground", "whatsapp", "conversas", "admin", "mapa"].map((nome) => [nome, pagina(nome)] as const);
+type Decl = readonly [string, string];
+type Regra = { readonly sel: string; readonly decls: ReadonlyArray<Decl>; readonly media: string; readonly ordem: number };
+function lerRegras(fonte: string, ordemInicial: number): Regra[] {
+  const regras: Regra[] = []; let ordem = ordemInicial;
+  const ler = (trecho: string, media: string) => {
+    const limpo = trecho.replace(/\/\*[\s\S]*?\*\//g, ""); let pos = 0;
+    for (;;) {
+      const abre = limpo.indexOf("{", pos); if (abre < 0) return;
+      let nivel = 1, fim = abre + 1;
+      while (nivel > 0) { if (limpo[fim] === "{") nivel += 1; else if (limpo[fim] === "}") nivel -= 1; fim += 1; }
+      const cab = limpo.slice(pos, abre).trim(), corpo = limpo.slice(abre + 1, fim - 1);
+      if (cab.startsWith("@media")) ler(corpo, [media, cab.slice(6).trim()].filter(Boolean).join(" and "));
+      else if (!cab.startsWith("@")) { const decls = corpo.split(";").map((d) => { const i = d.indexOf(":"); return i < 0 ? null : ([d.slice(0, i).trim(), d.slice(i + 1).trim()] as const); }).filter((d): d is Decl => d !== null); for (const sel of cab.split(",")) regras.push({ sel: sel.trim(), decls, media, ordem: ordem++ }); }
+      pos = fim;
+    }
+  };
+  ler(fonte.replace(/@import[^;]+;/g, ""), ""); return regras;
+}
+const REGRAS: Regra[] = [];
+for (const [, nome] of css.matchAll(/@import "\.\.\/styles\/pages\/([a-z]+)\.css";/g)) REGRAS.push(...lerRegras(pagina(nome ?? ""), REGRAS.length));
+REGRAS.push(...lerRegras(css, REGRAS.length));
+function mediaVale(media: string, largura: number, coarse: boolean): boolean {
+  if (media === "") return true;
+  return media.split(",").some((parte) => parte.trim().split(/\s+and\s+/).every((cond) => { if (/\((any-)?pointer:\s*coarse\)/.test(cond)) return coarse; const m = /\((max|min)-width:\s*(\d+)px\)/.exec(cond); return m !== null && (m[1] === "max" ? largura <= Number(m[2]) : largura >= Number(m[2])); }));
+}
+function especificidade(sel: string): [number, number, number] {
+  const limpo = sel.replace(/::[a-z-]+/g, "");
+  return [(limpo.match(/#[a-z0-9_-]+/gi) ?? []).length, (limpo.match(/\.[a-z0-9_-]+|\[[^\]]+\]|:[a-z-]+(\([^)]*\))?/gi) ?? []).length, (limpo.match(/(?:^|[\s>+~])[a-z][a-z0-9-]*/gi) ?? []).length];
+}
+function vencedor(alvos: ReadonlyArray<string>, propriedade: string, largura: number, coarse: boolean): string {
+  const conjunto = new Set(alvos); let melhor: { readonly valor: string; readonly spec: [number, number, number]; readonly ordem: number } | undefined;
+  for (const r of REGRAS) {
+    if (!conjunto.has(r.sel) || !mediaVale(r.media, largura, coarse)) continue;
+    const spec = especificidade(r.sel);
+    for (const [prop, valor] of r.decls) if (prop === propriedade) {
+      const cmp = melhor === undefined ? 1 : spec[0] - melhor.spec[0] || spec[1] - melhor.spec[1] || spec[2] - melhor.spec[2] || r.ordem - melhor.ordem;
+      if (cmp > 0) melhor = { valor, spec, ordem: r.ordem };
+    }
+  }
+  if (melhor === undefined) throw new Error(`Sem ${propriedade} para ${alvos.join(" / ")}`);
+  return melhor.valor;
+}
+const resolver = (valor: string, vars: Record<string, string>) => valor.replace(/var\((--[a-z0-9-]+)\)/g, (_, n: string) => vars[n] ?? "");
+function bloco(seletor: string): string {
+  const inicio = css.indexOf(seletor), abre = css.indexOf("{", inicio); let nivel = 0;
+  for (let i = abre; inicio >= 0 && i < css.length; i += 1) { if (css[i] === "{") nivel += 1; if (css[i] === "}") nivel -= 1; if (nivel === 0) return css.slice(abre + 1, i); }
+  throw new Error(`Bloco não encontrado: ${seletor}`);
+}
+function variaveis(seletor: string): Record<string, string> {
+  const vars: Record<string, string> = {}; for (const m of bloco(seletor).matchAll(/--([a-z0-9-]+):\s*([^;]+);/g)) vars[`--${m[1]!}`] = m[2]!.trim(); return vars;
+}
+function luminancia(hex: string): number {
+  const limpo = hex.trim().replace("#", ""), completo = limpo.length === 3 ? [...limpo].map((c) => c + c).join("") : limpo;
+  if (!/^[0-9a-f]{6}$/i.test(completo)) throw new Error(`Cor inválida: ${hex}`);
+  const [r, g, b] = [0, 2, 4].map((i) => { const c = parseInt(completo.slice(i, i + 2), 16) / 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; }) as [number, number, number];
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+const contraste = (a: string, b: string) => (Math.max(luminancia(a), luminancia(b)) + 0.05) / (Math.min(luminancia(a), luminancia(b)) + 0.05);
+const TEMAS = { claro: variaveis(":root {"), escuro: variaveis(':root[data-theme="dark"]') };
+const SUPERFICIES = ["--bg-canvas", "--bg-shell", "--bg-subtle", "--bg-muted", "--bg-active", "--bg-input"];
+const TEXTOS = ["--text-1", "--text-2", "--text-3", "--accent-text", "--green-text", "--amber-text", "--red-text"];
+describe("Admin do Max · contraste WCAG AA e alvos de toque (SAA-32a)", () => {
+  it("tokens de texto têm >= 4,5:1 em todas as superfícies nos dois temas", () => {
+    for (const [tema, vars] of Object.entries(TEMAS)) for (const token of TEXTOS) for (const sup of SUPERFICIES) {
+      const razao = contraste(vars[token]!, vars[sup]!);
+      expect(razao, `${tema} ${token} sobre ${sup} = ${razao.toFixed(2)}:1`).toBeGreaterThanOrEqual(4.5);
+    }
+    expect([TEMAS.claro["--text-3"], TEMAS.escuro["--text-3"]]).toEqual(["#63666d", "#8f9199"]);
+  });
+  it("botões primário e de perigo mantêm >= 4,5:1 no repouso e no hover", () => {
+    for (const [tema, vars] of Object.entries(TEMAS)) for (const [frente, fundo] of [["--accent-foreground", "--accent"], ["--accent-foreground", "--accent-hover"], ["--danger-solid-foreground", "--danger-solid"], ["--danger-solid-foreground", "--danger-solid-hover"]] as const) {
+      const razao = contraste(vars[frente]!, vars[fundo]!);
+      expect(razao, `${tema} ${frente} sobre ${fundo} = ${razao.toFixed(2)}:1`).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+  it("borda de controle e foco têm >= 3:1; toque garante >= 44 px e campos 16 px", () => {
+    for (const [tema, vars] of Object.entries(TEMAS)) for (const sup of SUPERFICIES) expect(contraste(vars["--border-control"]!, vars[sup]!), `${tema} ${sup}`).toBeGreaterThanOrEqual(3);
+    expect(bloco(":focus-visible {")).toMatch(/outline:\s*2px solid var\(--accent-text\)[\s\S]*outline-offset:\s*2px/);
+    for (const vars of Object.values(TEMAS)) expect(contraste(vars["--accent-text"]!, vars["--bg-canvas"]!)).toBeGreaterThanOrEqual(3);
+    expect([vencedor([".btn"], "min-height", 500, true), vencedor([".icon-btn"], "width", 500, true), vencedor([".input", ".select"], "font-size", 500, true)]).toEqual(["44px", "44px", "16px"]);
+    expect([vencedor([".toggle"], "width", 500, true), vencedor([".toggle"], "height", 500, true)]).toEqual(["44px", "44px"]);
+    expect(css).toMatch(/@media \(max-width: 820px\), \(any-pointer: coarse\)/);
+  });
+  it("tags, input de tags e chips clicáveis têm alvo >= 44 px e borda de controle usa --border-control", () => {
+    expect([vencedor([".tag"], "min-height", 500, true), vencedor([".tag button"], "width", 500, true), vencedor([".tag-input input"], "min-height", 500, true)]).toEqual(["44px", "44px", "44px"]);
+    expect([vencedor([".chip", ".chip-select .chip"], "min-height", 500, true), vencedor([".chip", ".chip-select .chip"], "min-width", 500, true)]).toEqual(["44px", "44px"]);
+    expect(bloco(".icon-btn.is-bordered {")).toMatch(/border:\s*1px solid var\(--border-control\)/);
+  });
+  it("foco visível >= 3:1 em menus, listas, inspetor, campos e CSS de página", () => {
+    expect(bloco(".menu-item:focus-visible {")).toMatch(/outline:\s*2px solid var\(--accent-text\)/); expect(bloco(".list-row:focus-visible {")).toMatch(/outline:\s*2px solid var\(--accent-text\)/);
+    expect(bloco(".inspector-title-input:focus {")).toMatch(/outline:\s*2px solid var\(--accent-text\)/); expect(bloco(".inspector-desc-input:focus {")).toMatch(/outline:\s*2px solid var\(--accent-text\)/);
+    expect(bloco(".rule-add input {")).not.toMatch(/outline:\s*none/);
+    for (const [nome, fonte] of PAGINAS) expect(fonte, `${nome}: foco com --accent-ring`).not.toMatch(/outline:\s*2px solid var\(--accent-ring\)/);
+    const pg = pagina("playground");
+    expect(pg).not.toMatch(/\.pg-composer textarea\s*\{[^}]*outline:\s*none/); expect(pg).toMatch(/\.pg-composer:focus-within\s*\{[^}]*border-color:\s*var\(--accent\)/);
+    expect(pg).toMatch(/\.pg-agent:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--accent-text\)/); expect(pagina("whatsapp")).toMatch(/\.wa-tabela-row:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--accent-text\)/);
+  });
+  it("toque cobre páginas, toggle 32x18, campos 16 px e contraste de estados", () => {
+    const toque = css.slice(css.indexOf("@media (max-width: 820px), (any-pointer: coarse)"));
+    expect([vencedor([".toggle"], "width", 1024, false), vencedor([".toggle"], "height", 1024, false)]).toEqual(["32px", "18px"]);
+    expect([vencedor([".toggle::before"], "width", 500, true), vencedor([".toggle::before"], "height", 500, true)]).toEqual(["32px", "18px"]);
+    expect(toque).not.toMatch(/\.toggle\s*\{[^}]*min-width/);
+    for (const alvos of [[".collapse-btn"], [".collapse-btn", ".list-group-header .collapse-btn"], [".ajuste-voltar"]]) expect([vencedor(alvos, "width", 500, true), vencedor(alvos, "height", 500, true)], alvos.join(" / ")).toEqual(["44px", "44px"]);
+    for (const seletor of [".list-row", ".rule-input", ".rule-add input", ".wa-search input", ".wa-filter-toggle", ".pg-seg-btn", ".segmented-item", ".xr-tool > summary", ".pp-row-btn", ".pp-head"]) expect(vencedor([seletor], "min-height", 500, true), seletor).toBe("44px");
+    expect([vencedor([".pg-hint"], "min-height", 500, true), vencedor([".pg-control"], "min-height", 500, true), vencedor([".wa-kit-item input[type=\"checkbox\"]"], "width", 500, true)]).toEqual(["44px", "44px", "44px"]);
+    for (const campo of [".textarea.is-doc", ".textarea.input-mono", ".rule-input", ".rule-add input", ".inspector-desc-input", ".wa-search input", ".wa-filter-toggle", ".wa-composer textarea", ".wa-notes-panel textarea", ".pg-composer textarea", ".wa-filtros .select"]) expect(vencedor([campo], "font-size", 500, true), `16px ${campo}`).toBe("16px");
+    const pg = pagina("playground");
+    expect(pg).toMatch(/\.pg-send \.kbd\s*\{[^}]*color:\s*var\(--accent-foreground\)/); expect(pg).not.toMatch(/\.pg-send \.kbd\s*\{[^}]*#fff/i);
+    expect(pagina("whatsapp")).toMatch(/\.wa-passo\.is-ativo \.wa-passo-num\s*\{[^}]*color:\s*var\(--accent-foreground\)/); expect(pagina("admin")).toMatch(/\.chip-select \.chip\s*\{[^}]*border-color:\s*var\(--border-control\)/);
+    expect(pagina("admin")).toMatch(/\.chip-select \.chip\[aria-pressed="true"\]\s*\{[^}]*border-color:\s*var\(--accent-text\)/); expect(pagina("conversas")).toMatch(/\.wa-search input\s*\{[^}]*border:\s*1px solid var\(--border-control\)/);
+    expect(pagina("conversas")).toMatch(/\.wa-composer textarea\s*\{[^}]*border:\s*1px solid var\(--border-control\)/); expect(bloco(".pill-tab.is-active {")).toMatch(/border-color:\s*var\(--border-control\)/);
+    expect(bloco(".input:hover,\n.select:hover,\n.textarea:hover {")).toMatch(/border-color:\s*var\(--text-2\)/); expect(css).not.toMatch(/\.badge::before/); expect(css).not.toMatch(/\.btn \+ \.btn/); expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\)/);
+  });
+  it("cascata do toque cobre checklist: pg-control, novas metas 44 px e contraste do toggle", () => {
+    expect(vencedor([".prop-select", ".pg-control .prop-select"], "font-size", 500, true)).toBe("16px");
+    expect([vencedor([".pg-control"], "height", 500, true), vencedor([".pg-control"], "min-height", 500, true)]).toEqual(["auto", "44px"]);
+    const alvos: ReadonlyArray<readonly [string, ReadonlyArray<string>]> = [[".toast-close", [".toast-close"]], [".toast-action", [".toast-action"]], [".aside-title", [".aside-title"]], [".gov-row-select", [".gov-row-select"]], ["wa-pill", [".wa-pill", "button.wa-pill"]], ["link-btn", [".link-btn"]], ["label.row", ["label.row", ".row"]], ["checkbox", [".wa-kit-item input[type=\"checkbox\"]"]]];
+    for (const [nome, seletores] of alvos) expect(vencedor(seletores, "min-height", 500, true), nome).toBe("44px");
+    const toque = css.slice(css.indexOf("@media (max-width: 820px), (any-pointer: coarse)"));
+    expect(vencedor([".toast-action"], "min-width", 500, true)).toBe("44px");
+    expect(toque).not.toMatch(/\.toast-action[^{]*\{[^}]*[\s;{]width:\s*44px/);
+    for (const [tema, vars] of Object.entries(TEMAS)) {
+      const trilho = resolver(vencedor([".toggle"], "background", 1024, false), vars), trilhoToque = resolver(vencedor([".toggle::before"], "background", 500, true), vars);
+      expect([trilho, trilhoToque], tema).toEqual([vars["--border-control"]!, vars["--border-control"]!]);
+      expect(contraste(trilho, vars["--bg-canvas"]!), `${tema} trilho`).toBeGreaterThanOrEqual(3); expect(contraste(trilhoToque, vars["--bg-canvas"]!), `${tema} trilho toque`).toBeGreaterThanOrEqual(3);
+    }
+    expect(vencedor([".toast"], "width", 1024, false)).toBe("min(360px, calc(100vw - 24px))");
+  });
+  it("mini DESIGN.md registra a decisão de marca, seções 1.1 a 1.8 e promessas alinhadas", () => {
+    expect(design).toContain("Decisão ratificada pelo dono");
+    for (const secao of ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "1.7", "1.8"]) expect(design).toContain(`## ${secao}`);
+    expect(design).toContain("zera a duração de animações e transições");
+  });
+});

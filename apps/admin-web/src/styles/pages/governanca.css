@@ -14,7 +14,7 @@
   cursor: default;
 }
 .gov-row-btn:focus-visible {
-  outline: 2px solid var(--accent-ring);
+  outline: 2px solid var(--accent-text);
   outline-offset: -2px;
 }
 .gov-row-btn .card-row-main {
@@ -43,7 +43,7 @@
   cursor: default;
 }
 .gov-row-select:focus-visible {
-  outline: 2px solid var(--accent-ring);
+  outline: 2px solid var(--accent-text);
   outline-offset: 4px;
 }
 .gov-row-select .card-row-main {
