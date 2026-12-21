@@ -62,6 +62,7 @@ function scriptedResolver(respond: () => ScriptedReply | Promise<ScriptedReply>)
 interface Harness {
   runtime: MaximaRuntime;
   store: InMemoryGovernanceStore;
+  queue: InMemoryMessageQueue;
   config: MaximaServerConfig;
   app: ReturnType<typeof createApp>;
   bodies: string[];
@@ -85,12 +86,13 @@ const fakeLookup: LookupLike = async (host) => {
 async function createHarness(opts: HarnessOptions = {}): Promise<Harness> {
   const store = opts.store ?? new InMemoryGovernanceStore({ vaultKey: randomBytes(32).toString("hex") });
   const config = createTestConfig({ cronTickMs: 0, ...(opts.config ?? {}) });
+  const queue = new InMemoryMessageQueue();
   const runtime = await createMaximaRuntime({
     config,
     store,
     modelResolver: scriptedResolver(opts.respond ?? (() => ({ text: "Rotina de campo pronta: tratos e leitura de cocho organizados." }))),
     toolRegistry: new ToolRegistry(),
-    channel: { driver: new InMemoryChannelDriver({ sessions: config.waha.sessions }), queue: new InMemoryMessageQueue() },
+    channel: { driver: new InMemoryChannelDriver({ sessions: config.waha.sessions }), queue },
     enableMemory: false,
     enableObservability: false,
     env: opts.env ?? { ANTHROPIC_API_KEY: ENV_ANTHROPIC_KEY },
@@ -113,6 +115,7 @@ async function createHarness(opts: HarnessOptions = {}): Promise<Harness> {
   return {
     runtime,
     store,
+    queue,
     config,
     app,
     bodies,
@@ -379,17 +382,20 @@ describe("API de Administração completa", () => {
     const ag = AgendamentoResponseSchema.parse(criado.body);
     expect(ag).toMatchObject({ timezone: "America/Sao_Paulo", ativo: true, ultimaExecucaoEm: null });
 
-    // O CronDispatcher relê o store: dispara às 06:30 de Brasília (09:30Z) em dia útil.
-    const results = await h.runtime.cron.tick(new Date("2026-12-16T09:30:00Z"));
-    expect(results.map((r) => r.agendamentoId)).toContain(ag.id);
+    // SAA-212: a rotina nasce bloqueada e o cron não a dispara às 06:30 de Brasília (09:30Z).
+    expect((await h.store.listAgendamentos(h.orgs.agua)).find((a) => a.id === ag.id)?.modoEnvio).toBe("bloqueada");
+    expect(await h.runtime.cron.tick(new Date("2026-12-16T09:30:00Z"))).toEqual([]);
 
     const upd = await call(h, "PUT", org(h.orgs.agua, `/agendamentos/${ag.id}`), { ativo: false, cronExpr: "0 9 * * *" });
     expect(AgendamentoResponseSchema.parse(upd.body)).toMatchObject({ ativo: false, cronExpr: "0 9 * * *" });
     expect(await h.runtime.cron.tick(new Date("2026-12-16T12:00:00Z"))).toEqual([]);
     expect((await call(h, "PUT", org(h.orgs.agua, `/agendamentos/${ag.id}`), { agentId: "nao-existe" })).status).toBe(400);
 
+    // C3: "Executar agora" na rotina bloqueada, sem MAXIMA_ROTINAS_MODO, envia uma vez.
+    const enviadas = h.queue.getOutboundJobs().length;
     const exec = await call(h, "POST", org(h.orgs.agua, `/agendamentos/${ag.id}/executar`));
     expect(exec.status).toBe(200);
+    expect(h.queue.getOutboundJobs().length - enviadas).toBe(1);
     const out = ExecutarAgendamentoResponseSchema.parse(exec.body);
     expect(out.ok).toBe(true);
     expect(out.texto).toContain("Rotina de campo pronta");
@@ -517,6 +523,36 @@ describe("GET /auth/me — e-mail de bootstrap", () => {
       await h.runtime.stop();
     }
   });
+});
+
+describe("Trava geral das rotinas (SAA-212)", () => {
+  it.each([[undefined], ["real" as const]])(
+    "MAXIMA_ROTINAS_MODO=%s: 2 Organizações e 3 rotinas ativas bloqueadas → 0 execuções, 0 envios, nenhum horário reivindicado",
+    async (rotinasModo) => {
+      const h = await createHarness({ config: rotinasModo ? { rotinasModo } : {} });
+      try {
+        expect(h.config.rotinasModo).toBe(rotinasModo ?? "desligado");
+        for (const [orgId, cronExpr] of [[h.orgs.agua, "* * * * *"], [h.orgs.agua, "30 6 * * *"], [h.orgs.luzia, "* * * * *"]] as const) {
+          await h.store.createAgendamento(orgId, { agentId: "fazenda-campo-rotina", cronExpr });
+        }
+        expect(await h.runtime.cron.tick(new Date("2026-12-16T09:30:00Z"))).toEqual([]);
+        expect(h.queue.getOutboundJobs()).toEqual([]);
+        for (const orgId of [h.orgs.agua, h.orgs.luzia]) {
+          const rotinas = await h.store.listAgendamentos(orgId, { somenteAtivos: true });
+          expect(rotinas.map((a) => [a.modoEnvio, a.ultimaExecucaoEm])).toEqual(rotinas.map(() => ["bloqueada", null]));
+          expect(await h.store.listAuditLogs(orgId, { eventType: "cron.execucao" })).toEqual([]);
+        }
+        // Defesa em profundidade: o runtime recusa a execução automática mesmo fora do dispatcher.
+        const [ag] = await h.store.listAgendamentos(h.orgs.luzia, { somenteAtivos: true });
+        const requestContext = (await h.runtime.cron.buildCronContext(ag!, new Date()))!;
+        const job = { agendamento: ag!, requestContext, firedAt: new Date(), origem: "automatica" as const };
+        await expect(h.runtime.runScheduledJob(job)).rejects.toThrow("trava geral das rotinas");
+        expect(h.queue.getOutboundJobs()).toEqual([]);
+      } finally {
+        await h.runtime.stop();
+      }
+    },
+  );
 });
 
 describe("Rotina com falha de LLM", () => {

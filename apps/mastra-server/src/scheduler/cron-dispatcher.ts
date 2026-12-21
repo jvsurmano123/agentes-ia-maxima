@@ -16,6 +16,7 @@ import type { AgendamentoOrgRecord, GovernanceStore } from "@maxima/governance-d
 import type { NivelPermissao, RequestContextData } from "@maxima/shared-types";
 import { z } from "zod";
 import { getAgentDefinition, type MaximaAgentDefinition } from "../hierarchy/catalog.js";
+import type { RotinasModo } from "./modo-envio.js";
 
 /** Usuário técnico (não humano) que representa o agendador no audit log. */
 export const SYSTEM_CRON_USER_ID = "00000000-0000-4000-8000-00000000c120";
@@ -146,6 +147,8 @@ export interface CronJobContext {
   agendamento: AgendamentoOrgRecord;
   requestContext: RequestContextData;
   firedAt: Date;
+  /** `automatica` passa pela trava geral (ADR-0024 §2); `manual` é o "Executar agora". */
+  origem: "automatica" | "manual";
 }
 
 export interface CronJobResult {
@@ -162,6 +165,8 @@ export interface CronDispatcherOptions {
   /** Organizações conhecidas pelo runtime (o GovernanceStore não lista tenants). */
   listOrganizationIds: () => readonly string[] | Promise<readonly string[]>;
   execute: (job: CronJobContext) => Promise<{ text: string }>;
+  /** Modo efetivo da rotina (scheduler/modo-envio.ts). Só `real` dispara; `simulacao` espera a SAA-214. */
+  modoEnvio: (agendamento: AgendamentoOrgRecord) => RotinasModo;
   /** Definição EFETIVA do agente no catálogo da Organização (ADR-0012). Padrão: catálogo canônico. */
   resolveDefinition?: (organizationId: string, agentId: string) => Promise<Pick<MaximaAgentDefinition, "minNivelPermissao"> | undefined>;
   now?: () => Date;
@@ -235,6 +240,8 @@ export class CronDispatcher {
             continue;
           }
           if (!due) continue;
+          // Trava antes da reivindicação: rotina travada não executa nem ocupa o horário.
+          if (this.options.modoEnvio(ag) !== "real") continue;
           if (ag.ultimaExecucaoEm && minuteKey(new Date(ag.ultimaExecucaoEm)) === minuteKey(at)) continue;
           const resultado = await this.fire(ag, at);
           if (resultado) results.push(resultado);
@@ -251,7 +258,7 @@ export class CronDispatcher {
     const base = { organizationId: ag.organizationId, agendamentoId: ag.id, agentId: ag.agentId };
     const ctx = await this.buildCronContext(ag, at);
     if (!ctx) return { ...base, ok: false, erro: "Organização do agendamento não encontrada." };
-    const job: CronJobContext = { agendamento: ag, requestContext: ctx, firedAt: at };
+    const job: CronJobContext = { agendamento: ag, requestContext: ctx, firedAt: at, origem: "automatica" };
     if (!(await this.options.store.reivindicarExecucaoAgendamento(ag.organizationId, ag.id, at))) return null;
     try {
       const out = await this.options.execute(job);
@@ -321,6 +328,8 @@ export const FollowUpOutputSchema = z.object({
 export interface FollowUpDeps {
   store: GovernanceStore;
   send: (msg: { sessionId: string; chatId: string; text: string; correlationId: string }) => Promise<void>;
+  /** Modo efetivo na hora do disparo (ADR-0024 §2). Só `real` envia. */
+  modoEnvio: (organizationId: string) => RotinasModo;
   now?: () => Date;
 }
 
@@ -345,6 +354,16 @@ export function createFollowUpWorkflow(deps: FollowUpDeps) {
     inputSchema: FollowUpScheduledSchema,
     outputSchema: FollowUpOutputSchema,
     execute: async ({ inputData }) => {
+      const modo = deps.modoEnvio(inputData.organizationId);
+      if (modo !== "real") {
+        await deps.store.appendAuditLog(inputData.organizationId, {
+          correlationId: inputData.correlationId,
+          agentId: inputData.agentId,
+          eventType: "follow_up.bloqueado",
+          payload: { chatId: inputData.chatId, modo },
+        });
+        return { organizationId: inputData.organizationId, chatId: inputData.chatId, enviado: false, enviadoEm: now().toISOString() };
+      }
       await deps.send({
         sessionId: inputData.sessionId,
         chatId: inputData.chatId,

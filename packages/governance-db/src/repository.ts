@@ -4030,6 +4030,9 @@ export class InMemoryGovernanceStore implements GovernanceStore {
       organizationId,
       ...validarAgendamento(input),
       ultimaExecucaoEm: null,
+      modoEnvio: "bloqueada",
+      modoAlteradoEm: null,
+      modoAlteradoPor: null,
     };
     bucket.agendamentos.set(record.id, clone(record));
     return record;
@@ -5188,6 +5191,7 @@ const toTela = (r: TelaVermelhaRow): TelaVermelhaRecord => ({
 const toAgendamento = (r: AgendamentoOrgRow): AgendamentoOrgRecord => ({
   ...r,
   ultimaExecucaoEm: isoOrNull(r.ultimaExecucaoEm),
+  modoAlteradoEm: isoOrNull(r.modoAlteradoEm),
 });
 const toAudit = (r: AuditLogRow): AuditLogRecord => ({ ...r, criadoEm: iso(r.criadoEm) });
 const toConversaPlayground = (r: PlaygroundConversaRow): PlaygroundConversaRecord => ({

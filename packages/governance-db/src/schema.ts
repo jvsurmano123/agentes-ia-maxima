@@ -639,9 +639,13 @@ export const agendamentosOrg = pgTable(
     payload: jsonb("payload").$type<Record<string, unknown>>().notNull().default(sql`'{}'::jsonb`),
     ativo: boolean("ativo").notNull().default(true),
     ultimaExecucaoEm: tstz("ultima_execucao_em"),
+    modoEnvio: text("modo_envio").$type<"bloqueada" | "simulacao" | "real">().notNull().default("bloqueada"),
+    modoAlteradoEm: tstz("modo_alterado_em"),
+    modoAlteradoPor: text("modo_alterado_por"),
   },
   (t) => [
     index("agendamentos_org_org_ativo_idx").on(t.organizationId, t.ativo),
+    check("agendamentos_org_modo_envio_check", sql`${t.modoEnvio} in ('bloqueada', 'simulacao', 'real')`),
     check(
       "agendamentos_org_cron_expr_check",
       sql`array_length(regexp_split_to_array(btrim(${t.cronExpr}), '\\s+'), 1) between 5 and 6`,
