@@ -142,6 +142,7 @@ import type {
   IaFuncaoRecord,
   LlmProviderId,
   ModeloRefRecord,
+  ModoEnvioRotina,
   ProvedorLlmRecord,
   ResultadoTesteConexaoInput,
   UpdateConexaoIaPatch,
@@ -428,7 +429,8 @@ export interface GovernanceStore {
   registrarExecucaoAgendamento(organizationId: string, agendamentoId: string, em?: Date): Promise<void>;
   /**
    * Reivindica o minuto de `at` de forma atômica: `true` para uma única chamada por minuto, mesmo entre
-   * instâncias. `false` = minuto já reivindicado (ou mais novo), agendamento pausado ou inexistente na Organização.
+   * instâncias. `false` = minuto já reivindicado (ou mais novo), agendamento pausado, fora do modo `real` ou
+   * inexistente na Organização. O modo é relido aqui: vale o gravado agora, não o da listagem.
    */
   reivindicarExecucaoAgendamento(organizationId: string, agendamentoId: string, at: Date): Promise<boolean>;
 
@@ -454,6 +456,8 @@ export interface GovernanceStore {
   updateConcessao(organizationId: string, concessaoId: string, patch: UpdateConcessaoPatch): Promise<ConcessaoFerramentaRecord>;
   deleteConcessao(organizationId: string, concessaoId: string): Promise<void>;
   updateAgendamento(organizationId: string, agendamentoId: string, patch: UpdateAgendamentoPatch): Promise<AgendamentoOrgRecord>;
+  /** Único caminho que muda o modo de envio; grava autor (`null` = operador dev, sem login), horário e auditoria. */
+  alterarModoEnvioAgendamento(organizationId: string, agendamentoId: string, modo: ModoEnvioRotina, autorId: string | null): Promise<AgendamentoOrgRecord>;
   deleteAgendamento(organizationId: string, agendamentoId: string): Promise<void>;
   getAgendamento(organizationId: string, agendamentoId: string): Promise<AgendamentoOrgRecord | null>;
   // Conexões e Funções de IA (migrations 0003 e 0010, ADR-0014) -------------
@@ -1770,6 +1774,24 @@ function prepararPatchConcessao(
   return {
     record: { ...parsed.data, hasSecret: atual.hasSecret || patch.secret !== undefined },
     campos: camposDoPatch(patch),
+  };
+}
+
+const MODOS_ENVIO_ROTINA: readonly ModoEnvioRotina[] = ["bloqueada", "simulacao", "real"];
+
+function prepararModoEnvio(modo: ModoEnvioRotina, autorId: string | null) {
+  if (!MODOS_ENVIO_ROTINA.includes(modo)) throw new GovernanceError("ENTRADA_INVALIDA", "Modo de envio da rotina inválido.");
+  return { modoEnvio: modo, modoAlteradoPor: autorId ?? "dev" };
+}
+
+function auditModoEnvio(anterior: AgendamentoOrgRecord, novo: ModoEnvioRotina, autorId: string | null): AppendAuditLogInput {
+  return {
+    correlationId: `governance:${anterior.id}`,
+    userId: autorId,
+    eventType: "agendamento.modo_alterado",
+    agentId: anterior.agentId,
+    sopId: anterior.sopId,
+    payload: { agendamentoId: anterior.id, autor: autorId ?? "dev", anterior: anterior.modoEnvio, novo },
   };
 }
 
@@ -4059,7 +4081,7 @@ export class InMemoryGovernanceStore implements GovernanceStore {
   async reivindicarExecucaoAgendamento(organizationId: string, agendamentoId: string, at: Date): Promise<boolean> {
     assertUuid(agendamentoId, "agendamentoId");
     const a = this.ler(organizationId).agendamentos.get(agendamentoId);
-    if (!a?.ativo || (a.ultimaExecucaoEm && new Date(a.ultimaExecucaoEm) >= inicioDoMinuto(at))) return false;
+    if (!a?.ativo || a.modoEnvio !== "real" || (a.ultimaExecucaoEm && new Date(a.ultimaExecucaoEm) >= inicioDoMinuto(at))) return false;
     a.ultimaExecucaoEm = at.toISOString();
     return true;
   }
@@ -4605,6 +4627,22 @@ export class InMemoryGovernanceStore implements GovernanceStore {
       payload: { agendamentoId, campos: camposDoPatch(patch), ativo: record.ativo, cronExpr: record.cronExpr },
     });
     return clone(record);
+  }
+
+  async alterarModoEnvioAgendamento(
+    organizationId: string,
+    agendamentoId: string,
+    modo: ModoEnvioRotina,
+    autorId: string | null,
+  ): Promise<AgendamentoOrgRecord> {
+    assertUuid(agendamentoId, "agendamentoId");
+    const mudanca = prepararModoEnvio(modo, autorId);
+    const atual = this.escrever(organizationId).agendamentos.get(agendamentoId);
+    if (!atual) throw new GovernanceError("NAO_ENCONTRADO", "Agendamento não encontrado.");
+    const audit = auditModoEnvio(atual, modo, autorId);
+    Object.assign(atual, mudanca, { modoAlteradoEm: this.now().toISOString() });
+    this.registrarAudit(organizationId, audit);
+    return clone(atual);
   }
 
   async deleteAgendamento(organizationId: string, agendamentoId: string): Promise<void> {
@@ -7015,6 +7053,7 @@ export class PostgresGovernanceStore implements GovernanceStore {
             eq(agendamentosOrg.organizationId, organizationId),
             eq(agendamentosOrg.id, agendamentoId),
             eq(agendamentosOrg.ativo, true),
+            eq(agendamentosOrg.modoEnvio, "real"),
             or(isNull(agendamentosOrg.ultimaExecucaoEm), lt(agendamentosOrg.ultimaExecucaoEm, inicioDoMinuto(at))),
           ),
         )
@@ -7430,6 +7469,24 @@ export class PostgresGovernanceStore implements GovernanceStore {
         sopId: dados.sopId,
         payload: { agendamentoId, campos: camposDoPatch(patch), ativo: dados.ativo, cronExpr: dados.cronExpr },
       });
+      return toAgendamento(salvo!);
+    });
+  }
+
+  async alterarModoEnvioAgendamento(
+    organizationId: string,
+    agendamentoId: string,
+    modo: ModoEnvioRotina,
+    autorId: string | null,
+  ): Promise<AgendamentoOrgRecord> {
+    assertUuid(agendamentoId, "agendamentoId");
+    const mudanca = prepararModoEnvio(modo, autorId);
+    return this.withTenant(organizationId, async (tx) => {
+      const where = and(eq(agendamentosOrg.organizationId, organizationId), eq(agendamentosOrg.id, agendamentoId));
+      const [row] = await tx.select().from(agendamentosOrg).where(where).for("update");
+      if (!row) throw new GovernanceError("NAO_ENCONTRADO", "Agendamento não encontrado.");
+      const [salvo] = await tx.update(agendamentosOrg).set({ ...mudanca, modoAlteradoEm: this.now() }).where(where).returning();
+      await this.audit(tx, organizationId, auditModoEnvio(toAgendamento(row), modo, autorId));
       return toAgendamento(salvo!);
     });
   }

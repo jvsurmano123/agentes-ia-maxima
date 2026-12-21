@@ -26,6 +26,7 @@ import {
   type UsuarioRecord,
 } from "@maxima/governance-db";
 import {
+  AlterarModoEnvioRequestSchema,
   AtribuirPapelRequestSchema,
   AtualizarWhatsappConversaRequestSchema,
   AuthMeQuerySchema,
@@ -191,6 +192,7 @@ function toAgendamento(a: AgendamentoOrgRecord): AgendamentoResponse {
     timezone: a.timezone,
     payload: a.payload ?? {},
     ativo: a.ativo,
+    modoEnvio: a.modoEnvio,
     ultimaExecucaoEm: a.ultimaExecucaoEm,
   };
 }
@@ -1219,6 +1221,17 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
     runtime.registerOrganization(orgId);
     return c.json(toAgendamento(ag));
   });
+  admin.put(
+    "/organizacoes/:orgId/agendamentos/:agendamentoId/modo-envio",
+    requireNivel(4, { store, manager }, { acao: "Mudar modo de envio da rotina", organizationId: (c) => c.req.param("orgId")! }),
+    async (c) => {
+      const { modoEnvio } = await body(c, AlterarModoEnvioRequestSchema);
+      const operador = c.get("operadorResolvido");
+      const autorId = operador?.tipo === "equipe" ? operador.ref.userId : null;
+      const ag = await store.alterarModoEnvioAgendamento(c.req.param("orgId"), c.req.param("agendamentoId"), modoEnvio, autorId);
+      return c.json(toAgendamento(ag));
+    },
+  );
   admin.delete("/organizacoes/:orgId/agendamentos/:agendamentoId", async (c) => {
     await store.deleteAgendamento(c.req.param("orgId"), c.req.param("agendamentoId"));
     return c.json({ ok: true });

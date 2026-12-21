@@ -383,11 +383,12 @@ describe("API de Administração completa", () => {
     expect(ag).toMatchObject({ timezone: "America/Sao_Paulo", ativo: true, ultimaExecucaoEm: null });
 
     // SAA-212: a rotina nasce bloqueada e o cron não a dispara às 06:30 de Brasília (09:30Z).
-    expect((await h.store.listAgendamentos(h.orgs.agua)).find((a) => a.id === ag.id)?.modoEnvio).toBe("bloqueada");
+    expect(ag.modoEnvio).toBe("bloqueada");
     expect(await h.runtime.cron.tick(new Date("2026-12-16T09:30:00Z"))).toEqual([]);
 
-    const upd = await call(h, "PUT", org(h.orgs.agua, `/agendamentos/${ag.id}`), { ativo: false, cronExpr: "0 9 * * *" });
-    expect(AgendamentoResponseSchema.parse(upd.body)).toMatchObject({ ativo: false, cronExpr: "0 9 * * *" });
+    const upd = await call(h, "PUT", org(h.orgs.agua, `/agendamentos/${ag.id}`), { ativo: false, cronExpr: "0 9 * * *", modoEnvio: "real" });
+    // SAA-226: a edição comum ignora `modoEnvio`; só a rota própria, de Nível 4, muda o modo.
+    expect(AgendamentoResponseSchema.parse(upd.body)).toMatchObject({ ativo: false, cronExpr: "0 9 * * *", modoEnvio: "bloqueada" });
     expect(await h.runtime.cron.tick(new Date("2026-12-16T12:00:00Z"))).toEqual([]);
     expect((await call(h, "PUT", org(h.orgs.agua, `/agendamentos/${ag.id}`), { agentId: "nao-existe" })).status).toBe(400);
 
@@ -749,5 +750,46 @@ describe("SAA-100 · Nível 4 nas escritas de usuários, papéis, concessões e 
     expect((await callNivel("DELETE", rota, N4)).status).toBe(200);
     expect(h.runtime.channel.getRiskProfile("maxima-comercial")).toBeUndefined();
     await conferirAuditoria();
+  });
+});
+
+describe("SAA-226 · modo de envio da rotina só com Nível 4", () => {
+  const N4 = "11111111-1111-4111-8111-111111111111";
+  const N3 = "33333333-3333-4333-8333-333333333333";
+
+  it("Nível 3 recebe 403, outra Organização 404, valor inválido 400; Nível 4 muda com auditoria e o GET expõe", async () => {
+    const h = await createHarness();
+    try {
+      const usuarios = await h.store.listUsuarios(h.orgs.maxima);
+      const marcelo = usuarios.find((x) => x.nome.startsWith("Marcelo"))!;
+      const renan = usuarios.find((x) => x.nome.startsWith("Renan"))!;
+      await h.store.updateUsuario(h.orgs.maxima, marcelo.id, { authUserId: N4 });
+      await h.store.updateUsuario(h.orgs.maxima, renan.id, { authUserId: N3 });
+      const carteira = (await h.store.listCarteirasDaOrg(h.orgs.maxima)).find((c) => c.usuarioId === renan.id && c.targetOrganizationId === h.orgs.agua)!;
+      await h.store.updateCarteira(h.orgs.maxima, carteira.id, 3);
+      const ag = await h.store.createAgendamento(h.orgs.agua, { agentId: "fazenda-campo-rotina", cronExpr: "0 7 * * *" });
+      const mudar = async (orgId: string, operador: string, payload: unknown) =>
+        (await call(h, "PUT", org(orgId, `/agendamentos/${ag.id}/modo-envio`), payload, operador)).status;
+      const modoNoGet = async () => {
+        const { agendamentos } = (await call(h, "GET", org(h.orgs.agua, "/agendamentos"), undefined, N4)).body as { agendamentos: Array<{ id: string; modoEnvio: string }> };
+        return agendamentos.find((a) => a.id === ag.id)?.modoEnvio;
+      };
+
+      expect(await mudar(h.orgs.agua, N3, { modoEnvio: "simulacao" })).toBe(403);
+      expect(await mudar(h.orgs.luzia, N4, { modoEnvio: "simulacao" })).toBe(404);
+      for (const invalido of [{ modoEnvio: "ligado" }, {}, { modoEnvio: "real", ativo: true }]) expect(await mudar(h.orgs.agua, N4, invalido)).toBe(400);
+      // Carteira Nível 4 só nesta fazenda não vale pelo caminho de outra.
+      await h.store.updateCarteira(h.orgs.maxima, carteira.id, 4);
+      expect(await mudar(h.orgs.luzia, N3, { modoEnvio: "simulacao" })).toBe(403);
+      expect(await modoNoGet()).toBe("bloqueada");
+
+      expect(await mudar(h.orgs.agua, N4, { modoEnvio: "simulacao" })).toBe(200);
+      expect(await modoNoGet()).toBe("simulacao");
+      expect(await h.store.listAuditLogs(h.orgs.agua, { eventType: "agendamento.modo_alterado" })).toMatchObject([
+        { userId: marcelo.id, payload: { agendamentoId: ag.id, autor: marcelo.id, anterior: "bloqueada", novo: "simulacao" } },
+      ]);
+    } finally {
+      await h.runtime.stop();
+    }
   });
 });

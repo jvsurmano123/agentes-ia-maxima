@@ -777,6 +777,7 @@ function contratoGovernanceStore(nome: string, obterStore: () => GovernanceStore
       const store = obterStore();
       const m = await semear(store);
       const ag = await store.createAgendamento(m.fazA.id, { agentId: "fazenda-recria-suplementacao", cronExpr: "* * * * *" });
+      await store.alterarModoEnvioAgendamento(m.fazA.id, ag.id, "real", null);
       const reivindicar = (orgId: string, iso: string) => store.reivindicarExecucaoAgendamento(orgId, ag.id, new Date(iso));
       const ultima = async () => (await store.listAgendamentos(m.fazA.id))[0]!.ultimaExecucaoEm;
 
@@ -801,6 +802,7 @@ function contratoGovernanceStore(nome: string, obterStore: () => GovernanceStore
       const store = obterStore();
       const { fazA, fazB } = await semear(store);
       const ag = await store.createAgendamento(fazA.id, { agentId: "fazenda-recria-suplementacao", cronExpr: "* * * * *", ativo });
+      await store.alterarModoEnvioAgendamento(fazA.id, ag.id, "real", null);
       return {
         registrar: (iso: string, orgId = fazA.id, id = ag.id) => store.registrarExecucaoAgendamento(orgId, id, new Date(iso)),
         reivindicar: (iso: string) => store.reivindicarExecucaoAgendamento(fazA.id, ag.id, new Date(iso)),
@@ -848,6 +850,26 @@ function contratoGovernanceStore(nome: string, obterStore: () => GovernanceStore
     const esperado = { modoEnvio: "bloqueada", modoAlteradoEm: null, modoAlteradoPor: null };
     expect(ag).toMatchObject(esperado);
     expect((await store.listAgendamentos(fazA.id))[0]).toMatchObject(esperado);
+  });
+
+  it(`${nome} — mudar o modo de envio grava autor, horário e auditoria com antes e depois (SAA-226)`, async () => {
+    const store = obterStore();
+    const { fazA, fazB, diretorMaxima } = await semear(store);
+    const ag = await store.createAgendamento(fazA.id, { agentId: "fazenda-recria-suplementacao", cronExpr: "* * * * *" });
+    const gravado = async () => (await store.listAgendamentos(fazA.id))[0]!;
+    const eventos = () => store.listAuditLogs(fazA.id, { eventType: "agendamento.modo_alterado" });
+
+    await expectGovErr(store.alterarModoEnvioAgendamento(fazB.id, ag.id, "real", diretorMaxima.id), "NAO_ENCONTRADO");
+    await expectGovErr(store.alterarModoEnvioAgendamento(fazA.id, ag.id, "ligado" as "real", diretorMaxima.id), "ENTRADA_INVALIDA");
+    expect(await gravado()).toMatchObject({ modoEnvio: "bloqueada", modoAlteradoEm: null, modoAlteradoPor: null });
+    expect(await eventos()).toEqual([]);
+
+    const salvo = await store.alterarModoEnvioAgendamento(fazA.id, ag.id, "simulacao", diretorMaxima.id);
+    expect(salvo).toMatchObject({ modoEnvio: "simulacao", modoAlteradoPor: diretorMaxima.id, modoAlteradoEm: expect.any(String) });
+    expect(await gravado()).toEqual(salvo);
+    expect(await eventos()).toMatchObject([
+      { userId: diretorMaxima.id, payload: { agendamentoId: ag.id, autor: diretorMaxima.id, anterior: "bloqueada", novo: "simulacao" } },
+    ]);
   });
 }
 
@@ -1211,6 +1233,7 @@ describe.skipIf(!PG_URL)("PostgresGovernanceStore (Postgres real)", () => {
   it("reivindicações cruzadas à força: todas partem do mesmo estado e só uma vence (SAA-204)", async () => {
     const m = await semear(store);
     const ag = await store.createAgendamento(m.fazA.id, { agentId: "fazenda-recria-suplementacao", cronExpr: "* * * * *" });
+    await store.alterarModoEnvioAgendamento(m.fazA.id, ag.id, "real", null);
     const application_name = `saa204-${randomBytes(6).toString("hex")}`;
     const poolCruzado = new pg.Pool({ connectionString: PG_URL, application_name });
     const cruzado = new PostgresGovernanceStore({ pool: poolCruzado, vaultKey: KEY_HEX });

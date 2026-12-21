@@ -293,6 +293,12 @@ function groupMsg(phone: string, text: string): InboundChannelMessage {
 
 /** Organizações (distintas) que chegaram ao `ToolRegistry.resolveToolsForContext`. O Mastra resolve
  *  as tools dinâmicas a cada passo do loop do agente, por isso comparamos o conjunto. */
+/** Rotina nasce `bloqueada` (SAA-212); aqui o disparo automático precisa dela em `real`. */
+async function criarRotinaReal(h: Harness, orgId: string, input: Parameters<InMemoryGovernanceStore["createAgendamento"]>[1]) {
+  const ag = await h.store.createAgendamento(orgId, input);
+  return h.store.alterarModoEnvioAgendamento(orgId, ag.id, "real", null);
+}
+
 function resolvedOrgIds(h: Harness): string[] {
   const ids = h.resolveSpy.mock.calls.map(
     (c: unknown[]) => (c[0] as { requestContext: { organizationId: string } }).requestContext.organizationId,
@@ -717,8 +723,8 @@ describe("@maxima/mastra-server", () => {
         nome: "Máxima · Financeiro",
         sessionId: "maxima-interno",
       });
-      await h.store.createAgendamento(h.fx.boaVista, { agentId: "fazenda-recria-suplementacao", cronExpr: "0 6 * * *", timezone: "America/Sao_Paulo" });
-      await h.store.createAgendamento(h.fx.maxima, { agentId: "max-caixa-orcamento", cronExpr: "0 6 * * 1-5", timezone: "America/Sao_Paulo" });
+      await criarRotinaReal(h, h.fx.boaVista, { agentId: "fazenda-recria-suplementacao", cronExpr: "0 6 * * *", timezone: "America/Sao_Paulo" });
+      await criarRotinaReal(h, h.fx.maxima, { agentId: "max-caixa-orcamento", cronExpr: "0 6 * * 1-5", timezone: "America/Sao_Paulo" });
       const seen: Array<{ org: string; ctxOrg: string; target: string | null; carteira: number; user: string }> = [];
       // Trava aberta só neste dispatcher: o teste cobre o roteamento, que é o mesmo do "Executar agora".
       const dispatcher = new CronDispatcher({
@@ -766,7 +772,7 @@ describe("@maxima/mastra-server", () => {
         execute: (job) => h.runtime.runScheduledJob({ ...job, origem: "manual" }),
       });
       // A Máxima não tem Grupo de Área: a rotina falha antes de chamar o modelo.
-      await h.store.createAgendamento(h.fx.maxima, { agentId: "max-caixa-orcamento", cronExpr: "0 6 * * *", timezone: "America/Sao_Paulo" });
+      await criarRotinaReal(h, h.fx.maxima, { agentId: "max-caixa-orcamento", cronExpr: "0 6 * * *", timezone: "America/Sao_Paulo" });
       const antes = h.executorCalls.length;
       const [falha] = await dispatcher.tick(new Date("2026-12-17T09:00:00Z"));
       expect(falha?.ok).toBe(false);
@@ -776,7 +782,7 @@ describe("@maxima/mastra-server", () => {
 
       // Destino "privado de uma pessoa": vai pelo Número da Máxima para o WhatsApp dela.
       await h.store.registrarSessaoWaha(h.fx.maxima, { sessionName: "maxima-interno", riskProfile: "internal" });
-      await h.store.createAgendamento(h.fx.maxima, {
+      await criarRotinaReal(h, h.fx.maxima, {
         agentId: "max-caixa-orcamento",
         cronExpr: "0 7 * * *",
         timezone: "America/Sao_Paulo",
@@ -794,7 +800,7 @@ describe("@maxima/mastra-server", () => {
         nome: "Boa Vista · Pausado",
         sessionId: "maxima-fazendas",
       });
-      await h.store.createAgendamento(h.fx.boaVista, {
+      await criarRotinaReal(h, h.fx.boaVista, {
         agentId: "fazenda-recria-suplementacao",
         cronExpr: "0 8 * * *",
         timezone: "America/Sao_Paulo",
