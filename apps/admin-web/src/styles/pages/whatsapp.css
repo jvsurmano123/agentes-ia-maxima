@@ -224,7 +224,7 @@
   background: var(--bg-subtle);
 }
 .wa-tabela-row:focus-visible {
-  outline: 2px solid var(--accent-ring);
+  outline: 2px solid var(--accent-text);
   outline-offset: -2px;
 }
 .wa-tabela-row.is-aguardando {
@@ -495,7 +495,7 @@
 }
 .wa-passo.is-ativo .wa-passo-num {
   background: var(--accent);
-  color: #fff;
+  color: var(--accent-foreground);
 }
 .wa-passo.is-feito .wa-passo-num {
   background: var(--green-soft);
