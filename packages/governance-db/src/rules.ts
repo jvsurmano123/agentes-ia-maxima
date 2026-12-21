@@ -138,7 +138,36 @@ export function secretAad(organizationId: string, concessaoId: string): string {
   return `concessoes_ferramenta:${organizationId}:${concessaoId}`;
 }
 
-export function maxNivelDosPapeis(papeis: readonly Pick<PapelRecord, "nivelPermissao">[]): NivelPermissao {
+/** Alvo do recorte por Unidade/Centro de Custo (ADR-0023); omitido = plataforma/Organização inteira. */
+export interface EscopoNivel {
+  unidadeId?: string;
+  centroCustoId?: string;
+}
+
+type PapelComEscopo = Pick<PapelRecord, "nivelPermissao" | "unidadeIds" | "centroCustoIds">;
+
+function cobreAlvo(ids: readonly string[], alvo: string | undefined): boolean {
+  return alvo === undefined || ids.length === 0 || ids.some((id) => id.toLowerCase() === alvo.toLowerCase());
+}
+
+/** Regra única do recorte (ADR-0023): [] = irrestrito; alvo de Unidade/CC fail-closed; sem alvo só irrestrito. */
+export function papelCobreEscopo(papel: Pick<PapelRecord, "unidadeIds" | "centroCustoIds">, escopo: EscopoNivel = {}): boolean {
+  const { unidadeId, centroCustoId } = escopo;
+  if (unidadeId === undefined && centroCustoId === undefined) return papel.unidadeIds.length === 0 && papel.centroCustoIds.length === 0;
+  if (unidadeId !== undefined && !cobreAlvo(papel.unidadeIds, unidadeId)) return false;
+  if (unidadeId !== undefined && centroCustoId === undefined && papel.centroCustoIds.length > 0) return false;
+  if (centroCustoId !== undefined && !cobreAlvo(papel.centroCustoIds, centroCustoId)) return false;
+  return true;
+}
+
+export function maxNivelDosPapeis(papeis: readonly PapelComEscopo[], escopo: EscopoNivel = {}): NivelPermissao {
+  let max = 0;
+  for (const p of papeis) if (papelCobreEscopo(p, escopo) && p.nivelPermissao > max) max = p.nivelPermissao;
+  return max as NivelPermissao;
+}
+
+/** Maior nível entre os Papéis, sem recorte de escopo (exibição e contexto de conversa). */
+export function nivelMaximoDosPapeis(papeis: readonly Pick<PapelRecord, "nivelPermissao">[]): NivelPermissao {
   let max = 0;
   for (const p of papeis) if (p.nivelPermissao > max) max = p.nivelPermissao;
   return max as NivelPermissao;

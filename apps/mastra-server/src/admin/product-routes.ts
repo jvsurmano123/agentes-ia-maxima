@@ -13,6 +13,7 @@ import type { Context, Hono } from "hono";
 import {
   GovernanceError,
   maxNivelDosPapeis,
+  nivelMaximoDosPapeis,
   type AgendamentoOrgRecord,
   type AuditLogRecord,
   type CarteiraDetalhadaRecord,
@@ -345,7 +346,7 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
     const out: UsuarioComPapeis[] = await Promise.all(
       usuarios.map(async (u) => {
         const papeis = await store.listPapeisDoUsuario(orgId, u.id);
-        return { ...toUsuario(u), papeis: papeis.map(toPapel), maxNivelPermissao: papeis.length ? maxNivelDosPapeis(papeis) : null };
+        return { ...toUsuario(u), papeis: papeis.map(toPapel), maxNivelPermissao: papeis.length ? nivelMaximoDosPapeis(papeis) : null };
       }),
     );
     return c.json({ usuarios: out });
@@ -1390,7 +1391,7 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
             slug: propria.slug,
             nome: propria.nome,
             tipo: propria.tipo,
-            nivelPermissao: maxNivelDosPapeis(papeis),
+            nivelPermissao: nivelMaximoDosPapeis(papeis),
             via: "propria",
           });
         }

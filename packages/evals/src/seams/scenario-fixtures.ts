@@ -358,7 +358,7 @@ export async function createCanonicalScenarioFixture(
     nivel4Diretor: await store.createPapel(maxima.id, {
       nome: "Diretoria Executiva Máxima",
       nivelPermissao: 4,
-      unidadeIds: [maximaMatriz.id, maximaFabrica.id],
+      unidadeIds: [],
     }),
   };
 

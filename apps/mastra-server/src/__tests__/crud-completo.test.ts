@@ -6,12 +6,14 @@
  * roteirizados. As regras de proteção/conflito são do store; aqui exercitamos o contrato
  * HTTP (status, formato `{ error, mensagem }`, efeito visível no GET e no runtime).
  */
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
+import { Hono, type Context } from "hono";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { InMemoryChannelDriver, InMemoryMessageQueue } from "@maxima/channel-whatsapp";
-import { InMemoryGovernanceStore } from "@maxima/governance-db";
+import { GovernanceError, InMemoryGovernanceStore } from "@maxima/governance-db";
 import { CarteiraDetalhadaSchema, PapelResponseSchema, UsuarioComPapeisSchema } from "@maxima/shared-types";
 import { ToolRegistry } from "@maxima/tool-registry";
+import { requireNivel } from "../admin/require-nivel.js";
 import { createApp } from "../app.js";
 import { createTestConfig, type MaximaServerConfig } from "../config.js";
 import { bootstrapOrganizations } from "../dev-seed.js";
@@ -247,7 +249,7 @@ describe("CRUD completo (migration 0004)", () => {
         operador: expect.stringMatching(/^Renan/),
         decisao: "negado",
         nivelExigido: 4,
-        nivelEfetivo: 2,
+        nivelEfetivo: 0,
         metodo: "DELETE",
         rota: org(h.orgs.luzia),
         escopo: "interno",
@@ -285,6 +287,96 @@ describe("CRUD completo (migration 0004)", () => {
       },
     });
     expect(await h.store.listAuditLogs(h.orgs.maxima, { eventType: "organizacao.excluida" })).toHaveLength(1);
+  });
+
+  describe("SAA-195 · recorte de Nível por Unidade/Centro de Custo", () => {
+    async function criarRestritos() {
+      const maxima = h.orgs.maxima;
+      const unidadeA = (await h.store.listUnidades(maxima)).find((u) => u.nome === "Fábrica Goiânia")!;
+      const unidadeB = (await h.store.listUnidades(maxima)).find((u) => u.nome === "Sede Consultoria Goiânia")!;
+      const ccX = randomUUID();
+      const criar = async (nome: string, escopo: { unidadeIds?: string[]; centroCustoIds?: string[] }) => {
+        const telefone = `5562${String(randomBytes(4).readUInt32BE(0) % 1_000_000_000).padStart(9, "0")}`;
+        const u = await h.store.createUsuario(maxima, { nome, telefoneWhatsapp: telefone });
+        const p = await h.store.createPapel(maxima, { nome: `${nome} papel`, nivelPermissao: 4, ...escopo });
+        await h.store.atribuirPapel(maxima, u.id, p.id);
+        const authUserId = randomUUID();
+        await h.store.updateUsuario(maxima, u.id, { authUserId });
+        return { u, authUserId };
+      };
+      return {
+        unidadeA,
+        unidadeB,
+        ccX,
+        unidade: await criar("Restrito Unidade", { unidadeIds: [unidadeA.id] }),
+        cc: await criar("Restrito CC", { centroCustoIds: [ccX] }),
+      };
+    }
+
+    function appComEscopo(authUserId: string, nivel: 2 | 4, organizationId: string) {
+      const app = new Hono();
+      app.onError((err, c) =>
+        c.json({ error: err instanceof GovernanceError ? err.code : "ERRO" }, err instanceof GovernanceError && err.code === "NIVEL_INSUFICIENTE" ? 403 : 500),
+      );
+      app.use("*", async (c, next) => {
+        c.set("operadorResolvido", await h.runtime.agentManager.resolverOperador(authUserId));
+        await next();
+      });
+      const escopo = (c: Context) => ({
+        ...(c.req.query("unidadeId") ? { unidadeId: c.req.query("unidadeId") } : {}),
+        ...(c.req.query("centroCustoId") ? { centroCustoId: c.req.query("centroCustoId") } : {}),
+      });
+      app.post("/nivel", requireNivel(nivel, { store: h.store, manager: h.runtime.agentManager }, { organizationId, escopo }), (c) =>
+        c.json({ ok: true }),
+      );
+      return app;
+    }
+
+    it("C4-1: Nível 4 restrito a 1 Unidade recebe 403 no DELETE de Organização e não vira I4 em cliente", async () => {
+      const r = await criarRestritos();
+      const del = await h.app.request(org(h.orgs.luzia), { method: "DELETE", headers: { ...AUTH, "x-operator-id": r.unidade.authUserId } });
+      expect(del.status).toBe(403);
+      expect(await del.json()).toMatchObject({ error: "NIVEL_INSUFICIENTE" });
+      expect((await call(h, "GET", org(h.orgs.luzia))).status).toBe(200);
+      const audit = await h.store.listAuditLogs(h.orgs.maxima, { eventType: "admin.autorizacao_nivel" });
+      expect(audit[0]).toMatchObject({
+        userId: r.unidade.u.id,
+        payload: { decisao: "negado", nivelExigido: 4, nivelEfetivo: 0, escopo: "interno" },
+      });
+      const cliente = await appComEscopo(r.unidade.authUserId, 4, h.orgs.agua).request("/nivel", { method: "POST" });
+      expect(cliente.status).toBe(403);
+    });
+
+    it("C4-2/3: Unidade A passa e B falha; CC X passa, CC Y e Unidade inteira sem CC falham; audit registra o alvo", async () => {
+      const r = await criarRestritos();
+      const u = appComEscopo(r.unidade.authUserId, 4, h.orgs.maxima);
+      expect((await u.request(`/nivel?unidadeId=${r.unidadeA.id}`, { method: "POST" })).status).toBe(200);
+      expect((await u.request(`/nivel?unidadeId=${r.unidadeB.id}`, { method: "POST" })).status).toBe(403);
+      const cc = appComEscopo(r.cc.authUserId, 4, h.orgs.maxima);
+      expect((await cc.request(`/nivel?centroCustoId=${r.ccX}`, { method: "POST" })).status).toBe(200);
+      expect((await cc.request(`/nivel?centroCustoId=${randomUUID()}`, { method: "POST" })).status).toBe(403);
+      expect((await cc.request(`/nivel?unidadeId=${r.unidadeA.id}`, { method: "POST" })).status).toBe(403);
+      const logs = await h.store.listAuditLogs(h.orgs.maxima, { eventType: "admin.autorizacao_nivel" });
+      const payloads = logs.map((l) => l.payload as { unidadeId?: string; centroCustoId?: string; decisao?: string });
+      expect(payloads.some((p) => p.unidadeId === r.unidadeA.id && p.decisao === "permitido")).toBe(true);
+      expect(payloads.some((p) => p.centroCustoId === r.ccX && p.decisao === "permitido")).toBe(true);
+    });
+
+    it("C4-4/5: Nível 4 irrestrito passa em plataforma, Unidade e CC; Carteira em cliente mantém o nível", async () => {
+      const r = await criarRestritos();
+      const marcelo = (await h.store.listUsuarios(h.orgs.maxima)).find((x) => x.nome.startsWith("Marcelo"))!;
+      const authM = "99999999-9999-4999-8999-999999999999";
+      await h.store.updateUsuario(h.orgs.maxima, marcelo.id, { authUserId: authM });
+      const irrestrito = appComEscopo(authM, 4, h.orgs.maxima);
+      expect((await irrestrito.request("/nivel", { method: "POST" })).status).toBe(200);
+      expect((await irrestrito.request(`/nivel?unidadeId=${r.unidadeA.id}`, { method: "POST" })).status).toBe(200);
+      expect((await irrestrito.request(`/nivel?centroCustoId=${r.ccX}`, { method: "POST" })).status).toBe(200);
+      const renan = (await h.store.listUsuarios(h.orgs.maxima)).find((x) => x.nome.startsWith("Renan"))!;
+      const authR = "77777777-7777-4777-8777-777777777777";
+      await h.store.updateUsuario(h.orgs.maxima, renan.id, { authUserId: authR });
+      expect((await appComEscopo(authR, 2, h.orgs.agua).request("/nivel", { method: "POST" })).status).toBe(200);
+      expect((await appComEscopo(authR, 4, h.orgs.agua).request("/nivel", { method: "POST" })).status).toBe(403);
+    });
   });
 
   // -------------------------------------------------------------------------
