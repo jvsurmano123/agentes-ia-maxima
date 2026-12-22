@@ -113,7 +113,8 @@ import {
   type CronJobContext,
   type CronJobOutput,
 } from "./scheduler/cron-dispatcher.js";
-import { criarGuardaMemoria, type GuardaDeProvas } from "./acoes/guarda.js";
+import { duvidaPeloAuditor } from "./acoes/duvida.js";
+import { guardaDeProvasDe, type GuardaDeProvas } from "./acoes/guarda.js";
 import { MAXIMA_MENSAGEM_KEY, type MensagemEmAtendimento } from "./acoes/avisar.js";
 import type { DuvidaDoModelo } from "./acoes/prova.js";
 import type { EntradaDaConversa, RespostaDaConversa } from "./conversa/contrato.js";
@@ -599,6 +600,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     memory,
     deterministicTools: ALL_DETERMINISTIC_TOOLS,
     architectTools,
+    now,
   };
   const agents = createHierarchyAgents(factoryDeps);
   const getAgent = (id: string): Agent => {
@@ -1319,6 +1321,8 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
         skipOutboundHistory?: boolean;
         /** Mensagens separadas, na ordem. Ausente = a `resposta` numa só. */
         textos?: readonly string[];
+        /** Códigos de pedido na `resposta`: quem recebe lê, o histórico não guarda. */
+        codigos?: readonly string[];
       };
     const finish = async (partial: Partial0): Promise<InboundHandlingResult> => {
       const kind = (toolId: string) => (deterministicIds.has(toolId) ? ("deterministica" as const) : ("externa" as const));
@@ -1399,6 +1403,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
               result.routing?.specialistId ??
               result.routing?.directorId ??
               result.targetAgentId;
+            const resposta = (partial.codigos ?? []).reduce((texto, codigo) => texto.replaceAll(codigo, "••••"), result.resposta);
             try {
               await store.registrarMensagemWhatsapp(persistOrg, {
                 sessionName: msg.sessionId,
@@ -1414,14 +1419,14 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
                 // Id da 1ª bolha: responder a ela (citação) chama o Max no grupo.
                 ...(providerMessageIds[0] ? { providerMessageId: providerMessageIds[0] } : {}),
                 correlationId,
-                texto: result.resposta,
+                texto: resposta,
                 statusExecucao: result.status,
                 statusEntrega,
                 erroEntrega: deliveryError,
                 agenteId: agentePrincipal,
                 modeloUsado: result.modelUsed,
                 latenciaMs: latencyMs,
-                raioX: fullResult,
+                raioX: { ...fullResult, resposta },
                 eventos: recordedEvents,
               });
             } catch (err) {
@@ -2235,6 +2240,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
           return finish({
             status: "aguardando_aprovacao",
             resposta: await responderAberturas(effOrg, crit.aberturas),
+            codigos: crit.aberturas.map((a) => a.pedido.codigo),
             organizationId: ctx.organizationId,
             effectiveOrganizationId: effOrg,
             routing,
@@ -2307,6 +2313,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
         return finish({
           status: "aguardando_aprovacao",
           resposta: await responderAberturas(effOrg, aberturas),
+          codigos: aberturas.map((a) => a.pedido.codigo),
           organizationId: ctx.organizationId,
           effectiveOrganizationId: effOrg,
           routing,
@@ -2498,10 +2505,16 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     ...(options.limiteEnvioRotinasMs !== undefined ? { limiteEnvioMs: options.limiteEnvioRotinasMs } : {}),
   });
 
+  // Modelo injetado (testes e simulador) só opina sobre a prova quando a dúvida também vem injetada.
+  const lerPeloAuditor = duvidaPeloAuditor(modelResolver);
+  const duvidaDoModelo: DuvidaDoModelo | undefined =
+    options.duvidaDoModelo ??
+    (options.modelResolver ? undefined : async (prova) => (await centralIa.temModelo("auditor")) && lerPeloAuditor(prova));
+
   const conversa: ConversaLigada = operacao.ligarConversa({
     executor: executorDeLiberacao,
-    guarda: options.guardaDeProvas ?? criarGuardaMemoria(),
-    ...(options.duvidaDoModelo ? { duvidaDoModelo: options.duvidaDoModelo } : {}),
+    guarda: options.guardaDeProvas ?? guardaDeProvasDe(config),
+    ...(duvidaDoModelo ? { duvidaDoModelo } : {}),
     escolhaDeFazenda: async ({ msg, pessoa }) =>
       !msg.isGroup && pessoa !== null && (await perguntaDeFazenda(pessoa.organizationId, [pessoa.organizationId, pessoa.usuarioId, msg.chatId].join(":"))) !== null,
     responderNoPrivado: ({ msg, correlationId }, textos) => responderNoPrivadoDe(msg, textos, correlationId),

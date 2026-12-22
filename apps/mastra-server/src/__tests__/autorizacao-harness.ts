@@ -2,7 +2,7 @@
  * Montagem comum dos testes de autorização do Admin: driver em memória, sem rede. Com
  * `emCadaStore`, a mesma suíte roda no store em memória e, com GOVERNANCE_DB_TEST_URL, no Postgres.
  */
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomBytes, randomInt, randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import { InMemoryChannelDriver, InMemoryMessageQueue, type SessionStatus } from "@maxima/channel-whatsapp";
 import {
@@ -207,6 +207,8 @@ export interface OperadorTeste {
 }
 
 let sequencia = 0;
+/** Os arquivos de teste dividem o mesmo Postgres, e o telefone é único no banco inteiro. */
+const faixa = String(randomInt(1e6)).padStart(6, "0");
 /** Pessoa da equipe Máxima com login, um Papel irrestrito e, se informada, a Carteira. */
 export async function criarOperador(
   store: GovernanceStore,
@@ -217,7 +219,7 @@ export async function criarOperador(
   sequencia += 1;
   const { id } = await store.createUsuario(internaId, {
     nome: `Operador ${sequencia}`,
-    telefoneWhatsapp: `55000${String(sequencia).padStart(8, "0")}`,
+    telefoneWhatsapp: `5500${faixa}${String(sequencia).padStart(3, "0")}`,
   });
   const papel = await store.createPapel(internaId, { nome: `Papel ${sequencia}`, nivelPermissao: nivelInterno });
   await store.atribuirPapel(internaId, id, papel.id);

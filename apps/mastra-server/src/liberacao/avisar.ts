@@ -202,7 +202,7 @@ export function criarAvisos({ store, porteiro, agora }: DepsDosAvisos): AvisosDa
           sensivel: true,
           nivelMinimo: m.nivelMinimo ?? 0,
           chaveIdempotencia: `liberacao:${p.id}:${para.usuarioId}:${m.chave}`,
-          origem: "liberacao",
+          origem: `liberacao:${p.id}`,
           correlationId: p.workflowRunId,
         },
         {

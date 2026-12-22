@@ -86,6 +86,8 @@ Sem resposta, nada é feito. Vale até hoje às 22h40.`);
       expect(texto, s).not.toMatch(/12345|45-6|0001|exemplo\.|123e|abc123|90000/);
     }
     expect(limparCampo("Conta de luz, 20/12/2026, R$ 1.240,00", 60)).toBe("Conta de luz, 20/12/2026, R$ 1.240,00");
+    expect(limparCampo("Escreva para ana.lima@exemplo.com hoje", 60)).toBe("Escreva para … hoje");
+    expect(limparCampo("Bom dia, @Bento (@Max). Reunião às 9h", 60)).toBe("Bom dia, @Bento (@Max). Reunião às 9h");
   });
 
   it("caso:C13 antes do SIM, repete ação, valor e destino do aviso", () => {
