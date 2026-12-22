@@ -194,7 +194,7 @@ async function montarComFerramentas() {
     nome: "Fonte de tratos",
     modo: "leitura",
     capabilities: ["fonte_tratos"],
-    config: { baseUrl: "https://fonte.test/api", description: "Consulta os tratos", method: "GET", path: "/tratos", params: { curral: { type: "string" } } },
+    config: { baseUrl: "https://fonte.test/api", description: "Consulta os tratos", method: "GET", path: "/tratos", params: { curral: { type: "string" } }, camposDoModelo: ["curral"] },
   });
   await store.createConcessao(fazenda, {
     ...externa,

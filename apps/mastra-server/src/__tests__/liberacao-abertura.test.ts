@@ -5,7 +5,7 @@ import type { PlaygroundRunEvent } from "@maxima/shared-types";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { getRunState, registerWorkflowEmitter, type ToolExecutionRecord } from "../context.js";
 import { abrirPedidosDasFerramentas } from "../liberacao/abrir.js";
-import { montarResponsaveis } from "../liberacao/responsaveis.js";
+import { montarResponsaveis, responsaveisDosAbertos } from "../liberacao/responsaveis.js";
 import { createThreeLayerAuditWorkflow, RESPOSTA_RETIDA, type CriticalWorkflowInput, type CriticalWorkflowOutput } from "../workflows/three-layer-audit.js";
 import { AGENTE, contrato, LANCAR, PAGAR, ref, TITULO, type Cenario } from "./execucao-harness.js";
 
@@ -116,9 +116,34 @@ contrato("Abertura do pedido", (obter) => {
   it("escrita sem ação declarada e com auditor divergente não executa só com a liberação da Máxima", async () => {
     const pedido = await c.travar(TITULO, DIVERGENTE, LANCAR);
     expect(pedido).toMatchObject({ acaoIrreversivel: null, fase: "auditor", ferramenta: LANCAR });
-    await c.liberar(c.consultor, pedido);
+    const daMaxima = await c.liberar(c.consultor, pedido);
     await c.executar(pedido);
     expect(c.erp.chamadas).toEqual([]);
+    if (daMaxima.tipo !== "liberado") throw new Error(daMaxima.tipo);
+    expect(daMaxima.proximo).toMatchObject({ fase: "cliente", ferramenta: LANCAR, pedidoAnteriorId: pedido.id });
+    for (const p of [c.dono, c.socio].slice(0, daMaxima.proximo!.liberacoesExigidas)) await c.liberar(p, daMaxima.proximo!);
+    await c.executar(daMaxima.proximo!);
+    expect(c.erp.chamadas).toHaveLength(1);
+  });
+
+  it("chave mudada: os responsáveis de cada pedido aberto são relidos do cadastro, e o teste do Playground segue sem", async () => {
+    const pedido = await c.travar();
+    const [teste] = await c.abrir([await c.chamarPeloAgente(PAGAR, TITULO)], { teste: { operadorId: c.operador.usuarioId } });
+    expect(pedido.responsaveis.map((r) => r.usuarioId)).toEqual([c.dono.usuarioId]);
+    const [config, original] = [await c.store.liberacao.lerConfiguracao(c.org), c.store.liberacao.lerConfiguracao];
+    c.store.liberacao.lerConfiguracao = async () => ({ ...config, responsaveis: { ...config.responsaveis, dono: [ref(c.socio)] } });
+    const relidos = await responsaveisDosAbertos(c.store, c.org);
+    c.store.liberacao.lerConfiguracao = original;
+    expect([...relidos.keys()]).toEqual([pedido.id]);
+    expect(relidos.get(pedido.id)!.map((r) => [r.usuarioId, r.fase])).toEqual([[c.socio.usuarioId, "cliente"]]);
+    expect(relidos.has(teste!.pedido.id)).toBe(false);
+  });
+
+  it("releitura: valor acima do limite continua pedindo a segunda pessoa", async () => {
+    const pedido = await c.travar({ ...TITULO, valor: 60_000 });
+    const relidos = await responsaveisDosAbertos(c.store, c.org);
+    expect(relidos.get(pedido.id)).toEqual(pedido.responsaveis);
+    expect(pedido.responsaveis).toHaveLength(2);
   });
 
   it("pessoa sem cadastro não vira quem pediu; ação de outra Organização não abre nada", async () => {

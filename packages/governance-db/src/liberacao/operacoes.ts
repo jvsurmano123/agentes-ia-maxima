@@ -57,6 +57,7 @@ import {
   type ResultadoAdmin,
   type ResultadoComando,
   type ResultadoExecucao,
+  type Responsavel,
   type StatusPedido,
   type TipoAviso,
   type TrabalhoDoRelogio,
@@ -529,6 +530,7 @@ export function definirChave(
   l: Livro,
   ligada: boolean,
   operador: RefPessoa,
+  responsaveis: ReadonlyMap<string, Responsavel[]> = new Map(),
 ): { ok: true; caidos: PedidoCaido[] } | { ok: false; impedimentos: Impedimento[] } {
   exigirOrganizacao(l);
   exigirOperador(l, operador);
@@ -543,7 +545,9 @@ export function definirChave(
     payload: { campos: ["ligada"], ligada },
   });
   // Mesmo prazo: ligar e desligar não pode esticar um pedido. Aprovação parcial não passa de um caminho ao outro.
-  return { ok: true, caidos: abertos(l).map((p) => cair(l, p, "chave_mudou", repetir(l, p, {}))) };
+  // Quem decide é relido: o cadastro pode ter mudado desde a abertura. Sem leitura nova, vale a do próprio pedido.
+  const relido = (p: Pedido) => structuredClone(responsaveis.get(p.id) ?? p.responsaveis);
+  return { ok: true, caidos: abertos(l).map((p) => cair(l, p, "chave_mudou", repetir(l, p, { responsaveis: relido(p) }))) };
 }
 
 export function invalidarPorPessoa(l: Livro, pessoa: RefPessoa): PedidoCaido[] {

@@ -65,6 +65,7 @@ import {
 import { z } from "zod";
 import { textoDoErro } from "../env.js";
 import { destinatariosDaCobranca, listarExcecoes } from "../metodologia/cobranca.js";
+import { avisosDasConcessoes, exigirConfigValido } from "./avisos-concessao.js";
 import { registerEnviosRoutes } from "./envios-routes.js";
 import { registerRotinasRoutes } from "./rotinas-routes.js";
 import {
@@ -1161,10 +1162,19 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
   // -------------------------------------------------------------------------
   // Concessões de Ferramenta — edição, exclusão e teste de conexão
   // -------------------------------------------------------------------------
+  admin.get("/organizacoes/:orgId/concessoes/avisos", lerPessoas("Ver avisos das concessões"), async (c) => {
+    const orgId = c.req.param("orgId");
+    await requireOrg(orgId);
+    return c.json({ avisos: await avisosDasConcessoes(store, orgId, now()) });
+  });
   admin.put("/organizacoes/:orgId/concessoes/:concessaoId", requireNivel(4, { store, manager }, { acao: "Editar concessão" }), async (c) => {
     const input = await body(c, UpdateConcessaoRequestSchema);
     // Concessão por agente só para quem atende esta Organização (a equipe dela; numa fazenda, também a Consultoria).
     if (input.agentId) await runtime.agentManager.assertAgenteAtendeOrganizacao(c.req.param("orgId"), input.agentId);
+    if (input.config !== undefined || input.tipo !== undefined) {
+      const atual = (await store.listConcessoes(c.req.param("orgId"))).find((x) => x.id === c.req.param("concessaoId"));
+      if (atual) exigirConfigValido({ tipo: input.tipo ?? atual.tipo, config: input.config ?? atual.config });
+    }
     // O segredo (rotação) é cifrado pelo store e nunca volta na resposta (apenas `hasSecret`).
     return c.json(await store.updateConcessao(c.req.param("orgId"), c.req.param("concessaoId"), input));
   });

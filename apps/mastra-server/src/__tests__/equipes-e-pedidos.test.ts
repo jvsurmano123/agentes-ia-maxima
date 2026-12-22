@@ -137,7 +137,7 @@ async function seed(store: InMemoryGovernanceStore): Promise<Fixture> {
     tipo: "rest_api",
     modo: "leitura",
     capabilities: ["maxsync_confinamento_tratos"],
-    config: { baseUrl: "https://maxsync.test/api", description: "Tratos", method: "GET", path: "/tratos", params: { curral: { type: "string" } } },
+    config: { baseUrl: "https://maxsync.test/api", description: "Tratos", method: "GET", path: "/tratos", params: { curral: { type: "string" } }, camposDoModelo: ["curral"] },
   });
   return { maxima: maxima.id, agua: agua.id, luzia: luzia.id, users: { marcelo, renan, vitor } };
 }

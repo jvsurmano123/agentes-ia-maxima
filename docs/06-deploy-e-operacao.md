@@ -55,14 +55,19 @@ O modelo não vê nem escolhe a fazenda ou a Organização de uma integração. 
 | :--- | :--- |
 | `escopoServidor` | valores fixos, com o nome do campo na integração |
 | `usarIdDaOrganizacao` | `true` só quando a integração usa o mesmo id de Organização do Max: preenche `organization_id`, `tenant_id` e afins |
-| `camposDoModelo` | lista de nomes exatos que parecem escolher a fazenda ou a empresa e não escolhem (`area_da_fazenda`, `cliente_id` de quem compra). Só eles o modelo pode preencher. Aceita `campo` (vale na concessão inteira) ou `ferramenta.campo` (só nela; prefira). `fazenda_id`, `fazenda_atual` e semelhantes não são aceitos aqui |
+| `camposDoModelo` | lista de nomes exatos que o modelo pode preencher: todo campo de texto ou de caminho (`produto`, `observacao`) e o que parece escolher a fazenda ou a empresa e não escolhe (`area_da_fazenda`, `cliente_id` de quem compra). Aceita `campo` (vale na concessão inteira) ou `ferramenta.campo` (só nela; prefira). `fazenda_id`, `fazenda_atual` e semelhantes não são aceitos aqui |
 | `credencialRestrita` | `true` só quando a credencial já enxerga apenas aquela fazenda; sem isso, ferramenta de SQL ou GraphQL livre não roda (`CREDENCIAL_NAO_RESTRITA`) |
 
-Exemplo fictício:
+Exemplo fictício, de uma ferramenta `consultar_estoque` que recebe a fazenda, o produto e uma data:
 
 ```json
-{ "escopoServidor": { "fazenda_id": "fazenda-exemplo-001" } }
+{
+  "escopoServidor": { "fazenda_id": "fazenda-exemplo-001" },
+  "camposDoModelo": ["consultar_estoque.produto"]
+}
 ```
+
+**Todo campo da integração precisa estar declarado.** Campo de texto ou trecho do caminho que o modelo preenche fica em `camposDoModelo`; o que escolhe a fazenda fica em `escopoServidor`, com o valor. Isso vale em REST e em MCP. Seguem sem declaração: data (`2026-12-01`), número em campo numérico fora do caminho, sim ou não e `unidade` com medida. Sem declaração, a resposta é `ESCOPO_NAO_RESOLVIDO`, com os nomes a declarar, e nada é enviado.
 
 O valor segue exatamente como foi escrito. Na Central planejada, com PostgREST, a leitura de tabela usa filtro e a função usa o valor puro, por isso a concessão leva os dois:
 
@@ -70,15 +75,23 @@ O valor segue exatamente como foi escrito. Na Central planejada, com PostgREST, 
 { "escopoServidor": { "fazenda_id": "eq.fazenda-exemplo-001", "p_fazenda_id": "fazenda-exemplo-001" } }
 ```
 
-`fazenda_id` atende `/rest/v1/documento_versao`; `p_fazenda_id` atende as funções em `/rest/v1/rpc/`.
+`fazenda_id` atende `/rest/v1/documento_versao`; `p_fazenda_id` atende as funções em `/rest/v1/rpc/`. Faltam os campos do modelo de cada operação, pelo id que ela tem na concessão. Para `registrar_acao`, que recebe `chave`, `id` e a ação dentro de `comando`:
 
-Em ferramenta que não recebe nenhum valor de `escopoServidor`, todo identificador que o modelo preenche (`id`, `lote_id`, `codigo`, `cnpj`...) precisa estar em `camposDoModelo`, ou a concessão declara `credencialRestrita`. Em ferramenta que busca fazendas ou Organizações, isso vale para qualquer campo de texto. Também conta o identificador escrito num filtro dentro do texto (`lote_id = 22`, `lote_id.eq.22`). Campo `unidade` com medida (`kg`, `kg/ha`, `R$/@`, `frasco`) segue sem declaração; com outro valor, precisa dela. O texto de uma chamada tem limite de 120 mil caracteres (`TEXTO_LONGO_DEMAIS`).
+```json
+{ "camposDoModelo": ["registrar_acao.chave", "registrar_acao.id", "registrar_acao.tipo", "registrar_acao.descricao", "registrar_acao.responsavel"] }
+```
+
+Campo dentro de um objeto é declarado pelo próprio nome (`descricao`), não pelo do objeto. Num objeto sem formato definido, declare também os numéricos.
+
+Em ferramenta que não recebe nenhum valor de `escopoServidor`, também o identificador numérico (`lote_id: 22`) e o escrito num campo de consulta (`lote_id = 22`, `lote_id.eq.22`) precisam estar em `camposDoModelo`, ou a concessão declara `credencialRestrita`. Um campo de consulta (`filtro`, `query`) só vai para `camposDoModelo` quando não serve para escolher a fazenda. Campo `unidade` com medida (`kg`, `kg/ha`, `R$/@`, `frasco`) segue sem declaração; com outro valor, precisa dela. O texto de uma chamada tem limite de 120 mil caracteres (`TEXTO_LONGO_DEMAIS`).
 
 Campo com nome suspeito e sem valor é recusado com `ESCOPO_NAO_RESOLVIDO`, e a mensagem diz o nome a declarar. Em ferramenta com escopo, campo fora do schema dela é recusado com `CAMPO_NAO_DECLARADO`. O valor de um campo de nome incomum precisa do nome exato em `escopoServidor`.
 
 Para levantar, procure campos como `fazenda_id`, `organization_id` ou `tenant`, ferramentas de fazenda que recebem só `id`, e ferramentas de SQL. Uma concessão atende uma fazenda: para várias, crie uma concessão em cada Organização.
 
-A tela de Concessões mantém o `config`, mas ainda não tem campo para o escopo. Um Nível 4 da Máxima preenche pela API: `GET /api/admin/organizacoes/:orgId/concessoes`, acrescente o campo ao `config` devolvido e envie o `config` **inteiro** em `PUT /api/admin/organizacoes/:orgId/concessoes/:concessaoId`, porque ele substitui o anterior.
+A tela de Concessões mantém o `config`, mas ainda não tem campo para o escopo. Um Nível 4 da Máxima preenche pela API: `GET /api/admin/organizacoes/:orgId/concessoes`, acrescente o campo ao `config` devolvido e envie o `config` **inteiro** em `PUT /api/admin/organizacoes/:orgId/concessoes/:concessaoId`, porque ele substitui o anterior. `config` inválido responde 400 com o motivo e não é gravado.
+
+A lista de Concessões avisa quando uma recusou chamadas nas últimas 24 horas, com o motivo, e quando o `config` gravado não carrega. Cada recusa fica na auditoria (`concessao.chamada_recusada`), sem o valor pedido.
 
 ## Publicar
 

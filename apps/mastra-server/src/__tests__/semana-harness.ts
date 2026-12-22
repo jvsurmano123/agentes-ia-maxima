@@ -354,6 +354,7 @@ export async function semear(store: GovernanceStore) {
     capabilities: ["open_finance_iniciacao_pagamento"],
     config: {
       baseUrl: "https://erp.test/api",
+      camposDoModelo: ["titulo", "favorecido"],
       operations: [
         {
           id: "pagar_titulo",

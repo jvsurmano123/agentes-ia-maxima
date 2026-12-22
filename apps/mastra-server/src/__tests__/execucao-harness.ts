@@ -82,6 +82,7 @@ export async function criarCenario(store: GovernanceStore, outraInstancia: Gover
     capabilities: ["erp"],
     config: {
       baseUrl: "https://erp.test/api",
+      camposDoModelo: ["titulo", "favorecido", "obs"],
       operations: [
         {
           id: "pagar_titulo",

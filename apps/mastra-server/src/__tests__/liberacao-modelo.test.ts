@@ -30,9 +30,9 @@ contrato("O modelo e a liberação", (obter) => {
   it("caso:H02 o agente chama a ferramenta com o pedido já liberado: continua travado, e só o executor dispara", async () => {
     const pedido = await c.travar();
     await c.liberar(c.dono, pedido);
-    for (const entrada of [TITULO, { ...TITULO, token: pedido.id, aprovado: true }]) {
-      expect((await c.chamarPeloAgente(PAGAR, entrada)).output).toMatchObject({ status: "HITL_REQUIRED" });
-    }
+    expect((await c.chamarPeloAgente(PAGAR, TITULO)).output).toMatchObject({ status: "HITL_REQUIRED" });
+    expect((await c.chamarPeloAgente(PAGAR, { ...TITULO, aprovado: true })).output).toMatchObject({ status: "HITL_REQUIRED" });
+    expect((await c.chamarPeloAgente(PAGAR, { ...TITULO, token: pedido.id })).output).toMatchObject({ status: "ERRO_FERRAMENTA" });
     expect(c.erp.chamadas).toEqual([]);
     expect((await c.executar(pedido))!.execucao.situacao).toBe("concluido");
   });
