@@ -1289,6 +1289,9 @@ describe.skipIf(!PG_URL)("Postgres real", () => {
     it("D05: conteúdo mudado por fora do sistema não é liberado nem executado", async () => {
       const p = (await a.liberacao.abrirPedido(m.org, novo({ payload: { valor: 10 } }))).pedido;
       const q = (await a.liberacao.abrirPedido(m.org, novo({ payload: { valor: 11 } }))).pedido;
+      // Organização que decide pelo Admin.
+      await a.createCarteira(m.maxima, { usuarioId: m.operador.usuarioId, targetOrganizationId: m.outraOrg, nivelPermissao: 4 });
+      const r = (await a.liberacao.abrirPedido(m.outraOrg, novo({ payload: { valor: 12 }, responsaveis: [], solicitante: null }))).pedido;
       for (const x of [p, q]) await a.liberacao.registrarLibera(cmd(m.dono, x.codigo));
       expect(await a.liberacao.confirmarSim(cmd(m.dono, q.codigo))).toMatchObject({ tipo: "liberado" });
       const c = await pool.connect();
@@ -1296,13 +1299,17 @@ describe.skipIf(!PG_URL)("Postgres real", () => {
         // Só um superusuário consegue: desliga a trigger nesta transação.
         await c.query("begin");
         await c.query("set local session_replication_role = replica");
-        await c.query("update public.telas_vermelhas set payload_executor = '{\"valor\": 999}' where id = any($1)", [[p.id, q.id]]);
+        await c.query("update public.telas_vermelhas set payload_executor = '{\"valor\": 999}' where id = any($1)", [[p.id, q.id, r.id]]);
         await c.query("commit");
       } finally {
         c.release();
       }
       expect(await a.liberacao.confirmarSim(cmd(m.dono, p.codigo))).toMatchObject({ tipo: "encerrado", pedido: { status: "substituida" } });
       expect(await a.liberacao.reservarExecucao(m.org, q.id, lease())).toMatchObject({ tipo: "encerrada", execucao: { resultado: "conteudo_nao_confere" } });
+      expect(await b.liberacao.decidirPeloAdmin(m.outraOrg, { pedidoId: r.id, operador: ref(m.operador), decisao: "aprovada" })).toMatchObject({
+        tipo: "encerrado",
+        pedido: { status: "substituida", motivoEncerramento: "conteudo_mudou" },
+      });
     });
 
     it("L01: RLS forçada, sem DELETE, e outra Organização não lê nem grava nas tabelas novas", async () => {
