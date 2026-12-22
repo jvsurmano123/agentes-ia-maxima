@@ -116,6 +116,7 @@ export interface CobrancaResultado {
   pendentes: number;
   /** Mensagens que o canal aceitou: uma por pessoa. */
   mensagens: number;
+  caracteres: number;
   /** Ações listadas nas mensagens (só estas contam como cobradas). */
   enviadas: CobrancaEnvio[];
   /** Pessoas que ficaram para a próxima execução, pelo limite de pessoas ou de tempo. */
@@ -336,7 +337,7 @@ class Execucao {
     this.store = deps.store;
     this.autor = { correlationId: input.correlationId, userId: input.userId, agentId: input.agentId, nome: "Cobrança automática" };
     this.resultado = {
-      hoje, pendentes: 0, mensagens: 0, enviadas: [], adiadas: 0, aguardando: 0, dispensadas: 0, suspensas: 0, semDestino: [], falhas: [], semSessao: false,
+      hoje, pendentes: 0, mensagens: 0, caracteres: 0, enviadas: [], adiadas: 0, aguardando: 0, dispensadas: 0, suspensas: 0, semDestino: [], falhas: [], semSessao: false,
     };
   }
 
@@ -510,17 +511,19 @@ class Execucao {
   private async mostrar(p: Pessoa, sessionId: string): Promise<void> {
     const { proprias, daEquipe } = escolherAcoes(p);
     const chatPrivado = this.deps.chatPrivado ?? ((telefone: string) => `${telefone}@c.us`);
+    const text = mensagemDaPessoa(p.dest, proprias, daEquipe, p.proprias.length + p.daEquipe.length);
     await this.deps.mostrar?.({
       sessionId,
       chatId: chatPrivado(p.dest.telefone),
-      text: mensagemDaPessoa(p.dest, proprias, daEquipe, p.proprias.length + p.daEquipe.length),
+      text,
       correlationId: this.input.correlationId,
     });
-    this.contarEnviadas(p.dest, proprias, daEquipe);
+    this.contarEnviadas(p.dest, proprias, daEquipe, text);
   }
 
-  private contarEnviadas(dest: Destinatario, proprias: readonly ItemDeCobranca[], daEquipe: readonly AcaoDaEquipe[]): void {
+  private contarEnviadas(dest: Destinatario, proprias: readonly ItemDeCobranca[], daEquipe: readonly AcaoDaEquipe[], texto: string): void {
     this.resultado.mensagens += 1;
+    this.resultado.caracteres += texto.length;
     for (const item of proprias) this.resultado.enviadas.push({ ...refDe(item), para: dest.nome, escalada: false });
     for (const { item } of daEquipe) this.resultado.enviadas.push({ ...refDe(item), para: dest.nome, escalada: true });
   }
@@ -591,7 +594,7 @@ class Execucao {
     switch (r.tipo) {
       case "enviado":
         if (conferidas === "falhou") falhar(reservadas, "O WhatsApp avisou que a mensagem não chegou.");
-        else this.contarEnviadas(dest, proprias, daEquipe);
+        else this.contarEnviadas(dest, proprias, daEquipe, pedido.conteudo.texto);
         return null;
       case "adiado":
         resultado.aguardando += 1;

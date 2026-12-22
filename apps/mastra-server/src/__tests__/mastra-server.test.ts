@@ -16,9 +16,10 @@ import { AGENT_CATALOG, listAgentsByTier } from "../hierarchy/catalog.js";
 import type { MastraModelConfig } from "@mastra/core/llm";
 import type { ModelResolver } from "../models/model-resolver.js";
 import { createScriptedModel, type ScriptedCall, type ScriptedReply } from "../models/scripted-model.js";
-import { createMaximaRuntime, type MaximaRuntime } from "../runtime.js";
+import { credencialDoOperador } from "../porteiro/credencial.js";
+import { createMaximaRuntime, type MaximaRuntime, type MaximaRuntimeOptions } from "../runtime.js";
 import { CronDispatcher, cronMatches, parseCron, SYSTEM_CRON_USER_ID } from "../scheduler/cron-dispatcher.js";
-import type { CriticalWorkflowOutput } from "../workflows/three-layer-audit.js";
+import type { AvisosDeLiberacao } from "../liberacao/contrato.js";
 import { FOLLOW_UP_WORKFLOW_ID } from "../scheduler/cron-dispatcher.js";
 
 // ---------------------------------------------------------------------------
@@ -227,7 +228,7 @@ interface Harness {
 
 const ADMIN = { Authorization: "Bearer test-admin-token" };
 
-async function createHarness(): Promise<Harness> {
+async function createHarness(options: Partial<MaximaRuntimeOptions> = {}): Promise<Harness> {
   const config = createTestConfig({ cronTickMs: 0 });
   const store = new InMemoryGovernanceStore({ vaultKey: config.encryptionKey });
   const fx = await seed(store);
@@ -256,6 +257,7 @@ async function createHarness(): Promise<Harness> {
     modelResolver: resolver,
     channel: { driver, queue },
     knownOrganizationIds: [fx.maxima, fx.boaVista, fx.santaRita],
+    ...options,
   });
   await runtime.start();
   return {
@@ -298,6 +300,10 @@ async function criarRotinaReal(h: Harness, orgId: string, input: Parameters<InMe
   const ag = await h.store.createAgendamento(orgId, input);
   return h.store.alterarModoEnvioAgendamento(orgId, ag.id, "real", null);
 }
+
+/** O operador que clicou em "Executar agora". */
+const credencialDe = (userId: string, organizationId: string) =>
+  credencialDoOperador({ get: () => ({ tipo: "equipe", ref: { userId, organizationId }, nome: "Operador", nivelInterno: 4 }) });
 
 function resolvedOrgIds(h: Harness): string[] {
   const ids = h.resolveSpy.mock.calls.map(
@@ -606,6 +612,67 @@ describe("@maxima/mastra-server", () => {
       expect(h.fetchCalls.filter((c) => c.method === "POST")).toHaveLength(0);
     });
 
+    /** O caixa vira uma escrita com trava: a conversa comum e a rotina passam por ela sem o Workflow Crítico. */
+    const travarCaixa = async (x: Harness) => {
+      const [caixa] = await x.store.listConcessoes(x.fx.maxima, { agentId: "max-caixa-orcamento" });
+      await x.store.updateConcessao(x.fx.maxima, caixa!.id, { modo: "escrita_hitl", config: { ...(caixa!.config as Record<string, unknown>), method: "POST" } });
+    };
+
+    it("escrita travada na conversa comum e na rotina também vira pedido, e a resposta do agente fica retida", async () => {
+      await travarCaixa(h);
+      const r = await h.runtime.handleInboundMessage(dm(PHONES.bruno, "Qual a posição de caixa e o saldo hoje?", "maxima-interno"));
+      expect(r).toMatchObject({ status: "aguardando_aprovacao", resposta: "Isso precisa de liberação antes de seguir. Nada foi feito ainda." });
+      const { pedido } = (await h.store.liberacao.obterPedido(h.fx.maxima, r.telaVermelhaId!))!;
+      expect(pedido).toMatchObject({ ferramenta: "erp_caixa", agentId: "max-caixa-orcamento", origem: "privado", solicitante: { usuarioId: h.fx.users.bruno } });
+
+      await h.store.registrarSessaoWaha(h.fx.maxima, { sessionName: "maxima-interno", riskProfile: "internal" });
+      await criarRotinaReal(h, h.fx.maxima, {
+        agentId: "max-caixa-orcamento",
+        cronExpr: "0 8 * * *",
+        timezone: "America/Sao_Paulo",
+        payload: { destino: { tipo: "privado", usuarioId: h.fx.users.bruno } },
+      });
+      await h.store.liberacao.decidirPeloAdmin(h.fx.maxima, { pedidoId: pedido.id, operador: { organizationId: h.fx.maxima, usuarioId: h.fx.users.ana }, decisao: "rejeitada" });
+      const dispatcher = new CronDispatcher({
+        store: h.store,
+        listOrganizationIds: () => [h.fx.maxima],
+        modoEnvio: () => "real",
+        execute: (job) => h.runtime.runScheduledJob({ ...job, origem: "manual" }),
+      });
+      expect((await dispatcher.tick(new Date("2099-12-17T11:00:00Z")))[0]?.ok).toBe(true);
+      expect(h.driver.getSentMessages("maxima-interno").at(-1)!.text).toBe("Isso precisa de liberação antes de seguir. Nada foi feito ainda.");
+      const daRotina = (await h.store.liberacao.listarPedidos(h.fx.maxima)).filter((x) => x.pedido.origem === "rotina");
+      expect(daRotina).toHaveLength(1);
+      expect(daRotina[0]!.pedido).toMatchObject({ solicitante: null, status: "aberta" });
+      expect(h.fetchCalls.filter((c) => c.method === "POST")).toHaveLength(0);
+    });
+
+    it("os avisos recebem cada pedido aberto; no Playground não, e aviso que falha não derruba o turno", async () => {
+      const abertura = vi.fn(async (_org: string, a: { pedido: { codigo: string } }) => ({ respostaAoSolicitante: `Pedido ${a.pedido.codigo} enviado.` }));
+      const x = await createHarness({ avisosDeLiberacao: { abertura } as unknown as AvisosDeLiberacao });
+      try {
+        await travarCaixa(x);
+        const mensagem = "Qual a posição de caixa e o saldo hoje?";
+        const r = await x.runtime.handleInboundMessage(dm(PHONES.bruno, mensagem, "maxima-interno"));
+        const { pedido } = (await x.store.liberacao.obterPedido(x.fx.maxima, r.telaVermelhaId!))!;
+        expect(r.resposta).toBe(`Pedido ${pedido.codigo} enviado.`);
+
+        abertura.mockRejectedValueOnce(new Error("sem conexão"));
+        const erro = vi.spyOn(console, "error").mockImplementation(() => undefined);
+        const semAviso = await x.runtime.handleInboundMessage(dm(PHONES.bruno, mensagem, "maxima-interno"));
+        expect(semAviso).toMatchObject({ status: "aguardando_aprovacao", telaVermelhaId: pedido.id });
+        expect(JSON.stringify(erro.mock.calls)).not.toContain(pedido.codigo);
+        erro.mockRestore();
+
+        abertura.mockClear();
+        const teste = await x.runtime.simulateChat({ senderPhone: PHONES.bruno, text: mensagem });
+        expect(teste.resposta).toMatch(/^Teste do Playground/);
+        expect(abertura).not.toHaveBeenCalled();
+      } finally {
+        await x.runtime.stop();
+      }
+    });
+
     it("o run termina ao abrir o pedido: retomar direto não decide nem executa", async () => {
       h.script.auditor = () => DIVERGENTE;
       const r = await h.runtime.handleInboundMessage(dm(PHONES.carlos, "Como está o consumo do trato no confinamento do curral 3?"));
@@ -736,6 +803,7 @@ describe("@maxima/mastra-server", () => {
       });
       await criarRotinaReal(h, h.fx.boaVista, { agentId: "fazenda-recria-suplementacao", cronExpr: "0 7 * * *", timezone: "America/Sao_Paulo" });
       await criarRotinaReal(h, h.fx.maxima, { agentId: "max-caixa-orcamento", cronExpr: "0 7 * * 1-5", timezone: "America/Sao_Paulo" });
+      const credencial = credencialDe(h.fx.users.ana, h.fx.maxima);
       const seen: Array<{ org: string; ctxOrg: string; target: string | null; carteira: number; user: string }> = [];
       // Trava aberta só neste dispatcher: o teste cobre o roteamento, que é o mesmo do "Executar agora".
       const dispatcher = new CronDispatcher({
@@ -750,7 +818,7 @@ describe("@maxima/mastra-server", () => {
             carteira: job.requestContext.carteira.length,
             user: job.requestContext.userId,
           });
-          return h.runtime.runScheduledJob({ ...job, origem: "manual" });
+          return h.runtime.runScheduledJob({ ...job, origem: "manual", credencial });
         },
       });
       // 2099-12-17 (quinta) 07:00 em São Paulo = 10:00Z, sempre depois da liberação.
@@ -776,11 +844,12 @@ describe("@maxima/mastra-server", () => {
     });
 
     it("rotina sem destino falha com o motivo, sem rodar o agente; destino privado e grupo escolhido", async () => {
+      const credencial = credencialDe(h.fx.users.ana, h.fx.maxima);
       const dispatcher = new CronDispatcher({
         store: h.store,
         listOrganizationIds: () => h.runtime.listOrganizationIds(),
         modoEnvio: () => "real",
-        execute: (job) => h.runtime.runScheduledJob({ ...job, origem: "manual" }),
+        execute: (job) => h.runtime.runScheduledJob({ ...job, origem: "manual", credencial }),
       });
       // A Máxima não tem Grupo de Área: a rotina falha antes de chamar o modelo.
       await criarRotinaReal(h, h.fx.maxima, { agentId: "max-caixa-orcamento", cronExpr: "0 7 * * *", timezone: "America/Sao_Paulo" });

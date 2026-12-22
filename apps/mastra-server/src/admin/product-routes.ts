@@ -83,8 +83,6 @@ import type { ResultadoDoPorteiro } from "../porteiro/porta.js";
 import { temDadoSensivel } from "../porteiro/sensivel.js";
 import { dadosDoNumeroInformados } from "../whatsapp/grupos.js";
 
-export { temDadoSensivel };
-
 export interface ProductAdminOptions {
   /** `fetch` usado pelos testes de conexão (injetável nos testes — sem rede). */
   fetch?: FetchLike;

@@ -159,7 +159,7 @@ export async function subir(store: GovernanceStore, provedor: Provedor, erp: Ret
     now,
     env: {},
     modelResolver,
-    toolRegistry: new ToolRegistry({ hitlVerifier: verificadorDeReserva(store, now), fetch: erp.fetch }),
+    toolRegistry: new ToolRegistry({ hitlVerifier: verificadorDeReserva(store, now), fetch: erp.fetch as never }),
     channel: {
       driver: new EvolutionApiDriver({
         baseUrl: BASE,

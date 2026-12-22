@@ -19,6 +19,7 @@ import {
 } from "@maxima/shared-types";
 import type { Context, Hono } from "hono";
 import { fusoDaOrganizacao } from "../metodologia/plano-acao.js";
+import { credencialDoOperador } from "../porteiro/credencial.js";
 import type { MaximaRuntime } from "../runtime.js";
 import { CronParseError, erroSeguro, parseCron, type MensagemDaRotina } from "../scheduler/cron-dispatcher.js";
 import { horarioForaDaFaixaLiberavel, ocorrenciaDoClique, planejarRotina } from "../scheduler/ocorrencias.js";
@@ -240,6 +241,7 @@ export function registerRotinasRoutes(
   admin.post("/organizacoes/:orgId/agendamentos/:agendamentoId/executar", exigirNivel4("Executar rotina"), async (c) => {
     const pedidoEm = now();
     const orgId = c.req.param("orgId");
+    const credencial = credencialDoOperador(c);
     const ag = await rotinaDaRota(c);
     const versao = await versaoDaTela(c);
     const ctx = await runtime.cron.buildCronContext(ag, pedidoEm);
@@ -286,6 +288,7 @@ export function registerRotinasRoutes(
         firedAt: executadoEm,
         origem: "manual",
         modo: "real",
+        credencial,
         grupos,
         autorizarEnvio: async () => {
           const pode = await store.autorizarEnvioRotina(orgId, execucao.id, now());

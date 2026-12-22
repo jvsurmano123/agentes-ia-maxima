@@ -32,8 +32,6 @@ const PERMITIDOS: Excecao[] = [
 
 /** TEMPORÁRIO: envios de antes da porta. Cada linha sai quando o envio passar por ela. Não acrescente. */
 const A_LIGAR_NA_PORTA: Excecao[] = [
-  { arquivo: "runtime.ts", trecho: "createFollowUpWorkflow(", vezes: 1 },
-  { arquivo: "runtime.ts", trecho: "async function runScheduledJob(", vezes: 1 },
 ];
 
 // ---------------------------------------------------------------------------

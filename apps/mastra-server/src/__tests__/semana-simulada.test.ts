@@ -165,7 +165,7 @@ emCadaStore(
 
       // ---- Quarta, 20h: fora do horário. Sai às 7h de quinta, uma vez, com as duas instâncias no ar.
       as("2027-03-03", "20:00");
-      const recado = { organizationId: s.org, classe: "aviso_sistema" as const, destino: { tipo: "pessoa" as const, usuarioId: s.vaqueiro.id }, conteudo: { texto: "O caminhão de sal chega na quinta cedo." }, sensivel: false, chaveIdempotencia: "semana:recado", origem: "sistema:semana", correlationId: "semana-recado" };
+      const recado = { organizationId: s.org, classe: "aviso_sistema" as const, destino: { tipo: "pessoa" as const, usuarioId: s.vaqueiro.id }, conteudo: { texto: "O caminhão de sal chega na quinta cedo." }, sensivel: false, nivelMinimo: 0 as const, chaveIdempotencia: "semana:recado", origem: "sistema:semana", correlationId: "semana-recado" };
       expect(await durante(async () => expect((await s.a.runtime.operacao.porteiro.enviar(recado)).tipo).toBe("adiado"))).toEqual([]);
       expect(await durante(s.ticks)).toEqual([]);
       as("2027-03-04", "07:01");
