@@ -549,20 +549,21 @@ describe.skipIf(!PG_URL)("Postgres real", () => {
   });
 
   it("a busca do recibo só mostra a chave exata, só para leitura, e ninguém apaga o registro", async () => {
-    const dona = await inserir({ entrega: "aceita", sessao: "sessao-rls", provider_message_id: "MSG-RLS" });
+    const sessao = `sessao-${randomUUID()}`;
+    const dona = await inserir({ entrega: "aceita", sessao, provider_message_id: "MSG-RLS" });
     const c = await pool.connect();
-    const ver = async (sessao: string, mensagem: string) => {
-      await c.query("select set_config('app.lookup_envio_sessao', $1, true), set_config('app.lookup_envio_mensagem', $2, true)", [sessao, mensagem]);
+    const ver = async (daSessao: string, mensagem: string) => {
+      await c.query("select set_config('app.lookup_envio_sessao', $1, true), set_config('app.lookup_envio_mensagem', $2, true)", [daSessao, mensagem]);
       return (await c.query("select organization_id from public.envios_porteiro")).rows.map((r) => r.organization_id);
     };
     try {
       await c.query("begin");
       await c.query("set local role maxima_app");
       expect((await c.query("select 1 from public.envios_porteiro")).rowCount).toBe(0);
-      expect(await ver("sessao-rls", "")).toEqual([]);
+      expect(await ver(sessao, "")).toEqual([]);
       expect(await ver("", "MSG-RLS")).toEqual([]);
       expect(await ver("outra", "MSG-RLS")).toEqual([]);
-      expect(await ver("sessao-rls", "MSG-RLS")).toEqual([dona]);
+      expect(await ver(sessao, "MSG-RLS")).toEqual([dona]);
       expect((await c.query("update public.envios_porteiro set motivo = 'x'")).rowCount).toBe(0);
       for (const tabela of ["envios_porteiro", "preferencias_envio"]) {
         await c.query("savepoint s");
