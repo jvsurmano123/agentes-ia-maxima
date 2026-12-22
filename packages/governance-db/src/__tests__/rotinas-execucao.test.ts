@@ -173,7 +173,8 @@ function contrato(nome: string, obter: () => GovernanceStore) {
         expect(await modo(daArea.id)).toBe("real");
         await store.updateAgente(org, definition.id, { definition: { parentDirectorId: "dir-financeiro" } });
         expect([await modo(daArea.id), await modo(fixa.id)]).toEqual(["bloqueada", "real"]);
-        expect((await eventos("agendamento.modo_alterado"))[0]).toMatchObject({ agendamentoId: daArea.id, motivo: "area_do_agente" });
+        // O relógio do teste é fixo: os registros empatam no horário e a ordem entre eles não vale.
+        expect(await eventos("agendamento.modo_alterado")).toContainEqual(expect.objectContaining({ agendamentoId: daArea.id, motivo: "area_do_agente" }));
       });
     });
 
