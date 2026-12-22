@@ -497,7 +497,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
   const baseConfig = options.config ?? loadConfig();
   // Cópia própria (as Sessões WAHA podem crescer em tempo de execução via Painel).
   const config: MaximaServerConfig = { ...baseConfig, waha: { ...baseConfig.waha, sessions: { ...baseConfig.waha.sessions } } };
-  const now = options.now ?? (() => new Date());
+  const now = options.now ?? (() => new Date(Date.now()));
   assertCrossModelIndependence(config.models);
 
   // GovernanceStore (única fonte de identidade/permissões; ZERO dado de negócio).
