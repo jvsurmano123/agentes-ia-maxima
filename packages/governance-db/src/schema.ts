@@ -38,6 +38,9 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
+import { NOMES_ACOES, tabelasAcoes } from "./acoes/schema.js";
+import { NOMES_ENVIOS, tabelasEnvios } from "./envios/schema.js";
+import { NOMES_LIBERACAO, tabelasLiberacao } from "./liberacao/schema.js";
 import type {
   AgentDefinition,
   AgentOrigin,
@@ -1074,6 +1077,9 @@ export const TENANT_TABLE_NAMES = [
   "whatsapp_participantes",
   "whatsapp_kits",
   "execucoes_rotina",
+  ...NOMES_ENVIOS,
+  ...NOMES_LIBERACAO,
+  ...NOMES_ACOES,
 ] as const;
 
 export const GOVERNANCE_TABLE_NAMES = ["organizacoes", ...TENANT_TABLE_NAMES] as const;
@@ -1105,6 +1111,9 @@ export const governanceSchema = {
   whatsappParticipantes,
   whatsappKits,
   execucoesRotina,
+  ...tabelasEnvios,
+  ...tabelasLiberacao,
+  ...tabelasAcoes,
 };
 
 export type OrganizacaoRow = typeof organizacoes.$inferSelect;

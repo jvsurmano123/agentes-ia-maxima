@@ -14,10 +14,14 @@
  * Regras de negócio (resolução de identidade, nível efetivo, decisão de Tela Vermelha,
  * ativação de sandbox) são implementadas UMA vez e compartilhadas pelos dois stores.
  */
+import { criarAcoesMemoria, criarAcoesPostgres, type AcoesStore } from "./acoes/index.js";
+import { preservarChavesReservadas, type ContextoMemoria, type ContextoPostgres, type GovernanceDb, type GovernanceTx } from "./contexto.js";
+import { criarEnviosMemoria, criarEnviosPostgres, type EnviosStore } from "./envios/index.js";
+import { criarLiberacaoMemoria, criarLiberacaoPostgres, type LiberacaoStore } from "./liberacao/index.js";
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { and, asc, desc, eq, gt, gte, ilike, inArray, isNull, lt, lte, ne, or, sql, type SQL } from "drizzle-orm";
-import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
+import { drizzle } from "drizzle-orm/node-postgres";
 import type { PgTable } from "drizzle-orm/pg-core";
 import pg from "pg";
 import {
@@ -251,6 +255,13 @@ import { decryptSecret, encryptSecret, parseVaultKey, type VaultKeyInput } from 
 // ===========================================================================
 export interface GovernanceStore {
   readonly kind: "postgres" | "in-memory";
+
+  /** Porta única de saída e preferências de envio (ADR-0020). */
+  readonly envios: EnviosStore;
+  /** Pedidos de liberação (ADR-0019). */
+  readonly liberacao: LiberacaoStore;
+  /** Ações combinadas, provas, pedidos ao gestor e cobranças. */
+  readonly acoes: AcoesStore;
 
   // Organizações e estrutura
   createOrganizacao(input: CreateOrganizacaoInput): Promise<OrganizacaoRecord>;
@@ -922,7 +933,7 @@ function validarOrganizacao(input: CreateOrganizacaoInput): OrganizacaoRecord {
     nome: input.nome.trim(),
     tipo: input.tipo,
     ativa: input.ativa ?? true,
-    parametrosMetodologia: input.parametrosMetodologia ?? {},
+    parametrosMetodologia: preservarChavesReservadas(input.parametrosMetodologia ?? {}, null),
     criadoEm: "",
   };
 }
@@ -2787,7 +2798,7 @@ interface ProvedorInterno {
   encryptedApiKey: string;
 }
 
-interface TenantBucket {
+export interface TenantBucket {
   unidades: Map<string, UnidadeRecord>;
   usuarios: Map<string, UsuarioRecord>;
   papeis: Map<string, PapelRecord>;
@@ -2873,10 +2884,29 @@ export class InMemoryGovernanceStore implements GovernanceStore {
   private readonly sessionIndex = new Map<string, Ref>();
   private readonly authUserIndex = new Map<string, Ref>();
   private readonly inboundDedup = new Map<string, number>();
+  readonly envios: EnviosStore;
+  readonly liberacao: LiberacaoStore;
+  readonly acoes: AcoesStore;
 
   constructor(options: InMemoryGovernanceStoreOptions) {
     this.vaultKey = parseVaultKey(options.vaultKey);
     this.now = options.now ?? (() => new Date());
+    const ctx: ContextoMemoria = {
+      ler: (org) => this.ler(org),
+      escrever: (org) => this.escrever(org),
+      organizacao: (org) => this.orgs.get(org) ?? null,
+      organizacoes: () => [...this.orgs.values()],
+      audit: (org, input) => this.registrarAudit(org, input),
+      gravarChaveDaFicha: (org, chave, valor) => {
+        this.escrever(org);
+        const atual = this.orgs.get(org)!;
+        this.orgs.set(org, clone({ ...atual, parametrosMetodologia: { ...atual.parametrosMetodologia, [chave]: valor } }));
+      },
+      now: () => this.now(),
+    };
+    this.envios = criarEnviosMemoria(ctx);
+    this.liberacao = criarLiberacaoMemoria(ctx);
+    this.acoes = criarAcoesMemoria(ctx);
   }
 
   /** Leitura: Organização inexistente => conjunto vazio (como RLS + WHERE). */
@@ -5153,6 +5183,7 @@ export class InMemoryGovernanceStore implements GovernanceStore {
     const atual = this.orgs.get(organizationId);
     if (!atual) throw new GovernanceError("NAO_ENCONTRADO", "Organização não encontrada.");
     assertOrganizacaoEditavel(atual, dados);
+    if (dados.parametrosMetodologia) dados.parametrosMetodologia = preservarChavesReservadas(dados.parametrosMetodologia, atual.parametrosMetodologia);
     const record: OrganizacaoRecord = { ...atual, ...dados };
     this.orgs.set(organizationId, clone(record));
     this.registrarAudit(organizationId, {
@@ -5394,8 +5425,6 @@ export class InMemoryGovernanceStore implements GovernanceStore {
 // ===========================================================================
 // PostgresGovernanceStore
 // ===========================================================================
-type GovernanceDb = NodePgDatabase<typeof governanceSchema>;
-type GovernanceTx = Parameters<Parameters<GovernanceDb["transaction"]>[0]>[0];
 
 export interface PostgresGovernanceStoreOptions {
   /** Pool existente (recomendado). Se omitido, usa `connectionString`. */
@@ -5662,6 +5691,9 @@ function traduzirErroPg(err: unknown): never {
 export class PostgresGovernanceStore implements GovernanceStore {
   readonly kind = "postgres" as const;
   readonly db: GovernanceDb;
+  readonly envios: EnviosStore;
+  readonly liberacao: LiberacaoStore;
+  readonly acoes: AcoesStore;
   private readonly pool: pg.Pool;
   private readonly ownsPool: boolean;
   private readonly vaultKey: Buffer;
@@ -5691,6 +5723,20 @@ export class PostgresGovernanceStore implements GovernanceStore {
     this.vaultKey = parseVaultKey(options.vaultKey);
     this.now = options.now ?? (() => new Date());
     this.db = drizzle(this.pool, { schema: governanceSchema });
+    const ctx: ContextoPostgres = {
+      withTenant: (org, fn) => this.withTenant(org, fn),
+      audit: (tx, org, input) => this.audit(tx, org, input),
+      gravarChaveDaFicha: async (tx, org, chave, valor) => {
+        const where = eq(organizacoes.id, org);
+        const [atual] = await tx.select({ ficha: organizacoes.parametrosMetodologia }).from(organizacoes).where(where).for("update");
+        if (!atual) throw new GovernanceError("NAO_ENCONTRADO", "Organização não encontrada.");
+        await tx.update(organizacoes).set({ parametrosMetodologia: { ...atual.ficha, [chave]: valor } }).where(where);
+      },
+      now: () => this.now(),
+    };
+    this.envios = criarEnviosPostgres(ctx);
+    this.liberacao = criarLiberacaoPostgres(ctx);
+    this.acoes = criarAcoesPostgres(ctx);
   }
 
   async close(): Promise<void> {
@@ -8330,9 +8376,10 @@ export class PostgresGovernanceStore implements GovernanceStore {
     const { dados, campos } = validarPatchOrganizacao(patch);
     return this.withTenant(organizationId, async (tx) => {
       const where = eq(organizacoes.id, organizationId);
-      const [atual] = await tx.select({ tipo: organizacoes.tipo }).from(organizacoes).where(where).for("update");
+      const [atual] = await tx.select({ tipo: organizacoes.tipo, ficha: organizacoes.parametrosMetodologia }).from(organizacoes).where(where).for("update");
       if (!atual) throw new GovernanceError("NAO_ENCONTRADO", "Organização não encontrada.");
       assertOrganizacaoEditavel(atual, dados);
+      if (dados.parametrosMetodologia) dados.parametrosMetodologia = preservarChavesReservadas(dados.parametrosMetodologia, atual.ficha);
       const [row] = await tx.update(organizacoes).set(dados).where(where).returning();
       if (!row) throw erroCorrida();
       await this.audit(tx, organizationId, {
