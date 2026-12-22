@@ -310,6 +310,13 @@ export interface GovernanceStore {
     chatId: string,
     providerMessageId: string,
   ): Promise<WhatsappMensagemRecord | null>;
+  /** Mensagem recebida na conversa `(sessionName, chatId)` no atendimento `correlationId`. */
+  findMensagemWhatsappPorCorrelationId(
+    organizationId: string,
+    sessionName: string,
+    chatId: string,
+    correlationId: string,
+  ): Promise<WhatsappMensagemRecord | null>;
   /**
    * Grava a transcrição de um áudio já salvo (o Max ouve o áudio do grupo só quando é chamado).
    * Mensagem de outra Organização ou inexistente => `null`.
@@ -3244,6 +3251,20 @@ export class InMemoryGovernanceStore implements GovernanceStore {
     return m ? clone(m) : null;
   }
 
+  async findMensagemWhatsappPorCorrelationId(
+    organizationId: string,
+    sessionName: string,
+    chatId: string,
+    correlationId: string,
+  ): Promise<WhatsappMensagemRecord | null> {
+    if (!correlationId) return null;
+    const entrada = [...this.ler(organizationId).whatsappConversas.values()].find(
+      (e) => e.record.sessionName === sessionName && e.record.chatId === chatId,
+    );
+    const m = entrada?.mensagens.find((x) => x.direcao === "inbound" && x.correlationId === correlationId);
+    return m ? clone(m) : null;
+  }
+
   async definirTranscricaoMensagemWhatsapp(
     organizationId: string,
     mensagemId: string,
@@ -4749,7 +4770,7 @@ export class InMemoryGovernanceStore implements GovernanceStore {
       payload: {
         conversaId,
         sessionName: entrada.record.sessionName,
-        chatId: entrada.record.chatId,
+        chatId: mascararContato(entrada.record.chatId),
         campos,
         agentePausado: entrada.record.agentePausado,
       },
@@ -6092,6 +6113,38 @@ export class PostgresGovernanceStore implements GovernanceStore {
             eq(whatsappConversas.sessionName, sessionName),
             eq(whatsappConversas.chatId, chatId),
             eq(whatsappMensagens.providerMessageId, providerMessageId),
+          ),
+        )
+        .limit(1);
+      return row ? toWhatsappMensagem(row.m) : null;
+    });
+  }
+
+  async findMensagemWhatsappPorCorrelationId(
+    organizationId: string,
+    sessionName: string,
+    chatId: string,
+    correlationId: string,
+  ): Promise<WhatsappMensagemRecord | null> {
+    if (!correlationId) return null;
+    return this.withTenant(organizationId, async (tx) => {
+      const [row] = await tx
+        .select({ m: whatsappMensagens })
+        .from(whatsappMensagens)
+        .innerJoin(
+          whatsappConversas,
+          and(
+            eq(whatsappConversas.organizationId, whatsappMensagens.organizationId),
+            eq(whatsappConversas.id, whatsappMensagens.conversaId),
+          ),
+        )
+        .where(
+          and(
+            eq(whatsappMensagens.organizationId, organizationId),
+            eq(whatsappConversas.sessionName, sessionName),
+            eq(whatsappConversas.chatId, chatId),
+            eq(whatsappMensagens.correlationId, correlationId),
+            eq(whatsappMensagens.direcao, "inbound"),
           ),
         )
         .limit(1);
@@ -8962,7 +9015,7 @@ export class PostgresGovernanceStore implements GovernanceStore {
         payload: {
           conversaId,
           sessionName: row.sessionName,
-          chatId: row.chatId,
+          chatId: mascararContato(row.chatId),
           campos,
           agentePausado: row.agentePausado,
         },

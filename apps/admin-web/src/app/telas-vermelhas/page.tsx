@@ -26,7 +26,7 @@ import { Topbar } from "@/components/Topbar";
 import { ErrorAlert, resumoErro } from "@/components/ErrorAlert";
 import { useOrg } from "@/components/OrgContext";
 import { useToast } from "@/components/Toast";
-import { api } from "@/lib/api";
+import { api, motivoSemAcesso } from "@/lib/api";
 import {
   ROTULOS_ACAO_IRREVERSIVEL,
   ROTULOS_MOTIVO_TELA,
@@ -136,7 +136,7 @@ function TelasVermelhasView() {
       if (!ativo) return;
       setTelas(resposta.data);
       setFonte(resposta.source);
-      setSemAcesso(resposta.source === "live" ? (resposta.fallbackReason ?? null) : null);
+      setSemAcesso(motivoSemAcesso(resposta));
       setSelecionadaId((atual) => {
         if (atual && resposta.data.some((tela) => tela.id === atual)) return atual;
         return (resposta.data.find((tela) => tela.status === "aberta") ?? resposta.data[0])?.id ?? null;

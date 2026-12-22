@@ -13,7 +13,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { GovernanceError, isUuid, nivelMaximoDosPapeis, type EscopoNivel, type GovernanceStore } from "@maxima/governance-db";
-import type { NivelPermissao } from "@maxima/shared-types";
+import { mascararTexto, type NivelPermissao } from "@maxima/shared-types";
 import type { Context, MiddlewareHandler } from "hono";
 import type { DynamicAgentManager, OperadorStudio } from "../agents/dynamic-manager.js";
 
@@ -54,6 +54,22 @@ export interface DecisaoNivel {
   readonly acao: string;
   /** Campos extras do payload (rota, alvo, motivo). */
   readonly extras?: Readonly<Record<string, string>>;
+}
+
+/**
+ * Caminho pedido, como vai para a auditoria: o id de conversa ou de grupo, que traz telefone, sai mascarado.
+ * Os ids internos (UUID) ficam. Cada trecho é decodificado antes, senão `%40` esconderia o contato da máscara.
+ */
+export function rotaParaAuditoria(c: Context): string {
+  return c.req.path.split("/").map((trecho) => {
+    let texto = trecho;
+    try {
+      for (let i = 0; i < 3 && texto.includes("%"); i += 1) texto = decodeURIComponent(texto);
+    } catch {
+      return "***";
+    }
+    return mascararTexto(texto).slice(0, 200);
+  }).join("/");
 }
 
 const escopoDaDecisao = (operador: OperadorEquipe, organizationId: string): "interno" | "organizacao" =>
@@ -109,8 +125,8 @@ export async function exigirNivel(c: Context, nivel: NivelPermissao, deps: Requi
   const internaId = operador.ref.organizationId;
   const organizationId = typeof opts.organizationId === "function" ? opts.organizationId(c) : (opts.organizationId ?? internaId);
   const nivelExigido = organizationId === internaId ? (opts.nivelNaInterna ?? nivel) : nivel;
-  const acao = (typeof opts.acao === "function" ? opts.acao(c) : opts.acao) ?? `${c.req.method} ${c.req.path}`;
-  const rota = { metodo: c.req.method, rota: c.req.path, ...opts.detalhes };
+  const acao = (typeof opts.acao === "function" ? opts.acao(c) : opts.acao) ?? `${c.req.method} ${rotaParaAuditoria(c)}`;
+  const rota = { metodo: c.req.method, rota: rotaParaAuditoria(c), ...opts.detalhes };
   if (organizationId !== internaId && !(await organizacaoExiste(deps.store, organizationId))) {
     // Sem Organização não há onde gravar: a decisão fica na trilha da interna.
     await auditarDecisaoNivel(deps.store, operador, {
