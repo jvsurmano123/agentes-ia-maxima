@@ -19,6 +19,8 @@ interface Linha {
   regra: Regra;
   /** Nível quando a Organização da rota é a Máxima (padrão: 4). */
   naInterna?: NivelPermissao;
+  /** Leitura repetida pela tela: a decisão liberada não vai para a auditoria. */
+  soNegativas?: true;
   corpo?: (ids: Ids) => unknown;
   /** Recurso do parâmetro `:id`, que muda de sentido conforme a rota. */
   id?: "tela" | "agenteRegistro" | "conexao";
@@ -66,6 +68,9 @@ const MATRIZ: readonly Linha[] = [
   { rota: `POST ${O}/sessoes-waha/:sessionName/reiniciar`, regra: "I4" },
   { rota: `POST ${O}/sessoes-waha/:sessionName/testar-envio`, regra: "I4", corpo: () => ({ destino: "5500099999999", texto: "Teste" }) },
   // Quem atende conversa é o Nível 2, também na Máxima (Consultor e CLC).
+  { rota: `GET ${O}/whatsapp-conversas`, regra: "O2", naInterna: 2, soNegativas: true },
+  { rota: `GET ${O}/whatsapp-conversas/:conversaId`, regra: "O2", naInterna: 2, soNegativas: true },
+  { rota: `GET ${O}/whatsapp-conversas/:conversaId/exportar`, regra: "O2", naInterna: 2 },
   { rota: `PATCH ${O}/whatsapp-conversas/:conversaId`, regra: "O2", naInterna: 2, corpo: () => ({ agentePausado: true }) },
   { rota: `POST ${O}/whatsapp-conversas/:conversaId/responder`, regra: "O2", naInterna: 2, corpo: () => ({ texto: "Resposta" }) },
   { rota: `PUT ${O}/concessoes/:concessaoId`, regra: "I4", corpo: nome },
@@ -103,6 +108,7 @@ const MATRIZ: readonly Linha[] = [
   { rota: `POST ${O}/whatsapp/kits`, regra: "O2", corpo: () => ({ grupos: [{ nome: "Geral", todasAreas: true, membros: ["5500099999999"] }] }) },
   // Leitura que age: cada consulta faz o kit criar os próximos grupos no provedor.
   { rota: `GET ${O}/whatsapp/kits/:kitId`, regra: "O2" },
+  { rota: `GET ${O}/whatsapp/kit/sugestao`, regra: "O2" },
   {
     rota: `POST ${O}/usuarios/:usuarioId/remover-dos-grupos`,
     regra: "O4",
@@ -152,12 +158,52 @@ const FORA_DO_ADMIN: Readonly<Record<string, string>> = {
   "POST /webhooks/waha": "provedor de WhatsApp: segredo próprio, sem operador",
 };
 
+/** Leituras abertas a toda a equipe Máxima. Conteúdo de conversa de pessoas não entra aqui. */
+const LEITURAS_SEM_NIVEL: readonly string[] = [
+  "GET /auth/me",
+  "GET /hierarchy",
+  "GET /ia",
+  "GET /organizacoes",
+  `GET ${O}`,
+  `GET ${O}/agendamentos`,
+  `GET ${O}/agentes`,
+  `GET ${O}/agentes-dinamicos`,
+  `GET ${O}/agentes/:agentId`,
+  `GET ${O}/audit-logs`,
+  `GET ${O}/carteiras`,
+  `GET ${O}/concessoes`,
+  `GET ${O}/grupos`,
+  `GET ${O}/metricas-auditoria`,
+  `GET ${O}/papeis`,
+  `GET ${O}/pedidos-agente`,
+  `GET ${O}/personas`,
+  `GET ${O}/sessoes-waha`,
+  `GET ${O}/sessoes-waha/:sessionName/grupos-disponiveis`,
+  `GET ${O}/skills`,
+  `GET ${O}/skills/:skillName/versoes`,
+  `GET ${O}/studio/modelos`,
+  `GET ${O}/telas-vermelhas`,
+  `GET ${O}/telas-vermelhas/:id`,
+  `GET ${O}/unidades`,
+  `GET ${O}/usuarios`,
+  `GET ${O}/usuarios/:userId/carteira`,
+  `GET ${O}/usuarios/:userId/papeis`,
+  `GET ${O}/usuarios/:usuarioId/grupos-whatsapp`,
+  `GET ${O}/whatsapp/areas`,
+  `GET ${O}/whatsapp/grupos`,
+  `GET ${O}/whatsapp/grupos/:grupoId`,
+  `GET ${O}/whatsapp/grupos/:grupoId/convite`,
+  "GET /pedidos-agente",
+  "GET /whatsapp/numero",
+  "GET /whatsapp/visao-geral",
+];
+
 const PREFIXO = "/api/admin";
 const VERBOS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
-/** `GET` que provoca efeito fora do Admin: entra na matriz como as escritas. */
-const LEITURAS_QUE_AGEM = new Set([`GET ${PREFIXO}${O}/whatsapp/kits/:kitId`]);
+/** `GET` com efeito fora do Admin ou com conteúdo de pessoas: entra na matriz como as escritas. */
+const LEITURAS_COM_NIVEL = new Set(MATRIZ.map((l) => l.rota).filter((r) => r.startsWith("GET ")));
 const rotasDeEscrita = (app: Instancia["app"]): string[] =>
-  [...new Set(app.routes.filter((r) => (VERBOS.has(r.method) && r.path.startsWith(PREFIXO)) || LEITURAS_QUE_AGEM.has(`${r.method} ${r.path}`)).map((r) => `${r.method} ${r.path.slice(PREFIXO.length)}`))].sort();
+  [...new Set(app.routes.filter((r) => r.path.startsWith(PREFIXO) && (VERBOS.has(r.method) || LEITURAS_COM_NIVEL.has(`${r.method} ${r.path.slice(PREFIXO.length)}`))).map((r) => `${r.method} ${r.path.slice(PREFIXO.length)}`))].sort();
 const declaradas = [...MATRIZ.map((l) => l.rota), ...Object.keys(ISENTAS)].sort();
 const semNivel = (app: Instancia["app"]) => rotasDeEscrita(app).filter((r) => !declaradas.includes(r));
 
@@ -170,6 +216,13 @@ function caminho(l: Linha, ids: Ids): { metodo: string; url: string } {
   const url = rota.replace(/:(\w+)/g, (_, p: string) => encodeURIComponent(p === "id" ? ids[l.id!] : ids[p as keyof Ids]));
   return { metodo, url: `${PREFIXO}${url}` };
 }
+
+it("toda leitura do Admin sem nível está declarada: rota nova falha até alguém decidir", async () => {
+  const { app } = await criarInstancia(novoStore());
+  const leituras = app.routes.filter((r) => r.method === "GET" && r.path.startsWith(PREFIXO)).map((r) => `GET ${r.path.slice(PREFIXO.length)}`);
+  const abertas = [...new Set(leituras)].filter((r) => !LEITURAS_COM_NIVEL.has(r));
+  expect(abertas.sort()).toEqual([...LEITURAS_SEM_NIVEL].sort());
+});
 
 it("toda escrita fora de /api/admin está declarada com o motivo", async () => {
   const { app } = await criarInstancia(novoStore());
@@ -360,7 +413,12 @@ emCadaStore("Matriz de níveis das escritas do Admin (ADR-0023)", (novoAmbiente)
       const passa = async (operador: OperadorTeste, com: Ids, orgAuditada: string, nivel: number) => {
         const r = await observar(operador.login, l, com);
         expect([401, 403, 500], JSON.stringify(r.body)).not.toContain(r.status);
-        expect(r.auditoria.filter((a) => a.eventType === "admin.autorizacao_nivel")).toEqual([
+        const decisoes = r.auditoria.filter((a) => a.eventType === "admin.autorizacao_nivel");
+        if (l.soNegativas) {
+          expect(decisoes).toEqual([]);
+          return;
+        }
+        expect(decisoes).toEqual([
           expect.objectContaining({
             organizationId: orgAuditada,
             userId: operador.id,
@@ -396,7 +454,7 @@ emCadaStore("Matriz de níveis das escritas do Admin (ADR-0023)", (novoAmbiente)
         const operador = await criarOperador(store, orgs.maxima, 4, { [orgs.luzia]: 4 });
         const r = await observar(operador.login, l, { ...ids, orgId: orgs.luzia });
         expect(r, JSON.stringify(r.body)).toMatchObject({ status: 404, gravou: false, provedor: [] });
-        expect(r.auditoria).toEqual([expect.objectContaining({ eventType: "admin.autorizacao_nivel" })]);
+        expect(r.auditoria).toEqual(l.soNegativas ? [] : [expect.objectContaining({ eventType: "admin.autorizacao_nivel" })]);
       });
     }
   });
