@@ -66,7 +66,7 @@ Regra: produto pequeno com nota própria (peça, remédio) não tem balança —
   - `validarDesvioBalanca`: `{pesoPrevistoKg: peso da NF, pesoCarregadoKg: peso líquido na balança combinada, toleranciaKg, toleranciaPct}`, as duas tolerâncias da Ficha e nunca as padrão → `desvioKg`, `desvioPct`, `dentroTolerancia`, `requerTelaVermelha`, `motivo`.
   - `calcularEstoqueSeguranca`: `{estoqueAtualKg, consumoDiarioKg, leadTimeFabricaDias: prazo de reposição, margemSegurancaDias: dias da Ficha}` → `diasCobertura`, `pontoReposicaoKg`, `precisaRepor`, `quantidadeSugeridaReposicaoKg`, `urgencia`. Use a mesma unidade em todos os campos.
   - `avaliarDesvioMeta`: diferença exata NF × pedido (quantidade e preço) e contagem física × saldo do sistema (`alvo`, tolerância da Ficha).
-- **Plano de ação**: `consultar_planos_acao`, `registrar_plano_acao` (Nível 2+, após confirmação), `atualizar_acao_plano` (Nível 1 conclui as próprias ações com evidência).
+- **Plano de ação**: `consultar_planos_acao`, `registrar_plano_acao` (Nível 2+, após confirmação), `atualizar_acao_plano` (andamento; a ação só conclui quando o responsável manda a prova).
 
 ## Procedimento (Metodologia Máxima)
 1. **Contexto**: Ficha → tolerância do produto, dias de segurança, gestor de estoque, balança que vale.
