@@ -108,23 +108,25 @@ Responda *feito A1* quando terminar`);
   it("todo texto cabe em 600 caracteres e não cita lugar que a pessoa não usa", () => {
     const n = "Ç".repeat(400);
     const mudanca = { tipo: "passar", para: n } as const;
+    const aviso = { tipo: "incerto" } as const;
     const todos: Record<keyof typeof T, string> = {
       pendencias: T.pendencias(vazio), pendencias_no_grupo: T.pendencias_no_grupo(), nada_para_mostrar: T.nada_para_mostrar(),
       acao_nao_encontrada: T.acao_nao_encontrada({ acao: 17 }),
       qual_acao: T.qual_acao({ acoes: Array.from({ length: 9 }, () => ({ codigo: 17, descricao: n })) }), um_por_vez: T.um_por_vez(),
       pedir_prova: T.pedir_prova({ acao: 17, descricao: n, prova: n }), confirmar_prova: T.confirmar_prova({ acao: 17, descricao: n }),
-      concluida: T.concluida({ acao: 17, descricao: n }), prova_em_analise: T.prova_em_analise({ acao: 17, gestor: n }),
+      concluida: T.concluida({ acao: 17, descricao: n }), prova_em_analise: T.prova_em_analise({ acao: 17, gestor: n, aviso }),
       pedir_data: T.pedir_data({ acao: 17 }), data_passada: T.data_passada({ acao: 17 }), pedir_pessoa: T.pedir_pessoa({ acao: 17 }),
       pessoa_nao_encontrada: T.pessoa_nao_encontrada({ acao: 17, nome: n }), qual_pessoa: T.qual_pessoa({ opcoes: Array.from({ length: 9 }, () => n) }),
-      prazo_mudou: T.prazo_mudou({ acao: 17, novoPrazo: "2026-12-25" }), passada_adiante: T.passada_adiante({ acao: 17, para: n }),
+      prazo_mudou: T.prazo_mudou({ acao: 17, novoPrazo: "2026-12-25" }), passada_adiante: T.passada_adiante({ acao: 17, para: n, aviso }),
       recebeu_acao: T.recebeu_acao({ acao: 17, de: n, descricao: n, prazo: "2026-12-25" }),
-      pedido_enviado: T.pedido_enviado({ acao: 17, gestor: n, mudanca }), pedido_sem_gestor: T.pedido_sem_gestor({ acao: 17 }),
+      pedido_enviado: T.pedido_enviado({ acao: 17, gestor: n, mudanca, aviso }), pedido_sem_gestor: T.pedido_sem_gestor({ acao: 17, aviso }),
+      pedido_para_a_maxima: T.pedido_para_a_maxima({ fazenda: n, pedido: T.pedido_ao_gestor({ acao: 17, pedido: 9, solicitante: n, descricao: n, mudanca, duvida: n }) }),
       pedido_ao_gestor: T.pedido_ao_gestor({ acao: 17, pedido: 9, solicitante: n, descricao: n, mudanca, duvida: n }),
       pedido_nao_encontrado: T.pedido_nao_encontrado({ pedido: 9 }), pedido_ja_respondido: T.pedido_ja_respondido({ pedido: 9 }),
-      decisao_registrada: T.decisao_registrada({ pedido: 9, aceito: true, solicitante: n }),
+      decisao_registrada: T.decisao_registrada({ pedido: 9, aceito: true, solicitante: n, aviso }),
       pedido_aceito: T.pedido_aceito({ acao: 17, gestor: n, mudanca: { tipo: "prova" } }),
       pedido_recusado: T.pedido_recusado({ acao: 17, gestor: n, motivo: n }), previa_do_aviso: T.previa_do_aviso({ para: n, texto: n }),
-      aviso: T.aviso({ de: n, texto: n }), descartado: T.descartado(), resposta_invalida: T.resposta_invalida(),
+      aviso: T.aviso({ de: n, texto: n }), descartado: T.descartado(), resposta_invalida: T.resposta_invalida({ referencia: "A17" }),
     };
     for (const [id, texto] of Object.entries(todos)) {
       expect(texto.length, id).toBeLessThanOrEqual(600);

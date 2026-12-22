@@ -26,6 +26,7 @@ import {
   type OrganizacaoTipo,
   type PedidoAcao,
 } from "@maxima/shared-types";
+import { excecoesDePedidos } from "../acoes/excecoes.js";
 import { superiorDe } from "../acoes/pessoas.js";
 import { conferirCobrancas, gravarConferidas } from "../acoes/recibos.js";
 import { cortar, limparCampo } from "../conversa/texto.js";
@@ -723,8 +724,14 @@ export async function cobrancaAindaVale(store: GovernanceStore, envio: Pick<Envi
 const lerSemDestino = (payload: Record<string, unknown>): Array<SemDestino & { em: string }> =>
   (payload.excecoes as SemDestino[]).map((e) => ({ ...e, em: payload.em as string }));
 
-/** Ações abertas que ficaram sem destino, da mais nova à mais antiga. Sai da lista quando o dono volta a ser cobrado. */
-export async function listarExcecoes({ store }: Pick<CobrancaDeps, "store">, organizationId: string): Promise<ExcecaoCobranca[]> {
+/** Cobranças sem destino e pedidos sem quem responda, do mais novo ao mais antigo. */
+export async function listarExcecoes(deps: Pick<CobrancaDeps, "store">, organizationId: string): Promise<ExcecaoCobranca[]> {
+  const [cobrancas, pedidos] = await Promise.all([excecoesDasCobrancas(deps, organizationId), excecoesDePedidos(deps, organizationId)]);
+  return [...cobrancas, ...pedidos].sort((a, b) => b.em.localeCompare(a.em) || a.id.localeCompare(b.id));
+}
+
+/** Ações abertas que ficaram sem destino. Sai da lista quando o dono volta a ser cobrado. */
+async function excecoesDasCobrancas({ store }: Pick<CobrancaDeps, "store">, organizationId: string): Promise<ExcecaoCobranca[]> {
   const eventos = await store.listAuditLogs(organizationId, { eventType: EVENTO_SEM_DESTINO, limit: 200 });
   const ultimas = new Map<string, SemDestino & { em: string }>();
   for (const e of eventos.flatMap((l) => lerSemDestino(l.payload))) {
@@ -756,8 +763,7 @@ export async function listarExcecoes({ store }: Pick<CobrancaDeps, "store">, org
         em: e.em,
         usuarioId: e.usuarioId,
       }];
-    })
-    .sort((a, b) => b.em.localeCompare(a.em) || a.id.localeCompare(b.id));
+    });
 }
 
 /** Resumo legível para o resultado do agendamento. */

@@ -67,7 +67,7 @@ emCadaStore("aviso a outra pessoa", (novoAmbiente) => {
     it("descartar, corrigir, vencer e resposta de outra pessoa não enviam", async () => {
       await propor("Bento", "o caminhão chegou");
       const { id } = (await aberto())!;
-      expect(await responder(id, "corrigir")).toContain("Responda *1*");
+      expect(await responder(id, "corrigir")).toContain("Responda *SIM AVISO*");
       expect(await responder(id, "confirmar", c.bento)).toContain("não está mais esperando");
       expect(await aberto()).toBeDefined();
       expect(await responder(id, "descartar")).toBe("Certo, não mandei nada.");

@@ -3,10 +3,10 @@ import { describe, expect, it } from "vitest";
 import { arbitrar, textoDaPergunta } from "../conversa/arbitro.js";
 import type { EsperasAbertas, InteracaoAberta } from "../conversa/arbitro.js";
 
-const PROVA: InteracaoAberta = { id: "i1", tipo: "confirmacao", referencia: "A17", paraQue: "confirmar a prova da A17" };
-const AVISO: InteracaoAberta = { id: "i2", tipo: "confirmacao", referencia: "AVISO", paraQue: "mandar o aviso" };
-const ESCOLHA: InteracaoAberta = { id: "i3", tipo: "escolha", referencia: "ACAO", paraQue: "escolher a ação" };
-const DADO: InteracaoAberta = { id: "i4", tipo: "conteudo", referencia: "A18", paraQue: "mandar a prova da A18" };
+const PROVA: InteracaoAberta = { id: "i1", tipo: "confirmacao", referencia: "A17", paraQue: "confirmar a prova da A17", recente: true };
+const AVISO: InteracaoAberta = { id: "i2", tipo: "confirmacao", referencia: "AVISO", paraQue: "mandar o aviso", recente: true };
+const ESCOLHA: InteracaoAberta = { id: "i3", tipo: "escolha", referencia: "ACAO", paraQue: "escolher a ação", recente: true };
+const DADO: InteracaoAberta = { id: "i4", tipo: "conteudo", referencia: "A18", paraQue: "mandar a prova da A18", recente: true };
 const abertas = (e: Partial<EsperasAbertas> = {}): EsperasAbertas => ({ liberacoes: [], interacoes: [], escolhaDeFazenda: false, ...e });
 const PERGUNTAR = { dono: "perguntar" };
 const K7Q2 = (resposta: string) => ({ dono: "liberacao", resposta, codigo: "K7Q2" });
@@ -63,6 +63,20 @@ describe("dono da resposta curta", () => {
     expect(arbitrar("sim", e)).toEqual(PERGUNTAR);
     expect(arbitrar("sim a17", e)).toEqual({ dono: "interacao", id: "i1", resposta: "confirmar" });
     expect(arbitrar("NÃO aviso", e)).toEqual({ dono: "interacao", id: "i2", resposta: "descartar" });
+  });
+
+  it("sem ser a última pergunta, de agora há pouco: número e sim pedem o código, e o código resolve", () => {
+    for (const i of [PROVA, AVISO, ESCOLHA, DADO]) {
+      const e = abertas({ interacoes: [{ ...i, recente: false }] });
+      expect(arbitrar("1", e)).toEqual(PERGUNTAR);
+      if (i.tipo === "confirmacao") for (const t of ["sim", "não"]) expect(arbitrar(t, e)).toEqual(PERGUNTAR);
+      expect(textoDaPergunta(e)).toMatch(/preciso do código. Nada foi feito ainda/);
+      expect(textoDaPergunta(e)).not.toContain("*1*");
+    }
+    const velha = abertas({ interacoes: [{ ...PROVA, recente: false }] });
+    expect(textoDaPergunta(velha)).toContain("responda *SIM A17* ou *NÃO A17*");
+    expect(arbitrar("SIM A17", velha)).toEqual({ dono: "interacao", id: "i1", resposta: "confirmar" });
+    expect(arbitrar("não a17", velha)).toEqual({ dono: "interacao", id: "i1", resposta: "descartar" });
   });
 
   it("toda resposta oferecida na pergunta resolve sem perguntar de novo", () => {

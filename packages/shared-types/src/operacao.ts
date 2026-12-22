@@ -158,12 +158,12 @@ export const EnvioResumoSchema = z.object({
 export type EnvioResumo = z.infer<typeof EnvioResumoSchema>;
 export const EnviosRespostaSchema = z.object({ envios: z.array(EnvioResumoSchema) });
 
-/** Cobrança que não teve para quem ir (item 24). GET /envios?aba=sem_destino */
+/** Cobrança que não teve para quem ir (item 24) ou, com `P` no começo de `acao`, pedido sem gestor para responder. GET /envios?aba=sem_destino */
 export const ExcecaoCobrancaSchema = z.object({
   id: z.string(),
   acao: z.string(),
   responsavel: z.string(),
-  motivo: z.enum(["sem_cadastro", "pediu_parar", "pausou", "sem_superior", "superior_parou", "sem_dono_confirmado"]),
+  motivo: z.enum(["sem_cadastro", "pediu_parar", "pausou", "sem_superior", "superior_parou", "sem_dono_confirmado", "pedido_sem_gestor"]),
   subiuPara: z.string().nullable(),
   em: Instante,
   usuarioId: Uuid.nullable(),

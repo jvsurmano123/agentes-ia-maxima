@@ -116,17 +116,20 @@ export function donoDaAcao(
   return usuarios.some((u) => u.id !== dono.id && nomes.includes(normalizar(u.nome))) ? null : dono.id;
 }
 
-/** Dúvidas por regra fixa. `outras` = provas da mesma mensagem ou do mesmo arquivo em qualquer ação. */
+/**
+ * Dúvidas por regra fixa. `outras` = provas da mesma mensagem ou do mesmo arquivo em qualquer ação, inclusive nesta:
+ * o arquivo que o gestor recusou, ou ainda confere, não conclui sozinho quando volta.
+ */
 export function duvidasDaProva(
   prova: Pick<ProvaAcao, "planoId" | "acaoId" | "tipo" | "mensagemEm">,
   combinada: AcaoDetalhe["tipoProva"],
   planoCriadoEm: string,
-  outras: readonly AcaoRef[],
+  outras: readonly (AcaoRef & Pick<ProvaAcao, "situacao">)[],
 ): MotivoDuvida[] {
   const duvidas: MotivoDuvida[] = [];
   if (combinada === "indefinido") duvidas.push("tipo_indefinido");
   else if (combinada !== "livre" && combinada !== prova.tipo && !(combinada === "texto" && prova.tipo === "numero")) duvidas.push("tipo_diferente");
-  if (outras.some((o) => !naAcao(prova)(o))) duvidas.push("repetida");
+  if (outras.some((o) => !naAcao(prova)(o) || o.situacao !== "aceita")) duvidas.push("repetida");
   // A hora da mensagem do WhatsApp vem em segundos inteiros.
   if (Date.parse(prova.mensagemEm) < Math.floor(Date.parse(planoCriadoEm) / 1000) * 1000) duvidas.push("anterior");
   return duvidas;
@@ -352,6 +355,15 @@ export class EdicaoAcoes {
     if (prova) this.gravar("provasAcao", { ...prova, situacao: d.aceita ? "aceita" : "recusada" });
     this.auditar("acao.pedido_decidido", { ...so(pedido), pedidoId: pedido.id, tipo: pedido.tipo, status: decidido.status, decididoPor: d.por });
     return { ok: true, pedido: decidido };
+  }
+
+  /** Troca quem responde a um pedido aberto. `null` = ele mudou antes. A suspensão da escalada não recomeça. */
+  reencaminhar(codigo: number, { de, para }: { de: string | null; para: string | null }): PedidoAcao | null {
+    const pedido = this.estado.solicitacoesAcao.find((p) => p.codigo === codigo);
+    if (pedido?.status !== "aberto" || pedido.gestorId !== de || de === para) return null;
+    if (para !== null && (para === pedido.solicitanteId || !this.ativo(para))) throw recusar("O gestor precisa ser outro usuário ativo.");
+    this.auditar("acao.pedido_reencaminhado", { ...so(pedido), pedidoId: pedido.id, tipo: pedido.tipo, de, para });
+    return this.gravar("solicitacoesAcao", { ...pedido, gestorId: para });
   }
 
   escaladaSuspensa(ref: AcaoRef): boolean {

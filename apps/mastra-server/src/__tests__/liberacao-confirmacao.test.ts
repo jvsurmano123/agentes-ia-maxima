@@ -158,7 +158,7 @@ describe("SIM", () => {
 
   it("caso:C12 com outra confirmação aberta o SIM solto pergunta; SIM com o código resolve", async () => {
     const p = await m.abrir();
-    const esperas = { liberacoes: [p.codigo], interacoes: [{ id: "prova", tipo: "confirmacao", referencia: "A17", paraQue: "confirmar a prova da A17" }], escolhaDeFazenda: false } as const;
+    const esperas = { liberacoes: [p.codigo], interacoes: [{ id: "prova", tipo: "confirmacao", referencia: "A17", paraQue: "confirmar a prova da A17", recente: true }], escolhaDeFazenda: false } as const;
     // O integrador liga assim: o árbitro diz de quem é a resposta solta.
     m.deps.arbitrarResposta = async ({ msg }) => {
       const dono = arbitrar(msg.text, esperas);
