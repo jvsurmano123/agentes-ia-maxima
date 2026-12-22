@@ -67,7 +67,13 @@ As leituras `GET …/whatsapp/grupos/:grupoId/convite` e `GET …/whatsapp/kit/s
 | `POST …/telas-vermelhas/:id/decidir`; `POST …/agentes-dinamicos/:id/ativar` | `E4` |
 | `POST …/arquiteto/propor`; `PUT …/pedidos-agente/:pedidoId`; `POST …/pedidos-agente/:pedidoId/avisar` | `C4` |
 
-`POST …/agentes/:agentId/impacto` e `POST …/skills/:skillName/impacto` são prévias e não gravam; são as duas isenções declaradas no teste e ficam fora da matriz de escrita. As rotas de leitura e as de `/api/chat/*` e webhooks públicos também ficam fora de `/api/admin/*`; cada escrita dessas está declarada com o motivo no mesmo teste. O Playground nunca entrega pelo WhatsApp.
+`POST …/agentes/:agentId/impacto` e `POST …/skills/:skillName/impacto` são prévias e não gravam; são as duas isenções declaradas no teste e ficam fora da matriz de escrita. Os webhooks públicos e `/health` ficam fora de `/api/admin/*` e estão declarados com o motivo no mesmo teste.
+
+**Leituras com telefone ou conversa de pessoas:** Nível 2 na Organização da rota, o mesmo de quem atende (usuários, grupos e membros, conversas, auditoria, rotinas, personas, Telas Vermelhas e pedidos). Só a recusa é auditada, porque a tela repete a consulta; exportar é sempre auditado. `grupos-disponiveis` pede `O4`. A visão geral do WhatsApp mostra só as Organizações que o operador pode ler. Leitura nova quebra o teste até ser declarada com ou sem nível, e as declaradas sem nível são testadas para não gravar.
+
+**Playground (`/api/chat/simulate` e `/stream`):** a conversa de teste usa dados reais, então exige Nível 2 e nunca menos que o da persona simulada, na Organização em que o turno roda. Persona da Máxima em uma fazenda exige o nível nas duas; número sem cadastro exige `I4`. A conferência se repete quando a Organização muda no meio da conversa. O que for gravado registra a origem e o operador. Nada sai pelo WhatsApp. `/api/chat/conversas*` exige Nível 2.
+
+**`GET /auth/me`** continua aberto a quem entrou: grava uma única vez o vínculo do login com a pessoa da equipe, com auditoria.
 
 ## Consequências e limites
 

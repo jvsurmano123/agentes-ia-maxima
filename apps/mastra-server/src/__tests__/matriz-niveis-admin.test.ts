@@ -69,6 +69,7 @@ const MATRIZ: readonly Linha[] = [
   { rota: `POST ${O}/sessoes-waha/:sessionName/testar-envio`, regra: "I4", corpo: () => ({ destino: "5500099999999", texto: "Teste" }) },
   // Leituras com telefone ou conversa: o mesmo Nível de quem atende.
   { rota: `GET ${O}/usuarios`, regra: "O2", naInterna: 2, soNegativas: true },
+  { rota: `GET ${O}/agendamentos`, regra: "O2", naInterna: 2, soNegativas: true },
   { rota: `GET ${O}/grupos`, regra: "O2", naInterna: 2, soNegativas: true },
   { rota: `GET ${O}/audit-logs`, regra: "O2", naInterna: 2, soNegativas: true },
   { rota: `GET ${O}/personas`, regra: "O2", naInterna: 2, soNegativas: true },
@@ -187,7 +188,6 @@ const LEITURAS_SEM_NIVEL: readonly string[] = [
   "GET /ia",
   "GET /organizacoes",
   `GET ${O}`,
-  `GET ${O}/agendamentos`,
   `GET ${O}/agentes`,
   `GET ${O}/agentes-dinamicos`,
   `GET ${O}/agentes/:agentId`,

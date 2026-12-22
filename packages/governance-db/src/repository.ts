@@ -43,6 +43,7 @@ import {
   isCrossModelIndependent,
   isStructuralAgentId,
   secoesDoAjuste,
+  mascararContato,
   transicaoPedidoPermitida,
   treinamentoLegadoVazio,
   validarAjusteDefinicao,
@@ -4870,7 +4871,7 @@ export class InMemoryGovernanceStore implements GovernanceStore {
     this.registrarAudit(organizationId, {
       correlationId: `governance:${grupoId}`,
       eventType: "grupo_whatsapp.excluido",
-      payload: { grupoId, wahaGroupId: atual.wahaGroupId },
+      payload: { grupoId, wahaGroupId: mascararContato(atual.wahaGroupId) },
     });
     this.rebaixarDesatualizadas(organizationId, { motivo: "grupo_excluido", grupoId });
   }
@@ -5391,7 +5392,7 @@ export class InMemoryGovernanceStore implements GovernanceStore {
     this.registrarAudit(organizationId, {
       correlationId: `governance:${grupoId}`,
       eventType: "grupo_whatsapp.atualizado",
-      payload: { grupoId, wahaGroupId: record.wahaGroupId, campos },
+      payload: { grupoId, wahaGroupId: mascararContato(record.wahaGroupId), campos },
     });
     if (mudaDestino(dados)) this.rebaixarDesatualizadas(organizationId, { motivo: "grupo_alterado", grupoId, campos });
     return clone(record);
@@ -7978,7 +7979,7 @@ export class PostgresGovernanceStore implements GovernanceStore {
       await this.audit(tx, organizationId, {
         correlationId: `governance:${grupoId}`,
         eventType: "grupo_whatsapp.excluido",
-        payload: { grupoId, wahaGroupId: row.wahaGroupId },
+        payload: { grupoId, wahaGroupId: mascararContato(row.wahaGroupId) },
       });
       await this.rebaixarDesatualizadas(tx, organizationId, { motivo: "grupo_excluido", grupoId });
     });
@@ -8656,7 +8657,7 @@ export class PostgresGovernanceStore implements GovernanceStore {
       await this.audit(tx, organizationId, {
         correlationId: `governance:${grupoId}`,
         eventType: "grupo_whatsapp.atualizado",
-        payload: { grupoId, wahaGroupId: row.wahaGroupId, campos },
+        payload: { grupoId, wahaGroupId: mascararContato(row.wahaGroupId), campos },
       });
       if (mudaDestino(dados)) await this.rebaixarDesatualizadas(tx, organizationId, { motivo: "grupo_alterado", grupoId, campos });
       return toGrupo(row);

@@ -23,7 +23,7 @@ import type { MaximaRuntime } from "../runtime.js";
 import { CronParseError, erroSeguro, parseCron, type MensagemDaRotina } from "../scheduler/cron-dispatcher.js";
 import { horarioForaDaFaixaLiberavel, ocorrenciaDoClique, planejarRotina } from "../scheduler/ocorrencias.js";
 import type { BodyReader } from "./product-routes.js";
-import { requireNivel } from "./require-nivel.js";
+import { requireLeitura, requireNivel } from "./require-nivel.js";
 
 const RECUSA_DO_CLIQUE: Record<string, string> = {
   em_execucao: "Esta rotina, ou outra cobrança desta Organização, já está em execução. Espere terminar antes de executar de novo.",
@@ -143,7 +143,7 @@ export function registerRotinasRoutes(
     return { versao, correlationId, mensagens, caracteres, resumo, adiadas, erro };
   }
 
-  admin.get("/organizacoes/:orgId/agendamentos", async (c) => {
+  admin.get("/organizacoes/:orgId/agendamentos", requireLeitura({ store, manager }, "Listar rotinas"), async (c) => {
     const orgId = c.req.param("orgId");
     return c.json({ agendamentos: await responder(orgId, await store.listAgendamentos(orgId)) });
   });
