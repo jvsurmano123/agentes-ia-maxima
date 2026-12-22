@@ -1,7 +1,7 @@
 /** Roda o pré-portão num subprocesso, contra um repositório git temporário e uma API falsa local. */
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,6 +12,7 @@ const SCRIPT = fileURLToPath(new URL("./pre-portao-rfr.mjs", import.meta.url));
 const CHECKS = ["lint", "Evals determinísticos (pnpm evals:ci)", "Typecheck e testes (Postgres 16)"];
 const ADR_SEM_CHECKLIST = "# ADR 1\n\n## Decisão\n\nTexto.\n";
 const PR = 7;
+const SECOES = ["Contexto e problema", "Decisão", "Alternativas consideradas", "Consequências e riscos", "Dados/PII", "Acesso e permissões", "Retenção e expurgo", "Rollback/reversão", "Dependências e impacto", "Plano de migração/adoção"];
 
 const repo = mkdtempSync(join(tmpdir(), "pre-portao-"));
 after(() => rmSync(repo, { recursive: true, force: true }));
@@ -22,20 +23,6 @@ git("init", "-q");
 git("commit", "-q", "--allow-empty", "-m", "base");
 const BASE = git("rev-parse", "HEAD");
 
-const EXCECAO = {
-  user: { login: "jvsurmano123" },
-  created_at: "2026-01-01T00:00:00Z",
-  body: `<!-- pre-portao-rfr:excecao-tamanho:v1 -->
-PR: #${PR}
-Issue: SAA-1
-Data UTC: 2026-01-01T00:00:00Z
-Limite de linhas: 300
-Justificativa: caso de teste
-Escopo (arquivos autorizados):
-- codigo.ts
-`,
-};
-
 function criarHead(linhas, adr, extras = {}) {
   git("checkout", "-q", "--detach", BASE);
   const arquivos = { "codigo.ts": "x;\n".repeat(linhas), ...(adr && { "docs/adr/0001-teste.md": adr }), ...extras };
@@ -45,20 +32,15 @@ function criarHead(linhas, adr, extras = {}) {
   }
   git("add", "-A");
   git("commit", "-q", "-m", "head");
-  const total = Object.values(arquivos).join("").split("\n").length - 1;
-  return { sha: git("rev-parse", "HEAD"), nomes: Object.keys(arquivos), total };
+  return { sha: git("rev-parse", "HEAD"), nomes: Object.keys(arquivos) };
 }
 
-async function rodar({ linhas = 10, adr, extras, corpo, check = {}, semCheck, comentarios = [], headAtual, falha } = {}) {
-  const { sha, nomes, total } = criarHead(linhas, adr, extras);
-  const valido = `SAA-1\n\nArquivos: ${nomes.length}\n+${total}/-0\nTestes: 1 passed\n\n## Checklist\n\n- [x] C1 critério: passou — \`node --test\`\n`;
+async function rodar({ linhas = 10, adr, extras, corpo = "Issue: SAA-1", check = {}, semCheck, headAtual, mudados, falha } = {}) {
+  const { sha, nomes } = criarHead(linhas, adr, extras);
   const files = nomes.map((filename) => ({ filename, status: "added" }));
   const rotas = {
-    [`/pulls/${PR}`]: { head: { sha: headAtual ?? sha }, base: { sha: BASE }, body: corpo ?? valido },
+    [`/pulls/${PR}`]: { head: { sha: headAtual ?? sha }, base: { sha: BASE }, body: corpo, changed_files: mudados ?? files.length },
     [`/pulls/${PR}/files`]: files,
-    [`/issues/${PR}/comments`]: comentarios,
-    [`/pulls/${PR}/commits`]: [{ sha, parents: [{ sha: BASE }] }],
-    [`/commits/${sha}`]: { files, commit: { committer: { date: "2026-01-02T00:00:00Z" } } },
     [`/commits/${sha}/check-runs`]: {
       check_runs: CHECKS.filter((name) => name !== semCheck).map((name, id) => ({
         id,
@@ -103,23 +85,18 @@ function bloqueadoSemEsperar(r, ...mensagens) {
 }
 
 const PENDENTE = { status: "in_progress", conclusion: null };
-const CORPO =
-  /Falta link\/identificador da issue[\s\S]*Falta campo Arquivos[\s\S]*Falta campo Testes[\s\S]*Falta bloco de checklist/;
-const TAMANHO = /linhas \(251–400\) sem exceção válida/;
+const CORPO = /Falta o identificador da issue \(SAA-xxx\)/;
 const ADR = /falta o bloco ## Checklist de seções/;
 
 test("C1 corpo inválido com CI pendente falha sem consultar checks", async () => {
-  bloqueadoSemEsperar(await rodar({ corpo: "nada", check: PENDENTE }), CORPO);
-});
-test("C2 251 linhas sem exceção com CI pendente falha sem consultar checks", async () => {
-  bloqueadoSemEsperar(await rodar({ linhas: 251, check: PENDENTE }), /com 251 linhas/, TAMANHO);
+  for (const corpo of ["nada", "Closes #12", "SAA-", null]) bloqueadoSemEsperar(await rodar({ corpo, check: PENDENTE }), CORPO);
 });
 test("C3 ADR sem checklist com CI pendente falha sem consultar checks", async () => {
   bloqueadoSemEsperar(await rodar({ adr: ADR_SEM_CHECKLIST, check: PENDENTE }), ADR);
 });
-test("C4 corpo, tamanho e ADR inválidos saem na mesma execução", async () => {
-  const r = await rodar({ corpo: "nada", linhas: 251, adr: ADR_SEM_CHECKLIST });
-  for (const m of [CORPO, TAMANHO, ADR]) assert.match(r.saida, m);
+test("C4 corpo e ADR inválidos saem na mesma execução", async () => {
+  const r = await rodar({ corpo: "nada", adr: ADR_SEM_CHECKLIST });
+  for (const m of [CORPO, ADR]) assert.match(r.saida, m);
   assert.equal(r.exit, 1);
 });
 test("C5 tudo válido com check vermelho falha e cita o check", async () => {
@@ -131,9 +108,25 @@ test("C6 tudo válido com CI verde passa", async () => {
   const r = await rodar();
   assert.deepEqual([r.exit, r.consultas], [0, 1], r.saida);
 });
-test("C9 251 linhas com exceção válida segue para os checks", async () => {
-  const r = await rodar({ linhas: 251, comentarios: [EXCECAO] });
+test("SAA-265 PR de 5000 linhas passa sem exceção nem formato de corpo", async () => {
+  const r = await rodar({ linhas: 5000 });
   assert.deepEqual([r.exit, r.consultas], [0, 1], r.saida);
+});
+test("SAA-265 seção de ADR sem marcar bloqueia; ADR completo passa", async () => {
+  const adr = `# ADR\n\n## Checklist de seções\n\n${SECOES.map((s) => `- [x] ${s}`).join("\n")}\n`;
+  assert.equal((await rodar({ adr })).exit, 0);
+  bloqueadoSemEsperar(await rodar({ adr: adr.replace("[x] Dados", "[ ] Dados") }), /seção "Dados\/PII" sem/);
+});
+test("SAA-265 cada check obrigatório ausente bloqueia", async () => {
+  for (const nome of CHECKS) assert.match((await rodar({ semCheck: nome })).saida, /pendente\/ausente/);
+});
+test("SAA-265 lista de arquivos incompleta bloqueia", async () => {
+  bloqueadoSemEsperar(await rodar({ mudados: 3001 }), /A API listou 1 de 3001 arquivos/);
+});
+test("SAA-265 o workflow roda o script da main e não o do PR", () => {
+  const wf = readFileSync(new URL("../workflows/pre-portao-rfr.yml", import.meta.url), "utf8");
+  assert.match(wf, /actions\/checkout@[^\n]*\n\s+with:\n\s+ref: main\b/);
+  assert.equal(wf.match(/actions\/checkout@/g).length, 1);
 });
 test("C10 head do PR mudado falha sem consultar checks", async () => {
   bloqueadoSemEsperar(await rodar({ headAtual: "f".repeat(40), check: PENDENTE }), /Head do PR mudou/);
@@ -155,12 +148,8 @@ test("SAA-221 C10 erro da API de checks falha", async () => {
 test("SAA-221 C11 erro inesperado sai com código 1", async () => {
   VERMELHO(await rodar({ falha: `/pulls/${PR}` }), /Falha ao avaliar[^\n]*HTTP 500/);
 });
-test("SAA-221 C12 401 linhas com exceção válida continua reprovado", async () => {
-  const comentarios = [{ ...EXCECAO, body: EXCECAO.body.replace("300", "400") }];
-  VERMELHO(await rodar({ linhas: 401, comentarios }), /com 401 linhas > 400/);
-});
 const WF = ".github/workflows/";
-const OFICIAL = "on:\n  pull_request_target:\n    types: [opened]\njobs:\n  pre-portao-rfr:\n    name: pre-portao-rfr\n";
+const OFICIAL = "on:\n  pull_request:\n    types: [opened]\njobs:\n  pre-portao-rfr:\n    name: pre-portao-rfr\n";
 const FALSO = /check falso: \.github\/workflows\/falso\.yml/;
 test("SAA-221 C14 outro workflow com job pre-portao-rfr falha sem consultar checks", async () => {
   const extras = { [`${WF}falso.yml`]: "on: pull_request\njobs:\n  pre-portao-rfr:\n    steps: []\n" };
@@ -170,9 +159,9 @@ test("SAA-221 C14 outro workflow com name pre-portao-rfr falha", async () => {
   const extras = { [`${WF}falso.yml`]: "on: push\njobs:\n  x:\n    name: 'pre-portao-rfr'\n" };
   bloqueadoSemEsperar(await rodar({ extras, check: PENDENTE }), FALSO);
 });
-test("SAA-221 C14 workflow do pré-portão fora de pull_request_target falha", async () => {
-  const extras = { [`${WF}pre-portao-rfr.yml`]: OFICIAL.replace("pull_request_target", "pull_request") };
-  bloqueadoSemEsperar(await rodar({ extras, check: PENDENTE }), /pre-portao-rfr\.yml[^\n]*pull_request_target/);
+test("SAA-221 C14 workflow do pré-portão só com pull_request_target falha", async () => {
+  const extras = { [`${WF}pre-portao-rfr.yml`]: OFICIAL.replace("pull_request", "pull_request_target") };
+  bloqueadoSemEsperar(await rodar({ extras, check: PENDENTE }), /pre-portao-rfr\.yml[^\n]*exige pull_request$/m);
 });
 test("SAA-221 C14 workflow do pré-portão com push falha", async () => {
   const extras = { [`${WF}pre-portao-rfr.yml`]: OFICIAL.replace("on:\n", "on:\n  push:\n") };
