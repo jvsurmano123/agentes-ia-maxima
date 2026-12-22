@@ -28,6 +28,7 @@ import { TEXTOS_DE_ACAO } from "./textos.js";
 export interface AvisoDeAcao {
   organizationId: string;
   usuarioId: string;
+  acao: AcaoRef;
   texto: string;
   /** Uma linha, para quando o aviso espera e sai junto com outros. */
   assunto: string;
@@ -40,7 +41,7 @@ export type AvisarPessoa = (aviso: AvisoDeAcao) => Promise<boolean>;
 /** Aviso pela única porta de saída. Fora do horário fica adiado e sai depois. */
 export const avisoPeloPorteiro =
   (porteiro: Pick<Porteiro, "enviar">): AvisarPessoa =>
-  async ({ organizationId, usuarioId, texto, assunto, chave, correlationId }) => {
+  async ({ organizationId, usuarioId, acao, texto, assunto, chave, correlationId }) => {
     const r = await porteiro.enviar({
       organizationId,
       classe: "aviso_sistema",
@@ -49,7 +50,7 @@ export const avisoPeloPorteiro =
       sensivel: false,
       nivelMinimo: 0,
       chaveIdempotencia: chave,
-      origem: "acoes",
+      origem: `acao:${acao.planoId}/${acao.acaoId}`,
       correlationId,
     });
     return r.tipo === "enviado" || r.tipo === "adiado" || (r.tipo === "duplicado" && r.entrega !== "falhou");
@@ -212,6 +213,7 @@ async function avisarGestor(
     .avisar({
       organizationId: quem.organizationId,
       usuarioId: pedido.gestorId,
+      acao: { planoId: pedido.planoId, acaoId: pedido.acaoId },
       texto: textoDoPedido(pedido, d),
       assunto: `${quem.nome} espera sua resposta sobre a ${codigoDaAcao(d.codigo)}`,
       chave: `acoes:pedido:${pedido.id}`,
@@ -338,6 +340,7 @@ async function avisarQuemRecebeu(
     .avisar({
       organizationId: quem.organizationId,
       usuarioId: d.para,
+      acao: d.ref,
       texto: TEXTOS_DE_ACAO.recebeu_acao({ acao: d.codigo, de: d.de, descricao: d.acao.oQue, prazo: d.acao.quando }),
       assunto: `${d.de} passou a ${codigoDaAcao(d.codigo)} para você`,
       chave: `acoes:repasse:${d.ref.planoId}:${d.ref.acaoId}:${d.versao}`,
@@ -392,6 +395,7 @@ export async function decidirPedido(deps: DepsDoServico, quem: QuemAge, codigo: 
     .avisar({
       organizationId: org,
       usuarioId: pedido.solicitanteId,
+      acao: ref,
       texto,
       assunto: `Resposta do seu pedido na ${codigoDaAcao(r.codigoDaAcao)}`,
       chave: `acoes:resposta:${pedido.id}`,
