@@ -59,6 +59,21 @@ const RE_DDD_SOLTO = new RegExp(
 );
 /** Celular sem DDD: `99999-0000`, `9 9999-0000`. */
 const RE_SEM_DDD = new RegExp(`(^|[^\\d])(9(?:\\d{4}|[${S}]${NAO_DATA}\\d{4})[${S}]{1,3}\\d{4})(?!\\d|[${HIFEN}]\\d|[.,]\\d{1,2}(?![\\d/]|[${S}]{1,3}\\d{4}))`, "g");
+/** Nove dígitos juntos começando com 9, soltos ou colados numa palavra (`fone999990000`); não o meio de um código. */
+const RE_CELULAR_JUNTO = /((?:^|[^\p{L}\d.,/-])\p{L}{0,20})(9\d{8})(?![\p{L}\d]|[.,/-]\d)/gu;
+/** Fixo sem DDD: `3333-4444`. */
+const RE_FIXO_SEM_DDD = new RegExp(`(^|[^\\w.,/${HIFEN}])(${NAO_DATA}[2-5]\\d{3}[${HIFEN}]\\d{4})(?![\\w${HIFEN}]|[.,/]\\d)`, "g");
+/** Separadores de endereço e de tabela (`65_99999_0000`, `65+99999+0000`, `65%2099999%200000`) e grupos de três (`65 999 990 000`). */
+const RARO = "(?:%20|[_+|*])";
+const RE_DDD_RARO = new RegExp(
+  `(^|[^\\d])(\\(?0?${DDD_VALIDO}\\)?(?:${RARO}{0,2}9\\d{4}${RARO}{1,2}\\d{4}|[\\s${HIFEN}]9\\d{2}[\\s${HIFEN}]\\d{3}[\\s${HIFEN}]\\d{3}))(?![\\d]|[\\s${HIFEN}.,]\\d)`,
+  "g",
+);
+/** Dígitos de largura inteira e arábicos valem como os comuns. */
+const RE_OUTROS_DIGITOS = /[\uff10-\uff19\u0660-\u0669\u06f0-\u06f9]/g;
+/** Brinco eletrônico (15 dígitos com o rótulo) e chave de nota (44): nenhum telefone tem essa forma. */
+const RE_CODIGO_LONGO = /((?:brincos?|sisbov)[\s:#]{1,3})(\d{15})(?!\d)|(?<!\d)(\d{44})(?!\d)/gi;
+
 /** Internacional, com `+` ou `00`: `+595 981 123456`. */
 const RE_INTERNACIONAL = new RegExp(`(^|[^\\w+])((?:\\+|00)[${S}]{0,2}\\(?[1-9](?:[${S}()]{0,3}\\d){7,14})(?!\\d)`, "g");
 /** Número logo depois de "tel", "fone", "WhatsApp"...: a palavra resolve o que sozinho seria ambíguo (`3333-4444`). */
@@ -115,7 +130,13 @@ function mascararOutrasEscritas(texto: string): string {
     decimal(antes) || medida(antes, depois) || RE_ANTES_CODIGO.test(antes) || ehFaixa(n) || /^\d{2}\.\d{8}$/.test(n));
   saida = trocar(saida, RE_SEM_DDD, (n, antes, depois) =>
     decimal(antes) || medida(antes, depois) || RE_ANTES_CODIGO.test(antes) || (/^\d{5}[\s.]/.test(n) && /\d\s$/.test(antes)) || /^9\s+[0-5]\d{3}\s/.test(n));
-  return trocar(saida, RE_ROTULADO, () => false);
+  saida = trocar(saida, RE_DDD_RARO, (_n, antes, depois) => medida(antes, depois) || RE_ANTES_CODIGO.test(antes));
+  saida = trocar(saida, RE_ROTULADO, () => false);
+  saida = trocar(saida, RE_CELULAR_JUNTO, (_n, antes, depois) => medida(antes, depois) || RE_ANTES_CODIGO.test(antes));
+  return trocar(saida, RE_FIXO_SEM_DDD, (n, antes, depois) => {
+    const [de = 0, ate = 0] = n.split(/\D/).map(Number);
+    return medida(antes, depois) || RE_ANTES_CODIGO.test(antes) || (de < ate && de % 10 === 0 && ate % 10 === 0);
+  });
 }
 
 /** Id de mensagem em qualquer caixa: pelo prefixo do WhatsApp ou pelo nome do campo. Hexadecimal comum (commit) fica. */
@@ -130,6 +151,19 @@ export function mascararIdDeMensagem(messageId: string | null | undefined): stri
   return `***${codigo.length > 8 ? codigo.slice(-4) : ""}`;
 }
 
+/** Separa os códigos longos, que ficam legíveis, do resto do texto. */
+function separarCodigos(texto: string): Array<readonly [trecho: string, codigo: boolean]> {
+  const trechos: Array<readonly [string, boolean]> = [];
+  let inicio = 0;
+  for (const achado of texto.matchAll(RE_CODIGO_LONGO)) {
+    const posicao = achado.index + (achado[1]?.length ?? 0);
+    const codigo = achado[2] ?? achado[3]!;
+    trechos.push([texto.slice(inicio, posicao), false], [codigo, true]);
+    inicio = posicao + codigo.length;
+  }
+  return [...trechos, [texto.slice(inicio), false]];
+}
+
 /**
  * Mascara, dentro de um texto livre (erro do provedor), todo JID do WhatsApp, toda sequência de 10
  * ou mais dígitos, telefone formatado e id de mensagem. Datas, valores, faixas e códigos rotulados
@@ -138,11 +172,13 @@ export function mascararIdDeMensagem(messageId: string | null | undefined): stri
  */
 export function mascararTexto(texto: string): string {
   return texto
+    .replace(RE_OUTROS_DIGITOS, (digito) => String(digito.normalize("NFKC").codePointAt(0)! % 16))
     .replace(RE_INVISIVEL_DEPOIS, "$1")
     .replace(RE_INVISIVEL_ANTES, "")
     .split(RE_UUID)
-    .map((trecho, i) =>
-      i % 2 === 1
+    .flatMap((trecho, i) => (i % 2 === 1 ? [[trecho, true] as const] : separarCodigos(trecho)))
+    .map(([trecho, codigo]) =>
+      codigo
         ? trecho
         : mascararOutrasEscritas(
             trecho

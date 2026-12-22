@@ -462,6 +462,9 @@ export function createRestToolFromGrant(options: RestAdapterOptions): AdapterBui
       escopo: config,
       recurso: recursoDaOperacao(op),
       apelidos: apelidosDeTenant(op.path),
+      camposDeCaminho: Object.entries(op.params).filter(([nome, param]) => paramLocation(nome, param, op) === "path").map(([nome]) => nome),
+      nomes: [op.id],
+      nomesFixos: [...Object.keys(config.headersFromSecrets), ...Object.keys(config.staticHeaders)],
     });
     result.meta[toolId] = {
       toolId,

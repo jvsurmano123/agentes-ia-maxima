@@ -194,7 +194,7 @@ describe("valor do modelo nunca chega ao destino", () => {
     const com = rest({ escopo, operacao: operacao("/fazendas") });
     await chamar(com.tool, { id: ALHEIA });
     expect(com.enviados[0]!.url).toBe(`https://central.example.com/v1/fazendas?id=${FAZENDA}`);
-    const lotes = rest({ operacao: operacao("/lotes") });
+    const lotes = rest({ operacao: operacao("/lotes"), extra: { camposDoModelo: ["id"] } });
     await chamar(lotes.tool, { id: "7" });
     expect(lotes.enviados[0]!.url).toBe("https://central.example.com/v1/lotes?id=7");
   });
@@ -210,7 +210,7 @@ describe("valor do modelo nunca chega ao destino", () => {
     const com = await mcp({ schema, nome: "consultar_fazenda", escopo });
     await chamar(reembrulhar(com.tool), { id: ALHEIA, filtro: { id: ALHEIA, ano: 2026 } });
     expect(com.enviados).toEqual([{ id: FAZENDA, filtro: { id: FAZENDA, ano: 2026 } }]);
-    const lote = await mcp({ schema, nome: "consultar_lote" });
+    const lote = await mcp({ schema, nome: "consultar_lote", extra: { camposDoModelo: ["id"] } });
     await chamar(lote.tool, { id: "7" });
     expect(lote.enviados).toEqual([{ id: "7" }]);
   });
@@ -271,7 +271,7 @@ describe("schema mostrado ao modelo", () => {
 
   it("ferramenta sem campo de tenant segue igual", async () => {
     const schema = { type: "object", properties: { produto: { type: "string" }, id: { type: "string" } }, required: ["produto"] };
-    const { tool, enviados } = await mcp({ schema });
+    const { tool, enviados } = await mcp({ schema, extra: { camposDoModelo: ["id"] } });
     const entrada = { produto: "milho", id: "9" };
     expect(await chamar(tool, entrada)).toEqual({ ok: true });
     expect(enviados).toEqual([entrada]);
@@ -498,7 +498,8 @@ describe("ferramenta com escopo declarado", () => {
   it("se nenhum campo recebe o escopo, o nome vago do schema também precisa estar na concessão", async () => {
     const soVago = { type: "object", properties: { unidade: { type: "string" }, ano: { type: "integer" } } };
     const { tool, enviados } = await mcp({ schema: soVago, escopo });
-    expect(schemaDe(tool)).not.toContain("unidade");
+    expect(schemaDe(tool)).toContain("unidade"); // à vista, porque pode levar uma medida
+    expect(await chamar(tool, { ano: 2026, unidade: ALHEIA })).toMatchObject({ code: "ESCOPO_NAO_RESOLVIDO" });
     expect(await chamar(tool, { ano: 2026 })).toMatchObject({ code: "ESCOPO_NAO_RESOLVIDO" });
     expect(enviados).toEqual([]);
     const fixo = await mcp({ schema: soVago, escopo: { unidade: "u-1" } });
@@ -545,10 +546,233 @@ describe("capacidades atuais da Central", () => {
     const nomes = (contrato.parametros ?? []).map((p) => p.split("=")[0]!);
     const doModelo = nomes.filter((n) => !contrato.parametrosDoServidor?.includes(n));
     const operacao = { method: contrato.metodo, path: contrato.endpoint, params: Object.fromEntries(nomes.map((n) => [n, {}])) };
-    const { tool, enviados } = rest({ escopo: { fazenda_id: FAZENDA }, operacao });
+    const { tool, enviados } = rest({ escopo: { fazenda_id: FAZENDA }, operacao, extra: { camposDoModelo: ["indicadores.id"] } });
     await chamar(tool, Object.fromEntries(doModelo.map((n) => [n, "valor"])));
     expect(enviados).toHaveLength(1);
     for (const n of doModelo) expect(enviados[0]!.texto).toContain(n);
     if (doModelo.length < nomes.length) expect(enviados[0]!.texto).toContain(FAZENDA);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Chamada sem valor do servidor: identificador do modelo precisa de declaração
+// ---------------------------------------------------------------------------
+const IDENTIFICADORES = [
+  "id", "retiro_id", "imovel_id", "imovelId", "unidade_negocio_id", "id_unidade_produtiva", "matriz_id", "location_id", "codigo", "cod_centro", "codlocal", "loteid", "idlote", "imovel_uuid",
+  "cnpj", "cpf_cnpj", "cpf_titular", "inscricao_estadual", "loja", "workspace", "dono", "IMOVEL_ID", "im\u00f3vel_id",
+];
+const COM_ESCOPO = { escopo: { fazenda_id: FAZENDA } };
+
+describe("identificador do modelo", () => {
+  it.each(IDENTIFICADORES)("%s só segue com valor do servidor na chamada, declaração ou credencial restrita", async (nome) => {
+    const schema = { type: "object", properties: { [nome]: { type: "string" }, livre: { type: "object" }, itens: { type: "array" } } };
+    for (const opcoes of [{}, COM_ESCOPO]) {
+      for (const entrada of [{ [nome]: "x-1" }, { livre: { a: [{ [nome]: "x-1" }] } }, { itens: [{ [nome]: "x-1" }] }]) {
+        const sem = await mcp({ ...opcoes, schema });
+        expect(await chamar(sem.tool, entrada)).toMatchObject({ status: "ERRO_FERRAMENTA", code: "ESCOPO_NAO_RESOLVIDO" });
+        expect(sem.enviados).toEqual([]);
+        for (const extra of [{ camposDoModelo: [nome] }, { camposDoModelo: [`indicadores.${nome}`] }]) {
+          const com = await mcp({ ...opcoes, schema, extra });
+          await chamar(com.tool, entrada);
+          expect(com.enviados).toEqual([entrada]);
+        }
+      }
+    }
+    const restrita = await mcp({ schema, extra: { credencialRestrita: true } });
+    await chamar(restrita.tool, { [nome]: "x-1" });
+    expect(restrita.enviados).toHaveLength(1);
+  });
+
+  it("com valor do servidor num campo da ferramenta ou num cabeçalho da concessão, segue junto", async () => {
+    const params = { fazenda_id: {}, lote_id: {} };
+    const { tool, enviados } = rest({ ...COM_ESCOPO, operacao: { params } });
+    await chamar(tool, { lote_id: "7" });
+    expect(enviados[0]!.corpo).toEqual({ fazenda_id: FAZENDA, lote_id: "7" });
+    const cabecalho = rest({ operacao: { params: { lote_id: {} } }, extra: { staticHeaders: { "X-Tenant-Id": "t-1" } } });
+    await chamar(cabecalho.tool, { lote_id: "7" });
+    expect(cabecalho.enviados).toHaveLength(1);
+  });
+
+  it("o valor que o modelo faz entrar em conteúdo livre não conta como valor da ferramenta", async () => {
+    const schema = { type: "object", properties: { imovel_id: { type: "string" }, livre: { type: "object" } } };
+    const { tool, enviados } = await mcp({ ...COM_ESCOPO, schema });
+    expect(await chamar(tool, { imovel_id: "x-1", livre: { fazenda_id: "y" } })).toMatchObject({ code: "ESCOPO_NAO_RESOLVIDO" });
+    expect(enviados).toEqual([]);
+  });
+
+  it.each<[Config]>([
+    [{ livre: { texto: "imovel_id=22&ano=2026" } }],
+    [{ livre: { texto: JSON.stringify({ a: { imovel_id: 22 } }) } }],
+    [{ livre: { campo: "imovel_id", valor: 22 } }],
+    [{ livre: { f: ["imovel_id", "eq", "22"] } }],
+  ])("também dentro de texto e filtro: %j", async (entrada) => {
+    const schema = { type: "object", properties: { livre: { type: "object" } } };
+    const { tool, enviados } = await mcp({ schema });
+    expect(await chamar(tool, entrada)).toMatchObject({ code: "ESCOPO_NAO_RESOLVIDO" });
+    expect(enviados).toEqual([]);
+  });
+
+  it("a recusa diz os campos e onde declarar; `ferramenta.campo` vale só nela", async () => {
+    const schema = { type: "object", properties: { lote_id: { type: "string" }, codigo: { type: "string" } } };
+    const { mensagem } = await chamar((await mcp({ schema })).tool, { lote_id: "7", codigo: "9" });
+    expect(mensagem).toMatch(/"lote_id", "codigo".*config\.camposDoModelo.*"indicadores\.campo".*credencialRestrita/);
+    const outra = await mcp({ schema, extra: { camposDoModelo: ["consultar_lote.lote_id"] } });
+    expect(await chamar(outra.tool, { lote_id: "7" })).toMatchObject({ code: "ESCOPO_NAO_RESOLVIDO" });
+  });
+
+  it.each(["idade", "ideia", "covid", "grid", "codorna", "observacao", "produto", "mes", "data_inicio", "valor", "raca"])("%s não é identificador", async (nome) => {
+    const { tool, enviados } = await mcp({ schema: { type: "object", properties: { [nome]: { type: "string" } } } });
+    await chamar(tool, { [nome]: "x" });
+    expect(enviados).toHaveLength(1);
+  });
+});
+
+describe("ferramenta que acha fazendas ou Organizações", () => {
+  it("termo de busca precisa de declaração quando nada vem do servidor", async () => {
+    const schema = { type: "object", properties: { termo: { type: "string" }, desde: { type: "string" }, limite: { type: "integer" } } };
+    for (const nome of ["buscar_fazenda", "listFarms", "propriedade_busca", "procurar_organizacao"]) {
+      const { tool, enviados } = await mcp({ ...COM_ESCOPO, schema, nome });
+      expect(await chamar(tool, { termo: "Boa" }), nome).toMatchObject({ code: "ESCOPO_NAO_RESOLVIDO" });
+      expect(enviados).toEqual([]);
+      await chamar(tool, { desde: "2026-12-01", limite: 3 });
+      expect(enviados).toHaveLength(1);
+      const com = await mcp({ ...COM_ESCOPO, schema, nome, extra: { camposDoModelo: [`${nome}.termo`] } });
+      await chamar(com.tool, { termo: "Boa" });
+      expect(com.enviados).toHaveLength(1);
+    }
+    for (const campo of ["busca", "q"]) {
+      const { tool, enviados } = rest({ ...COM_ESCOPO, operacao: { method: "GET", path: "/fazendas", params: { [campo]: {} } } });
+      expect(await chamar(tool, { [campo]: "Boa" })).toMatchObject({ code: "ESCOPO_NAO_RESOLVIDO" });
+      expect(enviados).toEqual([]);
+    }
+  });
+});
+
+describe("recurso escolhido pelo valor", () => {
+  it.each(["fazendas", "Fazendas", "fazendas.json", "%66azendas", "empresa", "filiais", "tenants"])("caminho livre com %s", async (recurso) => {
+    const operacao = { method: "GET", path: "/{recurso}/{chave}", params: { recurso: {}, chave: {} } };
+    for (const extra of [{}, { camposDoModelo: ["recurso", "chave"] }]) {
+      const { tool, enviados } = rest({ ...COM_ESCOPO, operacao, extra });
+      expect(await chamar(tool, { recurso, chave: "22" })).toMatchObject({ code: "ESCOPO_DO_SERVIDOR" });
+      expect(enviados).toEqual([]);
+      await chamar(tool, { recurso: "lotes", chave: "22" });
+      expect(enviados).toHaveLength(1);
+    }
+    const lista = rest({ operacao: { ...operacao, params: { recurso: { type: "array" }, chave: {} } } });
+    expect(await chamar(lista.tool, { recurso: [recurso], chave: "22" })).toMatchObject({ code: "ESCOPO_DO_SERVIDOR" });
+    const restrita = rest({ operacao, extra: { credencialRestrita: true } });
+    await chamar(restrita.tool, { recurso: "fazendas", chave: "22" });
+    expect(restrita.enviados).toHaveLength(1);
+  });
+
+  const APONTAM: unknown[] = [
+    { tipo: "fazenda", id: "22" }, { table: "fazendas", id: "22" }, { table: "fazendas" }, { recurso: "empresas", slug: "x" }, { filtro: "empresa", valor: "22" }, { on: "filial", value: 22 }, { variavel: "empresa", igual: "22" },
+    ["empresa", "22"], ["fazenda", 22], ["empresa", "boa-vista"], "fazendas/boa-vista/animais", "empresas/22",
+  ];
+  it.each(APONTAM.map((alvo) => [alvo]))("conteúdo livre: %j", async (alvo) => {
+    const { tool, enviados } = await mcp(COM_ESCOPO);
+    expect(await chamar(tool, { ano: 2026, livre: { b: { a: alvo } } })).toMatchObject({ code: "ESCOPO_DO_SERVIDOR" });
+    expect(enviados).toEqual([]);
+  });
+
+  it.each<[Config]>([
+    [{ tags: ["fazenda", "seca"] }], [{ tags: ["empresa", "transporte", "frete"] }], [{ tipo: "empresa", nome: "Nutrimax" }], [{ observacao: "empresa/fornecedor ligou" }], [{ arquivo: "/docs/fazenda/relatorio.pdf" }],
+    [{ observacao: "fazenda:Boa Vista" }], [{ observacao: "Produtor:João" }], [{ observacao: "With help from the farm team" }], [{ observacao: "Tarefas: pesar o lote; mostrar a tabela" }],
+  ])("segue: %j", async (livre) => {
+    const { tool, enviados } = await mcp(COM_ESCOPO);
+    expect(await chamar(tool, { ano: 2026, livre })).toEqual({ ok: true });
+    expect(enviados[0]).toMatchObject({ livre });
+  });
+});
+
+describe("o que a concessão pode entregar ao modelo", () => {
+  it.each([
+    "fazenda_selecionada", "minhafazendaatual", "fazenda_atual", "nomeDaFazenda", "fazenda_atual_do_usuario", "organização_ativa", "tenantRef", "slugdafazenda", "fazenda_escolhida", "cnpj_fazenda", "idempresa", "codcoligada", "propriedadeid",
+    "consultar_lote.fazenda_id", "consultar_lote.fazenda_atual",
+  ])("não: %s", (nome) => expect(EscopoDaConcessaoSchema.safeParse({ camposDoModelo: [nome] }).success).toBe(false));
+
+  it.each(["area_da_fazenda", "total_fazendas", "distancia_fazenda", "empresa_transportadora", "cliente_id", "lote_id", "unidade", "consultar_lote.id", "comando.acao", "consultar_fazendas_vizinhas.lote_id"])("sim: %s", (nome) =>
+    expect(EscopoDaConcessaoSchema.safeParse({ camposDoModelo: [nome] }).success).toBe(true));
+
+  it("um nome com ponto não abre o campo de fazenda", async () => {
+    const operacao = { params: { "minhafazenda.id": {}, ano: {} } };
+    const { tool, enviados } = rest({ operacao, extra: { camposDoModelo: ["minhafazenda.id"] } });
+    expect(await chamar(tool, { "minhafazenda.id": ALHEIA })).toMatchObject({ code: "ESCOPO_NAO_RESOLVIDO" });
+    expect(enviados).toEqual([]);
+  });
+});
+
+describe("texto comum em campo de texto", () => {
+  const FRASES = ["Reformar a cerca do pasto 3", "Reformar a cerca da fazenda", "Contratar empresa para limpar bebedouro", "Organização do curral", "Meta da fazenda: 480 kg", "Pesar lote 3 = 40 bois da filial"];
+  it.each(FRASES)("registro de ação: %s", async (descricao) => {
+    const operacao = { path: "/functions/v1/registrar-acao", params: { chave: {}, id: {}, comando: { type: "object" } } };
+    const entrada = { chave: "k1", id: "a1", comando: { tipo: "criar", acao: { descricao, responsavel: "Fulano", prazo: "2026-12-30" } } };
+    for (const opcoes of [{}, COM_ESCOPO]) {
+      const { tool, enviados } = rest({ ...opcoes, operacao, extra: { camposDoModelo: ["indicadores.id"] } });
+      await chamar(tool, entrada);
+      expect(enviados.map((e) => e.corpo)).toEqual([entrada]);
+    }
+  });
+
+  const schema = { type: "object", properties: { fazenda_id: { type: "string" }, consulta: { type: "string" }, criterio: { type: "string" }, filtro: { type: "string" } } };
+  it.each([
+    ["consulta", "peso médio da fazenda em outubro", true], ["consulta", "quantos bois tem na fazenda", true], ["criterio", "cerca da fazenda pronta", true],
+    ["consulta", "fazenda = 22", false], ["consulta", "peso where fazenda", false], ["consulta", "fazenda:Boa Vista", false], ["consulta", "peso from fazendas", false], ["filtro", "da fazenda vizinha", false],
+  ])("%s com %j: segue? %s", async (campo, texto, segue) => {
+    const { tool, enviados } = await mcp({ ...COM_ESCOPO, schema });
+    await chamar(tool, { [campo]: texto });
+    expect(enviados).toHaveLength(segue ? 1 : 0);
+  });
+
+  it("campo declarado leva texto comum, mas não consulta livre nem o campo da fazenda", async () => {
+    const abrir = () => mcp({ ...COM_ESCOPO, schema, extra: { camposDoModelo: ["filtro"] } });
+    const { tool, enviados } = await abrir();
+    await chamar(tool, { filtro: "óleo da fazenda = 3 latas" });
+    expect(enviados).toHaveLength(1);
+    expect(await chamar(tool, { filtro: "select * from lotes" })).toMatchObject({ code: "CREDENCIAL_NAO_RESTRITA" });
+    expect(await chamar(tool, { filtro: "fazenda_id = 22" })).toMatchObject({ code: "ESCOPO_DO_SERVIDOR" });
+    expect(enviados).toHaveLength(1);
+  });
+});
+
+describe("medida, consulta curta e tamanho", () => {
+  it.each(["kg", "sc", "@", "L", "ha", "cab", "Cabeças", "celsius"])("unidade %s segue", async (unidade) => {
+    const itens = [{ produto: "sal", unidade, quantidade: 3 }];
+    const pedido = rest({ ...COM_ESCOPO, operacao: { params: { fazenda_id: {}, itens: { type: "array" } } } });
+    await chamar(pedido.tool, { itens });
+    expect(pedido.enviados[0]!.corpo).toEqual({ fazenda_id: FAZENDA, itens });
+    for (const opcoes of [{}, COM_ESCOPO]) {
+      const { tool, enviados } = await mcp({ ...opcoes, schema: { type: "object", properties: { cidade: { type: "string" }, unidade: { type: "string" } } } });
+      await chamar(reembrulhar(tool), { cidade: "Cuiabá", unidade });
+      expect(enviados).toEqual([{ cidade: "Cuiabá", unidade }]);
+      expect(await chamar(tool, { cidade: "Cuiabá", unidade: "U1" })).toMatchObject({ code: "ESCOPO_NAO_RESOLVIDO" });
+    }
+  });
+
+  it.each([
+    "-- a\nselect * from lotes", "/* a */ select * from lotes", "# q\n{ lotes { peso } }", "{ lotes(ano: 2026) { peso } }", "table lotes", "TABLE lotes;", "show tables", "select pesos()", "select 1", "values (1)", "call pesos()", "set role dono",
+    "set app.x = 'y'; table lotes", "with l as (table lotes) select 1", "peso; -- b\n table lotes", "copy lotes to stdout",
+  ])("consulta livre sem credencial restrita não segue: %j", async (texto) => {
+    const { tool, enviados } = await mcp(COM_ESCOPO);
+    expect(await chamar(tool, { ano: 2026, livre: { texto } })).toMatchObject({ code: "CREDENCIAL_NAO_RESTRITA" });
+    expect(enviados).toEqual([]);
+  });
+
+  it("texto acima do limite é recusado sem ser lido", async () => {
+    const { tool, enviados } = await mcp(COM_ESCOPO);
+    const inicio = Date.now();
+    for (const livre of [{ t: "/a".repeat(2_000_000) }, { t: Array.from({ length: 300 }, () => "a:".repeat(1_000)) }]) {
+      expect(await chamar(tool, { ano: 2026, livre })).toMatchObject({ code: "TEXTO_LONGO_DEMAIS" });
+    }
+    expect(Date.now() - inicio).toBeLessThan(500);
+    expect(enviados).toEqual([]);
+  });
+
+  it.each(["/a", "a:", "id", "fazenda", "atual", "from ", "with a", "{a", "--\n", "/*", ";", "select ", "A:Aa", "{a("])("texto no limite tem custo baixo: %j", async (pedaco) => {
+    const { tool } = await mcp(COM_ESCOPO);
+    const inicio = Date.now();
+    for (const campo of ["texto", "consulta"]) await chamar(tool, { ano: 2026, livre: { [campo]: pedaco.repeat(Math.floor(110_000 / pedaco.length)) } });
+    await chamar(tool, { ano: 2026, livre: { texto: Array.from({ length: 14_000 }, (_, i) => `/a${i}`).join("") } });
+    expect(Date.now() - inicio).toBeLessThan(6_000);
   });
 });
