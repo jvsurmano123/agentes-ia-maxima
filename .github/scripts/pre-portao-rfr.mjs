@@ -15,7 +15,7 @@ if (!/^[\w.-]+\/[\w.-]+$/.test(REPO) || !Number.isInteger(NUM) || NUM < 1 || !/^
 }
 const API = `${process.env.GITHUB_API_URL ?? "https://api.github.com"}/repos/${REPO}`;
 const REQUIRED = ["lint", "Evals determinísticos (pnpm evals:ci)", "Typecheck e testes (Postgres 16)"];
-const ADR_RE = /^docs\/adr\/[^/]+\.md$/;
+const ADR_RE = /^docs\/adr\/.+\.md$/i;
 const SECOES = ["Contexto e problema", "Decisão", "Alternativas consideradas", "Consequências e riscos", "Dados/PII", "Acesso e permissões", "Retenção e expurgo", "Rollback/reversão", "Dependências e impacto", "Plano de migração/adoção"];
 
 const limpar = (t) => String(t).replace(/[\r\n\t\u0000-\u001f]+/g, " ").slice(0, 220);
@@ -86,11 +86,11 @@ function gatilhos(texto) {
   const i = linhas.findIndex((l) => /^["']?on["']?\s*:/.test(l));
   if (i < 0) return [];
   const inline = linhas[i].replace(/^[^:]+:/, "").trim();
-  if (inline) return inline.replace(/[[\]]/g, "").split(",").map((g) => g.trim()).filter(Boolean);
+  if (inline) return inline.replace(/[[\]"']/g, "").split(",").map((g) => g.trim()).filter(Boolean);
   const filhos = [];
   for (const l of linhas.slice(i + 1)) {
     if (/^\S/.test(l)) break;
-    const m = /^(\s+)([\w-]+)\s*:/.exec(l);
+    const m = /^(\s+)["']?([\w-]+)["']?\s*:/.exec(l);
     if (m) filhos.push(m);
   }
   const recuo = Math.min(...filhos.map((m) => m[1].length));
@@ -145,7 +145,7 @@ async function main() {
   for (const a of arquivos) {
     if (!ADR_RE.test(a.filename) || a.status === "removed") continue;
     const conteudo = lerNoGit(HEAD, a.filename);
-    if (conteudo !== null) erros.push(...validarAdr(a.filename, conteudo));
+    erros.push(...(conteudo === null ? [`ADR ${a.filename}: não é um arquivo de texto`] : validarAdr(a.filename, conteudo)));
   }
   erros.push(...checksFalsos());
   // Corpo e ADR não dependem do CI: com erro neles, avisa na hora, sem esperar os checks.
