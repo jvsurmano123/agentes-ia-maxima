@@ -40,7 +40,7 @@ A expressão **"Tela Vermelha"** deixa de ser usada com o usuário final (pode p
 2. O Max envia um **Pedido de Liberação** no **privado** do responsável autorizado no **Organograma** (nunca em grupo), informando o quê, valor, origem do dado, motivo da trava e código curto do pedido.
 3. O responsável responde no próprio WhatsApp (`LIBERA <código>`, `NEGA <código>` ou `DETALHES <código>`, que envia o PDF "Detalhes do pedido" como documento no chat).
 4. Liberação exige identidade validada pelo número cadastrado, nível de permissão compatível e confirmação em 2 passos; ausência de resposta lembra, escala conforme regra da Ficha e expira sem nunca liberar.
-5. No **Painel Admin Interno**, a equipe da Máxima acompanha a fila de pedidos parados e a trilha de auditoria, sem botão para aprovar no lugar do cliente.
+5. No **Painel Admin Interno**, a equipe da Máxima acompanha a fila de pedidos parados e a trilha de auditoria, sem botão para aprovar com a liberação pelo WhatsApp ligada; desligada, a equipe decide ali, exceto pedido entre fazenda e fábrica.
 
 ## 5. Fora de escopo explícito
 

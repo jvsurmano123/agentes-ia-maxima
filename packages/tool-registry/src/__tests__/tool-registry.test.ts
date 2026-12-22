@@ -82,7 +82,7 @@ async function run(tool: AnyTool | undefined, input: unknown): Promise<any> {
   return tool!.execute!(input as any, {} as any);
 }
 
-function approval(partial: Partial<HitlApproval> & Pick<HitlApproval, "toolId">): HitlApproval {
+function approval(partial: Partial<HitlApproval> & Pick<HitlApproval, "toolId" | "payloadHash">): HitlApproval {
   return {
     token: `tok-${uuid()}`,
     organizationId: ORG_A,
@@ -514,17 +514,16 @@ describe("ToolRegistry — filtragem estrita e sinal de ferramenta ausente", () 
     it("aprovação de outra Organização ou expirada não libera escrita", async () => {
       const { registry } = newRegistry();
       const g = mcpGrant("escrita_hitl");
+      const payload = { loteId: "L1", pesoMedio: 1 };
+      const daPesagem = { toolId: "central_maxima_registrar_pesagem", payloadHash: hashPayload(payload) };
       const res = await registry.resolveToolsForContext({
         requestContext: ctx(3),
         agentId: "a",
         grants: [g],
         decryptedSecrets: { [g.id]: { token: "x" } },
-        hitlApprovals: [
-          approval({ toolId: "central_maxima_registrar_pesagem", organizationId: ORG_B }),
-          approval({ toolId: "central_maxima_registrar_pesagem", expiresAt: "2000-01-01T00:00:00.000Z" }),
-        ],
+        hitlApprovals: [approval({ ...daPesagem, organizationId: ORG_B }), approval({ ...daPesagem, expiresAt: "2000-01-01T00:00:00.000Z" })],
       });
-      expect(await run(res.tools.central_maxima_registrar_pesagem, { loteId: "L1", pesoMedio: 1 })).toMatchObject({
+      expect(await run(res.tools.central_maxima_registrar_pesagem, payload)).toMatchObject({
         status: "HITL_REQUIRED",
       });
     });

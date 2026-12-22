@@ -1,5 +1,5 @@
 import type { ContextoMemoria, ContextoPostgres } from "../contexto.js";
-import { isUuid } from "../rules.js";
+import { GovernanceError, isUuid } from "../rules.js";
 import type { Alcance, Livro, Motor } from "./livro.js";
 import { motorMemoria } from "./memoria.js";
 import * as op from "./operacoes.js";
@@ -21,6 +21,10 @@ export {
 
 export const criarLiberacaoMemoria = (ctx: ContextoMemoria): LiberacaoStore => criarLiberacao(motorMemoria(ctx));
 export const criarLiberacaoPostgres = (ctx: ContextoPostgres): LiberacaoStore => criarLiberacao(motorPostgres(ctx));
+
+function exigirId(mudancaId: string): void {
+  if (!isUuid(mudancaId)) throw new GovernanceError("NAO_ENCONTRADO", "Mudança não encontrada nesta Organização.");
+}
 
 function criarLiberacao(motor: Motor): LiberacaoStore {
   const { rodar } = motor;
@@ -88,6 +92,16 @@ function criarLiberacao(motor: Motor): LiberacaoStore {
         ),
       );
     },
+    async esperasDaPessoa(pessoa) {
+      const agora = motor.agora();
+      const codigos: string[] = [];
+      for (const e of await motor.esperasDaPessoa(pessoa, "confirmar")) {
+        if (agora >= e.expiraEm || !(await motor.lerConfiguracao(e.organizationId)).ligada) continue;
+        const [achado] = await motor.consultar(e.organizationId, { pedidoId: e.pedidoId, status: "aberta" });
+        if (achado && agora < achado.pedido.expiraEm) codigos.push(achado.pedido.codigo);
+      }
+      return codigos;
+    },
     async cancelarConfirmacoes(pessoa) {
       const agora = motor.agora();
       const vivas = (await motor.esperasDaPessoa(pessoa, "confirmar")).filter((e) => agora < e.expiraEm);
@@ -127,8 +141,15 @@ function criarLiberacao(motor: Motor): LiberacaoStore {
       return rodar(org, { mudancas: true, pessoas, telefone }, (l) => op.proporMudanca(l, nova));
     },
     async confirmarMudanca(org, mudancaId, operador) {
+      exigirId(mudancaId);
       const mudanca = (await motor.consultarMudancas(org)).find((m) => m.id === mudancaId);
-      const alcance: Alcance = { mudancas: true, mudancaId, pessoas: [operador], telefone: mudanca?.telefoneNovo ?? undefined };
+      const quemPropos = mudanca ? [{ organizationId: operador.organizationId, usuarioId: mudanca.propostaPor }] : [];
+      const alcance: Alcance = {
+        mudancas: true,
+        mudancaId,
+        pessoas: [operador, ...quemPropos],
+        telefone: mudanca?.telefoneNovo ?? undefined,
+      };
       const r = await rodar(org, alcance, (l) => op.confirmarMudanca(l, mudancaId, operador));
       if (!r.ok || !mudanca?.usuarioId) return r;
       // Pedidos de outras Organizações caem em transações próprias. Na troca de número a pessoa já não decide nenhum.
@@ -136,18 +157,20 @@ function criarLiberacao(motor: Motor): LiberacaoStore {
       const outras = (await motor.organizacoesDaPessoa(pessoa)).filter((o) => o !== org);
       return { ...r, caidos: [...r.caidos, ...(await invalidar(pessoa, outras))] };
     },
-    cancelarMudanca: (org, mudancaId, operador) =>
-      rodar(org, { mudancas: true, mudancaId, pessoas: [operador] }, (l) => op.cancelarMudanca(l, mudancaId, operador)),
+    async cancelarMudanca(org, mudancaId, operador) {
+      exigirId(mudancaId);
+      return rodar(org, { mudancas: true, mudancaId, pessoas: [operador] }, (l) => op.cancelarMudanca(l, mudancaId, operador));
+    },
     listarMudancas: async (org) => (await motor.consultarMudancas(org)).map(op.semSegredo),
     async provarPosse({ telefone, codigo }) {
       for (const { organizationId, mudancaId } of await motor.mudancasDoTelefone(telefone)) {
-        const alcance: Alcance = { mudancas: true, mudancaId, telefone };
+        const alcance: Alcance = { mudancas: true, mudancaId, telefone, tentativasDe: mudancaId };
         const m = await rodar(organizationId, alcance, (l) => op.provarPosse(l, mudancaId, telefone, codigo));
         if (m) return m;
       }
       return null;
     },
-    invalidarPorPessoa: async (pessoa, organizacoes = []) =>
-      invalidar(pessoa, [...(await motor.organizacoesDaPessoa(pessoa)), ...organizacoes]),
+    invalidarPorPessoa: async (pessoa, organizacoes = [], soEssas = false) =>
+      invalidar(pessoa, soEssas ? organizacoes : [...(await motor.organizacoesDaPessoa(pessoa)), ...organizacoes]),
   };
 }

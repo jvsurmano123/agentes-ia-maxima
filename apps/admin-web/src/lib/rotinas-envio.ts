@@ -87,7 +87,7 @@ export interface AvisoEnvio {
 }
 
 /** O servidor recusou o pedido (4xx) ou não dá para saber o que aconteceu? */
-function recusado({ status }: ApiErrorInfo): boolean {
+export function recusadoPeloServidor({ status }: ApiErrorInfo): boolean {
   return status !== null && status >= 400 && status < 500 && status !== 408 && status !== 499;
 }
 
@@ -100,7 +100,7 @@ export function avisoModoEnvio(erro: ApiErrorInfo, modoEnvio: ModoEnvioRotina): 
       pedirNovaPrevia: true,
     };
   }
-  if (recusado(erro)) {
+  if (recusadoPeloServidor(erro)) {
     return {
       titulo: modoEnvio === "bloqueada" ? "O envio não foi bloqueado" : "A rotina não foi liberada",
       mensagem: erro.mensagem,
@@ -116,7 +116,7 @@ export function avisoModoEnvio(erro: ApiErrorInfo, modoEnvio: ModoEnvioRotina): 
 
 /** Falha no "Executar agora". Sem recusa clara do servidor, a mensagem pode ter saído. */
 export function avisoExecucao(erro: ApiErrorInfo): AvisoEnvio {
-  if (recusado(erro)) return { titulo: "A rotina não foi executada", mensagem: erro.mensagem };
+  if (recusadoPeloServidor(erro)) return { titulo: "A rotina não foi executada", mensagem: erro.mensagem };
   return {
     titulo: "Não deu para confirmar a execução",
     mensagem: "O servidor não respondeu direito e as mensagens podem ter saído. Confira a Auditoria antes de executar de novo.",
@@ -126,6 +126,6 @@ export function avisoExecucao(erro: ApiErrorInfo): AvisoEnvio {
 /** Falha na prévia ou na simulação: nos dois casos, nada foi enviado. */
 export function avisoEnsaio(erro: ApiErrorInfo, ensaio: "previa" | "simulacao"): AvisoEnvio {
   const titulo = ensaio === "previa" ? "Não foi possível montar a prévia" : "Não foi possível simular";
-  if (recusado(erro)) return { titulo, mensagem: `${erro.mensagem} Nada foi enviado.` };
+  if (recusadoPeloServidor(erro)) return { titulo, mensagem: `${erro.mensagem} Nada foi enviado.` };
   return { titulo, mensagem: "O servidor demorou demais ou não respondeu direito. Nada foi enviado. Tente de novo." };
 }

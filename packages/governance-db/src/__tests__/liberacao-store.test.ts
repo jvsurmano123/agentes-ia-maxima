@@ -33,9 +33,12 @@ vi.mock("../liberacao/memoria.js", async (original) => {
 });
 
 /** Sorteio marcado e o código que sai dele. Novo a cada teste: no Postgres os pedidos ficam de um para o outro. */
+const ALFABETO = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
+const indicesDe = (codigo: string) => [...codigo].map((l) => ALFABETO.indexOf(l));
 const sorteio = () => {
-  const indices = Array.from({ length: 4 }, () => randomInt(1, 31));
-  return { indices, codigo: indices.map((i) => "23456789ABCDEFGHJKMNPQRSTUVWXYZ"[i]).join("") };
+  // Número, letra, número, letra: nunca cai na forma que o gerador recusa.
+  const indices = [randomInt(1, 8), randomInt(8, 31), randomInt(1, 8), randomInt(8, 31)];
+  return { indices, codigo: indices.map((i) => ALFABETO[i]).join("") };
 };
 
 const KEY_HEX = "0f1e2d3c4b5a69788796a5b4c3d2e1f00112233445566778899aabbccddeeff0";
@@ -156,6 +159,8 @@ function contrato(nome: string, obter: () => GovernanceStore) {
       });
       return store.liberacao.confirmarMudanca(m.org, mudanca.id, ref(m.consultor));
     };
+    /** O cadastro mudou e o servidor caiu antes de derrubar os pedidos: a decisão ainda relê a pessoa. */
+    const semDerrubar = () => vi.spyOn(store.liberacao, "invalidarPorPessoa").mockResolvedValueOnce([]);
     const chave = (ligada: boolean) => store.liberacao.definirChave(m.org, { ligada, operador: ref(m.operador) });
 
     beforeEach(async () => {
@@ -247,6 +252,12 @@ function contrato(nome: string, obter: () => GovernanceStore) {
         avancar(12 * HORA);
         forcados.push(...x.indices);
         expect((await abrir()).codigo).toBe(x.codigo);
+      });
+
+      it.each(["ESSA", "3456", "A345", "P345"])("B09: %s parece palavra, número ou ação: sorteia de novo", async (confuso) => {
+        const bom = sorteio();
+        forcados.push(...indicesDe(confuso), ...bom.indices);
+        expect((await abrir()).codigo).toBe(bom.codigo);
       });
 
       it("L04: código aberto em outra Organização obriga a sortear de novo", async () => {
@@ -350,6 +361,7 @@ function contrato(nome: string, obter: () => GovernanceStore) {
       it("C11: quem perde o cadastro entre LIBERA e SIM não decide, e a espera cai", async () => {
         const p = await abrir();
         await libera(m.dono, p);
+        semDerrubar();
         await store.updateUsuario(m.org, m.dono.usuarioId, { ativo: false });
         expect(await sim(m.dono)).toMatchObject({ tipo: "nao_encontrado" });
         await store.updateUsuario(m.org, m.dono.usuarioId, { ativo: true });
@@ -455,6 +467,7 @@ function contrato(nome: string, obter: () => GovernanceStore) {
       it("quem liberou primeiro e perdeu a validade derruba o pedido na 2ª liberação", async () => {
         const p = await abrir(acima);
         await liberar(m.dono, p);
+        semDerrubar();
         await store.updateUsuario(m.org, m.dono.usuarioId, { ativo: false });
         await libera(m.socio, p);
         expect(await sim(m.socio)).toMatchObject({ tipo: "encerrado", pedido: { status: "substituida", motivoEncerramento: "responsavel_mudou" } });
@@ -477,6 +490,7 @@ function contrato(nome: string, obter: () => GovernanceStore) {
       it("Carteira revogada: quem é da Máxima deixa de decidir na hora", async () => {
         const p = await abrir({ auditorDivergiu: true, responsaveis: [vaga(m.consultor, { fase: "auditor" }), vaga(m.dono)] });
         await libera(m.consultor, p);
+        semDerrubar();
         await store.deleteCarteira(m.maxima, m.carteiraDoConsultor);
         expect(await sim(m.consultor)).toMatchObject({ tipo: "nao_encontrado" });
         expect((await store.liberacao.invalidarPorPessoa(ref(m.consultor), [m.org])).map((x) => x.pedido.id)).toEqual([p.id]);
@@ -709,6 +723,7 @@ function contrato(nome: string, obter: () => GovernanceStore) {
         const q = await abrir({ payload: { valor: 61_000 } });
         await admin(p, m.operador);
         await admin(q, m.operador);
+        semDerrubar();
         await store.updateUsuario(m.maxima, m.operador.usuarioId, { ativo: false });
         expect(await admin(p, m.consultor)).toMatchObject({ tipo: "encerrado", pedido: { motivoEncerramento: "responsavel_mudou" } });
         expect((await store.liberacao.invalidarPorPessoa(ref(m.operador))).map((c) => c.pedido.id)).toEqual([q.id]);
@@ -1012,9 +1027,9 @@ it("memória: se a operação falha, nada fica gravado", async () => {
     solicitante: null,
     origem: "rotina",
   };
-  forcados.push(...Array(4).fill(1));
+  forcados.push(...indicesDe("3B3B"));
   await store.liberacao.abrirPedido(m.org, novo);
-  forcados.push(...Array(20).fill(1));
+  forcados.push(...indicesDe("3B3B".repeat(5)));
   await expect(store.liberacao.abrirPedido(m.org, { ...novo, payload: { a: 1 } })).rejects.toMatchObject({ code: "CONFLITO" });
   expect(await store.liberacao.listarPedidos(m.org)).toHaveLength(1);
 });
@@ -1090,7 +1105,7 @@ describe.skipIf(!PG_URL)("Postgres real", () => {
   afterAll(async () => {
     await pool?.end();
   });
-  const instancia = () => new PostgresGovernanceStore({ pool, vaultKey: KEY_HEX, now });
+  const instancia = () => new PostgresGovernanceStore({ pool, vaultKey: KEY_HEX, now, cadastroInicial: true });
   contrato("PostgresGovernanceStore", instancia);
 
   describe("só o banco prova", () => {

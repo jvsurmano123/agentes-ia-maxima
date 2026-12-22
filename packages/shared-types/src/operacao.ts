@@ -99,16 +99,16 @@ export const ChaveLiberacaoSchema = z.strictObject({ ligada: z.boolean() });
 
 /** POST /mudancas propõe; POST /mudancas/:id/confirmar (outro operador) e /cancelar. GET /mudancas lista. */
 export const NovaMudancaSchema = z.discriminatedUnion("tipo", [
-  z.strictObject({ tipo: z.literal("telefone"), usuarioId: Uuid, telefoneNovo: z.string().min(8).max(20), justificativa: z.string().trim().min(3).max(400) }),
-  z.strictObject({ tipo: z.literal("nivel4"), usuarioId: Uuid, papelId: Uuid, justificativa: z.string().trim().min(3).max(400) }),
+  z.strictObject({ tipo: z.literal("telefone"), usuarioId: Uuid, telefoneNovo: z.string().min(8).max(20), justificativa: z.string().trim().min(5).max(400) }),
+  z.strictObject({ tipo: z.literal("nivel4"), usuarioId: Uuid, papelId: Uuid, justificativa: z.string().trim().min(5).max(400) }),
   /** Nível 4 na Carteira de quem é da Máxima. */
-  z.strictObject({ tipo: z.literal("carteira4"), usuarioId: Uuid, carteiraDe: Uuid, justificativa: z.string().trim().min(3).max(400) }),
+  z.strictObject({ tipo: z.literal("carteira4"), usuarioId: Uuid, carteiraDe: Uuid, justificativa: z.string().trim().min(5).max(400) }),
   z.strictObject({
     tipo: z.literal("configuracao"),
     responsaveis: z.partialRecord(PapelResponsavelSchema, z.array(RefSchema).max(10)).optional(),
     limiteCentavos: z.number().int().min(0).optional(),
     prazos: z.strictObject({ lembreteMin: z.number().int(), subidaMin: z.number().int(), expiracaoMin: z.number().int() }).optional(),
-    justificativa: z.string().trim().min(3).max(400),
+    justificativa: z.string().trim().min(5).max(400),
   }),
 ]);
 export type NovaMudancaEntrada = z.infer<typeof NovaMudancaSchema>;

@@ -89,6 +89,8 @@ export interface CronDispatcherOptions {
   execute: (job: CronJobContext) => Promise<CronJobOutput>;
   /** Modo efetivo da rotina (scheduler/modo-envio.ts). */
   modoEnvio: (agendamento: AgendamentoOrgRecord) => RotinasModo | Promise<RotinasModo>;
+  /** Prazos da liberação e mensagens que esperam (scheduler/ciclo.ts): todo ciclo começa por eles. */
+  antesDasRotinas?: (organizationIds: readonly string[], haTempo: () => boolean) => Promise<void>;
   /** Definição EFETIVA do agente no catálogo da Organização (ADR-0012). Padrão: catálogo canônico. */
   resolveDefinition?: (organizationId: string, agentId: string) => Promise<Pick<MaximaAgentDefinition, "minNivelPermissao"> | undefined>;
   /** Área atual do agente (`""` = sem área). Precisa ser a mesma da liberação. */
@@ -209,7 +211,9 @@ export class CronDispatcher {
     const tempoRestanteMs = limiteEnvioMs === undefined ? undefined : () => limiteEnvioMs - gasto();
     const results: CronJobResult[] = [];
     try {
-      const devidas = await levantarDevidas(this.options, await this.options.listOrganizationIds(), agora);
+      const organizacoes = await this.options.listOrganizationIds();
+      await this.options.antesDasRotinas?.(organizacoes, () => limiteCicloMs === undefined || gasto() < limiteCicloMs);
+      const devidas = await levantarDevidas(this.options, organizacoes, agora);
       // A que espera há mais tempo sai primeiro: se o ciclo acabar, o resto ainda está na janela.
       devidas.sort((a, b) => a.previstaEm.getTime() - b.previstaEm.getTime());
       for (const devida of devidas) {

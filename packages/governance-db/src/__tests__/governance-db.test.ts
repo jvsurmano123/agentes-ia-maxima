@@ -1223,7 +1223,7 @@ describe("migrations 0001 + 0002 + 0003 + 0006 + 0007 + 0008 + 0009 + 0010 + 001
       /(gado|bovin|animal|rebanho|lote|curral|pasto|cattle|custo|cost|despesa|receita|lancamento|extrato|transac|banc|bank|conta_|pagamento|payment|boleto|nota|fiscal|invoice|nfe|estoque|inventar|inventory|pedido|order|compra|venda|sale)/i;
     for (const t of tabelasCriadas) expect(t, t).not.toMatch(proibido);
     expect(semComentarios).not.toMatch(/CREATE TABLE (?!public\.)/);
-    expect(tabelasCriadas).toHaveLength(37);
+    expect(tabelasCriadas).toHaveLength(38);
   });
 });
 
@@ -1245,7 +1245,7 @@ describe.skipIf(!PG_URL)("PostgresGovernanceStore (Postgres real)", () => {
     } finally {
       client.release();
     }
-    store = new PostgresGovernanceStore({ pool, vaultKey: KEY_HEX });
+    store = new PostgresGovernanceStore({ pool, vaultKey: KEY_HEX, cadastroInicial: true });
   });
 
   afterAll(async () => {
@@ -1296,7 +1296,7 @@ describe.skipIf(!PG_URL)("PostgresGovernanceStore (Postgres real)", () => {
     await store.alterarModoEnvioAgendamento(m.fazA.id, ag.id, "real", null);
     const application_name = `saa204-${randomBytes(6).toString("hex")}`;
     const poolCruzado = new pg.Pool({ connectionString: PG_URL, application_name });
-    const cruzado = new PostgresGovernanceStore({ pool: poolCruzado, vaultKey: KEY_HEX });
+    const cruzado = new PostgresGovernanceStore({ pool: poolCruzado, vaultKey: KEY_HEX, cadastroInicial: true });
     const trava = await pool.connect();
     try {
       // Com a linha travada, ninguém grava: cada chamada decide o que puder decidir e para na escrita.

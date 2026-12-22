@@ -5,7 +5,7 @@ import { GovernanceError, assertUuid } from "../rules.js";
 import { organizacoes } from "../schema.js";
 import * as regras from "./regras.js";
 import type { LinhaDeEnvio, MudancaDeEnvio } from "./regras.js";
-import { enviosPorteiro as tabela, preferenciasEnvio as prefs } from "./schema.js";
+import { enviosPorteiro as tabela, preferenciasEnvio as prefs, recibosCanal as recibos } from "./schema.js";
 import type { ConfiguracaoEnvio, EnvioRecord, EnviosStore, PessoaRef, PreferenciaEnvio } from "./tipos.js";
 
 const paraPreferencia = (row: typeof prefs.$inferSelect): PreferenciaEnvio => ({
@@ -361,6 +361,30 @@ export function criarEnviosPostgres(ctx: ContextoPostgres): EnviosStore {
         if (!linha) return null;
         const mudanca = regras.mudancaDoRecibo(linha, recibo);
         return regras.semConteudo(mudanca ? await mudar(tx, linha, mudanca) : linha);
+      });
+    },
+
+    async guardarRecibo(org, recibo, agora) {
+      const { sessao, providerMessageId, estado, em } = regras.validarRecibo(recibo);
+      await ctx.withTenant(org, async (tx) => {
+        await tx
+          .insert(recibos)
+          .values({ organizationId: org, sessao, providerMessageId, estado, em, recebidoEm: agora })
+          .onConflictDoUpdate({
+            target: [recibos.organizationId, recibos.sessao, recibos.providerMessageId, recibos.estado],
+            set: { em: sql`least(${recibos.em}, excluded.em)` },
+          });
+      });
+    },
+
+    async lerRecibosGuardados(org, { sessao, providerMessageId }, agora) {
+      return ctx.withTenant(org, async (tx) => {
+        const daMensagem = and(eq(recibos.organizationId, org), eq(recibos.sessao, sessao), eq(recibos.providerMessageId, providerMessageId.trim()));
+        const linhas = await tx
+          .select({ sessao: recibos.sessao, providerMessageId: recibos.providerMessageId, estado: recibos.estado, em: recibos.em })
+          .from(recibos)
+          .where(and(daMensagem, gt(recibos.recebidoEm, regras.reciboValeDesde(agora))));
+        return linhas.sort(regras.porOcorrencia);
       });
     },
   };

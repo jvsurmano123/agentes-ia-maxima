@@ -1,3 +1,29 @@
+import { z } from "zod";
+import {
+  ConfiguracaoEnvioRespostaSchema,
+  ConfiguracaoLiberacaoRespostaSchema,
+  ConfirmacaoMudancaRespostaSchema,
+  DestinatariosRespostaSchema,
+  EnviosRespostaSchema,
+  ExcecoesRespostaSchema,
+  LiberacaoDetalheSchema,
+  LiberacoesRespostaSchema,
+  MudancaResumoSchema,
+  VolumeRespostaSchema,
+  type ConfiguracaoEnvioEntradaSchema,
+  type ConfiguracaoEnvioResposta,
+  type ConfiguracaoLiberacaoResposta,
+  type ConfirmacaoMudancaResposta,
+  type DecidirLiberacaoSchema,
+  type DestinatariosResposta,
+  type EnvioResumo,
+  type ExcecaoCobranca,
+  type LiberacaoDetalhe,
+  type LiberacoesResposta,
+  type MudancaResumo,
+  type NovaMudancaEntrada,
+  type VolumeResposta,
+} from "@maxima/shared-types";
 import {
   AgentSourceSchema,
   AgentTrainingConfigSchema,
@@ -669,8 +695,9 @@ function normalizarTelaVermelha(raw: unknown): TelaVermelha | null {
     statusRaw === "aprovada" ||
     statusRaw === "rejeitada" ||
     statusRaw === "expirada" ||
+    statusRaw === "substituida" ||
     statusRaw === "aberta"
-      ? statusRaw
+      ? (statusRaw as TelaVermelhaStatus)
       : "aberta";
   const minNivelRaw = raw.minNivelAprovador;
   const minNivelAprovador: NivelPermissao =
@@ -1036,7 +1063,7 @@ export function mapearErroApi(
           : (asString(issue.path) ?? asString(issue.field) ?? asString(issue.code) ?? ""),
         message: asString(issue.message) ?? "valor inválido",
       }))
-    : undefined;
+    : asStringArray(corpo.impedimentos)?.map((message) => ({ path: "", message }));
   let mensagem =
     asString(corpo.mensagem) ??
     asString(corpo.message) ??
@@ -1303,6 +1330,13 @@ function ehConversaResumo(valor: unknown): valor is PlaygroundConversaResumo {
     typeof valor.atualizadoEm === "string" &&
     (valor.canal === "whatsapp_dm" || valor.canal === "whatsapp_group")
   );
+}
+
+function conforme<T>(schema: z.ZodType<T>): (data: unknown) => T | null {
+  return (data) => {
+    const lido = schema.safeParse(data);
+    return lido.success ? lido.data : null;
+  };
 }
 
 export class AdminApiClient {
@@ -2204,8 +2238,8 @@ export class AdminApiClient {
   // (offline, 404 de endpoint ainda não publicado, 403…) é exibido via ErrorAlert.
   // -------------------------------------------------------------------------
 
-  private async leitura<T>(path: string, parse: (data: unknown) => T | null): Promise<StudioResult<T>> {
-    const res = await this.rawRequest(path);
+  private async leitura<T>(path: string, parse: (data: unknown) => T | null, timeoutMs?: number): Promise<StudioResult<T>> {
+    const res = await this.rawRequest(path, undefined, timeoutMs);
     if (!res.ok) return { ok: false, error: mapearErroApi(res, "leitura") };
     const data = parse(res.data);
     if (data === null) {
@@ -3010,6 +3044,90 @@ export class AdminApiClient {
       const parsed = AtualizarPedidoAgenteResponseSchema.safeParse(data);
       return parsed.success ? parsed.data : null;
     });
+  }
+
+  // -------------------------------------------------------------------------
+  // Pedidos de liberação, envios e mudanças de cadastro (SAA-257): contratos em
+  // `@maxima/shared-types/operacao`. Sem dados de demonstração.
+  // -------------------------------------------------------------------------
+
+  /** `GET /liberacoes`: todas as situações, filtradas na tela. */
+  listLiberacoes(orgId: string): Promise<StudioResult<LiberacoesResposta>> {
+    return this.leitura(`${this.orgPath(orgId)}/liberacoes`, conforme(LiberacoesRespostaSchema));
+  }
+
+  getLiberacao(orgId: string, id: string): Promise<StudioResult<LiberacaoDetalhe>> {
+    return this.leitura(`${this.orgPath(orgId)}/liberacoes/${encodeURIComponent(id)}`, conforme(LiberacaoDetalheSchema));
+  }
+
+  /** O contrato não define o corpo da resposta: a tela relê o pedido em seguida. */
+  decidirLiberacao(orgId: string, id: string, input: z.input<typeof DecidirLiberacaoSchema>): Promise<StudioResult<null>> {
+    return this.mutacao(`${this.orgPath(orgId)}/liberacoes/${encodeURIComponent(id)}/decidir`, "POST", input, () => null);
+  }
+
+  reenviarAvisoLiberacao(orgId: string, id: string): Promise<StudioResult<null>> {
+    return this.mutacao(`${this.orgPath(orgId)}/liberacoes/${encodeURIComponent(id)}/reenviar-aviso`, "POST", undefined, () => null);
+  }
+
+  getConfiguracaoLiberacao(orgId: string): Promise<StudioResult<ConfiguracaoLiberacaoResposta>> {
+    return this.leitura(`${this.orgPath(orgId)}/liberacao/configuracao`, conforme(ConfiguracaoLiberacaoRespostaSchema));
+  }
+
+  mudarChaveLiberacao(orgId: string, ligada: boolean): Promise<StudioResult<null>> {
+    return this.mutacao(`${this.orgPath(orgId)}/liberacao/chave`, "PUT", { ligada }, () => null);
+  }
+
+  listMudancas(orgId: string): Promise<StudioResult<MudancaResumo[]>> {
+    return this.leitura(`${this.orgPath(orgId)}/mudancas`, (data) =>
+      conforme(z.array(MudancaResumoSchema))(extrairArray(data, ["mudancas"])),
+    );
+  }
+
+  proporMudanca(orgId: string, input: NovaMudancaEntrada): Promise<StudioResult<null>> {
+    return this.mutacao(`${this.orgPath(orgId)}/mudancas`, "POST", input, () => null);
+  }
+
+  /** O código de posse só vem nesta resposta: quem chama mostra uma vez e descarta. */
+  confirmarMudanca(orgId: string, id: string): Promise<StudioResult<ConfirmacaoMudancaResposta>> {
+    return this.escrita(
+      `${this.orgPath(orgId)}/mudancas/${encodeURIComponent(id)}/confirmar`,
+      "POST",
+      undefined,
+      conforme(ConfirmacaoMudancaRespostaSchema),
+    );
+  }
+
+  cancelarMudanca(orgId: string, id: string): Promise<StudioResult<null>> {
+    return this.mutacao(`${this.orgPath(orgId)}/mudancas/${encodeURIComponent(id)}/cancelar`, "POST", undefined, () => null);
+  }
+
+  listEnviosIncertos(orgId: string): Promise<StudioResult<EnvioResumo[]>> {
+    return this.leitura(`${this.orgPath(orgId)}/envios?aba=incertos`, (data) => conforme(EnviosRespostaSchema)(data)?.envios ?? null);
+  }
+
+  listEnviosSemDestino(orgId: string): Promise<StudioResult<ExcecaoCobranca[]>> {
+    return this.leitura(`${this.orgPath(orgId)}/envios?aba=sem_destino`, (data) => conforme(ExcecoesRespostaSchema)(data)?.excecoes ?? null);
+  }
+
+  getVolumeEnvios(orgId: string): Promise<StudioResult<VolumeResposta>> {
+    return this.leitura(`${this.orgPath(orgId)}/envios/volume`, conforme(VolumeRespostaSchema));
+  }
+
+  getConfiguracaoEnvio(orgId: string): Promise<StudioResult<ConfiguracaoEnvioResposta>> {
+    return this.leitura(`${this.orgPath(orgId)}/envio/configuracao`, conforme(ConfiguracaoEnvioRespostaSchema));
+  }
+
+  mudarConfiguracaoEnvio(orgId: string, input: z.input<typeof ConfiguracaoEnvioEntradaSchema>): Promise<StudioResult<null>> {
+    return this.mutacao(`${this.orgPath(orgId)}/envio/configuracao`, "PUT", input, () => null);
+  }
+
+  /** Espera curta: a janela de "Executar agora" fica parada até a resposta. */
+  destinatariosAgendamento(orgId: string, agendamentoId: string): Promise<StudioResult<DestinatariosResposta>> {
+    return this.leitura(
+      `${this.orgPath(orgId)}/agendamentos/${encodeURIComponent(agendamentoId)}/destinatarios`,
+      conforme(DestinatariosRespostaSchema),
+      10_000,
+    );
   }
 
   /** `GET /api/admin/organizacoes/:orgId/personas`. */

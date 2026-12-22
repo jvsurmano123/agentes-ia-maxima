@@ -103,7 +103,7 @@ const STATUS_FILTRO_OPCOES: ReadonlyArray<{ value: string; label: string }> = [
   { value: "", label: "Todos status" },
   { value: "respondido", label: "Respondido" },
   { value: "desambiguacao", label: "Desambiguação" },
-  { value: "aguardando_aprovacao", label: "Tela Vermelha" },
+  { value: "aguardando_aprovacao", label: "Pedido de liberação" },
   { value: "bloqueado", label: "Bloqueado" },
   { value: "negado", label: "Negado" },
   { value: "nao_autorizado", label: "Não autorizado" },
@@ -1086,7 +1086,7 @@ export function ConversasWhatsappView() {
                                   className="wa-pill is-amber"
                                   onClick={(e) => e.stopPropagation()}
                                 >
-                                  <ShieldAlert size={10} /> Tela Vermelha
+                                  <ShieldAlert size={10} /> Pedido de liberação
                                 </Link>
                               ) : null}
                               {isAgente ? (

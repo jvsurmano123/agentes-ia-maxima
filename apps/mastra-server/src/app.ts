@@ -48,6 +48,7 @@ import { textoDoErro } from "./env.js";
 import { registerCentralIaRoutes } from "./admin/central-ia-routes.js";
 import { exigirNivel, leituraPermitida, requireLeitura, requireNivel, rotaParaAuditoria } from "./admin/require-nivel.js";
 import { registerWhatsappRoutes, type WhatsappRoutesOptions } from "./admin/whatsapp-routes.js";
+import { exigirDecisaoPeloAdmin } from "./admin/liberacao-routes.js";
 import { registerProductAdminRoutes, type ProductAdminOptions } from "./admin/product-routes.js";
 import { SkillValidationError, type OperadorStudio } from "./agents/dynamic-manager.js";
 import { atualizarPedido, listarPedidosDaFazenda, listarPedidosDasFazendas, reenviarAviso } from "./agents/pedidos-agente.js";
@@ -803,6 +804,7 @@ export function createApp(runtime: MaximaRuntime, options: CreateAppOptions = {}
   admin.post("/organizacoes/:orgId/telas-vermelhas/:id/decidir", exigirEfetivo("Decidir Tela Vermelha"), async (c) => {
     const input = await body(c, DecisaoSchema);
     const orgId = c.req.param("orgId");
+    await exigirDecisaoPeloAdmin(store, orgId);
     // Com login, quem decide é o operador (o Nível dele é conferido no store); sem login (dev), o informado ou o automático.
     const operador = await manager.resolverOperador(operadorDe(c));
     const aprovador =
@@ -850,6 +852,7 @@ export function createApp(runtime: MaximaRuntime, options: CreateAppOptions = {}
   admin.post("/organizacoes/:orgId/agentes-dinamicos/:id/ativar", exigirEfetivo("Ativar agente dinâmico"), async (c) => {
     const input = await body(c, z.object({ aprovador: AprovadorSchema.optional(), justificativa: z.string().optional() }));
     const orgId = c.req.param("orgId");
+    await exigirDecisaoPeloAdmin(store, orgId);
     // Com login, quem aprova é o operador; sem login (dev), o informado ou o automático.
     const operador = await manager.resolverOperador(operadorDe(c));
     const aprovador = operador.tipo === "equipe" ? operador.ref : (input.aprovador ?? (await manager.resolveAtor(orgId)));

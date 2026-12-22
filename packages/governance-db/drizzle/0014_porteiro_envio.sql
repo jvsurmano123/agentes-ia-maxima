@@ -3,6 +3,8 @@
 --     `entrega` = o que o canal respondeu; `entregue_em`, `lida_em` e `falhou_em` = recibo do provedor.
 --     `conteudo` (texto) só existe enquanto a mensagem espera para sair: o CHECK garante o apagamento.
 --   * `public.preferencias_envio`: "parar", "pausar" e "só à tarde", na Organização da pessoa.
+--   * `public.recibos_canal`: recibo que chegou antes de o código da mensagem ser gravado, na Organização dona
+--     da sessão. Vale por 7 dias: depois disso não é mais lido.
 -- Aditiva: não altera tabela, função nem dado existente. Executada uma única vez, em transação, por src/migrate.ts.
 CREATE TABLE public.envios_porteiro (
   id                      uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -97,6 +99,19 @@ CREATE TABLE public.preferencias_envio (
     FOREIGN KEY (organization_id, usuario_id) REFERENCES public.usuarios (organization_id, id) ON DELETE CASCADE
 );
 
+CREATE TABLE public.recibos_canal (
+  organization_id      uuid NOT NULL,
+  sessao               text NOT NULL,
+  provider_message_id  text NOT NULL,
+  estado               text NOT NULL,
+  em                   timestamptz NOT NULL,
+  recebido_em          timestamptz NOT NULL,
+  CONSTRAINT recibos_canal_pkey PRIMARY KEY (organization_id, sessao, provider_message_id, estado),
+  CONSTRAINT recibos_canal_org_fk
+    FOREIGN KEY (organization_id) REFERENCES public.organizacoes (id) ON DELETE CASCADE,
+  CONSTRAINT recibos_canal_estado_check CHECK (estado IN ('entregue', 'lida', 'falhou'))
+);
+
 ALTER TABLE public.envios_porteiro ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.envios_porteiro FORCE ROW LEVEL SECURITY;
 CREATE POLICY envios_porteiro_tenant_isolation ON public.envios_porteiro
@@ -122,7 +137,15 @@ CREATE POLICY preferencias_envio_tenant_isolation ON public.preferencias_envio
   USING (organization_id = (SELECT app.current_organization_id()))
   WITH CHECK (organization_id = (SELECT app.current_organization_id()));
 
-GRANT SELECT, INSERT, UPDATE ON public.envios_porteiro, public.preferencias_envio TO maxima_app;
+ALTER TABLE public.recibos_canal ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.recibos_canal FORCE ROW LEVEL SECURITY;
+CREATE POLICY recibos_canal_tenant_isolation ON public.recibos_canal
+  FOR ALL
+  TO maxima_app
+  USING (organization_id = (SELECT app.current_organization_id()))
+  WITH CHECK (organization_id = (SELECT app.current_organization_id()));
+
+GRANT SELECT, INSERT, UPDATE ON public.envios_porteiro, public.preferencias_envio, public.recibos_canal TO maxima_app;
 
 DO $$
 DECLARE
@@ -131,7 +154,7 @@ DECLARE
 BEGIN
   FOREACH r IN ARRAY ARRAY['anon', 'authenticated', 'service_role'] LOOP
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = r) THEN
-      FOREACH t IN ARRAY ARRAY['envios_porteiro', 'preferencias_envio'] LOOP
+      FOREACH t IN ARRAY ARRAY['envios_porteiro', 'preferencias_envio', 'recibos_canal'] LOOP
         EXECUTE pg_catalog.format('REVOKE ALL ON public.%I FROM %I', t, r);
       END LOOP;
     END IF;

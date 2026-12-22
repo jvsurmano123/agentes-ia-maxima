@@ -573,6 +573,7 @@ export function proporMudanca(l: Livro, nova: NovaMudanca): MudancaCadastro {
   exigirOrganizacao(l);
   exigirOperador(l, { organizationId: nova.organizacaoDoOperador, usuarioId: nova.operador });
   assertTexto(nova.justificativa, "justificativa", 5);
+  avancarMudancas(l);
   const usuarioId = nova.tipo === "configuracao" ? null : nova.usuarioId;
   if (l.mudancas.todas().some((m) => !m.encerradaEm && m.tipo === nova.tipo && m.usuarioId === usuarioId)) {
     throw new GovernanceError("CONFLITO", "Já existe uma mudança igual em andamento.");
@@ -643,6 +644,9 @@ export function confirmarMudanca(l: Livro, mudancaId: string, operador: RefPesso
   if (m.propostaPor === operador.usuarioId) {
     throw new GovernanceError("APROVADOR_DUPLICADO", "Quem propôs não confirma: exige outro operador.");
   }
+  if (!ehOperadorPleno(l.pessoa({ organizationId: operador.organizationId, usuarioId: m.propostaPor }))) {
+    throw new GovernanceError("CONFLITO", "Quem propôs não é mais operador de Nível 4. Cancele e proponha de novo.");
+  }
   const confirmada = { confirmadaPor: operador.usuarioId, confirmadaEm: l.agora };
 
   if (m.tipo === "configuracao") {
@@ -682,7 +686,7 @@ export function confirmarMudanca(l: Livro, mudancaId: string, operador: RefPesso
     ok: true,
     mudanca: semSegredo(m),
     codigoDePosse: codigo,
-    telefoneAntigo: m.tipo === "telefone" ? pessoa.telefone : null,
+    telefoneAntigo: m.tipo === "telefone" && telefoneCanonico(pessoa.telefone) !== m.telefoneNovo ? pessoa.telefone : null,
     caidos: invalidarPorPessoa(l, ref),
   };
 }
@@ -695,10 +699,24 @@ export function cancelarMudanca(l: Livro, mudancaId: string, operador: RefPessoa
   return semSegredo(m);
 }
 
+/** O 5º código errado em 1 h encerra a mudança: quem quer continuar propõe outra. */
+function errarPosse(l: Livro, m: Mudanca): void {
+  l.tentativas.incluir({ id: randomUUID(), organizationId: l.organizationId, pessoaId: m.id, criadaEm: l.agora, alertou: 0 });
+  const erros = l.tentativas.todas().filter((t) => t.pessoaId === m.id && l.agora.getTime() - t.criadaEm.getTime() < JANELA_TENTATIVAS_MS);
+  auditarMudanca(l, m, "posse_recusada", null);
+  if (erros.length < TENTATIVAS_ATE_ALERTA) return;
+  l.mudancas.mudar(m, { situacao: "expirada", encerradaEm: l.agora });
+  auditarMudanca(l, m, "mudanca_expirada", null);
+}
+
 export function provarPosse(l: Livro, mudancaId: string, telefone: string, codigo: string): MudancaCadastro | null {
   const m = l.mudancas.obter(mudancaId);
   if (!m?.usuarioId || m.situacao !== "aguardando_posse" || m.telefoneNovo !== telefoneCanonico(telefone)) return null;
-  if (l.agora >= m.codigoExpiraEm! || m.codigoHash !== impressaoDaPosse(m.id, codigo)) return null;
+  if (l.agora >= m.codigoExpiraEm!) return null;
+  if (m.codigoHash !== impressaoDaPosse(m.id, codigo)) {
+    errarPosse(l, m);
+    return null;
+  }
   const pessoa = l.pessoa({ organizationId: l.organizationId, usuarioId: m.usuarioId });
   if (!pessoa?.ativa) return null;
 

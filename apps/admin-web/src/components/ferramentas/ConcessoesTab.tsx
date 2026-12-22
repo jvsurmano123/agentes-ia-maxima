@@ -1369,7 +1369,7 @@ function ConcessaoModal({
           <div className="alert alert-warn">
             <Lock size={14} />
             <div className="alert-body">
-              Toda escrita nesta ferramenta abrirá uma Tela Vermelha e exigirá Aprovação Humana antes de executar.
+              Toda escrita nesta ferramenta abrirá um Pedido de liberação e exigirá Aprovação Humana antes de executar.
             </div>
           </div>
         ) : null}

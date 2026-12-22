@@ -57,8 +57,8 @@ export function Topbar({ crumbs, actions }: { crumbs: readonly Crumb[]; actions?
         <div className="conn-banner" role="alert">
           <WifiOff size={14} />
           <span>
-            <strong>mastra-server indisponível via /api/studio.</strong> Exibindo dados de demonstração — criar, editar e
-            apagar ficam bloqueados até a conexão voltar.
+            <strong>mastra-server indisponível via /api/studio.</strong> Algumas páginas mostram dados de demonstração.
+            Criar, editar e apagar ficam bloqueados até a conexão voltar.
             {fallbackReason ? <span className="text-3"> ({fallbackReason})</span> : null}
           </span>
           <button type="button" className="btn btn-sm" onClick={() => window.location.reload()}>

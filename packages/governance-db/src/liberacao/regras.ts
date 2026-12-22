@@ -37,10 +37,22 @@ export const mesmaPessoa = (a: RefPessoa, b: RefPessoa): boolean =>
 // ---- Código ----------------------------------------------------------------
 const ALFABETO = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
 const sortear = (n: number): string => Array.from({ length: n }, () => ALFABETO[randomInt(ALFABETO.length)]).join("");
+/** Só letras, só números, ação (`A234`) ou pedido ao gestor (`P234`): a leitura da conversa não os toma por código. */
+const CONFUNDE = /^(?:\D+|\d+|[AP]\d+)$/;
 /** Código do pedido: 4 caracteres. */
-export const gerarCodigo = (): string => sortear(4);
-/** Código de posse: 6 caracteres, para nunca ser confundido com o de um pedido. */
-export const gerarCodigoDePosse = (): string => sortear(6);
+export function gerarCodigo(): string {
+  for (;;) {
+    const codigo = sortear(4);
+    if (!CONFUNDE.test(codigo)) return codigo;
+  }
+}
+/** Código de posse: 6 caracteres, com letra e número, para não ser confundido com o de um pedido nem com uma palavra. */
+export function gerarCodigoDePosse(): string {
+  for (;;) {
+    const codigo = sortear(6);
+    if (/\d/.test(codigo) && /\D/.test(codigo)) return codigo;
+  }
+}
 export const normalizarCodigo = (codigo: string): string => codigo.trim().toUpperCase();
 
 // ---- Conteúdo --------------------------------------------------------------

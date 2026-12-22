@@ -3,17 +3,18 @@ import type { TenantBucket } from "../repository.js";
 import { GovernanceError, assertUuid } from "../rules.js";
 import * as regras from "./regras.js";
 import type { LinhaDeEnvio, MudancaDeEnvio } from "./regras.js";
-import type { EnvioRecord, EnviosStore, EstadoDoEnvio, PessoaRef, PreferenciaEnvio } from "./tipos.js";
+import type { EnvioRecord, EnviosStore, EstadoDoEnvio, PessoaRef, PreferenciaEnvio, ReciboDeEnvio } from "./tipos.js";
 
 interface Dados {
   envios: Map<string, LinhaDeEnvio>;
   preferencias: Map<string, PreferenciaEnvio>;
+  recibos: Map<string, ReciboDeEnvio & { recebidoEm: Date }>;
 }
 
 export function criarEnviosMemoria(ctx: ContextoMemoria): EnviosStore {
   // Presos ao balde da Organização: somem quando ela é apagada, como a cascata do banco.
   const porBalde = new WeakMap<TenantBucket, Dados>();
-  const novos = (): Dados => ({ envios: new Map(), preferencias: new Map() });
+  const novos = (): Dados => ({ envios: new Map(), preferencias: new Map(), recibos: new Map() });
   const ler = (org: string): Dados => porBalde.get(ctx.ler(org) as TenantBucket) ?? novos();
   const escrever = (org: string): Dados => {
     const balde = ctx.escrever(org);
@@ -228,6 +229,22 @@ export function criarEnviosMemoria(ctx: ContextoMemoria): EnviosStore {
       const linha = achadas[0];
       if (!linha || achadas.length > 1) return null;
       return copia(mudar(linha, regras.mudancaDoRecibo(linha, recibo) ?? {}));
+    },
+
+    async guardarRecibo(org, recibo, agora) {
+      const { sessao, providerMessageId, estado, em } = regras.validarRecibo(recibo);
+      const { recibos } = escrever(org);
+      const chave = JSON.stringify([sessao, providerMessageId, estado]);
+      const atual = recibos.get(chave);
+      if (!atual) recibos.set(chave, structuredClone({ sessao, providerMessageId, estado, em, recebidoEm: agora }));
+      else if (em < atual.em) atual.em = new Date(em);
+    },
+
+    async lerRecibosGuardados(org, { sessao, providerMessageId }, agora) {
+      return [...ler(org).recibos.values()]
+        .filter((r) => r.sessao === sessao && r.providerMessageId === providerMessageId.trim() && r.recebidoEm > regras.reciboValeDesde(agora))
+        .sort(regras.porOcorrencia)
+        .map(({ recebidoEm: _, ...recibo }) => structuredClone(recibo));
     },
   };
 }
