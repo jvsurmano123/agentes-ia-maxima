@@ -86,7 +86,7 @@ describe("Governança · duas chaves", () => {
     expect(html.match(/<button[^>]*disabled=""[^>]*aria-describedby="bloqueio-liberacao"/g)).toHaveLength(2);
     expect(html).toContain("número verificado");
     expect(html).toContain("Ninguém definido");
-    expect(html).toContain("Lembra em 1 h, sobe em 2 h, vence em 4 h");
+    expect(html).toContain("Lembra em 1 h, sobe em 3 h, vence em 12 h");
   });
   it("mudar a chave conta os abertos, o prazo e a aprovação parcial, e separa do envio", () => {
     const texto = efeitoDaChave(true, 5).join(" ");
