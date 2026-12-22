@@ -149,7 +149,7 @@ test("SAA-221 C11 erro inesperado sai com código 1", async () => {
   VERMELHO(await rodar({ falha: `/pulls/${PR}` }), /Falha ao avaliar[^\n]*HTTP 500/);
 });
 const WF = ".github/workflows/";
-const OFICIAL = "on:\n  pull_request_target:\n    types: [opened]\njobs:\n  pre-portao-rfr:\n    name: pre-portao-rfr\n";
+const OFICIAL = "on:\n  pull_request:\n    types: [opened]\njobs:\n  pre-portao-rfr:\n    name: pre-portao-rfr\n";
 const FALSO = /check falso: \.github\/workflows\/falso\.yml/;
 test("SAA-221 C14 outro workflow com job pre-portao-rfr falha sem consultar checks", async () => {
   const extras = { [`${WF}falso.yml`]: "on: pull_request\njobs:\n  pre-portao-rfr:\n    steps: []\n" };
@@ -159,9 +159,9 @@ test("SAA-221 C14 outro workflow com name pre-portao-rfr falha", async () => {
   const extras = { [`${WF}falso.yml`]: "on: push\njobs:\n  x:\n    name: 'pre-portao-rfr'\n" };
   bloqueadoSemEsperar(await rodar({ extras, check: PENDENTE }), FALSO);
 });
-test("SAA-221 C14 workflow do pré-portão fora de pull_request_target falha", async () => {
-  const extras = { [`${WF}pre-portao-rfr.yml`]: OFICIAL.replace("pull_request_target", "pull_request") };
-  bloqueadoSemEsperar(await rodar({ extras, check: PENDENTE }), /pre-portao-rfr\.yml[^\n]*pull_request_target/);
+test("SAA-221 C14 workflow do pré-portão só com pull_request_target falha", async () => {
+  const extras = { [`${WF}pre-portao-rfr.yml`]: OFICIAL.replace("pull_request", "pull_request_target") };
+  bloqueadoSemEsperar(await rodar({ extras, check: PENDENTE }), /pre-portao-rfr\.yml[^\n]*exige pull_request$/m);
 });
 test("SAA-221 C14 workflow do pré-portão com push falha", async () => {
   const extras = { [`${WF}pre-portao-rfr.yml`]: OFICIAL.replace("on:\n", "on:\n  push:\n") };

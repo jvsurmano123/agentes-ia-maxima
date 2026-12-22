@@ -78,7 +78,7 @@ function lerNoGit(rev, caminho) {
 }
 
 const WF_OFICIAL = ".github/workflows/pre-portao-rfr.yml";
-const GATILHOS = ["pull_request_target", "pull_request"]; // pull_request só na transição da SAA-221
+const GATILHOS = ["pull_request", "pull_request_target"]; // pull_request_target só na transição da SAA-265
 const sem = (l) => l.replace(/\s+#.*$/, "").replace(/^\s*#.*$/, "");
 
 function gatilhos(texto) {
@@ -97,7 +97,7 @@ function gatilhos(texto) {
   return filhos.filter((m) => m[1].length === recuo).map((m) => m[2]);
 }
 
-// C14: só o workflow oficial (pull_request_target, da main) pode produzir o check pre-portao-rfr.
+// C14: só o workflow oficial (pull_request, com o script da main) pode produzir o check pre-portao-rfr.
 function checksFalsos() {
   const r = spawnSync("git", ["ls-tree", "-r", "--name-only", "-z", HEAD, ".github/workflows/"], { encoding: "utf8" });
   if (r.status !== 0) throw new Error("não foi possível listar os workflows do head");
@@ -106,7 +106,7 @@ function checksFalsos() {
     const texto = lerNoGit(HEAD, caminho) ?? "";
     if (caminho === WF_OFICIAL) {
       const g = gatilhos(texto);
-      if (!g.includes("pull_request_target") || g.some((x) => !GATILHOS.includes(x))) erros.push(`${WF_OFICIAL} no head com gatilho [${g.join(", ")}]; exige pull_request_target`);
+      if (!g.includes("pull_request") || g.some((x) => !GATILHOS.includes(x))) erros.push(`${WF_OFICIAL} no head com gatilho [${g.join(", ")}]; exige pull_request`);
     } else if (texto.split(/\r?\n/).map(sem).some((l) => /^\s+["']?pre-portao-rfr["']?\s*:|^\s+name\s*:.*pre-portao-rfr/i.test(l))) {
       erros.push(`check falso: ${caminho} declara job ou name pre-portao-rfr, reservado ao workflow oficial`);
     }
