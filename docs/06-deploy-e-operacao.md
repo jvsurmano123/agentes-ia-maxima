@@ -152,6 +152,12 @@ Use `request_rollback` (MCP ou API da Vercel) ou o **Instant Rollback** do paine
 - O rollback não desfaz migration, e o deploy antigo roda com as variáveis de ambiente de quando foi criado.
 - Se o Admin novo depende de rota nova da API, volte o Admin antes da API.
 
+## Provas de ação
+
+Foto, documento e áudio que provam uma ação ficam num bucket **privado** do Supabase, só alcançado pelo servidor. Crie o bucket sem acesso público e defina no projeto da API `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` e `PROVAS_BUCKET`.
+
+Faltando uma delas, o servidor sobe e registra no log qual falta, mas não guarda arquivo: a pessoa é avisada e a ação continua aberta. Bucket público também é recusado.
+
 ## Rotinas agendadas (ADR-0024)
 
 O agendamento está em `apps/mastra-server/vercel.json` e **nasce ativo no primeiro deploy de produção que o contém**. Quem segura o envio é a trava geral: com `MAXIMA_ROTINAS_MODO` ausente, a chamada responde e não faz nada.

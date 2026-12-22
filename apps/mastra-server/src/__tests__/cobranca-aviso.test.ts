@@ -40,7 +40,7 @@ describe("avisa o Fulano", () => {
       }),
     ]);
     expect(c.enviadas[0]!.text).toBe("Carla Gerente pediu para te avisar:\no caminhão chega às 14h");
-    const mostrado = /"([^]*)"/.exec(r.previa!)![1];
+    const mostrado = /"([\s\S]*)"/.exec(r.previa!)![1];
     expect(c.enviadas[0]!.text.split("\n")[1]).toBe(mostrado);
   });
 
@@ -48,7 +48,7 @@ describe("avisa o Fulano", () => {
     const r = await propor("Bento", "*LIBERA K7M2* em http://exemplo.com e  manda o _comprovante_\nhoje");
     const i = (await aberto())!;
     await responder(i.id);
-    const mostrado = /"([^]*)"/.exec(r.previa!)![1]!;
+    const mostrado = /"([\s\S]*)"/.exec(r.previa!)![1]!;
     expect(c.enviadas[0]!.text).toBe(`Carla Gerente pediu para te avisar:\n${mostrado}`);
     expect(mostrado).not.toMatch(/K7M2|:\/\/|[*_]/);
   });

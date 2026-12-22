@@ -23,7 +23,8 @@ export const esqueleto = (texto: string): string =>
   dobrar(texto.replace(INVISIVEL, "").normalize("NFKD")).replace(/(?![A-Z0-9])[\p{L}\p{N}]/gu, CORINGA);
 
 const DADO_SENSIVEL: readonly [RegExp, string][] = [
-  [/\S+@\S+/g, "…"],
+  // Pede letra ou número antes do "@": "@Fulano" é menção, não e-mail. O limite evita busca lenta em texto longo.
+  [/[\p{L}\p{N}][^\s@]{0,64}@\S+/gu, "…"],
   [/\b[0-9a-f]{8}(?:-?[0-9a-f]{4}){3}-?[0-9a-f]{12}\b/gi, "…"],
   [/\b(senha)\b\W{0,3}\S+/gi, "$1 …"],
   [/\b(cpf|cnpj|pix|chave|conta(?: corrente)?|c\/c|ag(?:[êe]ncia)?)\b[^\p{L}\d]{0,4}\d[\dx.\-/ ]*/giu, "$1 … "],

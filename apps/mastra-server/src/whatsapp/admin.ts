@@ -52,7 +52,6 @@ import { textoDoErro } from "../env.js";
 import type { MaximaAgentDefinition } from "../hierarchy/catalog.js";
 import type { PedidoDeEnvio } from "../porteiro/contrato.js";
 import type { CredencialOperador, Porteiro, ResultadoDoPorteiro } from "../porteiro/porta.js";
-import { temDadoSensivel } from "../porteiro/sensivel.js";
 import { dadosDoNumeroInformados, numeroDaMaxima, recusaDoNumeroDoGrupo, rotuloDaArea, sincronizarParticipantesDoGrupo } from "./grupos.js";
 
 export { rotuloDaArea };
@@ -598,7 +597,8 @@ async function apresentarNoGrupo(
     organizationId: grupo.organizationId,
     destino: { tipo: "grupo", grupoId: grupo.id },
     conteudo: { texto },
-    sensivel: temDadoSensivel(texto),
+    // Texto fixo do Max: `temDadoSensivel` tomaria o "@Max" por e-mail.
+    sensivel: false,
     nivelMinimo: 0,
     chaveIdempotencia: `apresentacao:${grupo.id}`,
     correlationId: `${PREFIXO_CORRELACAO_APRESENTACAO}${grupo.id}`,

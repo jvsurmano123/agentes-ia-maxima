@@ -21,7 +21,7 @@ import type { RequestContext } from "@mastra/core/request-context";
 import type { AgentSkillsResolver } from "@mastra/core/skills";
 import { createTool } from "@mastra/core/tools";
 import { ALL_DETERMINISTIC_TOOLS } from "@maxima/deterministic-tools";
-import type { GovernanceStore } from "@maxima/governance-db";
+import { CHAVES_RESERVADAS_DA_FICHA, type GovernanceStore } from "@maxima/governance-db";
 import {
   type AgentTrainingConfig,
   type ConcessaoFerramenta,
@@ -32,6 +32,7 @@ import type { SkillDinamicaRecord } from "@maxima/governance-db";
 import { resolveSkillsForContext } from "@maxima/sop-engine";
 import { VERIFICAR_FERRAMENTA_TOOL_ID } from "@maxima/tool-registry";
 import type { AnyTool, DecryptedSecrets, HitlApproval, ToolRegistry, ToolSet } from "@maxima/tool-registry";
+import { criarFerramentaDeAviso, MAXIMA_MENSAGEM_KEY } from "../acoes/avisar.js";
 import {
   effectiveOrganizationId,
   emitRun,
@@ -72,6 +73,8 @@ export interface AgentFactoryDeps {
   deterministicTools?: Record<string, AnyTool>;
   /** Ferramentas do `arquiteto-agentes` (ex.: `propor_agente_sandbox`) injetadas pelo runtime. */
   architectTools?: ToolSet;
+  /** Relógio da prévia de aviso (padrão: o do sistema). */
+  now?: () => Date;
 }
 
 export interface HierarchyAgents {
@@ -502,6 +505,12 @@ export function selectActiveOrgSkills(rows: readonly SkillDinamicaRecord[]): Ski
   return [...latest.values()].filter((r) => r.status === "ativo");
 }
 
+/** Regras de envio e de liberação são do servidor: nenhum agente as lê. */
+function parametrosDosPops(parametros: Record<string, unknown> = {}): Record<string, unknown> {
+  const reservadas: readonly string[] = CHAVES_RESERVADAS_DA_FICHA;
+  return Object.fromEntries(Object.entries(parametros).filter(([chave]) => !reservadas.includes(chave)));
+}
+
 /** O POP pertence ao agente (frontmatter `agentId`) ou é referenciado em `skillIds`? */
 function skillAppliesTo(def: Pick<MaximaAgentDefinition, "id" | "skillIds">, doc: SkillPopDocument): boolean {
   return doc.frontmatter.agentId === def.id || def.skillIds.includes(doc.frontmatter.name);
@@ -561,7 +570,7 @@ export function createSpecialistSkillsResolver(
         agentId: def.id,
         canonicalSkills: canonical,
         orgDynamicSkills,
-        orgMethodologyParams: org?.parametrosMetodologia ?? {},
+        orgMethodologyParams: parametrosDosPops(org?.parametrosMetodologia),
       });
       if (run) {
         const novos: RunState["loadedSkills"] = [];
@@ -724,6 +733,15 @@ export function buildDirector(
   });
 }
 
+/** O Max propõe o aviso a outra pessoa; quem confirma é ela, e quem envia é o servidor. Só na conversa privada real. */
+function ferramentasDoMax(deps: AgentFactoryDeps, agentId: string, requestContext: RequestContext): ToolSet {
+  const ctx = getMaximaContext(requestContext);
+  if (ctx?.channelType !== "whatsapp_dm" || ctx.naoCadastrado || !requestContext.get(MAXIMA_MENSAGEM_KEY) || requestContext.get(MAXIMA_SOMENTE_LEITURA_KEY) === true) return {};
+  const run = getRunState(requestContext);
+  const ferramentas = criarFerramentaDeAviso({ store: deps.store, ...(deps.now ? { now: deps.now } : {}) });
+  return Object.fromEntries(Object.entries(ferramentas).map(([id, t]) => [id, withExecutionLog(t, agentId, ctx.organizationId, run)]));
+}
+
 export function buildOrquestrador(
   deps: AgentFactoryDeps,
   spec: EffectiveAgentSpec,
@@ -744,6 +762,7 @@ export function buildOrquestrador(
     instructions: async ({ requestContext }) =>
       blocos(estavel, await camadasDinamicas(deps, requestContext, { ficha: false, rota: true, fontes: true })),
     model: modelFor(deps, spec),
+    tools: ({ requestContext }) => ferramentasDoMax(deps, def.id, requestContext),
     // Apenas as áreas das frentes acessíveis à Organização efetiva ficam visíveis. No Grupo de
     // Área (ADR-0015), só os Diretores das áreas do grupo; o Arquiteto só no grupo que atende
     // todas as áreas e para quem tem cadastro.
