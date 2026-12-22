@@ -127,10 +127,13 @@ Cada etapa a partir da 2 exige o Porteiro aplicando e novo OK do dono. O passo a
 
 ## Checklist de seções
 
-- [x] Contexto e problema
-- [x] Decisão
-- [x] Alternativas consideradas
-- [x] Consequências e riscos
-- [x] Dados pessoais, acesso e retenção
-- [x] Voltar atrás
-- [x] Adoção
+- [x] Contexto e problema: seção Contexto.
+- [x] Decisão: §1 a §7.
+- [x] Alternativas consideradas: seção de mesmo nome.
+- [x] Consequências e riscos: seção Consequências.
+- [x] Dados/PII: seção "Dados, acesso e retenção"; auditoria e log só com contagens e ids internos.
+- [x] Acesso e permissões: Nível 4 para liberar, ver prévia, simular e executar; segredo próprio no tick.
+- [x] Retenção e expurgo: `execucoes_rotina` não guarda conteúdo e sai junto com a rotina apagada.
+- [x] Rollback/reversão: seção "Voltar atrás".
+- [x] Dependências e impacto: ADRs citados no topo; o envio automático depende do Porteiro de Envio.
+- [x] Plano de migração/adoção: seção Adoção; a migration `0013` entra antes do código.

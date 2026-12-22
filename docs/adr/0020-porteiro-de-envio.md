@@ -225,3 +225,16 @@ Para na primeira que decidir.
 - Origens antigas que hoje mandam para telefone não cadastrado (Cobrança, fallback de Pedidos de Agente) vão bloquear e abrir exceção até o cadastro ser corrigido na `SAA-123c`.
 - Migration aditiva com checagem dupla no Portão 2.
 - Uma regra errada pode calar mensagens; mitigado pelo modo `registrar` e pelo alerta de pico de bloqueios.
+
+## Checklist de seções
+
+- [x] Contexto e problema: seção Contexto.
+- [x] Decisão: §1 a §10.
+- [x] Alternativas consideradas: seção "Alternativas consideradas e descartadas".
+- [x] Consequências e riscos: seção Consequências, com as negativas.
+- [x] Dados/PII: §9; o `chatId` de teste não é gravado e o texto só fica guardado enquanto a mensagem está adiada.
+- [x] Acesso e permissões: §2 e §3; `operador_manual` só nasce das rotas do Admin e o nível é conferido no destino.
+- [x] Retenção e expurgo: §9; o texto é apagado ao sair, bloquear ou expirar. Prazos gerais foram adiados pelo dono.
+- [x] Rollback/reversão: §7; o modo `registrar` não muda o envio, e a tabela é aditiva.
+- [x] Dependências e impacto: §8 e a lista de origens que hoje enviam.
+- [x] Plano de migração/adoção: §10.
