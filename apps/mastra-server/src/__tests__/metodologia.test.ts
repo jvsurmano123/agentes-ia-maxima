@@ -178,20 +178,23 @@ describe("Plano de Ação", () => {
 
     const [salvo] = await listarPlanos(fx.store, fx.org);
     expect(salvo!.acoes.map((a) => a.id)).toEqual(["A1", "A2"]);
-    expect(salvo!.acoes[0]!.quem).toMatchObject({ nome: "Dudu", usuarioId: fx.vaqueiro, telefone: "5565900000102" });
+    expect(salvo!.acoes[0]!.quem).toEqual({ nome: "Dudu", usuarioId: fx.vaqueiro });
 
     const minhas = (await exec("consultar_planos_acao", { somenteMinhas: true }, vaqueiro())) as { planos: Array<{ acoes: Array<{ acaoId: string }> }> };
     expect(minhas.planos[0]!.acoes.map((a) => a.acaoId)).toEqual(["A1"]);
   });
 
-  it("Nível 1 só atualiza a própria ação; concluir exige a evidência combinada; prazo e cancelamento exigem Nível 2", async () => {
+  it("Nível 1 só atualiza a própria ação; concluir só abre o pedido de prova; prazo e cancelamento exigem Nível 2", async () => {
     const { planoId } = (await exec("registrar_plano_acao", plano("2026-12-20"), gerente())) as { planoId: string };
     expect(await exec("atualizar_acao_plano", { planoId, acaoId: "A2", status: "concluida" }, vaqueiro())).toMatchObject({ code: "NIVEL_INSUFICIENTE" });
-    expect(await exec("atualizar_acao_plano", { planoId, acaoId: "A1", status: "concluida" }, vaqueiro())).toMatchObject({ code: "EVIDENCIA_PENDENTE" });
+    expect(await exec("atualizar_acao_plano", { planoId, acaoId: "A1", status: "concluida" }, vaqueiro())).toMatchObject({ status: "PROVA_PENDENTE", situacao: "aberta" });
     expect(await exec("atualizar_acao_plano", { planoId, acaoId: "A1", quando: "2026-12-30" }, vaqueiro())).toMatchObject({ code: "NIVEL_INSUFICIENTE" });
 
-    const ok = await exec("atualizar_acao_plano", { planoId, acaoId: "a1", status: "concluida", evidencia: "foto do bebedouro lavado enviada às 8h" }, vaqueiro());
-    expect(ok).toMatchObject({ status: "OK", acaoId: "A1", situacao: "concluida", evidencias: 1 });
+    // Evidência escrita pelo modelo não conclui nem fica no plano.
+    const escrita = await exec("atualizar_acao_plano", { planoId, acaoId: "a1", status: "concluida", evidencia: "foto do bebedouro lavado enviada às 8h" }, vaqueiro());
+    expect(escrita).toMatchObject({ status: "PROVA_PENDENTE", situacao: "aberta" });
+    expect((await listarPlanos(fx.store, fx.org))[0]).toMatchObject({ versao: 1, acoes: [{ status: "aberta", evidencias: [] }, {}] });
+    await atualizarAcao(fx.store, fx.org, planoId, "A1", { status: "concluida" }, { correlationId: "c", userId: null, agentId: null, nome: "Prova conferida" }, NOW);
     expect(await exec("atualizar_acao_plano", { planoId, acaoId: "A1", quando: "2026-12-30" }, gerente())).toMatchObject({ code: "TRANSICAO_INVALIDA" });
     expect(await exec("atualizar_acao_plano", { planoId, acaoId: "A2", status: "cancelada" }, gerente())).toMatchObject({ status: "OK", situacao: "cancelada" });
 
@@ -214,7 +217,7 @@ describe("Plano de Ação", () => {
     expect((r.avisos as string[]).some((a) => a.includes("não está no organograma"))).toBe(true);
 
     const [atual] = await listarPlanos(fx.store, fx.org);
-    expect(atual!.acoes[0]!.quem).toMatchObject({ nome: "Carla Gerente", usuarioId: fx.gerente, telefone: "5565900000101" });
+    expect(atual!.acoes[0]!.quem).toEqual({ nome: "Carla Gerente", usuarioId: fx.gerente });
     expect(atual!.acoes[0]!.cobrancaDesde).toBe(NOW.toISOString());
     const [ultimo] = await fx.store.listAuditLogs(fx.org, { eventType: PLANO_ACAO_EVENT_TYPE });
     expect(ultimo!.payload).toMatchObject({ tipo: "acao_atualizada", acaoId: "A1", detalhe: { quem: "Carla Gerente" } });
@@ -381,18 +384,28 @@ describe("Cobrança ativa", () => {
     const FONE = { gerente: "5565900000101" };
     const pessoa = (nome: string, telefone: string, extra: Record<string, unknown> = {}) =>
       exec("registrar_na_ficha", { tipo: "pessoa", pessoa: { cargo: nome, nome, telefone, reportaA: "Gerente", falaComIa: true, ...extra }, confirmado: true }, gerente());
-    const plano = (titulo: string, acoes: Array<{ oQue: string; quem: string; telefone?: string }>, agentId?: string) =>
-      exec(
+    const plano = async (titulo: string, acoes: Array<{ oQue: string; quem: string; telefone?: string }>, agentId?: string) => {
+      const r = await exec(
         "registrar_plano_acao",
         {
           titulo,
           problema: "Meta não atingida",
-          acoes: acoes.map(({ oQue, quem, telefone }) => ({ oQue, quem: { nome: quem, ...(telefone ? { telefone } : {}) }, quando: "2026-12-18", prioridade: "media", evidenciaEsperada: "foto" })),
+          acoes: acoes.map(({ oQue, quem }) => ({ oQue, quem: { nome: quem }, quando: "2026-12-18", prioridade: "media", evidenciaEsperada: "foto" })),
           confirmado: true,
           ...(agentId ? { agentId } : {}),
         },
         gerente(),
       );
+      if (!acoes.some((a) => a.telefone)) return;
+      // Plano gravado pela versão anterior: o evento ainda traz o telefone de quem não tem cadastro.
+      const antigo = (await listarPlanos(fx.store, fx.org)).find((p) => p.id === r.planoId)!;
+      const comTelefone = antigo.acoes.map((a, n) => ({ ...a, quem: { ...a.quem, telefone: acoes[n]!.telefone } }));
+      await fx.store.appendAuditLog(fx.org, {
+        correlationId: "antigo",
+        eventType: PLANO_ACAO_EVENT_TYPE,
+        payload: { tipo: "acao_atualizada", planoId: antigo.id, versao: antigo.versao + 1, plano: { ...antigo, acoes: comTelefone } },
+      });
+    };
     const acoes = (quem: string, n: number, prefixo = "Ação") => Array.from({ length: n }, (_, i) => ({ oQue: `${prefixo} ${i + 1} de ${quem}`, quem }));
     type Enviada = { chatId: string; text: string };
     const cobrar = async (agora: Date, extra: { maxPessoas?: number; simular?: boolean } = {}, send?: (m: Enviada) => Promise<void>) => {
@@ -742,7 +755,7 @@ describe("Cobrança ativa", () => {
       { organizationId: fx.org, correlationId: "c", userId: "00000000-0000-4000-8000-00000000c120", agentId: "fazenda-pdca-resultado", agora: NOW },
     );
     expect(semSessao.semSessao).toBe(true);
-    await exec("atualizar_acao_plano", { planoId: p!.id, acaoId: "A1", status: "concluida", evidencia: "foto enviada" }, vaqueiro());
+    await atualizarAcao(fx.store, fx.org, p!.id, "A1", { status: "concluida" }, { correlationId: "c", userId: null, agentId: null, nome: "Prova conferida" }, NOW);
     expect(acoesParaCobrar(await listarPlanos(fx.store, fx.org), "2026-12-19")).toHaveLength(0);
   });
 
