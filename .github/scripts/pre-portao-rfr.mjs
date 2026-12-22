@@ -15,7 +15,7 @@ if (!/^[\w.-]+\/[\w.-]+$/.test(REPO) || !Number.isInteger(NUM) || NUM < 1 || !/^
 }
 const API = `${process.env.GITHUB_API_URL ?? "https://api.github.com"}/repos/${REPO}`;
 const REQUIRED = ["lint", "Evals determinísticos (pnpm evals:ci)", "Typecheck e testes (Postgres 16)"];
-const ADR_RE = /^docs\/adr\/[^/]+\.md$/;
+const ADR_RE = /^docs\/adr\/.+\.md$/i;
 const SECOES = ["Contexto e problema", "Decisão", "Alternativas consideradas", "Consequências e riscos", "Dados/PII", "Acesso e permissões", "Retenção e expurgo", "Rollback/reversão", "Dependências e impacto", "Plano de migração/adoção"];
 
 const limpar = (t) => String(t).replace(/[\r\n\t\u0000-\u001f]+/g, " ").slice(0, 220);
@@ -78,7 +78,7 @@ function lerNoGit(rev, caminho) {
 }
 
 const WF_OFICIAL = ".github/workflows/pre-portao-rfr.yml";
-const GATILHOS = ["pull_request", "pull_request_target"]; // pull_request_target só na transição da SAA-265
+const GATILHOS = ["pull_request", "pull_request_target"]; // pull_request_target: aceito só em branch aberta antes da SAA-265; o GitHub o bloqueia
 const sem = (l) => l.replace(/\s+#.*$/, "").replace(/^\s*#.*$/, "");
 
 function gatilhos(texto) {
@@ -86,11 +86,11 @@ function gatilhos(texto) {
   const i = linhas.findIndex((l) => /^["']?on["']?\s*:/.test(l));
   if (i < 0) return [];
   const inline = linhas[i].replace(/^[^:]+:/, "").trim();
-  if (inline) return inline.replace(/[[\]]/g, "").split(",").map((g) => g.trim()).filter(Boolean);
+  if (inline) return inline.replace(/[[\]"']/g, "").split(",").map((g) => g.trim()).filter(Boolean);
   const filhos = [];
   for (const l of linhas.slice(i + 1)) {
     if (/^\S/.test(l)) break;
-    const m = /^(\s+)([\w-]+)\s*:/.exec(l);
+    const m = /^(\s+)["']?([\w-]+)["']?\s*:/.exec(l);
     if (m) filhos.push(m);
   }
   const recuo = Math.min(...filhos.map((m) => m[1].length));
@@ -140,12 +140,12 @@ async function main() {
   ]);
   const erros = [];
   if (pr.head?.sha !== HEAD) erros.push(`Head do PR mudou (${String(pr.head?.sha).slice(0, 8)}); resultado do SHA ${HEAD.slice(0, 8)} não vale para o SHA atual`);
-  if (arquivos.length !== pr.changed_files) erros.push(`A API listou ${arquivos.length} de ${pr.changed_files} arquivos; não dá para conferir ADR e E2E exigido`);
+  if (arquivos.length !== pr.changed_files) erros.push(`A API listou ${arquivos.length} de ${pr.changed_files} arquivos; não dá para conferir os ADRs`);
   if (!/\bSAA-\d+\b/.test(pr.body ?? "")) erros.push("Falta o identificador da issue (SAA-xxx) no corpo do PR");
   for (const a of arquivos) {
     if (!ADR_RE.test(a.filename) || a.status === "removed") continue;
     const conteudo = lerNoGit(HEAD, a.filename);
-    if (conteudo !== null) erros.push(...validarAdr(a.filename, conteudo));
+    erros.push(...(conteudo === null ? [`ADR ${a.filename}: não é um arquivo de texto`] : validarAdr(a.filename, conteudo)));
   }
   erros.push(...checksFalsos());
   // Corpo e ADR não dependem do CI: com erro neles, avisa na hora, sem esperar os checks.

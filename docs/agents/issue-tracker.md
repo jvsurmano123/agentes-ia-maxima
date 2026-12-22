@@ -5,7 +5,7 @@ As issues deste repositório ficam no **Linear**, equipe `SAA` (identificador `S
 ## Regras
 
 - **Uma issue por missão.** O texto dela é o brief: problema, resultado esperado, placar e o que não pode mudar. A missão não se divide em sub-issues.
-- **Quem abre a issue é o Boss.** Trabalho extra encontrado no caminho vai para a lista no fim do PR, não vira issue nova.
+- **O brief é escrito pela Descoberta ou pelo Boss, que abre a issue.** Trabalho extra encontrado no caminho vai para a lista no fim do PR, não vira issue nova.
 - **O PR cita `SAA-xxx` no corpo.** Sem isso o check `pre-portao-rfr` bloqueia.
 - **Status:** Todo, In Progress ao começar, In Review com o PR pronto, Done quando publicada.
 - **Comentário** só em entrega, parecer ou bloqueio.
