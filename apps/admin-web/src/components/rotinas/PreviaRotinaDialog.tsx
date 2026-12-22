@@ -163,8 +163,8 @@ export function PreviaRotinaDialog({
           Fechar
         </button>
         {novaPrevia(false)}
-        <button type="button" className="btn" onClick={() => irPara("simulacao")}>
-          <FlaskConical size={14} aria-hidden="true" /> Só simular no horário
+        <button type="button" className="btn" onClick={() => irPara("simulacao")} aria-label="Só simular no horário">
+          <FlaskConical size={14} aria-hidden="true" /> Só simular
         </button>
         <button type="button" className="btn btn-primary" onClick={() => irPara("real")}>
           <Send size={14} aria-hidden="true" /> {rotina.modoEnvio === "real" ? "Liberar de novo" : "Liberar envio"}
@@ -217,14 +217,10 @@ export function PreviaRotinaDialog({
         {previa && !confirmando ? (
           <>
             {situacao === "erro" ? (
-              <ErrorAlert
-                erro={{
-                  status: null,
-                  code: "PREVIA_COM_ERRO",
-                  offline: false,
-                  mensagem: previa.erro ?? "A rotina parou antes de terminar.",
-                }}
-                titulo="A rotina falhou ao montar a prévia. Nada foi enviado"
+              <Alerta
+                erro
+                titulo="A rotina falhou ao montar a prévia"
+                texto={`${previa.erro ?? "A rotina parou antes de terminar."} Nada foi enviado.`}
               />
             ) : null}
             {revisao && !revisao.ok && situacao !== "erro" ? <Alerta texto={revisao.mensagem} /> : null}
@@ -260,43 +256,42 @@ export function PreviaRotinaDialog({
         {previa && confirmando ? (
           <>
             {falha ? (
-              <div className="alert alert-error" role="alert">
-                <TriangleAlert size={15} aria-hidden="true" />
-                <div className="alert-body">
-                  <div className="alert-title">{falha.titulo}</div>
-                  <div>{falha.mensagem}</div>
-                </div>
-              </div>
+              <Alerta erro titulo={falha.titulo} texto={falha.mensagem} />
             ) : revisao && !revisao.ok ? (
               <Alerta texto={revisao.mensagem} />
             ) : null}
-            <p>
-              {confirmando === "real"
-                ? "As mensagens desta rotina passam a sair sozinhas pelo WhatsApp, sem ninguém conferir antes de cada envio."
-                : "No horário, a rotina roda inteira sem enviar nada. Só a contagem fica na Auditoria."}
-            </p>
-            <dl className="kv">
-              <dt>{confirmando === "real" ? "Quem recebe" : "Quem receberia"}</dt>
-              <dd>{quemRecebe(rotina, destino)}</dd>
-              <dt>Quando</dt>
-              <dd>
-                {descreverCron(rotina.cronExpr)} (fuso {rotina.timezone})
-              </dd>
-              <dt>Nesta prévia</dt>
-              <dd>{contarMensagens(previa.mensagens.length)}</dd>
-            </dl>
-            {previa.mensagens.length === 0 ? (
-              <Alerta texto="A prévia não trouxe nenhuma mensagem, então você ainda não viu um exemplo do texto." />
-            ) : null}
-            {!rotina.ativo ? <Alerta texto="Esta rotina está pausada. Ela só roda no horário depois de ativada." /> : null}
-            {confirmando === "real" ? (
-              <div className="alert alert-info">
-                <Info size={15} aria-hidden="true" />
-                <div className="alert-body">
-                  <div>O texto é montado na hora, com os dados do dia, e pode sair diferente da prévia.</div>
-                  <div>{AVISO_TRAVA_GERAL}</div>
-                </div>
-              </div>
+            {/* Sem poder liberar, a explicação do que "passa a sair" só confunde. */}
+            {liberavel ? (
+              <>
+                <p>
+                  {confirmando === "real"
+                    ? "As mensagens desta rotina passam a sair sozinhas pelo WhatsApp, sem ninguém conferir antes de cada envio."
+                    : "No horário, a rotina roda inteira sem enviar nada. Só a contagem fica na Auditoria."}
+                </p>
+                <dl className="kv">
+                  <dt>{confirmando === "real" ? "Quem recebe" : "Quem receberia"}</dt>
+                  <dd>{quemRecebe(rotina, destino)}</dd>
+                  <dt>Quando</dt>
+                  <dd>
+                    {descreverCron(rotina.cronExpr)} (fuso {rotina.timezone})
+                  </dd>
+                  <dt>Nesta prévia</dt>
+                  <dd>{contarMensagens(previa.mensagens.length)}</dd>
+                </dl>
+                {previa.mensagens.length === 0 ? (
+                  <Alerta texto="A prévia não trouxe nenhuma mensagem, então você ainda não viu um exemplo do texto." />
+                ) : null}
+                {!rotina.ativo ? <Alerta texto="Esta rotina está pausada. Ela só roda no horário depois de ativada." /> : null}
+                {confirmando === "real" ? (
+                  <div className="alert alert-info">
+                    <Info size={15} aria-hidden="true" />
+                    <div className="alert-body stack-sm">
+                      <div>O texto é montado na hora, com os dados do dia, e pode sair diferente da prévia.</div>
+                      <div>{AVISO_TRAVA_GERAL}</div>
+                    </div>
+                  </div>
+                ) : null}
+              </>
             ) : null}
           </>
         ) : null}
@@ -305,11 +300,14 @@ export function PreviaRotinaDialog({
   );
 }
 
-function Alerta({ texto }: { texto: string }) {
+export function Alerta({ texto, titulo, erro = false }: { texto: string; titulo?: string; erro?: boolean }) {
   return (
-    <div className="alert alert-warn">
+    <div className={`alert ${erro ? "alert-error" : "alert-warn"}`} role={erro ? "alert" : undefined}>
       <TriangleAlert size={15} aria-hidden="true" />
-      <div className="alert-body">{texto}</div>
+      <div className="alert-body">
+        {titulo ? <div className="alert-title">{titulo}</div> : null}
+        <div>{texto}</div>
+      </div>
     </div>
   );
 }

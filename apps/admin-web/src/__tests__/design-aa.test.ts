@@ -159,6 +159,8 @@ describe("Admin do Max · contraste WCAG AA e alvos de toque (SAA-32a)", () => {
       expect(vencedor([".btn", ".btn-sm", ".modal-footer .btn"], "min-height", largura, true)).toBe("44px");
     }
     expect(vencedor([".previa-texto"], "overflow-wrap", 320, true)).toBe("anywhere");
+    expect([vencedor([".view-bar"], "flex", 390, true), vencedor([".modal-header .icon-btn"], "flex-shrink", 390, true)]).toEqual(["0 0 auto", "0"]);
+    expect([vencedor([".crumb.is-link"], "min-height", 390, true), vencedor([".crumb.is-link"], "min-width", 390, true)]).toEqual(["44px", "44px"]);
   });
   it("mini DESIGN.md registra a decisão de marca, seções 1.1 a 1.8 e promessas alinhadas", () => {
     expect(design).toContain("Decisão ratificada pelo dono");

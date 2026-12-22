@@ -20,7 +20,7 @@ export const ESTADOS_ENVIO: Record<ModoEnvioRotina, { rotulo: string; tom: "" | 
 };
 
 export const AVISO_TRAVA_GERAL =
-  "Liberar não quer dizer que já está saindo. O servidor tem uma trava geral que pode estar desligada, e com ela desligada nada sai sozinho. Esta tela não mostra o estado da trava.";
+  "Liberar não quer dizer que já está saindo: com a trava geral do servidor desligada, nada sai sozinho. Esta tela não mostra o estado da trava.";
 
 /** O que acontece quando chega o horário, juntando pausa e modo de envio. */
 export function efeitoNoHorario({ ativo, modoEnvio }: Pick<AgendamentoResponse, "ativo" | "modoEnvio">): string {
