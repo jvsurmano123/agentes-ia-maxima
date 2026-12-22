@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   ChevronRight,
   FlaskConical,
+  Lock,
   MessageCircle,
   RefreshCw,
   Wrench,
@@ -16,7 +17,7 @@ import type { EffectiveAgent, SkillCatalogEntry, TelaVermelha } from "@maxima/sh
 import { PageFrame } from "@/components/Topbar";
 import { useOrg } from "@/components/OrgContext";
 import { StatusDot } from "@/components/studio/StudioBadges";
-import { api } from "@/lib/api";
+import { api, motivoSemAcesso } from "@/lib/api";
 import { ROTULOS_FRONT, ROTULOS_MOTIVO_TELA, formatarDataHora } from "@/lib/labels";
 import { linkTelaVermelha } from "@/lib/playground";
 import { construirOrganograma, contarPorStatus } from "@/lib/studio";
@@ -26,6 +27,8 @@ const LIMITE_TELAS = 6;
 
 interface Dados {
   telas: TelaVermelha[];
+  /** Motivo do 403 das Telas Vermelhas (`null` quando o operador pode lê-las). */
+  telasSemAcesso: string | null;
   agentes: EffectiveAgent[];
   skills: SkillCatalogEntry[];
 }
@@ -106,7 +109,7 @@ export default function VisaoGeralPage() {
       api.listAgentes(orgId),
       api.listSkills(orgId),
     ]);
-    return { telas: telasRes.data, agentes: agentesRes.data.agentes, skills: skillsRes.data };
+    return { telas: telasRes.data, telasSemAcesso: motivoSemAcesso(telasRes), agentes: agentesRes.data.agentes, skills: skillsRes.data };
   }, []);
 
   useEffect(() => {
@@ -217,13 +220,15 @@ export default function VisaoGeralPage() {
               <span className="skeleton ov-skel-value" />
             ) : (
               <span className={`stat-value${telasAbertas.length > 0 ? " ov-is-alert" : ""}`}>
-                {telasAbertas.length}
+                {dados.telasSemAcesso ? "—" : telasAbertas.length}
               </span>
             )}
             <span className="stat-sub">
               {carregando
                 ? "Carregando…"
-                : telasAbertas.length > 0
+                : dados.telasSemAcesso
+                  ? "Sem acesso nesta Organização"
+                  : telasAbertas.length > 0
                   ? "Aguardando Aprovação Humana"
                   : "Nenhuma pendência"}
             </span>
@@ -246,6 +251,11 @@ export default function VisaoGeralPage() {
           <div className="card ov-list">
             {carregando ? (
               <SkeletonLinhas quantidade={3} />
+            ) : dados.telasSemAcesso ? (
+              <div className="ov-empty">
+                <Lock size={15} aria-hidden="true" />
+                <span>Sem acesso às Telas Vermelhas desta Organização: pode haver pendência aberta. {dados.telasSemAcesso}</span>
+              </div>
             ) : telasAbertas.length === 0 ? (
               <div className="ov-empty">
                 <CheckCircle2 size={15} className="text-green" aria-hidden="true" />

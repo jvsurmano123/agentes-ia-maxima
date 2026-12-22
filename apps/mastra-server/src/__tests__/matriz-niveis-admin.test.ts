@@ -209,6 +209,8 @@ const LEITURAS_SEM_NIVEL: readonly string[] = [
 ];
 
 const PREFIXO = "/api/admin";
+/** Telefone fictício das conversas, dos pedidos e dos kits da semente. */
+const CONTATO = "5500099999999";
 const VERBOS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 /** `GET` com efeito fora do Admin ou com conteúdo de pessoas: entra na matriz como as escritas. */
 const LEITURAS_COM_NIVEL = new Set(MATRIZ.map((l) => l.rota).filter((r) => r.startsWith("GET ")));
@@ -321,7 +323,14 @@ emCadaStore("Matriz de níveis das escritas do Admin (ADR-0023)", (novoAmbiente)
       agendamentoId: (await store.listAgendamentos(agua))[0]!.id,
       agentId: "agente-exclusivo",
       skillName: "procedimento-exclusivo",
-      pedidoId: (await store.criarPedidoAgente(agua, { descricao: "Agente para escala de vaqueiros", canal: "whatsapp_dm" })).id,
+      pedidoId: (
+        await store.criarPedidoAgente(agua, {
+          descricao: "Agente para escala de vaqueiros",
+          canal: "whatsapp_dm",
+          solicitanteTelefone: CONTATO,
+          chatId: `${CONTATO}@s.whatsapp.net`,
+        })
+      ).id,
       funcao: "executor",
       tela: (await store.listTelasVermelhas(agua))[0]!.id,
       agenteRegistro: (await store.getAgente(agua, "agente-exclusivo"))!.id,
@@ -518,6 +527,13 @@ emCadaStore("Matriz de níveis das escritas do Admin (ADR-0023)", (novoAmbiente)
       // Nenhum telefone de pessoa nem id de grupo aparece para quem não lê a Organização.
       expect(JSON.stringify(r.body)).not.toContain(ids.wahaGroupId);
       if (rota !== "GET /auth/me") expect(JSON.stringify(r.body)).not.toContain(ids.telefone.replace(/\D/g, ""));
+      expect(JSON.stringify(r.body)).not.toContain(CONTATO);
+      // Nem para quem tem a Organização na Carteira abaixo do Nível de leitura.
+      const nivel1 = await criarOperador(store, orgs.maxima, 0, { [orgs.agua]: 1 });
+      const comCarteira = JSON.stringify((await pedir(real.app, nivel1.login, "GET", `${PREFIXO}${url}${daFazenda}`)).body);
+      for (const contato of [ids.wahaGroupId, CONTATO, ...(rota === "GET /auth/me" ? [] : [ids.telefone.replace(/\D/g, "")])]) {
+        expect(comCarteira).not.toContain(contato);
+      }
     } finally {
       await real.runtime.stop();
     }

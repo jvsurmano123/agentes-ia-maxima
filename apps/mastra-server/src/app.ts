@@ -46,7 +46,7 @@ import {
 import { z, ZodError } from "zod";
 import { textoDoErro } from "./env.js";
 import { registerCentralIaRoutes } from "./admin/central-ia-routes.js";
-import { exigirNivel, requireLeitura, requireNivel } from "./admin/require-nivel.js";
+import { exigirNivel, leituraPermitida, requireLeitura, requireNivel, rotaParaAuditoria } from "./admin/require-nivel.js";
 import { registerWhatsappRoutes, type WhatsappRoutesOptions } from "./admin/whatsapp-routes.js";
 import { registerProductAdminRoutes, type ProductAdminOptions } from "./admin/product-routes.js";
 import { SkillValidationError, type OperadorStudio } from "./agents/dynamic-manager.js";
@@ -124,7 +124,7 @@ async function registrarRecusaSemOperador(c: Context, store: GovernanceStore): P
     await store.appendAuditLog(interna.id, {
       correlationId,
       eventType: "auth.operador_obrigatorio",
-      payload: { correlationId, rota: c.req.path, metodo: c.req.method },
+      payload: { correlationId, rota: rotaParaAuditoria(c), metodo: c.req.method },
     });
   } catch {
     // Best-effort: a recusa 401 vale mesmo se a auditoria falhar.
@@ -145,7 +145,7 @@ async function registrarOperadorRecusado(c: Context, store: GovernanceStore, log
         motivo: usuario ? "operador_inativo_ou_de_fora" : "login_sem_usuario",
         ...(usuario ? { operadorId: usuario.id } : {}),
         metodo: c.req.method,
-        rota: c.req.path,
+        rota: rotaParaAuditoria(c),
       },
     });
   } catch {
@@ -190,7 +190,8 @@ function resumoConversa(record: PlaygroundConversaRecord): PlaygroundConversaRes
 /**
  * Grava cada execução do Playground ao vivo como turno da Conversa do Playground.
  * Só grava com operador + `playgroundConversa` + `sessionThreadId` UUID; falhas de
- * gravação nunca derrubam a simulação (vão para o log).
+ * gravação nunca derrubam a simulação (vão para o log). O turno sem resposta (erro ou interrupção)
+ * guarda junto do erro as Organizações autorizadas, que decidem quem pode reler os eventos dele.
  */
 function gravadorDeTurno(store: GovernanceStore, input: SimulateChatInput, operador: string | null) {
   const conversa = input.playgroundConversa;
@@ -200,7 +201,11 @@ function gravadorDeTurno(store: GovernanceStore, input: SimulateChatInput, opera
   const enviadoEm = new Date(inicio).toISOString();
   const canal = input.channel ?? (input.isGroup ? "whatsapp_group" : "whatsapp_dm");
   const eventos: PlaygroundEventoGravado[] = [];
+  const organizacoes = new Set<string>();
   return {
+    autorizada(organizationId: string) {
+      organizacoes.add(organizationId);
+    },
     registrar(evento: PlaygroundStreamEvent) {
       // `text-delta` é substituído pela resposta final; `ping`/`final` são do transporte.
       if (evento.type === "ping" || evento.type === "text-delta" || evento.type === "final") return;
@@ -227,7 +232,7 @@ function gravadorDeTurno(store: GovernanceStore, input: SimulateChatInput, opera
           enviadoEm,
           estado,
           resposta,
-          erro,
+          erro: erro && { ...erro, organizacoes: [...organizacoes] },
           eventos,
           duracaoMs: Date.now() - inicio,
         });
@@ -452,27 +457,37 @@ export function createApp(runtime: MaximaRuntime, options: CreateAppOptions = {}
   });
 
   const nivelDeps = { store, manager: runtime.agentManager };
-  /** Conversa salva do Playground: Nível 2 na Organização dela, como nas conversas do WhatsApp. */
+  /** Conversa salva do Playground: Nível 2 na Organização dela, com a mesma regra de quem atende no WhatsApp. */
   const exigirNaConversa = (c: Context, organizationId: string, acao: string, soNegativas = false) =>
-    exigirNivel(c, NIVEL_PLAYGROUND, nivelDeps, { acao, organizationId, soNegativas });
+    exigirNivel(c, NIVEL_PLAYGROUND, nivelDeps, { acao, organizationId, soNegativas, regra: "atendimento" });
 
   /**
    * O turno age como a persona: quem simula precisa do Nível 2, e nunca menos que o da persona, na
-   * Organização que o runtime resolve para o turno (não a que o corpo diz).
+   * Organização que o runtime resolve para o turno (não a que o corpo diz). `aoAutorizarOrganizacao`
+   * recebe cada Organização liberada.
    */
-  function controleDoPlayground(c: Context, input: SimulateChatInput): ControlePlayground {
+  function controleDoPlayground(
+    c: Context,
+    input: SimulateChatInput,
+    aoAutorizarOrganizacao: (organizationId: string) => void = () => {},
+  ): ControlePlayground {
     const operador = c.get("operadorResolvido");
     const conversa = input.playgroundConversa;
     const conversaId = input.sessionThreadId;
     const dono = operadorDe(c);
     return {
       operadorId: operador?.tipo === "equipe" ? operador.ref.userId : null,
-      autorizar: ({ organizationId, nivelPersona, correlationId }) =>
-        exigirNivel(c, NivelPermissaoSchema.parse(Math.max(NIVEL_PLAYGROUND, nivelPersona)), nivelDeps, {
+      autorizar: async ({ organizationId, nivelPersona, correlationId }) => {
+        const nivel = NivelPermissaoSchema.parse(Math.max(NIVEL_PLAYGROUND, nivelPersona));
+        await exigirNivel(c, nivel, nivelDeps, {
           acao: "Simular conversa no Playground",
-          ...(organizationId ? { organizationId } : {}),
+          // Quem atende com o Papel recortado por Unidade também simula o atendimento. Persona acima desse
+          // Nível e número sem cadastro (sem Organização) continuam pedindo o Papel irrestrito.
+          ...(organizationId ? { organizationId, ...(nivel === NIVEL_PLAYGROUND ? { regra: "atendimento" as const } : {}) } : {}),
           detalhes: { origem: "playground", correlationIdDoTurno: correlationId },
-        }),
+        });
+        if (organizationId) aoAutorizarOrganizacao(organizationId);
+      },
       ...(dono && conversa && conversaId && isUuid(conversaId)
         ? {
             textoDoTurno: async (correlationId: string) =>
@@ -513,7 +528,7 @@ export function createApp(runtime: MaximaRuntime, options: CreateAppOptions = {}
     const emEspera: PlaygroundStreamEvent[] = [];
     let enviar = (event: PlaygroundStreamEvent): void => void emEspera.push(event);
     let recusa: { erro: unknown } | null = null;
-    const controle = controleDoPlayground(c, input);
+    const controle = controleDoPlayground(c, input, (organizationId) => gravador?.autorizada(organizationId));
     let liberar = (): void => {};
     const autorizado = new Promise<void>((resolve) => {
       liberar = resolve;
@@ -601,11 +616,16 @@ export function createApp(runtime: MaximaRuntime, options: CreateAppOptions = {}
     const conversa = await store.getConversaPlayground(orgId, operador, id);
     if (!conversa) throw new GovernanceError("NAO_ENCONTRADO", "Conversa do Playground não encontrada.");
     // Um turno pela Carteira traz dados de outra Organização: a leitura vale para todas elas.
-    for (const alvo of new Set(conversa.turnos.flatMap((t) => [t.resposta?.organizationId, t.resposta?.effectiveOrganizationId]))) {
+    const alvos = conversa.turnos.flatMap((t) => [t.resposta?.organizationId, t.resposta?.effectiveOrganizationId, ...(t.erro?.organizacoes ?? [])]);
+    for (const alvo of new Set(alvos)) {
       if (alvo && alvo !== orgId) await exigirNaConversa(c, alvo, "Ler conversa do Playground", true);
     }
-    const { operadorId: _operador, ...detalhe } = conversa;
-    return c.json(detalhe);
+    // Turno sem resposta e sem as Organizações registradas: não dá para saber de quem são os eventos.
+    if (conversa.turnos.some((t) => !t.resposta && t.eventos.length > 0 && !t.erro?.organizacoes?.length)) {
+      await exigirNivel(c, 4, nivelDeps, { acao: "Ler conversa do Playground sem Organização registrada", soNegativas: true });
+    }
+    const { operadorId: _operador, turnos, ...detalhe } = conversa;
+    return c.json({ ...detalhe, turnos: turnos.map((t) => ({ ...t, erro: t.erro && { code: t.erro.code, message: t.erro.message } })) });
   });
   app.patch("/api/chat/conversas/:id", async (c) => {
     const operador = exigirOperador(c);
@@ -854,7 +874,7 @@ export function createApp(runtime: MaximaRuntime, options: CreateAppOptions = {}
     chatPrivado: (telefone: string) => chatPrivadoDe(runtime.driver.driverKind, telefone),
   };
   admin.get("/pedidos-agente", async (c) =>
-    c.json({ pedidos: await listarPedidosDasFazendas(pedidosDeps, operadorDe(c), filtroPedidos(c)) }),
+    c.json({ pedidos: await listarPedidosDasFazendas(pedidosDeps, operadorDe(c), await leituraPermitida(c, nivelDeps), filtroPedidos(c)) }),
   );
   admin.get("/organizacoes/:orgId/pedidos-agente", lerPessoas("Listar Pedidos de Agente"), async (c) =>
     c.json({ pedidos: await listarPedidosDaFazenda(pedidosDeps, c.req.param("orgId"), filtroPedidos(c)) }),

@@ -9,6 +9,7 @@ import type {
   PlaygroundEventoGravado,
   PlaygroundSimulateResponse,
   PlaygroundTurnoEstado,
+  PlaygroundTurnoSalvo,
   AcaoIrreversivelTipo,
   AgentDefinition,
   AgentOrigin,
@@ -971,7 +972,7 @@ export interface RegistrarTurnoPlaygroundInput {
   enviadoEm: string;
   estado: PlaygroundTurnoEstado;
   resposta: PlaygroundSimulateResponse | null;
-  erro: { code: string; message: string } | null;
+  erro: PlaygroundTurnoSalvo["erro"];
   eventos: PlaygroundEventoGravado[];
   duracaoMs: number | null;
 }

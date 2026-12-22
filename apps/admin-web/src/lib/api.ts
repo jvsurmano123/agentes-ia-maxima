@@ -330,6 +330,16 @@ function semAcessoResult<T>(res: Extract<RawResult, { ok: false }>): ApiResult<T
   return { data: [], source: "live", fallbackReason: mensagem };
 }
 
+/** Motivo do 403 de uma leitura (`null` quando o operador pode ler): sem acesso não é o mesmo que lista vazia. */
+export function motivoSemAcesso(res: ApiResult<unknown>): string | null {
+  return res.source === "live" ? (res.fallbackReason ?? null) : null;
+}
+
+/** Quantas Telas Vermelhas estão abertas; `null` quando o operador não pode lê-las. */
+export function contarTelasAbertas(res: ApiResult<TelaVermelha[]>): number | null {
+  return motivoSemAcesso(res) ? null : res.data.filter((tela) => tela.status === "aberta").length;
+}
+
 /** Camada do Studio na query (`?escopo=modelo_fazenda`); a própria Organização é o padrão (ADR-0012). */
 export function comEscopo(path: string, escopo?: EscopoRegistro): string {
   if (!escopo || escopo === "organizacao") return path;

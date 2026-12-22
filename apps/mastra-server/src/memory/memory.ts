@@ -58,23 +58,26 @@ export interface MemoryScope {
 /**
  * Escopo de memória da requisição — sempre particionado pela Organização efetiva,
  * evitando vazamento de contexto entre Organizações da Carteira.
+ *
+ * `sessionThreadId` só existe no Playground, que o compõe com o operador: a conversa de teste tem memória
+ * própria por operador, Organização dos dados e conversa, também no `resource`.
  */
 export function resolveMemoryScope(
   ctx: Pick<RequestContextData, "organizationId" | "targetOrganizationId" | "userId" | "channelType" | "groupId" | "activeAgentId">,
   sessionThreadId?: string,
 ): MemoryScope {
   const effOrg = effectiveOrganizationId(ctx);
-  const suffix = sessionThreadId ? `:s:${sessionThreadId}` : "";
+  const suffix = sessionThreadId ? `:s:${effOrg}:${sessionThreadId}` : "";
   if (ctx.channelType === "whatsapp_group" && ctx.groupId) {
-    return { escopo: "contexto", resource: `${effOrg}:${ctx.groupId}`, thread: `contexto:${effOrg}:${ctx.groupId}${suffix}` };
+    return { escopo: "contexto", resource: `${effOrg}:${ctx.groupId}${suffix}`, thread: `contexto:${effOrg}:${ctx.groupId}${suffix}` };
   }
   if (ctx.channelType === "cron") {
     const contextId = `cron-${ctx.activeAgentId ?? "rotina"}`;
-    return { escopo: "contexto", resource: `${effOrg}:${contextId}`, thread: `contexto:${effOrg}:${contextId}${suffix}` };
+    return { escopo: "contexto", resource: `${effOrg}:${contextId}${suffix}`, thread: `contexto:${effOrg}:${contextId}${suffix}` };
   }
   return {
     escopo: "pessoa",
-    resource: `${ctx.organizationId}:${ctx.userId}`,
+    resource: `${ctx.organizationId}:${ctx.userId}${suffix}`,
     thread: `pessoa:${ctx.organizationId}:${ctx.userId}${suffix}`,
   };
 }

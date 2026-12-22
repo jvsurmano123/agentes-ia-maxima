@@ -158,7 +158,7 @@ const CHAVE = randomBytes(32).toString("hex");
 /** Uma instância do servidor (app + manager próprios) sobre o store recebido. */
 export async function criarInstancia(
   store: GovernanceStore,
-  extra: { modelResolver?: ModelResolver; /** Situação de cada sessão no provedor; faz o driver se passar pelo gateway real. */ gatewayReal?: SessionStatus } = {},
+  extra: { modelResolver?: ModelResolver; /** Situação de cada sessão no provedor; faz o driver se passar pelo gateway real. */ gatewayReal?: SessionStatus; enableMemory?: boolean } = {},
 ): Promise<Instancia> {
   const config = createTestConfig({ cronTickMs: 0, encryptionKey: CHAVE });
   const driver = new InMemoryChannelDriver({ sessions: config.waha.sessions });
@@ -172,7 +172,7 @@ export async function criarInstancia(
     toolRegistry: new ToolRegistry(),
     channel: { driver, queue: new InMemoryMessageQueue() },
     ...(extra.modelResolver ? { modelResolver: extra.modelResolver } : {}),
-    enableMemory: false,
+    enableMemory: extra.enableMemory ?? false,
     enableObservability: false,
     env: {},
   });

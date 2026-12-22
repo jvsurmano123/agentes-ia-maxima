@@ -421,7 +421,12 @@ export type SimulateChatInput = z.infer<typeof SimulateChatSchema>;
 // Helpers
 // ---------------------------------------------------------------------------
 interface PendingDisambiguation {
-  text: string;
+  /** Pedido que ficou esperando a escolha; `null` quando não foi encontrado. */
+  text: string | null;
+  /** Arquivos do pedido: só na memória desta instância, nunca gravados. */
+  anexos: InboundMediaAttachment[];
+  /** O pedido tinha um arquivo que não está mais disponível. */
+  semArquivo: boolean;
   options: CarteiraEntry[];
   at: number;
 }
@@ -429,7 +434,11 @@ const PENDING_TTL_MS = 30 * 60 * 1000;
 /** Pedido de quem só mandou o arquivo. */
 const PEDIDO_SO_COM_ARQUIVO = "Analise o arquivo enviado e responda de acordo com o contexto da Organização.";
 
-/** Turno do Playground em curso: tudo o que ele grava na auditoria leva a origem e o operador. */
+/** Vai como contexto do agente quando a pessoa responde com um pedido novo. */
+const CONTEXTO_ARQUIVO_ANTERIOR =
+  "A pessoa enviou um arquivo antes desta mensagem, que não está disponível aqui. Se o pedido depender dele, peça para enviar de novo.";
+
+/** Turno do Playground em curso: a auditoria e a Tela Vermelha que ele abre levam a origem. */
 const turnoDoPlayground = new AsyncLocalStorage<{ operadorId: string | null }>();
 
 function comOrigemNaAuditoria(base: GovernanceStore): GovernanceStore {
@@ -444,6 +453,19 @@ function comOrigemNaAuditoria(base: GovernanceStore): GovernanceStore {
           );
         };
         return appendAuditLog;
+      }
+      if (nome === "abrirTelaVermelha") {
+        const abrirTelaVermelha: GovernanceStore["abrirTelaVermelha"] = (organizationId, tela) => {
+          const turno = turnoDoPlayground.getStore();
+          if (!turno) return alvo.abrirTelaVermelha(organizationId, tela);
+          const payload = typeof tela.payloadExecutor === "object" && tela.payloadExecutor !== null ? tela.payloadExecutor : {};
+          return alvo.abrirTelaVermelha(organizationId, {
+            ...tela,
+            resumo: `[Teste do Playground] ${tela.resumo}`.slice(0, 2000),
+            payloadExecutor: { ...payload, origem: "playground", operadorId: turno.operadorId },
+          });
+        };
+        return abrirTelaVermelha;
       }
       const valor: unknown = Reflect.get(alvo, nome, alvo);
       return typeof valor === "function" ? valor.bind(alvo) : valor;
@@ -1546,19 +1568,21 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     ].join(":");
     // Na auditoria, só uma referência: a chave traz o telefone.
     const pendingRef = createHmac("sha256", chaveDasReferencias).update(pendingKey).digest("hex").slice(0, 32);
-    /** Texto do pedido que ficou pendente: a auditoria guarda o `correlationId`; o texto fica na conversa. */
-    const textoDoPedido = async (correlationIdDoPedido: string, desde: Date): Promise<string | null> => {
+    /**
+     * Pedido que ficou pendente em outra instância: a auditoria guarda o `correlationId`; o texto fica na
+     * conversa. Do arquivo só resta o resumo, então ele precisa ser enviado de novo.
+     */
+    const pedidoPendente = async (correlationIdDoPedido: string): Promise<Pick<PendingDisambiguation, "text" | "semArquivo">> => {
       if (!shouldPersistHistory) {
         const texto = await opts.playground?.textoDoTurno?.(correlationIdDoPedido).catch(() => null);
-        return texto ? normalizeInboundText({ text: texto }) || null : null;
+        return { text: texto ? normalizeInboundText({ text: texto }) || null : null, semArquivo: false };
       }
-      const recentes = await store
-        .listMensagensRecentesWhatsapp(ctx.organizationId, msg.sessionId, chatKey, { limit: 60, desde: desde.toISOString() })
-        .catch(() => []);
-      const m = recentes.find((x) => x.direcao === "inbound" && x.correlationId === correlationIdDoPedido);
-      if (!m) return null;
+      const m = await store
+        .findMensagemWhatsappPorCorrelationId(ctx.organizationId, msg.sessionId, chatKey, correlationIdDoPedido)
+        .catch(() => null);
+      if (!m) return { text: null, semArquivo: false };
       const transcricao = m.textoTranscrito ? `[Áudio transcrito do WhatsApp]: ${m.textoTranscrito}` : "";
-      return normalizeInboundText({ text: `${m.texto}\n\n${transcricao}` }) || (m.midia ? PEDIDO_SO_COM_ARQUIVO : null);
+      return { text: normalizeInboundText({ text: `${m.texto}\n\n${transcricao}` }) || null, semArquivo: m.midia !== null && !m.textoTranscrito };
     };
     let pend = pending.get(pendingKey);
     if (!pend && !msg.isGroup) {
@@ -1576,20 +1600,31 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
           ? (ultimoPendente.payload.options as CarteiraEntry[])
           : null;
         if (!jaResolvido && origOptions && origOptions.length > 0 && Date.now() - pendAt < PENDING_TTL_MS) {
-          const original = await textoDoPedido(ultimoPendente.correlationId, new Date(pendAt - PENDING_TTL_MS));
-          if (original) pend = { text: original, options: origOptions, at: pendAt };
+          pend = { ...(await pedidoPendente(ultimoPendente.correlationId)), anexos: [], options: origOptions, at: pendAt };
         }
       }
     }
     let forcedTarget: CarteiraEntry | null = null;
+    /** Pedido novo junto com a escolha: avisa o agente do arquivo que ficou no pedido anterior. */
+    let avisoDeArquivo: string | null = null;
     if (pend && Date.now() - pend.at < PENDING_TTL_MS && !msg.isGroup) {
       // Aceita número da lista ("1."), ordinal, nome/slug ou menção aproximada única.
-      const escolha = resolverEscolhaDesambiguacao(text, pend.options);
+      // Com arquivo reenviado, a resposta é a legenda: o conteúdo do arquivo não escolhe a fazenda.
+      const reenviou = msg.media !== undefined && msg.media.kind !== "audio";
+      const escolha = resolverEscolhaDesambiguacao(reenviou ? normalizeInboundText(msg) : text, pend.options);
       if (escolha.status === "escolhida") {
         forcedTarget = escolha.entry;
         await autorizar(escolha.entry.targetOrganizationId, escolha.entry.nivelPermissao);
         // Só a escolha => retoma o pedido ORIGINAL (que assim chega ao agente e entra na memória).
-        if (escolha.somenteEscolha) text = pend.text;
+        const incompleto = escolha.somenteEscolha && (pend.semArquivo ? !reenviou : pend.text === null);
+        if (escolha.somenteEscolha && !incompleto) {
+          text = pend.text ?? PEDIDO_SO_COM_ARQUIVO;
+          if (!reenviou) mediaAttachments = pend.anexos;
+          // Do arquivo de texto, o conteúdo extraído vem na própria mensagem, depois da legenda.
+          else if (effectiveMsg !== msg) text = `${text}\n${effectiveMsg.text.trim().slice(msg.text.trim().length).trim()}`;
+        } else if (!reenviou && (pend.semArquivo || pend.anexos.length > 0)) {
+          avisoDeArquivo = CONTEXTO_ARQUIVO_ANTERIOR;
+        }
         pending.delete(pendingKey);
         await store.appendAuditLog(ctx.organizationId, {
           correlationId,
@@ -1598,6 +1633,19 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
           eventType: "desambiguacao.resolvida",
           payload: { pendingRef, targetOrganizationId: escolha.entry.targetOrganizationId, at: Date.now() },
         });
+        if (incompleto) {
+          guard("carteiraDisambiguationGuard", targetAgentId, pend.semArquivo ? "arquivo_indisponivel" : "pedido_indisponivel");
+          const fazenda = escolha.entry.targetOrganizationNome;
+          return finish({
+            status: "desambiguacao",
+            resposta: pend.semArquivo
+              ? `Certo, é sobre ${fazenda}. Não consegui recuperar o arquivo que você enviou. Mande o arquivo de novo e escreva na legenda o nome da fazenda e o que você precisa.`
+              : `Certo, é sobre ${fazenda}. Não consegui recuperar o seu pedido. Escreva de novo o que você precisa, com o nome da fazenda.`,
+            organizationId: ctx.organizationId,
+            effectiveOrganizationId: null,
+            routing: null,
+          });
+        }
       } else if (escolha.status === "fora_da_lista") {
         pend.at = Date.now();
         guard("carteiraDisambiguationGuard", targetAgentId, "opcao_inexistente");
@@ -1715,7 +1763,9 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
       const carteira = checkCarteiraDisambiguation({ ctx, text, routing, specialist: routedDef });
       if (carteira.status === "ambigua") {
         const pendAt = Date.now();
-        pending.set(pendingKey, { text, options: carteira.options, at: pendAt });
+        // Pergunta vencida não segura arquivo na memória.
+        for (const [chave, p] of pending) if (pendAt - p.at >= PENDING_TTL_MS) pending.delete(chave);
+        pending.set(pendingKey, { text, anexos: mediaAttachments, semArquivo: false, options: carteira.options, at: pendAt });
         await store.appendAuditLog(ctx.organizationId, {
           correlationId,
           userId: ctx.userId,
@@ -1971,7 +2021,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     // No grupo: as regras do grupo (sistema) e a conversa recente (só contexto, fora da memória),
     // no caminho normal e no Workflow Crítico.
     let sistemaGrupo: string | null = null;
-    let contextoGrupo: string | null = null;
+    let contextoGrupo: string | null = avisoDeArquivo;
     if (grupoAtual) {
       const orgGrupo = await store.getOrganizacao(grupoAtual.organizationId).catch(() => null);
       sistemaGrupo = blocoEsteGrupo({
@@ -2225,8 +2275,9 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
         deliver: input.deliver ?? false,
         ...(input.targetAgentId ? { targetAgentId: input.targetAgentId } : {}),
         ...(input.targetOrganizationId ? { targetOrganizationId: input.targetOrganizationId } : {}),
-        // Sem conversa informada, ainda assim a memória não é a da pessoa no WhatsApp.
-        sessionThreadId: input.sessionThreadId ?? `playground-${operadorId ?? "dev"}`,
+        // A memória é do operador, mesmo sem conversa informada ou com o id da conversa de outro. O id
+        // recebido vem por último; a Organização dos dados entra em `resolveMemoryScope`.
+        sessionThreadId: `${operadorId ?? "dev"}:${input.sessionThreadId ?? "sem-conversa"}`,
         ...live,
       }),
     );

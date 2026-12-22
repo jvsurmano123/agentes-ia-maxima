@@ -15,7 +15,7 @@ import {
   type PedidoAgente,
   type PedidoAgenteStatus,
 } from "@maxima/shared-types";
-import { redactSecrets } from "../env.js";
+import { textoDoErro } from "../env.js";
 import { escolherSessao } from "../metodologia/cobranca.js";
 import { grupoAtendido, numeroDaMaxima, recusaDoNumeroDoGrupo } from "../whatsapp/grupos.js";
 import type { DynamicAgentManager } from "./dynamic-manager.js";
@@ -167,13 +167,16 @@ export async function listarPedidosDaFazenda(deps: Pick<PedidosDeps, "store">, o
   return pedidos.map((p) => paraApi(p, org.nome));
 }
 
-/** Fila "Pedidos das fazendas": todas as fazendas visíveis ao operador, mais recentes primeiro. */
+/** Fila "Pedidos das fazendas": as fazendas que o operador pode ler (`podeLer`), mais recentes primeiro. */
 export async function listarPedidosDasFazendas(
   deps: Pick<PedidosDeps, "store" | "manager">,
   operador: string | null,
+  podeLer: (organizationId: string) => Promise<boolean>,
   filtro: FiltroPedidos = {},
 ): Promise<PedidoAgente[]> {
-  const fazendas = await deps.manager.fazendasVisiveis(operador);
+  const visiveis = await deps.manager.fazendasVisiveis(operador);
+  const lidas = await Promise.all(visiveis.map((f) => podeLer(f.id)));
+  const fazendas = visiveis.filter((_, i) => lidas[i]);
   const listas = await Promise.all(
     fazendas.map(async (f) => (await deps.store.listPedidosAgente(f.id, filtro)).map((p) => paraApi(p, f.nome))),
   );
@@ -276,7 +279,7 @@ async function enviarAviso(deps: PedidosDeps, pedido: PedidoAgenteRecord, agente
     });
     return { aviso: "enviado", avisoMotivo: null };
   } catch (error) {
-    const detalhe = redactSecrets(error instanceof Error ? error.message : String(error)).slice(0, 200);
+    const detalhe = textoDoErro(error).slice(0, 200);
     return { aviso: "pendente", avisoMotivo: `O envio pelo WhatsApp falhou (${detalhe}).` };
   }
 }

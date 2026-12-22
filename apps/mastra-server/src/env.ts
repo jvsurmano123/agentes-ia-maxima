@@ -57,14 +57,16 @@ function semDadosDoBanco(message: string): string {
     .replace(/(Key \([^)]*\)=)\(((?=[^)]*\p{L})[^)]*)\)/giu, "$1(***)");
 }
 
-/** Texto de um erro para log e auditoria: sem segredo, contato nem dado gravado; do banco, sobra o código. */
+/**
+ * Texto de um erro para log e auditoria, sem segredo, contato nem dado gravado. Erro do banco traz valores em
+ * formatos demais para limpar um a um: com SQLSTATE em qualquer causa, fica só um texto fixo e o código.
+ */
 export function textoDoErro(error: unknown): string {
-  const texto = redactSecrets(error instanceof Error ? error.message : String(error));
-  for (let e: unknown = error, i = 0; e instanceof Error && i < 5; e = e.cause, i += 1) {
+  for (let e: unknown = error, i = 0; typeof e === "object" && e !== null && i < 10; e = (e as { cause?: unknown }).cause, i += 1) {
     const codigo = (e as { code?: unknown }).code;
-    if (typeof codigo === "string" && /^(?=.*\d)[0-9A-Z]{5}$/.test(codigo)) return `${texto} [SQLSTATE ${codigo}]`;
+    if (typeof codigo === "string" && /^(?=.*\d)[0-9A-Z]{5}$/.test(codigo)) return `Falha na consulta ao banco. [SQLSTATE ${codigo}]`;
   }
-  return texto;
+  return redactSecrets(error instanceof Error ? error.message : String(error));
 }
 
 /** Tira de uma mensagem de erro as credenciais e os contatos do WhatsApp (nunca logar nenhum dos dois). */

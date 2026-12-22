@@ -69,9 +69,14 @@ As leituras `GET …/whatsapp/grupos/:grupoId/convite` e `GET …/whatsapp/kit/s
 
 `POST …/agentes/:agentId/impacto` e `POST …/skills/:skillName/impacto` são prévias e não gravam; são as duas isenções declaradas no teste e ficam fora da matriz de escrita. Os webhooks públicos e `/health` ficam fora de `/api/admin/*` e estão declarados com o motivo no mesmo teste.
 
-**Leituras com telefone ou conversa de pessoas:** Nível 2 na Organização da rota, o mesmo de quem atende (usuários, grupos e membros, conversas, auditoria, rotinas, personas, Telas Vermelhas e pedidos). Só a recusa é auditada, porque a tela repete a consulta; exportar é sempre auditado. `grupos-disponiveis` pede `O4`. A visão geral do WhatsApp mostra só as Organizações que o operador pode ler. Leitura nova quebra o teste até ser declarada com ou sem nível, e as declaradas sem nível são testadas para não gravar.
+**Leituras com telefone ou conversa de pessoas:** Nível 2 na Organização da rota, o mesmo de quem atende (usuários, grupos e membros, conversas, auditoria, rotinas, personas, Telas Vermelhas e pedidos). Só a recusa é auditada, porque a tela repete a consulta; exportar é sempre auditado. `grupos-disponiveis` pede `O4`. A visão geral do WhatsApp e a fila `GET /pedidos-agente` mostram só as Organizações que o operador pode ler. Leitura nova quebra o teste até ser declarada com ou sem nível, e as declaradas sem nível são testadas para não gravar nem mostrar telefone ou id de conversa a quem está abaixo desse Nível.
 
 **Playground (`/api/chat/simulate` e `/stream`):** a conversa de teste usa dados reais, então exige Nível 2 e nunca menos que o da persona simulada, na Organização em que o turno roda. Persona da Máxima em uma fazenda exige o nível nas duas; número sem cadastro exige `I4`. A conferência se repete quando a Organização muda no meio da conversa. O que for gravado registra a origem e o operador. Nada sai pelo WhatsApp. `/api/chat/conversas*` exige Nível 2.
+
+- **Papel recortado por Unidade:** vale na Máxima para ler as conversas de teste e para simular o atendimento (Nível 2), como nas conversas do WhatsApp. Persona de Nível 3 ou 4 e número sem cadastro continuam exigindo Papel irrestrito.
+- **Memória:** é do operador, na Organização dos dados e na conversa. O id recebido no corpo não alcança a memória de outro operador, e trocar de Organização começa uma memória vazia. A memória do WhatsApp não muda.
+- **Turno com erro ou interrompido:** guarda as Organizações que usou, e abrir a conversa exige Nível 2 em todas. Registro antigo com eventos e sem essa informação exige `I4`.
+- **Tela Vermelha** aberta num teste traz `[Teste do Playground]` no resumo e `origem: "playground"` no payload.
 
 **`GET /auth/me`** continua aberto a quem entrou: grava uma única vez o vínculo do login com a pessoa da equipe, com auditoria.
 

@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { usePathname } from "next/navigation";
 import type { Organizacao } from "@maxima/shared-types";
-import { api } from "@/lib/api";
+import { api, contarTelasAbertas } from "@/lib/api";
 import { carregarOperador } from "@/lib/auth/browser";
 import { acessoDoOperador, organizacoesDoOperador, type AcessoAdmin } from "@/lib/equipes";
 import { getPreviewHealth } from "@/lib/preview-data";
@@ -179,7 +179,7 @@ function AppProviders({ children }: { children: ReactNode }) {
   const refreshTelas = useCallback(async () => {
     if (!activeOrgId) return;
     const resposta = await api.listTelasVermelhas(activeOrgId);
-    setTelasAbertas(resposta.data.filter((tela) => tela.status === "aberta").length);
+    setTelasAbertas(contarTelasAbertas(resposta));
   }, [activeOrgId]);
 
   useEffect(() => {
