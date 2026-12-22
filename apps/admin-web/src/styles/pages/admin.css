@@ -490,6 +490,9 @@
 .rotina-row .row-stack {
   flex: 1 1 0;
 }
+.rotina-row .row-when {
+  width: auto;
+}
 .rotina-envio {
   display: flex;
   flex: 1 0 100%;
@@ -536,6 +539,14 @@
   border-radius: var(--radius-sm);
   background: var(--bg-subtle);
 }
+.previa-vazia {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.previa-vazia p {
+  margin: 0;
+}
 .previa-para {
   display: flex;
   flex-wrap: wrap;
@@ -564,7 +575,6 @@
   .rotina-row .row-when {
     order: 1;
     flex: 1 1 auto;
-    width: auto;
     padding-left: 17px;
     text-align: left;
   }
@@ -575,10 +585,48 @@
   .rotina-envio {
     order: 2;
   }
+  .rotina-envio {
+    gap: 8px;
+  }
   .rotina-efeito {
     flex-basis: 100%;
   }
+  .list-row.rotina-row {
+    padding-top: 12px;
+    padding-bottom: 12px;
+  }
+  .rotina-row + .rotina-row {
+    border-top: 1px solid var(--border);
+    border-radius: 0;
+  }
   .previa-texto {
     font-size: 14px;
+  }
+}
+
+@media (max-width: 500px) {
+  /* Duas colunas alinhadas; o 3º botão (sem "Bloquear") ocupa a linha toda. */
+  .rotina-envio {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .rotina-envio .badge {
+    justify-self: start;
+  }
+  .rotina-envio .badge,
+  .rotina-efeito,
+  .rotina-envio .btn:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
+  .rotina-envio .btn {
+    justify-content: center;
+  }
+}
+@media (max-width: 380px) {
+  .rotina-envio {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .rotinas-nova-rotulo {
+    display: none;
   }
 }

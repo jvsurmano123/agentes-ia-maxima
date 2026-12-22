@@ -34,7 +34,7 @@ import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { ErrorAlert, resumoErro } from "@/components/ErrorAlert";
 import { useOrg } from "@/components/OrgContext";
 import { useToast } from "@/components/Toast";
-import { PreviaRotinaDialog } from "@/components/rotinas/PreviaRotinaDialog";
+import { Alerta, PreviaRotinaDialog } from "@/components/rotinas/PreviaRotinaDialog";
 import { api } from "@/lib/api";
 import {
   FUSOS_COMUNS,
@@ -334,7 +334,7 @@ export default function RotinasPage() {
           className="row-when"
           title={agendamento.ultimaExecucaoEm ? `Última execução: ${formatarDataHora(agendamento.ultimaExecucaoEm)}` : undefined}
         >
-          {agendamento.ultimaExecucaoEm ? formatarDataHora(agendamento.ultimaExecucaoEm) : "Nunca executada"}
+          {agendamento.ultimaExecucaoEm ? `Última: ${formatarDataHora(agendamento.ultimaExecucaoEm)}` : "Nunca executada"}
         </span>
         <button
           type="button"
@@ -369,7 +369,7 @@ export default function RotinasPage() {
           </button>
         </span>
         <span className="rotina-envio">
-          <span className={`badge ${estado.tom}`}>
+          <span className={`badge ${agendamento.ativo ? estado.tom : ""}`}>
             <IconeEnvio size={12} aria-hidden="true" /> {estado.rotulo}
           </span>
           <span className="rotina-efeito">{efeitoNoHorario(agendamento)}</span>
@@ -444,8 +444,9 @@ export default function RotinasPage() {
             onClick={() => setModal({ modo: "criar" })}
             disabled={offline}
             title={offline ? MOTIVO_OFFLINE : undefined}
+            aria-label="Nova rotina"
           >
-            <Plus size={14} /> Nova rotina
+            <Plus size={14} /> <span className="rotinas-nova-rotulo">Nova rotina</span>
           </button>
         </>
       }
@@ -650,15 +651,7 @@ export default function RotinasPage() {
         {simulacao ? (
           <div className="stack">
             {simulacao.data.ok ? null : (
-              <ErrorAlert
-                erro={{
-                  status: null,
-                  code: "SIMULACAO_COM_ERRO",
-                  offline: false,
-                  mensagem: simulacao.data.erro ?? "A rotina parou antes de terminar.",
-                }}
-                titulo="A simulação terminou com erro"
-              />
+              <Alerta erro titulo="A simulação terminou com erro" texto={simulacao.data.erro ?? "A rotina parou antes de terminar."} />
             )}
             <dl className="kv">
               <dt>Sairiam</dt>
