@@ -377,6 +377,12 @@ export function motorPostgres(ctx: ContextoPostgres): Motor {
         return saida;
       }),
 
+    lerConfiguracao: (org) =>
+      ctx.withTenant(org, async (tx) => {
+        const [r] = await tx.select({ ficha: organizacoes.parametrosMetodologia }).from(organizacoes).where(eq(organizacoes.id, org));
+        return lerConfig(r?.ficha);
+      }),
+
     organizacoesDaPessoa: (pessoa) =>
       ctx.withTenant(pessoa.organizationId, async (tx) => {
         const alvos = await tx

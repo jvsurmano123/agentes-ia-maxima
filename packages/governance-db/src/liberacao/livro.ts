@@ -97,6 +97,8 @@ export interface Motor {
   agora(): Date;
   /** Uma transação, sozinha na Organização. */
   rodar<T>(organizationId: string, alcance: Alcance, operacao: (l: Livro) => T): Promise<T>;
+  /** Leitura avulsa, sem trava: quem decide relê a configuração dentro de `rodar`. */
+  lerConfiguracao(organizationId: string): Promise<ConfigLiberacao>;
   /** A própria e, para quem é da Máxima, as da Carteira. */
   organizacoesDaPessoa(pessoa: RefPessoa): Promise<string[]>;
   /** Pedido aberto com o código ou, sem ele, o mais recente já encerrado. */

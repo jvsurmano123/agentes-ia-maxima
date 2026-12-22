@@ -48,8 +48,6 @@ function criarLiberacao(motor: Motor): LiberacaoStore {
     return caidos;
   }
 
-  const consultar: LiberacaoStore["listarPedidos"] = (org, filtro = {}) => motor.consultar(org, filtro);
-  const lerConfiguracao: LiberacaoStore["lerConfiguracao"] = (org) => rodar(org, {}, (l) => l.config);
 
   return {
     async abrirPedido(org, novo) {
@@ -61,7 +59,7 @@ function criarLiberacao(motor: Motor): LiberacaoStore {
       if (!isUuid(pedidoId)) return null;
       return (await motor.consultar(org, { pedidoId }))[0] ?? null;
     },
-    listarPedidos: consultar,
+    listarPedidos: (org, filtro = {}) => motor.consultar(org, filtro),
     async pedidosDaPessoa(pessoa, telefone) {
       const orgs = await motor.organizacoesDaPessoa(pessoa);
       const listas = [];
@@ -118,8 +116,8 @@ function criarLiberacao(motor: Motor): LiberacaoStore {
     reservarAviso: (org, pedidoId, pessoaId, tipo) => rodar(org, { pedidoId }, (l) => op.reservarAviso(l, pedidoId, pessoaId, tipo)),
     trabalhoDoRelogio: (org) => rodar(org, { relogio: true, mudancas: true }, op.trabalhoDoRelogio),
 
-    lerConfiguracao,
-    caminhoDaDecisao: async (org) => ((await lerConfiguracao(org)).ligada ? "whatsapp" : "admin"),
+    lerConfiguracao: motor.lerConfiguracao,
+    caminhoDaDecisao: async (org) => ((await motor.lerConfiguracao(org)).ligada ? "whatsapp" : "admin"),
     impedimentosParaLigar: (org) => rodar(org, {}, op.impedimentosParaLigar),
     definirChave: (org, { ligada, operador }) => rodar(org, { pessoas: [operador] }, (l) => op.definirChave(l, ligada, operador)),
 
@@ -134,7 +132,7 @@ function criarLiberacao(motor: Motor): LiberacaoStore {
       const alcance: Alcance = { mudancas: true, mudancaId, pessoas: [operador], telefone: mudanca?.telefoneNovo ?? undefined };
       const r = await rodar(org, alcance, (l) => op.confirmarMudanca(l, mudancaId, operador));
       if (!r.ok || !mudanca?.usuarioId) return r;
-      // Pedidos de outras Organizações caem em transações próprias; até lá a pessoa já não decide: o número perdeu a posse.
+      // Pedidos de outras Organizações caem em transações próprias. Na troca de número a pessoa já não decide nenhum.
       const pessoa = { organizationId: org, usuarioId: mudanca.usuarioId };
       const outras = (await motor.organizacoesDaPessoa(pessoa)).filter((o) => o !== org);
       return { ...r, caidos: [...r.caidos, ...(await invalidar(pessoa, outras))] };

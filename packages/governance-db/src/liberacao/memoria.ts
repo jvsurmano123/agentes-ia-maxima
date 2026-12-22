@@ -170,6 +170,10 @@ export function motorMemoria(ctx: ContextoMemoria): Motor {
       return structuredClone(saida);
     },
 
+    async lerConfiguracao(org) {
+      return lerConfig(ctx.organizacao(org)?.parametrosMetodologia);
+    },
+
     async organizacoesDaPessoa(pessoa) {
       const carteira = [...ctx.ler(pessoa.organizationId).carteiras.values()].filter((c) => c.usuarioId === pessoa.usuarioId);
       return [pessoa.organizationId, ...carteira.map((c) => c.targetOrganizationId)];
