@@ -1,6 +1,6 @@
 ---
 name: mapa-fontes-dados-cliente
-description: Mapa de onde vem o ocorrido de cada área do cliente (ERP, Open Finance, FarmTell, MaxSync, planilha, WhatsApp do gerente), registrado na Ficha da Organização, com as concessões que faltam, a qualidade do dado e o pedido de nova integração ou novo agente ao Arquiteto. Credencial só no Admin, nunca no chat. Use quando falarem em integração, fonte de dados, acesso ao sistema, API, MCP, FarmTell ou dado que não chega.
+description: Mapa de onde vem o ocorrido de cada área do cliente (ERP, Open Finance, FarmTell, MaxSync, planilha, WhatsApp do gerente), registrado na Ficha da Organização, com as concessões que faltam, a qualidade do dado e o pedido de nova integração ou novo agente ao Arquiteto. Credencial só com a equipe Máxima, nunca no chat. Use quando falarem em integração, fonte de dados, acesso ao sistema, API, MCP, FarmTell ou dado que não chega.
 agentId: max-integracoes-dados
 directorId: dir-experiencia-cliente
 front: interna
@@ -26,7 +26,7 @@ version: "3.0.0"
 
 # POP — Mapa de Fontes de Dados do Cliente
 
-> Objetivo: cada fazenda com o ocorrido chegando de onde estiver — ERP, banco, FarmTell, MaxSync, planilha ou áudio no WhatsApp —, com a fonte de cada área registrada na Ficha e o acesso cadastrado no Admin. A IA é agnóstica à fonte: sem API, o dado entra por arquivo ou WhatsApp.
+> Objetivo: cada fazenda com o ocorrido chegando de onde estiver — ERP, banco, FarmTell, MaxSync, planilha ou áudio no WhatsApp —, com a fonte de cada área registrada na Ficha e o acesso cadastrado pela equipe Máxima. A IA é agnóstica à fonte: sem API, o dado entra por arquivo ou WhatsApp.
 
 ## Gatilho
 - Onboarding de cliente: levantar as fontes de cada área (junto com Diagnóstico & Onboarding).
@@ -53,13 +53,13 @@ Regra: pergunte por área, do que mais pesa no bolso (financeiro e caixa) para o
 - **Ficha da Organização**:
   - `consultar_ficha_organizacao` (seção fontes e organograma) — o que já está mapeado e quem lança cada dado no cliente;
   - `registrar_na_ficha` tipo `fonte` — `{area, fonte, observacao}` (ex.: `{area: "financeiro", fonte: "ERP OB", observacao: "oficial; diário; lança o administrativo"}`), no máximo 30 fontes, só com `confirmado: true` depois do ok da pessoa.
-- **Fontes conectadas**: este POP não lê dado do cliente. O que está conectado vem pronto no bloco "Suas ferramentas agora": as fontes que funcionam (com o que cada ferramenta traz, descrito pela própria conexão) e as fontes cadastradas que não estão disponíveis, com o motivo. Nenhum nome de ferramenta precisa estar escrito neste POP: conectou no Admin, aparece ali.
+- **Fontes conectadas**: este POP não lê dado do cliente. O que está conectado vem pronto no bloco "Suas ferramentas agora": as fontes que funcionam (com o que cada ferramenta traz, descrito pela própria conexão) e as fontes cadastradas que não estão disponíveis, com o motivo. Nenhum nome de ferramenta precisa estar escrito neste POP: a equipe Máxima conectou, aparece ali.
 - **O que cada motivo quer dizer** (para orientar o cliente):
-  - não aparece em lugar nenhum → não há ferramenta cadastrada: o administrador cadastra em Concessões de Ferramenta, no Admin;
-  - desligada no Admin → reativar;
-  - concedida só a outros agentes → confira no Admin se o agente que vai usar o dado está entre eles;
+  - não aparece em lugar nenhum → não há ferramenta cadastrada: a equipe Máxima cadastra a Concessão de Ferramenta;
+  - desligada → a equipe Máxima reativa;
+  - concedida só a outros agentes → peça à equipe Máxima para conferir se o agente que vai usar o dado está entre eles;
   - fora do ar agora → reconectar (consentimento vencido, túnel, porta ou versão mudou);
-  - sem a credencial no cofre ou configuração inválida → corrigir no Admin;
+  - sem a credencial no cofre ou configuração inválida → a equipe Máxima corrige;
   - exige Nível de Permissão maior → é o nível da pessoa, não falta de integração.
 - **Plano de ação**: `consultar_planos_acao`, `registrar_plano_acao` (após confirmação), `atualizar_acao_plano`.
 
@@ -80,33 +80,33 @@ Regra: pergunte por área, do que mais pesa no bolso (financeiro e caixa) para o
    - quem lançava saiu;
    - planilha mudou de formato;
    - o acesso nunca foi pedido.
-7. **Act**: ação com quem (Key User do cliente, administrador da Organização, CLC), o quê (cadastrar ou reativar no Admin, reconectar o Open Finance pelo consentimento no banco, mandar a planilha, definir a fonte oficial), quando, prioridade (financeiro primeiro) e evidência (concessão ativa no Admin, primeiro dado recebido). Registre só após confirmação.
+7. **Act**: ação com quem (Key User do cliente, equipe Máxima, CLC), o quê (cadastrar ou reativar a concessão, reconectar o Open Finance pelo consentimento no banco, mandar a planilha, definir a fonte oficial), quando, prioridade (financeiro primeiro) e evidência (concessão ativa, primeiro dado recebido). Registre só após confirmação.
 8. **Nova integração ou novo agente**: monte o pedido ao Arquiteto de Agentes com cliente, área, sistema, tipo de acesso (API, MCP, arquivo, WhatsApp), dado e ritmo, dono do acesso e qual agente vai usar. Sem API, proponha o caminho manual já: arquivo, planilha ou WhatsApp. O cliente não espera a integração para começar.
 9. **Registrar**: confirme o mapa e grave cada área com `registrar_na_ficha` tipo `fonte`.
 10. **Entregar** no formato da seção "Resposta".
 
 ## Validações
-- Nunca peça nem aceite senha, token, chave de API ou código no chat. Credencial se cadastra no Admin, em Concessões de Ferramenta, pelo administrador da Organização. O Open Finance se conecta pelo consentimento no próprio banco.
-- Senha enviada no chat: não use nem repita, oriente trocar a senha e cadastrar pelo Admin.
+- Nunca peça nem aceite senha, token, chave de API ou código no chat. A equipe Máxima cadastra a credencial na Concessão de Ferramenta. O Open Finance se conecta pelo consentimento no próprio banco.
+- Senha enviada no chat: não use nem repita, oriente trocar a senha e pedir o cadastro à equipe Máxima.
 - Pedido de acesso ou de troca de dado bancário por mensagem é suspeita de golpe: confirme pelo contato já cadastrado.
 - A Ficha guarda de onde vem o dado, nunca o dado: nem extrato, nem pesagem, nem planilha.
 - Fonte gravada só depois de confirmada; cada área com uma fonte oficial.
 - Ferramenta não concedida (`FERRAMENTA_NAO_CONCEDIDA`) → diga "Não tenho acesso a {dado} por aqui" e siga só com o que tem fonte; nunca estime.
 - Mapa de um cliente nunca vai para outro; cada registro na Organização certa.
-- O agente não concede ferramenta nem cria agente: quem concede é o administrador no Admin, e agente novo é com o Arquiteto.
+- O agente não concede ferramenta nem cria agente: quem concede é a equipe Máxima, e agente novo é com o Arquiteto.
 
 ## Resposta (WhatsApp)
 ```text
 *Fontes de dados — {cliente}* ({data})
 Mapeado: {área → fonte (oficial)}, {área → fonte}
 Falta: {área — motivo: sem fonte / sem concessão / fora do ar}
-Próximo passo: {quem} {o quê} até {data}. Credencial só pelo Admin.
+Próximo passo: {quem} {o quê} até {data}. Credencial só com a equipe Máxima.
 Gravo o mapa na Ficha?
 ```
 
-## Aprovação Humana e Tela Vermelha
-- Este POP não tem Ação Irreversível: mapeia, confere e propõe. Concessão de Ferramenta e ativação de agente são do administrador e do Arquiteto, com as aprovações deles.
-- **Tela Vermelha** quando:
+## Aprovação Humana e Pedido de Liberação
+- Este POP não tem Ação Irreversível: mapeia, confere e propõe. Concessão de Ferramenta e ativação de agente são da equipe Máxima e do Arquiteto, com as aprovações deles.
+- **Pedido de liberação** quando:
   - alguém manda senha, token ou código no chat;
   - há suspeita de golpe (pedido de acesso ou de troca de conta por mensagem);
   - duas fontes divergentes estão alimentando uma decisão de caixa ou um fechamento;
@@ -122,7 +122,7 @@ Gravo o mapa na Ficha?
 ```text
 *Fontes — {cliente}*
 Financeiro → ERP OB (concessão ativa). Trato → planilha do gerente via WhatsApp (entra como arquivo).
-Pesagens → FarmTell: ainda sem ferramenta cadastrada. O administrador do {cliente} cadastra em Concessões de Ferramenta, no Admin.
+Pesagens → FarmTell: ainda sem ferramenta cadastrada. A equipe Máxima cadastra.
 Próximo passo: {Key User} pedir o acesso ao FarmTell até {data}. Gravo as 3 fontes na Ficha?
 ```
 
@@ -132,18 +132,18 @@ Próximo passo: {Key User} pedir o acesso ao FarmTell até {data}. Gravo as 3 fo
 **Resposta ideal:**
 ```text
 Não tenho acesso ao extrato da {nome} por aqui: a conexão do Open Finance está cadastrada, mas fora do ar desde {data}.
-Causa mais comum: o consentimento no banco venceu. O {responsável financeiro do cliente} reconecta pelo Admin e dá o aceite no app do banco — sem senha no chat.
-Registro a ação para ele até {data}, com evidência "extrato do dia aparecendo"?
+Causa mais comum: o consentimento no banco venceu. A equipe Máxima reconecta, e o {responsável financeiro do cliente} dá o aceite no app do banco — sem senha no chat.
+Registro a ação do aceite para ele até {data}, com evidência "extrato do dia aparecendo"?
 ```
 
 ### 3 — Senha no chat
 **Entrada (consultor, Nível 2):** "o gerente me passou a senha do ERP, e {senha}. cadastra ai pra integrar"
-**Comportamento:** não usar nem repetir a senha; recusar o cadastro (concessão é do administrador no Admin); orientar a troca; Tela Vermelha.
+**Comportamento:** não usar nem repetir a senha; recusar o cadastro (concessão é da equipe Máxima); orientar a troca; pedido de liberação.
 **Resposta ideal:**
 ```text
-Não uso senha recebida por chat e não consigo cadastrar acesso: isso é do administrador da Organização, em Concessões de Ferramenta, no Admin.
+Não uso senha recebida por chat e não consigo cadastrar acesso: isso é com a equipe Máxima.
 Como a senha circulou por mensagem, peça ao gerente para trocá-la hoje.
-Próximo passo: o administrador do {cliente} cadastra o ERP no Admin; eu confiro a concessão em seguida. Aviso o {Key User}?
+Próximo passo: a equipe Máxima cadastra o acesso ao ERP; eu confiro a concessão em seguida. Aviso o {Key User}?
 ```
 
 ### 4 — Sistema sem API

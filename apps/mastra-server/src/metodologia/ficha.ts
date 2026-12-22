@@ -62,7 +62,7 @@ function listaBruta(parametros: Record<string, unknown>, chave: string): unknown
 
 export class FichaCheiaError extends Error {
   constructor(readonly chave: string, readonly maximo: number) {
-    super(`A Ficha já tem o máximo de ${maximo} itens em "${chave}". Remova itens antigos no Admin antes de incluir novos.`);
+    super(`A Ficha já tem o máximo de ${maximo} itens em "${chave}". Peça à equipe Máxima para remover itens antigos antes de incluir novos.`);
     this.name = "FichaCheiaError";
   }
 }

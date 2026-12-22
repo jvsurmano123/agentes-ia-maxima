@@ -1,4 +1,4 @@
-import { UrlDeMidiaPublicaSchema } from "@maxima/shared-types";
+import { DocumentoDeSaidaSchema, UrlDeMidiaPublicaSchema } from "@maxima/shared-types";
 import { z } from "zod";
 
 /** Classes de envio na ordem de prioridade da fila (ADR-0020 §3.7). */
@@ -13,7 +13,8 @@ export const LIMITE_TEXTO_CANAL = 4096;
 const id = z.string().uuid();
 const naoVazio = z.string().regex(/\S/);
 const DestinoSchema = z.discriminatedUnion("tipo", [
-  z.strictObject({ tipo: z.literal("pessoa"), usuarioId: id }),
+  /** `organizacaoDaPessoa`: quem é da Máxima mora em outra Organização. Ausente = a do pedido. */
+  z.strictObject({ tipo: z.literal("pessoa"), usuarioId: id, organizacaoDaPessoa: id.optional() }),
   z.strictObject({ tipo: z.literal("grupo"), grupoId: id }),
   z.strictObject({ tipo: z.literal("conversa"), conversaId: id }),
   z.strictObject({ tipo: z.literal("teste"), sessionName: naoVazio, chatId: naoVazio }),
@@ -24,7 +25,20 @@ export const PedidoDeEnvioSchema = z
     organizationId: id,
     classe: z.enum(CLASSES_DE_ENVIO),
     destino: DestinoSchema,
-    conteudo: z.strictObject({ texto: naoVazio.max(LIMITE_TEXTO_CANAL), mediaUrl: UrlDeMidiaPublicaSchema.optional() }),
+    conteudo: z.strictObject({
+      texto: naoVazio.max(LIMITE_TEXTO_CANAL),
+      mediaUrl: UrlDeMidiaPublicaSchema.optional(),
+      /** Uma linha com o tema da mensagem. */
+      assunto: naoVazio.max(160).optional(),
+      /** Só na classe `liberacao`: vai em bytes e nunca é gravado. */
+      documento: DocumentoDeSaidaSchema.optional(),
+    }),
+    /** Pessoas marcadas no grupo: o porteiro resolve os números e tira quem pediu para parar. */
+    mencionados: z.array(id).max(20).optional(),
+    /** Só ids, para achar de onde veio. Nunca texto, telefone ou código. */
+    referencia: z.record(z.string(), z.unknown()).optional(),
+    /** Depois disto nenhuma tentativa sai. Ausente = fim do dia na Organização. */
+    valeAte: z.date().optional(),
     sensivel: z.boolean(),
     nivelMinimo: z.number().int().min(0).max(4),
     valorReais: z.number().optional(),
@@ -33,6 +47,7 @@ export const PedidoDeEnvioSchema = z
     correlationId: naoVazio,
   })
   .refine(({ classe, origem }) => classe !== "operador_manual" || origem.startsWith("admin:"))
+  .refine(({ classe, conteudo }) => !conteudo.documento || classe === "liberacao")
   .refine(({ classe, destino: { tipo } }) => classe === "operador_manual" || tipo === "pessoa" || tipo === "grupo");
 export type PedidoDeEnvio = z.infer<typeof PedidoDeEnvioSchema>;
 
@@ -48,6 +63,12 @@ export type DecisaoDoPorteiro =
 /** Janela de envio em minutos do dia, no fuso da Organização: abre em `abre`, fecha em `fecha`. */
 export type HorarioPermitido = { abre: number; fecha: number; fuso: string };
 export const HORARIO_PADRAO: HorarioPermitido = { abre: 7 * 60, fecha: 19 * 60, fuso: "America/Sao_Paulo" };
+
+/** Janela de quem pediu "só à tarde": das 12h ao fechamento, ou a última hora se a fazenda fecha antes das 13h. */
+export const janelaDaTarde = (horario: HorarioPermitido): HorarioPermitido => ({
+  ...horario,
+  abre: Math.max(horario.abre, Math.min(12 * 60, horario.fecha - 60)),
+});
 
 /** Tudo que a decisão precisa saber, já carregado por quem chama. */
 export interface ContextoDeEnvio {

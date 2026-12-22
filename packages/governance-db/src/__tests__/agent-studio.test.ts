@@ -700,7 +700,7 @@ describe.skipIf(!PG_URL)("PostgresGovernanceStore — Agent Studio (Postgres rea
     } finally {
       client.release();
     }
-    store = new PostgresGovernanceStore({ pool, vaultKey: KEY_HEX });
+    store = new PostgresGovernanceStore({ pool, vaultKey: KEY_HEX, cadastroInicial: true });
   });
 
   afterAll(async () => {

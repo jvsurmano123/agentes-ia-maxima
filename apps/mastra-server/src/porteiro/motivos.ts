@@ -1,0 +1,22 @@
+/** Por que a mensagem não saiu ou esperou, dito à equipe. */
+export const MOTIVO_DO_ENVIO: Record<string, string> = {
+  destino_invalido: "Destino fora do cadastro, sem número ou por um número de WhatsApp que não atende esta Organização",
+  destino_inativo: "Pessoa ou grupo desativado",
+  destino_mudou: "O número ou o grupo mudou antes do envio",
+  sem_permissao: "A pessoa não tem nível para ver este conteúdo",
+  sensivel_em_grupo: "Conteúdo restrito não vai a grupo",
+  pessoa_pediu_parar: "A pessoa pediu para parar",
+  pessoa_pausou: "A pessoa pausou as mensagens",
+  preferencia_pessoa: "A pessoa só recebe à tarde",
+  fora_do_horario: "Fora do horário permitido",
+  freio_anti_defeito: "Mensagens demais da mesma origem em uma hora",
+  conteudo_invalido: "Conteúdo inválido",
+  origem_invalida: "Origem desconhecida",
+  fuso_invalido: "O fuso horário da Organização está errado no cadastro",
+  expirado: "Esperou demais e perdeu a validade",
+  sem_prazo: "O prazo acabou antes de conseguir enviar",
+  interrompida: "O servidor parou no meio do envio",
+  envio_desligado: "O envio automático está desligado",
+  nao_autorizado: "A rotina mudou ou saiu do horário antes do envio",
+  deixou_de_valer: "A rotina ou a ação mudou enquanto a mensagem esperava",
+};

@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomInt } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { getTableConfig } from "drizzle-orm/pg-core";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -1102,10 +1102,17 @@ describe("migrations 0001 + 0002 + 0003 + 0006 + 0007 + 0008 + 0009 + 0010 + 001
   const sql0011 = readFileSync(MIGRATION_0011_URL, "utf8").replace(/--.*$/gm, "");
   const sql0012 = readFileSync(MIGRATION_0012_URL, "utf8").replace(/--.*$/gm, "");
   const sql0013 = readFileSync(MIGRATION_0013_URL, "utf8").replace(/--.*$/gm, "");
-  /** Esquema final = 0001..0013 (o schema Drizzle reflete o estado após todas as migrations). */
-  const semComentarios = `${sql0001}\n${sql0002}\n${sql0003}\n${sql0006}\n${sql0007}\n${sql0008}\n${sql0009}\n${sql0010}\n${sql0011}\n${sql0012}\n${sql0013}`;
+  // Da 0014 em diante, toda migration do diretório entra sozinha na verificação.
+  const PASTA = new URL("../../drizzle/", import.meta.url);
+  const novas = readdirSync(PASTA)
+    .filter((f) => /^\d{4}_.*\.sql$/.test(f) && f >= "0014")
+    .sort()
+    .map((f) => readFileSync(new URL(f, PASTA), "utf8").replace(/--.*$/gm, ""))
+    .join("\n");
+  /** Esquema final = todas as migrations (o schema Drizzle reflete o estado depois delas). */
+  const semComentarios = `${sql0001}\n${sql0002}\n${sql0003}\n${sql0006}\n${sql0007}\n${sql0008}\n${sql0009}\n${sql0010}\n${sql0011}\n${sql0012}\n${sql0013}\n${novas}`;
   const todasMigracoes = semComentarios;
-  const posteriores = `${sql0002}\n${sql0003}\n${sql0006}\n${sql0007}\n${sql0008}\n${sql0009}\n${sql0010}\n${sql0011}\n${sql0012}\n${sql0013}`;
+  const posteriores = `${sql0002}\n${sql0003}\n${sql0006}\n${sql0007}\n${sql0008}\n${sql0009}\n${sql0010}\n${sql0011}\n${sql0012}\n${sql0013}\n${novas}`;
   const tabelasCriadas = [...semComentarios.matchAll(/CREATE TABLE public\.([a-z_]+)\s*\(/g)].map((x) => x[1]!);
 
   function blocoTabela(nome: string): string {
@@ -1120,7 +1127,7 @@ describe("migrations 0001 + 0002 + 0003 + 0006 + 0007 + 0008 + 0009 + 0010 + 001
     return [...posteriores.matchAll(new RegExp(`ALTER TABLE public\\.${nome}\\b[\\s\\S]*?;`, "g"))].map((x) => x[0]).join("\n");
   }
 
-  it("cria exatamente as 25 tabelas de governança definidas no schema Drizzle", () => {
+  it("cria exatamente as tabelas de governança definidas no schema Drizzle", () => {
     expect([...tabelasCriadas].sort()).toEqual([...GOVERNANCE_TABLE_NAMES].sort());
     const drizzleNames = Object.values(governanceSchema).map((t) => getTableConfig(t).name);
     expect(drizzleNames.sort()).toEqual([...GOVERNANCE_TABLE_NAMES].sort());
@@ -1216,7 +1223,7 @@ describe("migrations 0001 + 0002 + 0003 + 0006 + 0007 + 0008 + 0009 + 0010 + 001
       /(gado|bovin|animal|rebanho|lote|curral|pasto|cattle|custo|cost|despesa|receita|lancamento|extrato|transac|banc|bank|conta_|pagamento|payment|boleto|nota|fiscal|invoice|nfe|estoque|inventar|inventory|pedido|order|compra|venda|sale)/i;
     for (const t of tabelasCriadas) expect(t, t).not.toMatch(proibido);
     expect(semComentarios).not.toMatch(/CREATE TABLE (?!public\.)/);
-    expect(tabelasCriadas).toHaveLength(25);
+    expect(tabelasCriadas).toHaveLength(38);
   });
 });
 
@@ -1238,7 +1245,7 @@ describe.skipIf(!PG_URL)("PostgresGovernanceStore (Postgres real)", () => {
     } finally {
       client.release();
     }
-    store = new PostgresGovernanceStore({ pool, vaultKey: KEY_HEX });
+    store = new PostgresGovernanceStore({ pool, vaultKey: KEY_HEX, cadastroInicial: true });
   });
 
   afterAll(async () => {
@@ -1289,7 +1296,7 @@ describe.skipIf(!PG_URL)("PostgresGovernanceStore (Postgres real)", () => {
     await store.alterarModoEnvioAgendamento(m.fazA.id, ag.id, "real", null);
     const application_name = `saa204-${randomBytes(6).toString("hex")}`;
     const poolCruzado = new pg.Pool({ connectionString: PG_URL, application_name });
-    const cruzado = new PostgresGovernanceStore({ pool: poolCruzado, vaultKey: KEY_HEX });
+    const cruzado = new PostgresGovernanceStore({ pool: poolCruzado, vaultKey: KEY_HEX, cadastroInicial: true });
     const trava = await pool.connect();
     try {
       // Com a linha travada, ninguém grava: cada chamada decide o que puder decidir e para na escrita.

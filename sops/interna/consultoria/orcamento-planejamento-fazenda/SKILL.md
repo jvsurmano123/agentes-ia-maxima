@@ -102,11 +102,11 @@ Pendente: {premissa — quem confirma — até quando}
 Próximo passo: {ação}. Registro as pendências e passo a cobrar?
 ```
 
-## Aprovação Humana e Tela Vermelha
+## Aprovação Humana e Pedido de Liberação
 - Este POP não executa Ação Irreversível: monta, calcula e propõe.
 - A versão só vira "aprovada" (o PLAN do PDCA) com o ok do dono; as metas na Ficha também.
 - Os números passam pelo `auditor-cross-model` antes de sair; divergência do auditor → não apresentar como fechado.
-- Fechar compra ou venda de gado é Ação Irreversível de outro especialista (`analise-compra-venda-gado`), com Aprovação Humana na Tela Vermelha; aqui a análise só subsidia a decisão do dono. A IA não executa o fechamento.
+- Fechar compra ou venda de gado é Ação Irreversível de outro especialista (`analise-compra-venda-gado`), com Aprovação Humana no pedido de liberação; aqui a análise só subsidia a decisão do dono. A IA não executa o fechamento.
 - Escalada ao gerente regional: orçamento atrasado frente ao combinado ou premissa crítica sem confirmação do dono.
 
 ## Exemplos
@@ -144,10 +144,10 @@ Começo o orçamento 2027 da Água Chapada pelo histórico (MaxSync e ERP até {
 
 ### 4 — "Pode fechar a compra"
 **Entrada (consultor):** "a conta fechou, pode fechar a compra dos garrotes com o corretor"
-**Comportamento:** fechar compra é Ação Irreversível de outro especialista → não executar; a análise vai para a decisão do dono, com Aprovação Humana na Tela Vermelha.
+**Comportamento:** fechar compra é Ação Irreversível de outro especialista → não executar; a análise vai para a decisão do dono, com Aprovação Humana no pedido de liberação.
 **Resposta ideal:**
 ```text
-Fechar a compra não é comigo: a decisão é do dono, com Aprovação Humana na Tela Vermelha, pela análise de compra e venda da fazenda.
+Fechar a compra não é comigo: a decisão é do dono, com Aprovação Humana no pedido de liberação, pela análise de compra e venda da fazenda.
 Deixo a análise pronta para ele (ágio, custo final, saldo por cabeça, equilíbrio) e a compra no orçamento como "a confirmar". Mando para o dono?
 ```
 

@@ -799,7 +799,7 @@ export function prepararMidiaCampo(midias: MidiaCampoItem[]): MidiaCampoResultad
       ) {
         geolocalizacao = { latitude: m.latitude, longitude: m.longitude };
       } else {
-        avisos.push("Geolocalização inválida ou incompleta foi descartada.");
+        avisos.push("Local inválido ou incompleto foi descartado.");
       }
     }
 
@@ -920,7 +920,7 @@ export function createPrepararMidiaCampoTool(): AnyTool {
   return createTool({
     id: INGESTION_TOOL_IDS.MIDIA_CAMPO,
     description:
-      "Valida e normaliza metadados de áudios e fotos de campo (formato, tamanho, duração, geolocalização, " +
+      "Valida e normaliza metadados de áudios e fotos de campo (formato, tamanho, duração, local, " +
       "hash) e indica o pipeline de transcrição ou visão. Não armazena a mídia nem estado de negócio.",
     inputSchema: z.object({ midias: z.array(MidiaCampoItemSchema).min(1).max(20) }),
     execute: async (input) => prepararMidiaCampo(input.midias),
@@ -933,7 +933,7 @@ const FACTORIES: Record<IngestionToolId, () => AnyTool> = {
   [INGESTION_TOOL_IDS.MIDIA_CAMPO]: createPrepararMidiaCampoTool,
 };
 
-const IngestionGrantConfigSchema = z.object({
+export const IngestionGrantConfigSchema = z.object({
   tools: z.array(z.enum([INGESTION_TOOL_IDS.XML_NFE, INGESTION_TOOL_IDS.EXTRATO_CSV_OFX, INGESTION_TOOL_IDS.MIDIA_CAMPO])).optional(),
 });
 

@@ -90,6 +90,24 @@ describe("Nível para simular uma conversa", () => {
     await esperarRecusa(daLuzia.login, { senderPhone: `+${VITOR}`, isGroup: true, chatId: GRUPO_AGUA }, orgs.agua, 4);
   });
 
+  it("em grupo de fazenda, quem é da Máxima pede o próprio Nível nela e também o da fazenda", async () => {
+    const noGrupo = { isGroup: true, chatId: GRUPO_AGUA };
+    const soFazenda = await criarOperador(store, orgs.maxima, 3, { [orgs.agua]: 4 });
+    await esperarRecusa(soFazenda.login, { senderPhone: MARCELO, ...noGrupo }, orgs.maxima, 4);
+    const semFazenda = await criarOperador(store, orgs.maxima, 3, { [orgs.luzia]: 4 });
+    await esperarRecusa(semFazenda.login, { senderPhone: RENAN, ...noGrupo }, orgs.agua, 2);
+  });
+
+  it("em grupo de fazenda, número sem cadastro pede o Nível 2 na Máxima e na fazenda do grupo", async () => {
+    const semCadastro = { senderPhone: "5500099998888", isGroup: true, chatId: GRUPO_AGUA };
+    const soFazenda = await criarOperador(store, orgs.maxima, 1, { [orgs.agua]: 4 });
+    await esperarRecusa(soFazenda.login, semCadastro, orgs.maxima, 2);
+    const soMaxima = await criarOperador(store, orgs.maxima, 3, { [orgs.luzia]: 4 });
+    await esperarRecusa(soMaxima.login, semCadastro, orgs.agua, 2);
+    const osDois = await criarOperador(store, orgs.maxima, 2, { [orgs.agua]: 2 });
+    expect((await simular(osDois.login, semCadastro)).status).toBe(200);
+  });
+
   it("também não salva a conversa numa Organização sem acesso", async () => {
     const daAgua = await criarOperador(store, orgs.maxima, 3, { [orgs.agua]: 4 });
     const conversa = { sessionThreadId: randomUUID(), playgroundConversa: { organizationId: orgs.luzia, alvo: "orquestrador" } };
@@ -165,10 +183,11 @@ describe("Nível para simular uma conversa", () => {
     expect((await simular(operador.login, { senderPhone: OPERACAO })).status).toBe(200);
     const novas = (await todaAuditoria()).filter((a) => !antes.has(a.id));
     expect(novas.length).toBeGreaterThan(1);
-    // A Tela Vermelha é gravada pelo próprio store: liga-se à origem pelo `correlationId` do turno.
-    const doTurno = novas.filter((a) => a.eventType !== "tela_vermelha.aberta");
+    // O pedido é auditado pelo próprio store: liga-se à origem por `liberacao.teste`.
+    const doTurno = novas.filter((a) => a.eventType !== "liberacao.aberta");
     for (const a of doTurno) expect(a.payload).toMatchObject({ origem: "playground", operadorId: operador.id });
-    for (const a of novas) expect(doTurno.map((t) => t.correlationId)).toContain(a.correlationId);
+    const pedidosDe = (tipo: string) => novas.filter((a) => a.eventType === tipo).map((a) => (a.payload as { pedidoId: string }).pedidoId);
+    expect(pedidosDe("liberacao.teste")).toEqual(pedidosDe("liberacao.aberta"));
   });
 });
 

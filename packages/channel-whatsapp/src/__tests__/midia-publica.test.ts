@@ -8,6 +8,7 @@ import {
   processInboundMedia,
   type ChannelDriver,
   type InboundChannelMessage,
+  type LookupLike,
 } from "../index.js";
 
 const RECUSA = "A mídia precisa estar em um endereço https público.";
@@ -33,6 +34,50 @@ describe.each(provedores)("envio de mídia pelo %s", (_nome, criar) => {
     await driver.sendMessage({ ...envio, mediaUrl: PUBLICO });
     expect(fetch).toHaveBeenCalledOnce();
   });
+});
+
+describe.each(["Evolution", "WAHA"])("destino real da mídia que o %s vai baixar", (nome) => {
+  const preparar = (lookup: LookupLike, rede: (url: string) => Response = () => new Response("arquivo")) => {
+    const provedor = vi.fn(async (_url: string, _init?: RequestInit) => json());
+    const redeDeMidia = { lookup, fetch: async (url: string) => rede(url) };
+    const driver = nome === "WAHA"
+      ? new WahaGowsDriver({ baseUrl: WAHA, sessions, redeDeMidia, fetch: provedor })
+      : new EvolutionApiDriver({ baseUrl: "https://evolution.exemplo.com", apiKey: "k", sessions, redeDeMidia, fetch: provedor });
+    return { provedor, driver, enviar: () => driver.sendMessage({ sessionId: "s1", chatId: "c1", text: "t", mediaUrl: PUBLICO }) };
+  };
+  const publico = async () => [{ address: "93.184.216.34", family: 4 }];
+  const irPara = (location: string) => new Response(null, { status: 302, headers: { location } });
+
+  it("nome público que resolve para rede interna não chega ao provedor", async () => {
+    const { provedor, enviar } = preparar(async () => [{ address: "10.0.0.5", family: 4 }]);
+    await expect(enviar()).rejects.toThrow(RECUSA);
+    expect(provedor).not.toHaveBeenCalled();
+  });
+
+  it("redirecionamento para rede interna não chega ao provedor", async () => {
+    const { provedor, enviar } = preparar(publico, () => irPara("https://169.254.169.254/latest"));
+    await expect(enviar()).rejects.toThrow(RECUSA);
+    expect(provedor).not.toHaveBeenCalled();
+  });
+
+  it("depois de redirecionar, o provedor recebe os bytes e nenhum endereço", async () => {
+    const { provedor, enviar } = preparar(publico, (url) => (url === PUBLICO ? irPara("https://cdn.exemplo.com/final.pdf") : new Response("arquivo", { headers: { "content-type": "application/pdf" } })));
+    await enviar();
+    const corpo = String(provedor.mock.calls[0]?.[1]?.body);
+    expect(corpo).toContain(Buffer.from("arquivo").toString("base64"));
+    expect(corpo).not.toContain("https://cdn.exemplo.com");
+    expect(corpo).not.toContain(PUBLICO);
+  });
+});
+
+it("foto de grupo que resolve para rede interna não chega à Evolution", async () => {
+  const fetch = vi.fn(async () => json());
+  const driver = new EvolutionApiDriver({
+    baseUrl: "https://evolution.exemplo.com", apiKey: "k", sessions, fetch, redeDeMidia: { lookup: async () => [{ address: "127.0.0.1", family: 4 }] },
+  });
+  await expect(driver.updateGroupPicture("s1", "g1", "https://exemplo.com/a.png")).rejects.toThrow(RECUSA);
+  await expect(driver.updateProfilePicture("s1", "https://exemplo.com/a.png")).rejects.toThrow(RECUSA);
+  expect(fetch).not.toHaveBeenCalled();
 });
 
 it("o canal recusa antes de pôr na fila", async () => {

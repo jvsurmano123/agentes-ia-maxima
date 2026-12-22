@@ -13,12 +13,14 @@
 import { randomUUID } from "node:crypto";
 import { createStep, createWorkflow } from "@mastra/core/workflows";
 import type { AgendamentoOrgRecord, GovernanceStore, GrupoWhatsappRecord } from "@maxima/governance-db";
-import { mascararContato, mascararTexto, type NivelPermissao, type RequestContextData } from "@maxima/shared-types";
+import { mascararContato, mascararTexto, type ContagensExecucao, type NivelPermissao, type RequestContextData } from "@maxima/shared-types";
 import { z } from "zod";
 import { getAgentDefinition, type MaximaAgentDefinition } from "../hierarchy/catalog.js";
 import { textoDoErro } from "../env.js";
 import { fusoDaOrganizacao } from "../metodologia/plano-acao.js";
-import { recusaDoEndereco } from "../whatsapp/grupos.js";
+import type { CredencialOperador, Porteiro } from "../porteiro/porta.js";
+import { temDadoSensivel } from "../porteiro/sensivel.js";
+import { destinoDoEndereco } from "../whatsapp/grupos.js";
 import type { RotinasModo } from "./modo-envio.js";
 import { JANELA_ATRASO_MS, dentroDaFaixaDeEnvio, planejarRotina } from "./ocorrencias.js";
 
@@ -42,6 +44,10 @@ export interface CronJobContext {
   origem: "automatica" | "manual";
   /** `simulacao` percorre o caminho inteiro com envio falso e ferramentas só de leitura. */
   modo: "real" | "simulacao";
+  /** Quem clicou em "Executar agora". Sem ela, a execução manual não envia. */
+  credencial?: CredencialOperador;
+  /** Área do agente na hora da reserva: se mudar até o destino ser resolvido, nada sai. */
+  area?: string;
   /** Grupos lidos na reserva: o destino sai destes dados. */
   grupos?: readonly GrupoWhatsappRecord[];
   /** Chamado logo antes de CADA envio real; `false` = a rotina mudou ou a reserva venceu. */
@@ -66,11 +72,16 @@ export interface CronJobOutput {
   text: string;
   /** Mensagens enviadas (ou que seriam enviadas, na simulação). */
   mensagens?: { total: number; caracteres: number };
-  /** Pessoas que ficaram para a próxima execução (limite de pessoas ou de tempo). */
-  adiadas?: number;
+  contagens?: ContagensExecucao;
+  /** A execução terminou, mas com erro: nada saiu ou parou no meio. */
+  erro?: string;
   /** Quem não recebe e por quê, quando a rotina segue para os outros. */
   avisos?: string[];
 }
+
+/** Mensagem que falhou ou ficou sem confirmação conta como falha da execução. */
+export const terminouBem = ({ erro, contagens }: Pick<CronJobOutput, "erro" | "contagens">): boolean =>
+  erro === undefined && (contagens?.falhas ?? 0) + (contagens?.incertas ?? 0) === 0;
 
 export interface CronJobResult {
   organizationId: string;
@@ -89,6 +100,8 @@ export interface CronDispatcherOptions {
   execute: (job: CronJobContext) => Promise<CronJobOutput>;
   /** Modo efetivo da rotina (scheduler/modo-envio.ts). */
   modoEnvio: (agendamento: AgendamentoOrgRecord) => RotinasModo | Promise<RotinasModo>;
+  /** Prazos da liberação e mensagens que esperam (scheduler/ciclo.ts): todo ciclo começa por eles. */
+  antesDasRotinas?: (organizationIds: readonly string[], haTempo: () => boolean) => Promise<void>;
   /** Definição EFETIVA do agente no catálogo da Organização (ADR-0012). Padrão: catálogo canônico. */
   resolveDefinition?: (organizationId: string, agentId: string) => Promise<Pick<MaximaAgentDefinition, "minNivelPermissao"> | undefined>;
   /** Área atual do agente (`""` = sem área). Precisa ser a mesma da liberação. */
@@ -209,7 +222,9 @@ export class CronDispatcher {
     const tempoRestanteMs = limiteEnvioMs === undefined ? undefined : () => limiteEnvioMs - gasto();
     const results: CronJobResult[] = [];
     try {
-      const devidas = await levantarDevidas(this.options, await this.options.listOrganizationIds(), agora);
+      const organizacoes = await this.options.listOrganizationIds();
+      await this.options.antesDasRotinas?.(organizacoes, () => limiteCicloMs === undefined || gasto() < limiteCicloMs);
+      const devidas = await levantarDevidas(this.options, organizacoes, agora);
       // A que espera há mais tempo sai primeiro: se o ciclo acabar, o resto ainda está na janela.
       devidas.sort((a, b) => a.previstaEm.getTime() - b.previstaEm.getTime());
       for (const devida of devidas) {
@@ -285,15 +300,17 @@ export class CronDispatcher {
           return pode;
         },
       });
+      if (saida.erro !== undefined) erro = erroSeguro(saida.erro);
     } catch (error) {
       this.options.onError?.(error, { organizationId, agendamentoId, correlationId });
       erro = erroSeguro(error);
     }
+    const ok = terminouBem({ ...saida, ...(erro !== undefined ? { erro } : {}) });
     const fim = agora();
     const emDia = await store.finalizarExecucaoRotina(
       organizationId,
       execucao.id,
-      erro !== undefined ? "falhou" : modo === "simulacao" ? "simulada" : "concluida",
+      !ok ? "falhou" : modo === "simulacao" ? "simulada" : "concluida",
       fim,
     );
     await store.appendAuditLog(organizationId, {
@@ -303,18 +320,18 @@ export class CronDispatcher {
       eventType: modo === "simulacao" ? "rotina.simulada" : "cron.execucao",
       payload: {
         agendamentoId,
-        ok: erro === undefined,
+        ok,
         origem: "automatica",
         previstaEm: previstaEm.toISOString(),
         duracaoMs: fim.getTime() - inicio.getTime(),
         // Rotina que parou no meio: quantos envios já tinham sido autorizados.
         ...(saida?.mensagens ? { mensagens: saida.mensagens.total, caracteres: saida.mensagens.caracteres } : { envios }),
-        ...(saida?.adiadas ? { adiadas: saida.adiadas } : {}),
+        ...saida?.contagens,
         ...(erro !== undefined ? { erro } : {}),
         ...(emDia ? {} : { reservaVencida: true }),
       },
     });
-    return erro === undefined ? { ...base, ok: true, resposta: saida!.text } : { ...base, ok: false, erro };
+    return { ...base, ok, ...(saida ? { resposta: saida.text } : {}), ...(erro !== undefined ? { erro } : {}) };
   }
 
   start(): void {
@@ -360,7 +377,9 @@ export const FollowUpOutputSchema = z.object({
 
 export interface FollowUpDeps {
   store: GovernanceStore;
-  send: (msg: { sessionId: string; chatId: string; text: string; correlationId: string }) => Promise<void>;
+  porteiro: Pick<Porteiro, "enviar">;
+  /** Nível de Permissão que o conteúdo do agente exige de quem recebe. */
+  nivelDoAgente: (organizationId: string, agentId: string) => Promise<number>;
   /** Modo efetivo na hora do disparo (ADR-0024 §2). Só `real` envia. */
   modoEnvio: (organizationId: string) => RotinasModo | Promise<RotinasModo>;
   now?: () => Date;
@@ -399,29 +418,28 @@ export function createFollowUpWorkflow(deps: FollowUpDeps) {
         });
         return { organizationId: inputData.organizationId, chatId: inputData.chatId, enviado: false, enviadoEm: now().toISOString() };
       }
-      const recusa = await recusaDoEndereco(deps.store, inputData.organizationId, inputData);
-      if (recusa) {
-        await deps.store.appendAuditLog(inputData.organizationId, {
-          correlationId: inputData.correlationId,
-          agentId: inputData.agentId,
-          eventType: "follow_up.bloqueado",
-          payload: { chatId: mascararContato(inputData.chatId), modo, motivo: "destino_invalido" },
-        });
-        return { organizationId: inputData.organizationId, chatId: inputData.chatId, enviado: false, enviadoEm: now().toISOString() };
-      }
-      await deps.send({
-        sessionId: inputData.sessionId,
-        chatId: inputData.chatId,
-        text: inputData.mensagem,
-        correlationId: inputData.correlationId,
+      const { organizationId, agentId, correlationId, chatId, mensagem } = inputData;
+      const encerrar = async (eventType: string, enviado: boolean, detalhe: Record<string, unknown> = {}) => {
+        await deps.store.appendAuditLog(organizationId, { correlationId, agentId, eventType, payload: { chatId: mascararContato(chatId), ...detalhe } });
+        return { organizationId, chatId, enviado, enviadoEm: now().toISOString() };
+      };
+      const dono = await destinoDoEndereco(deps.store, organizationId, inputData);
+      if ("erro" in dono) return encerrar("follow_up.bloqueado", false, { modo, motivo: "destino_invalido" });
+      const r = await deps.porteiro.enviar({
+        organizationId,
+        classe: "follow_up",
+        destino: "grupo" in dono ? { tipo: "grupo", grupoId: dono.grupo.id } : { tipo: "pessoa", usuarioId: dono.pessoa.id },
+        conteudo: { texto: mensagem },
+        referencia: { agentId },
+        sensivel: temDadoSensivel(mensagem),
+        nivelMinimo: await deps.nivelDoAgente(organizationId, agentId),
+        chaveIdempotencia: `follow_up:${correlationId}`,
+        origem: `follow_up:${agentId}`,
+        correlationId,
       });
-      await deps.store.appendAuditLog(inputData.organizationId, {
-        correlationId: inputData.correlationId,
-        agentId: inputData.agentId,
-        eventType: "follow_up.enviado",
-        payload: { chatId: mascararContato(inputData.chatId) },
-      });
-      return { organizationId: inputData.organizationId, chatId: inputData.chatId, enviado: true, enviadoEm: now().toISOString() };
+      if (r.tipo === "enviado") return encerrar("follow_up.enviado", true);
+      if (r.tipo === "adiado") return encerrar("follow_up.adiado", false, { ate: r.ate.toISOString(), motivo: r.motivo });
+      return encerrar("follow_up.bloqueado", false, { modo, motivo: "motivo" in r ? r.motivo : r.tipo });
     },
   });
   return createWorkflow({

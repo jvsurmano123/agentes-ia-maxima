@@ -3,7 +3,7 @@
 Escalas para padronizar a evidência de campo do confinamento. **Este guia não traz meta nem percentual de sobra**: a faixa desejada de cada escore, para cada dieta e fase, e o ajuste de trato correspondente são definidos pelo nutricionista da fazenda e gravados na Ficha da Organização. A IA registra, compara com essa faixa, pergunta e leva o desvio — nunca ajusta dieta nem trato.
 
 ## Como pedir a evidência
-- **Cocho**: leitura antes do primeiro trato; foto do cocho do curral pegando o comprimento todo, com a localização ligada; informar curral, escore e quem leu.
+- **Cocho**: leitura antes do primeiro trato; foto do cocho do curral pegando o comprimento todo; informar curral, escore e quem leu.
 - **Fezes**: fotos de placas frescas em mais de um ponto do curral, não só uma.
 - **Bebedouro**: foto mostrando nível e limpeza da água; quando lavado, foto depois da lavagem.
 - Sempre com curral, data e hora. "Feito" sem foto não dá baixa em ação.
@@ -29,7 +29,7 @@ Observações que valem em qualquer escore: dieta aquecida ou mofada, água de c
 | 4 | Firmes, monte alto, sem depressão | "O bebedouro está limpo e com vazão? Entrou mais volumoso na dieta? O consumo caiu?" |
 | 5 | Secas e duras, em bolas ou placas | "Tem água chegando no bebedouro? Algum animal parado, sem comer? Desde quando?" |
 
-Sinais que sobem na hora, independentemente do escore: sangue, muco, espuma ou bolhas, grão inteiro em quantidade, cheiro muito ácido, vários animais com diarreia. A IA pede a foto e abre Tela Vermelha ao gerente e ao nutricionista ou veterinário.
+Sinais que sobem na hora, independentemente do escore: sangue, muco, espuma ou bolhas, grão inteiro em quantidade, cheiro muito ácido, vários animais com diarreia. A IA pede a foto e abre pedido de liberação ao gerente e ao nutricionista ou veterinário.
 
 ## Bebedouro
 - **O que observar**: nível da água, vazão (boia funcionando), limpeza (lodo, ração ou fezes na água), vazamento, lama na frente que atrapalhe o acesso.

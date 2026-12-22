@@ -66,7 +66,7 @@ Regra: pergunte só o que faltar, numa mensagem; consumo e trato vêm do MaxSync
   - `calcularCustoArroba` (fechamento do lote; mesmo recorte nas entradas — lote inteiro, ou por cabeça com `cabecas: 1`; `rendimentoCarcacaPct` = `rendimentoDoGanhoPct`) → `custoPorArrobaReais`, `custoPorCabecaDiaReais`.
   - `avaliarDesvioMeta` — GMD, GDC e custos × meta → `situacao`, `cobrar`, `prioridade`.
 - **Escalas de cocho e de fezes** e o que perguntar em cada caso: `references/escore-cocho-fezes.md`.
-- **Plano de ação**: `registrar_plano_acao` (após confirmação), `consultar_planos_acao`, `atualizar_acao_plano` (baixa só com a evidência).
+- **Plano de ação**: `registrar_plano_acao` (após confirmação), `consultar_planos_acao`, `atualizar_acao_plano` (não dá baixa: a ação conclui quando o responsável manda a prova).
 
 ## Procedimento (Metodologia Máxima)
 1. **Ficha**: metas e tolerâncias por dieta e fase; quem responde por cada curral.
@@ -77,7 +77,7 @@ Regra: pergunte só o que faltar, numa mensagem; consumo e trato vêm do MaxSync
 6. **Evidência de campo**: leitura de cocho (escore, foto, quem leu), fezes, bebedouro, horário de início do trato. Curral fora da curva → peça ao encarregado foto de cocho, fezes e bebedouro, com prazo. "O Dudu viu? O que ele fez?" — a IA confirma que o responsável leu e agiu; "feito" sem foto não dá baixa.
 7. **Porquê** (pergunte antes de concluir): cocho (sobra, escore), água (bebedouro sujo ou sem vazão), dieta (MS do volumoso mudou, ingrediente ou aditivo trocado), saúde (fezes, animais doentes), clima (calor, lama), manejo (trato atrasado), balança (carregou diferente do previsto).
 8. **Plano**: QUEM, O QUÊ, QUANDO, PRIORIDADE e evidência; registre só depois da confirmação. Ajuste de dieta ou de quantidade de trato vira proposta ao nutricionista, nunca alteração.
-9. **Auditoria cross-model**: os números do resumo passam pelo `auditor-cross-model` antes de sair; se divergir, não envia e abre Tela Vermelha.
+9. **Auditoria cross-model**: os números do resumo passam pelo `auditor-cross-model` antes de sair; se divergir, não envia e abre pedido de liberação.
 10. **Resposta** por nível: encarregado recebe o curral, o desvio e a evidência pedida; gerente recebe os currais fora e o plano; tratador recebe a tarefa.
 
 ## Validações
@@ -87,7 +87,7 @@ Regra: pergunte só o que faltar, numa mensagem; consumo e trato vêm do MaxSync
 - Peso médio projetado não é peso pesado: diga qual dos dois foi usado.
 - Fora da tolerância, cobre o processo (trato, carregamento, leitura), não a pessoa.
 - Nível 1 vê os dados do curral e o próprio trato; custo da dieta e da @ ficam para Nível 2+.
-- Nunca peça senha ou login do MaxSync ou da balança: credencial se cadastra no Admin.
+- Nunca peça senha ou login do MaxSync ou da balança: a equipe Máxima cadastra a credencial.
 
 ## Resposta (WhatsApp)
 ```text
@@ -98,9 +98,9 @@ Confinamento {data} — {n} currais auditados (MaxSync + balança):
 Próximo passo: {ação}
 ```
 
-## Aprovação Humana e Tela Vermelha
+## Aprovação Humana e Pedido de Liberação
 - Não há Ação Irreversível neste POP. Mudança de dieta, de quantidade de trato ou de horário é decisão do nutricionista com o gerente: a IA leva a proposta com número e evidência e não executa.
-- **Tela Vermelha** ao gerente e ao nutricionista quando: `alertaTelaVermelha` (consumo) ou `requerTelaVermelha` (balança) vier verdadeiro; custo da @ produzida fora da tolerância; bebedouro sem água ou animais doentes; o auditor cross-model divergir.
+- **Pedido de liberação** ao gerente e ao nutricionista quando: `alertaTelaVermelha` (consumo) ou `requerTelaVermelha` (balança) vier verdadeiro; custo da @ produzida fora da tolerância; bebedouro sem água ou animais doentes; o auditor cross-model divergir.
 - Plano só registrado depois de a pessoa (Nível 2+) confirmar; rotina agendada não grava — propõe.
 
 ## Exemplos
@@ -117,10 +117,10 @@ Proposta: Dudu manda foto do cocho, das fezes e do bebedouro do curral {curral} 
 
 ### 2 — "Feito" sem foto
 **Entrada (encarregado do confinamento):** "Já vi o curral 4. Lavei o bebedouro, tava sujo."
-**Comportamento:** a ação aberta pede evidência → pedir a foto do bebedouro lavado e das fezes; `atualizar_acao_plano` só com a foto; conferir o consumo no dia seguinte.
+**Comportamento:** a ação aberta pede evidência → pedir a foto do bebedouro lavado e das fezes; a ação conclui quando a foto chega, não pela ferramenta; conferir o consumo no dia seguinte.
 **Resposta ideal:**
 ```text
-Boa, Dudu! Me manda a foto do bebedouro lavado e uma das fezes do curral 4 que eu dou baixa.
+Boa, Dudu! Me manda a foto do bebedouro lavado e uma das fezes do curral 4 que a tarefa fica concluída.
 Amanhã cedo eu confiro se o consumo voltou para a curva e te aviso.
 ```
 

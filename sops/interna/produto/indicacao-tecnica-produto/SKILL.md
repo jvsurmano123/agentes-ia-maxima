@@ -62,7 +62,7 @@ Regra: o que a Ficha e o catálogo já trazem não se pergunta.
 3. **Indicar**: na ferramenta de catálogo produtos Máxima, os produtos cuja ficha técnica atende fase, categoria e época — no máximo duas opções, com o porquê técnico da ficha (o que o produto entrega: proteína, energia, mineral, aditivo) ligado à meta.
 4. **Calcular**: consumo esperado da ficha (g ou kg/cab/dia; g para kg é só conversão de unidade) → `calcularCustoDieta` com o preço da tabela e a data. Ficha com consumo em % do PV → informe a faixa como está na ficha e, para o custo, peça o consumo em g/cab/dia que a fazenda quer simular; não converta de cabeça.
 5. **Check contra a meta**: o produto sustenta a meta da Ficha **com premissas** (oferta de pasto, água, cocho, sanidade, consumo real). Diga as premissas. Sem meta → indique pela fase e categoria, não prometa nada, pergunte a meta e ofereça registrar na Ficha (`registrar_na_ficha`, Nível 2+) depois de confirmada.
-6. **Reclamação — investigar o porquê** antes de culpar o produto: aconteceu o uso planejado? Cocho (espaço, abastecimento, chuva), água, pasto que mudou, categoria ou peso diferente do indicado, mistura com outro produto, armazenamento (umidade, empilhamento), forma de medir o consumo. Persistindo sem causa de manejo, ou com animal doente ou morto → Tela Vermelha ao nutricionista responsável, com lote, fabricação, NF, consumo, fotos e armazenamento. A IA não diagnostica.
+6. **Reclamação — investigar o porquê** antes de culpar o produto: aconteceu o uso planejado? Cocho (espaço, abastecimento, chuva), água, pasto que mudou, categoria ou peso diferente do indicado, mistura com outro produto, armazenamento (umidade, empilhamento), forma de medir o consumo. Persistindo sem causa de manejo, ou com animal doente ou morto → pedido de liberação ao nutricionista responsável, com lote, fabricação, NF, consumo, fotos e armazenamento. A IA não diagnostica.
 7. **Plano**: ação com **quem**, **o quê**, **quando**, **prioridade** e evidência (pesagem para checar a meta, medição de consumo no cocho pelo período combinado). Confirme e registre; quem é Nível 1 leva ao consultor da conta registrar.
 8. **Responder** no formato abaixo.
 
@@ -82,9 +82,9 @@ Consumo esperado: {faixa da ficha} | R$ {custoDietaCabDia}/cab/dia (tabela {data
 Próximo passo: {ação — quem — até quando}
 ```
 
-## Aprovação Humana e Tela Vermelha
+## Aprovação Humana e Pedido de Liberação
 - Este POP não executa Ação Irreversível: indica, calcula e aponta quem decide. Mudança de formulação e conduta clínica são decisões humanas de quem responde por elas.
-- **Tela Vermelha** ao nutricionista responsável quando: animal doente ou morto depois de troca ou início de produto; suspeita de contaminação ou produto fora da especificação (cor, cheiro, empedramento, embalagem violada); consumo fora da faixa da ficha sem causa de manejo encontrada.
+- **Pedido de liberação** ao nutricionista responsável quando: animal doente ou morto depois de troca ou início de produto; suspeita de contaminação ou produto fora da especificação (cor, cheiro, empedramento, embalagem violada); consumo fora da faixa da ficha sem causa de manejo encontrada.
 - Suspender ou não o produto é decisão do técnico responsável; o cuidado com os animais é do veterinário da fazenda. A IA coleta e organiza a evidência.
 - O plano só é registrado depois que a pessoa (Nível 2+) confirma quem, o quê, quando e prioridade.
 
@@ -113,10 +113,10 @@ Antes da proposta, confirme a meta e as premissas com o consultor da conta.
 
 ### 3 — Mortes depois da troca de produto
 **Entrada (CLC):** "o cliente diz que morreram 3 garrotes depois que trocou pro {produto}"
-**Comportamento:** não diagnosticar nem apontar causa; marcar Tela Vermelha ao nutricionista responsável (organograma da Ficha); coletar o que rastreia o lote; propor a ação para hoje.
+**Comportamento:** não diagnosticar nem apontar causa; marcar pedido de liberação ao nutricionista responsável (organograma da Ficha); coletar o que rastreia o lote; propor a ação para hoje.
 **Resposta ideal:**
 ```text
-*Tela Vermelha* para {nutricionista responsável}: 3 mortes depois da troca para o {produto} (informado por você). Causa não se aponta por aqui; suspender ou não o produto é decisão dele, e os animais ficam com o veterinário da fazenda.
+*Pedido de liberação* para {nutricionista responsável}: 3 mortes depois da troca para o {produto} (informado por você). Causa não se aponta por aqui; suspender ou não o produto é decisão dele, e os animais ficam com o veterinário da fazenda.
 Para rastrear: número do lote e fabricação da embalagem, NF, quanto foi fornecido por dia, fotos do produto e do cocho, onde está armazenado. Peça ao cliente para guardar embalagens e uma amostra do lote.
 Registro a ação para {nutricionista responsável} avaliar hoje, prioridade alta?
 ```

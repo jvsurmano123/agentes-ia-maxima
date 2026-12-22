@@ -68,7 +68,7 @@ Regra: se o organograma já diz quem cuida da máquina ou do setor, não pergunt
 - **Ferramentas Determinísticas**:
   - `avaliarDesvioMeta`: consumo da fonte × meta da Ficha (`menor_melhor`, tolerância da Ficha, indicador próprio como `consumo_diesel_l_h`) e horímetro atual × horímetro da revisão → `desvio`, ok / atenção / fora, `prioridade`.
   - `compararPrevistoOcorrido`: custo de diesel e de manutenção por máquina ou centro de custo, orçado × ocorrido, com `limiarAlertaPct` igual à tolerância da Ficha → `desvioReais`, `desvioPct`, `emAlerta`.
-- **Plano de ação**: `consultar_planos_acao`, `registrar_plano_acao` (Nível 2+, após confirmação), `atualizar_acao_plano` (Nível 1 conclui as próprias ações com evidência).
+- **Plano de ação**: `consultar_planos_acao`, `registrar_plano_acao` (Nível 2+, após confirmação), `atualizar_acao_plano` (andamento; a ação só conclui quando o responsável manda a prova).
 
 ## Procedimento (Metodologia Máxima)
 1. **Contexto**: Ficha → metas de consumo e tolerâncias, intervalos de revisão, dono de cada máquina e de cada setor.
@@ -114,9 +114,9 @@ Regra: se o organograma já diz quem cuida da máquina ou do setor, não pergunt
 Próximo passo: {responsável} {o quê} até {data}. Registro?
 ```
 
-## Aprovação Humana e Tela Vermelha
+## Aprovação Humana e Pedido de Liberação
 - Este POP não tem Ação Irreversível. Peça e serviço vão para Compras & Cotações, onde fechar a compra exige Aprovação Humana.
-- **Tela Vermelha** quando:
+- **Pedido de liberação** quando:
   - o consumo está muito fora da meta sem explicação;
   - há litros saindo sem horas trabalhadas — tratado só com o gerente, sem acusação;
   - falta água para o gado;

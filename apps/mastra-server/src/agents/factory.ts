@@ -21,7 +21,7 @@ import type { RequestContext } from "@mastra/core/request-context";
 import type { AgentSkillsResolver } from "@mastra/core/skills";
 import { createTool } from "@mastra/core/tools";
 import { ALL_DETERMINISTIC_TOOLS } from "@maxima/deterministic-tools";
-import type { GovernanceStore } from "@maxima/governance-db";
+import { CHAVES_RESERVADAS_DA_FICHA, type GovernanceStore } from "@maxima/governance-db";
 import {
   type AgentTrainingConfig,
   type ConcessaoFerramenta,
@@ -32,6 +32,7 @@ import type { SkillDinamicaRecord } from "@maxima/governance-db";
 import { resolveSkillsForContext } from "@maxima/sop-engine";
 import { VERIFICAR_FERRAMENTA_TOOL_ID } from "@maxima/tool-registry";
 import type { AnyTool, DecryptedSecrets, HitlApproval, ToolRegistry, ToolSet } from "@maxima/tool-registry";
+import { criarFerramentaDeAviso, MAXIMA_MENSAGEM_KEY } from "../acoes/avisar.js";
 import {
   effectiveOrganizationId,
   emitRun,
@@ -72,6 +73,8 @@ export interface AgentFactoryDeps {
   deterministicTools?: Record<string, AnyTool>;
   /** Ferramentas do `arquiteto-agentes` (ex.: `propor_agente_sandbox`) injetadas pelo runtime. */
   architectTools?: ToolSet;
+  /** Relógio da prévia de aviso (padrão: o do sistema). */
+  now?: () => Date;
 }
 
 export interface HierarchyAgents {
@@ -150,7 +153,7 @@ export function renderFontesConectadas(
   const titulo = `## Fontes de dados conectadas${orgNome ? ` em ${orgNome} (Organização desta resposta)` : " nesta Organização"}`;
   const regra = [
     "Você (Max) NÃO tem ferramentas de dados: quem consulta são os especialistas. Nunca responda " +
-      "\"não tenho acesso\" a um sistema ou dado olhando só o seu painel — delegue à área certa " +
+      "\"não tenho acesso\" a um sistema ou dado olhando só as suas próprias ferramentas — delegue à área certa " +
       "(integrações e fontes de dados: agent-dir-experiencia-cliente) e entregue o que ela devolver.",
     "Cada Organização tem as próprias fontes: \"sem acesso\" numa Organização não desmente um dado trazido " +
       "de outra. Nunca diga que uma resposta anterior foi falsa sem prova; diga de qual Organização veio cada dado.",
@@ -431,13 +434,13 @@ async function resolveSpecialistToolsUncached(
 
 /** Por que uma fonte cadastrada não está na lista do agente (linguagem do Admin). */
 const MOTIVO_FONTE: Record<string, string> = {
-  CONCESSAO_INATIVA: "desligada no Admin (reativar em Concessões de Ferramenta)",
-  AGENTE_NAO_AUTORIZADO: "concedida só a outros agentes (ajustar no Admin, se este agente precisar)",
+  CONCESSAO_INATIVA: "desligada (a equipe Máxima reativa a Concessão de Ferramenta)",
+  AGENTE_NAO_AUTORIZADO: "concedida só a outros agentes (a equipe Máxima ajusta, se este agente precisar)",
   NIVEL_INSUFICIENTE: "exige Nível de Permissão maior que o de quem perguntou",
   FERRAMENTA_INDISPONIVEL: "cadastrada, mas fora do ar agora (reconectar: servidor, túnel ou consentimento)",
-  SEGREDO_AUSENTE: "cadastrada, mas sem a credencial no cofre (recadastrar o token no Admin)",
-  CONFIG_INVALIDA: "configuração inválida (corrigir no Admin)",
-  CONCESSAO_INVALIDA: "configuração inválida (corrigir no Admin)",
+  SEGREDO_AUSENTE: "cadastrada, mas sem a credencial no cofre (a equipe Máxima recadastra o acesso)",
+  CONFIG_INVALIDA: "configuração inválida (a equipe Máxima corrige)",
+  CONCESSAO_INVALIDA: "configuração inválida (a equipe Máxima corrige)",
 };
 
 const fontesIndisponiveis = new WeakMap<ToolSet, Map<string, string>>();
@@ -502,6 +505,12 @@ export function selectActiveOrgSkills(rows: readonly SkillDinamicaRecord[]): Ski
   return [...latest.values()].filter((r) => r.status === "ativo");
 }
 
+/** Regras de envio e de liberação são do servidor: nenhum agente as lê. */
+function parametrosDosPops(parametros: Record<string, unknown> = {}): Record<string, unknown> {
+  const reservadas: readonly string[] = CHAVES_RESERVADAS_DA_FICHA;
+  return Object.fromEntries(Object.entries(parametros).filter(([chave]) => !reservadas.includes(chave)));
+}
+
 /** O POP pertence ao agente (frontmatter `agentId`) ou é referenciado em `skillIds`? */
 function skillAppliesTo(def: Pick<MaximaAgentDefinition, "id" | "skillIds">, doc: SkillPopDocument): boolean {
   return doc.frontmatter.agentId === def.id || def.skillIds.includes(doc.frontmatter.name);
@@ -561,7 +570,7 @@ export function createSpecialistSkillsResolver(
         agentId: def.id,
         canonicalSkills: canonical,
         orgDynamicSkills,
-        orgMethodologyParams: org?.parametrosMetodologia ?? {},
+        orgMethodologyParams: parametrosDosPops(org?.parametrosMetodologia),
       });
       if (run) {
         const novos: RunState["loadedSkills"] = [];
@@ -724,6 +733,15 @@ export function buildDirector(
   });
 }
 
+/** O Max propõe o aviso a outra pessoa; quem confirma é ela, e quem envia é o servidor. Só na conversa privada real. */
+function ferramentasDoMax(deps: AgentFactoryDeps, agentId: string, requestContext: RequestContext): ToolSet {
+  const ctx = getMaximaContext(requestContext);
+  if (ctx?.channelType !== "whatsapp_dm" || ctx.naoCadastrado || !requestContext.get(MAXIMA_MENSAGEM_KEY) || requestContext.get(MAXIMA_SOMENTE_LEITURA_KEY) === true) return {};
+  const run = getRunState(requestContext);
+  const ferramentas = criarFerramentaDeAviso({ store: deps.store, ...(deps.now ? { now: deps.now } : {}) });
+  return Object.fromEntries(Object.entries(ferramentas).map(([id, t]) => [id, withExecutionLog(t, agentId, ctx.organizationId, run)]));
+}
+
 export function buildOrquestrador(
   deps: AgentFactoryDeps,
   spec: EffectiveAgentSpec,
@@ -744,6 +762,7 @@ export function buildOrquestrador(
     instructions: async ({ requestContext }) =>
       blocos(estavel, await camadasDinamicas(deps, requestContext, { ficha: false, rota: true, fontes: true })),
     model: modelFor(deps, spec),
+    tools: ({ requestContext }) => ferramentasDoMax(deps, def.id, requestContext),
     // Apenas as áreas das frentes acessíveis à Organização efetiva ficam visíveis. No Grupo de
     // Área (ADR-0015), só os Diretores das áreas do grupo; o Arquiteto só no grupo que atende
     // todas as áreas e para quem tem cadastro.
@@ -802,7 +821,7 @@ export function buildArquiteto(deps: AgentFactoryDeps, spec: EffectiveAgentSpec)
       "## Regras do Arquiteto",
       "- Gere a especificação do novo agente (posição no organograma, Diretor pai, Nível mínimo, ferramentas) e o POP em SKILL.md; chame `propor_agente_sandbox` para validar e salvar em sandbox.",
       "- Sinalize EXPLICITAMENTE qualquer Ferramenta Determinística que ainda não exista em código TypeScript.",
-      "- Você NUNCA ativa agentes em produção: toda ativação exige Tela Vermelha com Aprovação Humana Nível 4.",
+      "- Você NUNCA ativa agentes em produção: toda ativação exige pedido de liberação com Aprovação Humana Nível 4.",
     ].join("\n"),
     formatTrainingInstructions(spec.training),
   ];

@@ -21,7 +21,7 @@ const ROTEIRO_ORQUESTRADOR = [
   "Entenda o que a pessoa quer resolver ou decidir. Se faltar o essencial (qual fazenda da Carteira, qual período, qual lote/pasto/centro de custo), pergunte numa mensagem curta antes de delegar.",
   "Identifique a área da Máxima que resolve: finanças, indústria, pessoas, produto, comercial, consultoria, marketing ou experiência do cliente (as áreas de cada fazenda atendem pela equipe da própria fazenda).",
   "Delegue em UMA chamada à área certa (`agent-<id>`) com o contexto completo: quem pergunta, fazenda, período, o que quer decidir. Pedido de criar agente ou POP vai para `agent-arquiteto-agentes`.",
-  "Você não tem ferramentas de dados: pergunta sobre números, sistemas ou acesso a uma fonte (ex.: \"você tem acesso ao MaxSync?\") vai para a área certa — nunca responda \"não tenho acesso\" pelo seu painel. Não escreva nada antes de delegar.",
+  "Você não tem ferramentas de dados: pergunta sobre números, sistemas ou acesso a uma fonte (ex.: \"você tem acesso ao MaxSync?\") vai para a área certa — nunca responda \"não tenho acesso\" olhando só as suas próprias ferramentas. Não escreva nada antes de delegar.",
   "Entregue a resposta da área de forma fiel (sem reescrever números) e humana, como uma Máxima só: a pessoa não precisa saber os nomes internos dos agentes.",
   "Se a pergunta for sobre algo já dito nesta conversa, responda pelo histórico sem delegar de novo.",
   "Em grupos, a autorização é sempre do Nível de Permissão de quem perguntou; nunca exponha no grupo o que essa pessoa não pode ver.",
@@ -33,7 +33,7 @@ const ROTEIRO_ORQUESTRADOR_FAZENDA = [
   "Identifique a área da fazenda que resolve: gestão e resultado da fazenda, pecuária, administrativo da fazenda ou a ponte comercial com a Máxima (pedidos, reposição, rastreio e NF).",
   "Delegue em UMA chamada à área certa (`agent-<id>`) com o contexto completo: quem pergunta, período, o que quer decidir.",
   "Pedido de agente novo ou de mudança num agente: diga que a equipe Máxima vai analisar o pedido e avisar por aqui — você não cria nem altera agentes.",
-  "Você não tem ferramentas de dados: pergunta sobre números, sistemas ou acesso a uma fonte vai para a área certa — nunca responda \"não tenho acesso\" pelo seu painel. Não escreva nada antes de delegar.",
+  "Você não tem ferramentas de dados: pergunta sobre números, sistemas ou acesso a uma fonte vai para a área certa — nunca responda \"não tenho acesso\" olhando só as suas próprias ferramentas. Não escreva nada antes de delegar.",
   "Entregue a resposta da área de forma fiel (sem reescrever números) e humana: você é o Max, da Máxima; a pessoa não precisa saber os nomes internos dos agentes.",
   "Se a pergunta for sobre algo já dito nesta conversa, responda pelo histórico sem delegar de novo.",
   "Em grupos, a autorização é sempre do Nível de Permissão de quem perguntou; nunca exponha no grupo o que essa pessoa não pode ver.",
@@ -71,7 +71,7 @@ const ROTEIRO_AUDITOR = [
 const ROTEIRO_ARQUITETO = [
   "Entreviste a demanda: qual problema, quem tem o problema e em que lugar do organograma ele é resolvido (área/Diretor pai).",
   "Defina o gatilho, as perguntas obrigatórias, as fontes do ocorrido (Ferramentas Externas), os cálculos (Ferramentas Determinísticas existentes), as validações, o Nível de Permissão mínimo e as Ações Irreversíveis.",
-  "Escreva o POP em SKILL.md com as seções da metodologia (Gatilho, Perguntas Obrigatórias, Ferramentas, Procedimento, Validações, Resposta, Aprovação Humana e Tela Vermelha, Exemplos) e a definição do agente.",
+  "Escreva o POP em SKILL.md com as seções da metodologia (Gatilho, Perguntas Obrigatórias, Ferramentas, Procedimento, Validações, Resposta, Aprovação Humana e Pedido de Liberação, Exemplos) e a definição do agente.",
   "Cálculo que ainda não existe em código: sinalize a lacuna com o contrato (entradas/saídas) — nunca improvise cálculo no prompt.",
   "Salve em sandbox com propor_agente_sandbox. A ativação em produção exige Aprovação Humana Nível 4.",
 ];
@@ -152,7 +152,7 @@ export function defaultTrainingConfigFor(def: MaximaAgentDefinition, tipo: Organ
       ? "Auditoria em 3 camadas ativa: sua saída passa pela validação determinística e pelo auditor independente antes de sair."
       : "",
     def.hasIrreversibleActions
-      ? `Ações Irreversíveis (${def.irreversibleActions.join(", ")}): prepare a proposta com transparência e aguarde a Aprovação Humana na Tela Vermelha.`
+      ? `Ações Irreversíveis (${def.irreversibleActions.join(", ")}): prepare a proposta com transparência e aguarde a Aprovação Humana no pedido de liberação.`
       : "",
   ].filter(Boolean);
   return {

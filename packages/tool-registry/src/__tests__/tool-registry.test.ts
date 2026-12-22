@@ -82,7 +82,7 @@ async function run(tool: AnyTool | undefined, input: unknown): Promise<any> {
   return tool!.execute!(input as any, {} as any);
 }
 
-function approval(partial: Partial<HitlApproval> & Pick<HitlApproval, "toolId">): HitlApproval {
+function approval(partial: Partial<HitlApproval> & Pick<HitlApproval, "toolId" | "payloadHash">): HitlApproval {
   return {
     token: `tok-${uuid()}`,
     organizationId: ORG_A,
@@ -382,7 +382,7 @@ describe("ToolRegistry — filtragem estrita e sinal de ferramenta ausente", () 
     const { registry } = newRegistry();
     const pluggyClient: PluggyClient = {
       listAccounts: vi.fn(async () => []),
-      getAccount: vi.fn(),
+      getRecipient: vi.fn(), getAccount: vi.fn(),
       listTransactions: vi.fn(),
       createPaymentRequest: vi.fn(),
     };
@@ -514,17 +514,16 @@ describe("ToolRegistry — filtragem estrita e sinal de ferramenta ausente", () 
     it("aprovação de outra Organização ou expirada não libera escrita", async () => {
       const { registry } = newRegistry();
       const g = mcpGrant("escrita_hitl");
+      const payload = { loteId: "L1", pesoMedio: 1 };
+      const daPesagem = { toolId: "central_maxima_registrar_pesagem", payloadHash: hashPayload(payload) };
       const res = await registry.resolveToolsForContext({
         requestContext: ctx(3),
         agentId: "a",
         grants: [g],
         decryptedSecrets: { [g.id]: { token: "x" } },
-        hitlApprovals: [
-          approval({ toolId: "central_maxima_registrar_pesagem", organizationId: ORG_B }),
-          approval({ toolId: "central_maxima_registrar_pesagem", expiresAt: "2000-01-01T00:00:00.000Z" }),
-        ],
+        hitlApprovals: [approval({ ...daPesagem, organizationId: ORG_B }), approval({ ...daPesagem, expiresAt: "2000-01-01T00:00:00.000Z" })],
       });
-      expect(await run(res.tools.central_maxima_registrar_pesagem, { loteId: "L1", pesoMedio: 1 })).toMatchObject({
+      expect(await run(res.tools.central_maxima_registrar_pesagem, payload)).toMatchObject({
         status: "HITL_REQUIRED",
       });
     });
@@ -666,6 +665,7 @@ describe("Adapter Pluggy (Open Finance)", () => {
         page: 1,
         totalPages: 1,
       })),
+      getRecipient: vi.fn(async () => ({ name: "Fornecedor Exemplo Ltda" })),
       createPaymentRequest: vi.fn(async () => ({ id: "pr-1", paymentUrl: "https://pay.pluggy.ai/pr-1", status: "CREATED" })),
     };
   }
@@ -710,8 +710,19 @@ describe("Adapter Pluggy (Open Finance)", () => {
       justificativa: "Reposição do lote 7",
     });
     expect(out).toMatchObject({ status: "HITL_REQUIRED", acaoIrreversivel: "pagamento_bancario", executado: false, organizationId: ORG_A });
-    expect(out.minNivelAprovador).toBe(4);
+    expect(out).toMatchObject({ minNivelAprovador: 4, destino: "Fornecedor Exemplo Ltda" });
+    expect(client.getRecipient).toHaveBeenCalledExactlyOnceWith("rec-1");
     expect(client.createPaymentRequest).not.toHaveBeenCalled();
+  });
+
+  it("sem o nome de quem recebe, não pede liberação e diz por quê", async () => {
+    const payload = { valor: 10, descricao: "Compra", recipientId: "rec-1", justificativa: "Reposição" };
+    for (const getRecipient of [async () => ({ name: null }), async () => ({ name: "123" }), async () => Promise.reject(new Error("fora do ar")), () => new Promise<never>(() => undefined)]) {
+      const client = { ...fakeClient(), getRecipient };
+      const { tools } = createPluggyTools({ grant: pluggyGrant("escrita_hitl", 3), client, prazoDoRecebedorMs: 5 });
+      expect(await run(tools.pluggy_iniciar_pagamento, payload)).toMatchObject({ status: "ERRO_FERRAMENTA", code: "RECEBEDOR_SEM_NOME" });
+      expect(client.createPaymentRequest).not.toHaveBeenCalled();
+    }
   });
 
   it("com aprovação apenas cria a solicitação para confirmação no app do banco", async () => {
@@ -750,6 +761,8 @@ describe("Adapter Pluggy (Open Finance)", () => {
     expect(calls.filter((c) => c.url.endsWith("/auth"))).toHaveLength(1); // token em cache
     expect(calls[1]!.url).toBe("https://pluggy.test/accounts?itemId=item-1");
     expect(calls[1]!.headers["X-API-KEY"]).toBe("api-key-fake");
+    await client.getRecipient("rec/1");
+    expect(calls.at(-1)!.url).toBe("https://pluggy.test/payments/recipients/rec%2F1");
   });
 
   it("sem credenciais no cofre a concessão não é exposta", () => {
@@ -767,6 +780,7 @@ describe("Adapter REST/Webhook genérico", () => {
     auth: { tipo: "bearer", secretKey: "token" },
     headersFromSecrets: { "X-Tenant-Id": "tenantId" },
     staticHeaders: { "X-Origem": "maxima-ia" },
+    camposDoModelo: ["consultar_estoque.produtoId", "consultar_estoque.unidade", "lancar_pedido.fornecedorId"],
     operations: [
       {
         id: "consultar_estoque",

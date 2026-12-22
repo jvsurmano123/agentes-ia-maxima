@@ -578,11 +578,11 @@ describe.skipIf(!PG_URL)("Postgres real", () => {
   afterAll(async () => {
     await pool?.end();
   });
-  contrato("PostgresGovernanceStore", () => new PostgresGovernanceStore({ pool, vaultKey: KEY_HEX, now }));
+  contrato("PostgresGovernanceStore", () => new PostgresGovernanceStore({ pool, vaultKey: KEY_HEX, now, cadastroInicial: true }));
 
   it("0013 é aditiva: rotina liberada antes dela fica sem versão e volta a bloqueada no primeiro disparo", async () => {
     relogio = LIBERADA;
-    const store = new PostgresGovernanceStore({ pool, vaultKey: KEY_HEX, now });
+    const store = new PostgresGovernanceStore({ pool, vaultKey: KEY_HEX, now, cadastroInicial: true });
     const org = await store.createOrganizacao({ slug: `rotina-legado-${randomBytes(4).toString("hex")}`, nome: "Legado", tipo: "cliente" });
     const ag = await store.createAgendamento(org.id, { agentId: AGENTE, cronExpr: "0 7 * * *" });
     // Como a versão publicada grava hoje: só o modo, sem versão nem área.

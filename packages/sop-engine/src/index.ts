@@ -44,3 +44,5 @@ export {
   type ValidateSkillOptions,
   type SkillPopValidationResult,
 } from "./validator.js";
+
+export { termosProibidosAoCliente, termosProibidosNoNomeDeArquivo, type TermoProibido } from "./vocabulario.js";

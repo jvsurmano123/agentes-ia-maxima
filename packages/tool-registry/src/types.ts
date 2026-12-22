@@ -54,16 +54,22 @@ export interface AdapterBuildResult {
 }
 
 /**
- * Aprovação Humana já concedida (ex.: Tela Vermelha aprovada) que libera UMA execução
- * de uma tool de escrita. É fornecida pelo servidor no momento da resolução — nunca
- * pelo LLM — e fica vinculada à Organização, à tool e (opcionalmente) ao hash do payload.
+ * Aprovação Humana já concedida que libera UMA execução de uma tool de escrita. É fornecida
+ * pelo servidor no momento da resolução — nunca pelo LLM — e fica vinculada à Organização, à
+ * tool e ao hash do payload.
  */
 export interface HitlApproval {
+  /** Id do pedido liberado. */
   token: string;
   organizationId: string;
   toolId: string;
-  /** sha256 do payload canônico devolvido em `HITL_REQUIRED.payloadHash`. */
-  payloadHash?: string;
+  /** sha256 do payload canônico do pedido. Sem ele, ou com outro conteúdo, nada executa. */
+  payloadHash: string;
+  /**
+   * Última conferência antes do efeito externo: a reserva da execução ainda vale no banco. `false` = não
+   * execute. Chamada uma vez; se devolveu `true`, a ferramenta começou.
+   */
+  confirmarReserva?: () => boolean | Promise<boolean>;
   approvedByUserId: string;
   approvedAt: string;
   expiresAt?: string;
@@ -91,6 +97,8 @@ export interface HitlRequiredResult {
   payload: unknown;
   payloadHash: string;
   minNivelAprovador: number;
+  /** Nome de quem recebe, lido pela própria ferramenta na fonte. */
+  destino?: string;
   executado: false;
   mensagemUsuario: string;
 }

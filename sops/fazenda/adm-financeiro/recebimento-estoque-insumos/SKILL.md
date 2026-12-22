@@ -66,7 +66,7 @@ Regra: produto pequeno com nota própria (peça, remédio) não tem balança —
   - `validarDesvioBalanca`: `{pesoPrevistoKg: peso da NF, pesoCarregadoKg: peso líquido na balança combinada, toleranciaKg, toleranciaPct}`, as duas tolerâncias da Ficha e nunca as padrão → `desvioKg`, `desvioPct`, `dentroTolerancia`, `requerTelaVermelha`, `motivo`.
   - `calcularEstoqueSeguranca`: `{estoqueAtualKg, consumoDiarioKg, leadTimeFabricaDias: prazo de reposição, margemSegurancaDias: dias da Ficha}` → `diasCobertura`, `pontoReposicaoKg`, `precisaRepor`, `quantidadeSugeridaReposicaoKg`, `urgencia`. Use a mesma unidade em todos os campos.
   - `avaliarDesvioMeta`: diferença exata NF × pedido (quantidade e preço) e contagem física × saldo do sistema (`alvo`, tolerância da Ficha).
-- **Plano de ação**: `consultar_planos_acao`, `registrar_plano_acao` (Nível 2+, após confirmação), `atualizar_acao_plano` (Nível 1 conclui as próprias ações com evidência).
+- **Plano de ação**: `consultar_planos_acao`, `registrar_plano_acao` (Nível 2+, após confirmação), `atualizar_acao_plano` (andamento; a ação só conclui quando o responsável manda a prova).
 
 ## Procedimento (Metodologia Máxima)
 1. **Contexto**: Ficha → tolerância do produto, dias de segurança, gestor de estoque, balança que vale.
@@ -110,9 +110,9 @@ Estoque: {dias} dias de cobertura → {urgência}
 Próximo passo: {quem} {o quê} até {data}.
 ```
 
-## Aprovação Humana e Tela Vermelha
+## Aprovação Humana e Pedido de Liberação
 - Este POP não tem Ação Irreversível. A entrada no estoque só é lançada com evidência e confirmação, e a NF segue para o fluxo de pagamento, que tem aprovação própria.
-- **Tela Vermelha** quando:
+- **Pedido de liberação** quando:
   - o desvio de balança está fora da tolerância (`requerTelaVermelha`);
   - a NF não tem pedido, ou o item ou o preço diverge;
   - a urgência de estoque é crítica;
@@ -144,11 +144,11 @@ Para esta carga: dou entrada pela balança e aviso Compras, ou pela nota?
 
 ### 3 — Fora da tolerância
 **Entrada (gestor de estoque, Nível 1):** "chegou o sal" + foto da NF + foto do ticket
-**Comportamento:** `validarDesvioBalanca` → fora, `requerTelaVermelha` → segurar a entrada; Tela Vermelha; avisar o gerente e Compras.
+**Comportamento:** `validarDesvioBalanca` → fora, `requerTelaVermelha` → segurar a entrada; pedido de liberação; avisar o gerente e Compras.
 **Resposta ideal:**
 ```text
 *Sal — NF {nf}*: faltam {desvioKg} kg ({desvioPct}%) — acima da tolerância de {tolerância} combinada.
-Segurei a entrada e abri a Tela Vermelha para o {gerente}. As fotos ficam como evidência.
+Segurei a entrada e abri o pedido de liberação para o {gerente}. As fotos ficam como evidência.
 Próximo passo: {comprador} cobrar a diferença do {fornecedor} até {data}.
 ```
 

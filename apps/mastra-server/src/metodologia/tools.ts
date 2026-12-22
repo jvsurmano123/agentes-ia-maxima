@@ -5,15 +5,16 @@
  *   telefones só a partir do Nível 2).
  * - `registrar_na_ficha` — grava meta, pessoa, estilo ou fonte APÓS confirmação explícita (Nível ≥ 2).
  * - `registrar_plano_acao` — quem/o quê/quando/prioridade (Nível ≥ 2, após confirmação).
- * - `consultar_planos_acao` — planos e situação das ações (Nível ≥ 0).
- * - `atualizar_acao_plano` — evidência/andamento/conclusão (Nível ≥ 1, só as próprias ações no
- *   Nível 1); prazo, troca de responsável, cancelamento e reabertura exigem Nível ≥ 2.
+ * - `consultar_planos_acao` — planos e situação das ações (Nível ≥ 0; abaixo do Nível 2, só as próprias).
+ * - `atualizar_acao_plano` — andamento (Nível ≥ 1, só as próprias ações no Nível 1); prazo, troca de
+ *   responsável, cancelamento e reabertura exigem Nível ≥ 2. Não conclui nem escreve prova: para concluir,
+ *   abre o pedido de prova, e quem confere a mensagem original é `acoes/`.
  *
  * Sempre na Organização EFETIVA (alvo da Carteira ou a própria). Nenhuma delas é Ação
  * Irreversível: escrevem configuração da metodologia e eventos append-only no audit log.
  */
 import { createTool } from "@mastra/core/tools";
-import type { GovernanceStore, UsuarioRecord } from "@maxima/governance-db";
+import { acaoAberta, donoDaAcao, type GovernanceStore, type UsuarioRecord } from "@maxima/governance-db";
 import {
   EstiloComunicacaoSchema,
   FonteDadosSchema,
@@ -21,6 +22,8 @@ import {
   MetaIndicadorSchema,
   NovoPlanoAcaoSchema,
   PessoaOrganogramaSchema,
+  situacaoAcao,
+  type AcaoPlano,
   type FichaOrganizacao,
   type MetaIndicador,
   type NivelPermissao,
@@ -30,6 +33,9 @@ import {
 } from "@maxima/shared-types";
 import type { AnyTool, ToolSet } from "@maxima/tool-registry";
 import { z } from "zod";
+import { codigoDaAcao } from "../acoes/comandos.js";
+import { cargoDe, opcoesDePessoa, resolverPessoa } from "../acoes/pessoas.js";
+import { pedirProva } from "../acoes/atender.js";
 import { effectiveOrganizationId, getMaximaContext } from "../context.js";
 import {
   aplicarEstilo,
@@ -43,7 +49,7 @@ import {
 } from "./ficha.js";
 import { serializarPorOrganizacao } from "./fila.js";
 import {
-  atualizarAcao,
+  atualizarAcaoNaEdicao,
   criarPlano,
   fusoDaOrganizacao,
   hojeNoFuso,
@@ -114,31 +120,39 @@ function autorDe(ctx: RequestContextData, agentId: string): AutorEvento {
   return { correlationId: ctx.correlationId, userId: ctx.userId, agentId, nome: ctx.userName };
 }
 
-/** Completa o responsável com cargo/usuário/telefone do organograma ou do cadastro de usuários. */
-export function enriquecerResponsavel(
-  quem: ResponsavelAcao,
-  ficha: FichaOrganizacao | null,
-  usuarios: readonly UsuarioRecord[],
-): { quem: ResponsavelAcao; noOrganograma: boolean; cobravel: boolean } {
-  const pessoa = ficha?.organograma.find(
-    (p) => (quem.usuarioId && p.usuarioId === quem.usuarioId) || (normalizar(p.nome) === normalizar(quem.nome) && (!quem.cargo || normalizar(p.cargo) === normalizar(quem.cargo))),
-  );
-  const usuarioId = quem.usuarioId ?? pessoa?.usuarioId;
-  const usuario = usuarios.find((u) => (usuarioId && u.id === usuarioId) || normalizar(u.nome) === normalizar(quem.nome));
-  const telefoneUsuario = usuario?.telefoneWhatsapp?.replace(/\D/g, "");
-  const telefone = quem.telefone ?? pessoa?.telefone ?? (telefoneUsuario && /^\d{10,15}$/.test(telefoneUsuario) ? telefoneUsuario : undefined);
-  const enriquecido: ResponsavelAcao = {
-    nome: quem.nome,
-    ...((quem.cargo ?? pessoa?.cargo) ? { cargo: quem.cargo ?? pessoa?.cargo } : {}),
-    ...((usuarioId ?? usuario?.id) ? { usuarioId: usuarioId ?? usuario?.id } : {}),
-    ...(telefone ? { telefone } : {}),
+type Responsavel = { quem: ResponsavelAcao; avisos: string[] };
+
+/**
+ * Liga o nome dito a um usuário cadastrado. Homônimo volta como pergunta: quem escolhe é a pessoa, nunca o modelo.
+ * Sem cadastro, fica só o nome, e a ação não tem dono.
+ */
+export function resolverResponsavel(dito: ResponsavelAcao, ficha: FichaOrganizacao | null, usuarios: readonly UsuarioRecord[]): Responsavel | Negacao {
+  const peloNome = resolverPessoa(dito.nome, usuarios, ficha);
+  const comCargo = dito.cargo ? resolverPessoa(`${dito.nome} ${dito.cargo}`, usuarios, ficha) : peloNome;
+  const achado = comCargo.tipo === "uma" ? comCargo : peloNome;
+  if (achado.tipo === "varias") return negarHomonimo(dito.nome, achado.ids, ficha, usuarios);
+  const usuario = achado.tipo === "uma" ? usuarios.find((u) => u.id === achado.id) : undefined;
+  if (!usuario) {
+    return {
+      quem: { nome: dito.nome, ...(dito.cargo ? { cargo: dito.cargo } : {}) },
+      avisos: [`${dito.nome} não está cadastrado: não recebe a ação nem é cobrado. Peça à equipe Máxima para cadastrar.`],
+    };
+  }
+  const cargo = cargoDe(usuario.id, ficha);
+  return {
+    quem: { nome: usuario.nome, usuarioId: usuario.id, ...((cargo ?? dito.cargo) ? { cargo: cargo ?? dito.cargo } : {}) },
+    avisos: cargo ? [] : [`${usuario.nome} não está no organograma: cadastre (cargo e a quem responde) para cobrar e escalar corretamente.`],
   };
-  const cobravelPeloSuperior = pessoa?.falaComIa === false && Boolean(pessoa.reportaA);
-  return { quem: enriquecido, noOrganograma: Boolean(pessoa), cobravel: Boolean(telefone) || cobravelPeloSuperior };
 }
 
-function ehDoUsuario(quem: ResponsavelAcao, ctx: RequestContextData): boolean {
-  return (quem.usuarioId !== undefined && quem.usuarioId === ctx.userId) || normalizar(quem.nome) === normalizar(ctx.userName);
+function negarHomonimo(nome: string, ids: readonly string[], ficha: FichaOrganizacao | null, usuarios: readonly UsuarioRecord[]): Negacao {
+  const opcoes = opcoesDePessoa(ids, usuarios, ficha);
+  return negar(
+    "HOMONIMO",
+    opcoes
+      ? `Há mais de uma pessoa para "${nome}": ${opcoes.join("; ")}. Pergunte qual delas e informe nome e cargo. Nada foi gravado.`
+      : `Há mais de uma pessoa para "${nome}" com o mesmo nome e cargo no cadastro. Peça à equipe Máxima para acertar o cadastro. Nada foi gravado.`,
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -174,8 +188,8 @@ const ConsultarPlanosInput = z.object({
 
 const AtualizarAcaoInput = z.object({
   planoId: z.string().uuid(),
-  acaoId: z.string().trim().min(1).describe("Id da ação no plano (ex.: A1)."),
-  status: z.enum(["em_andamento", "concluida", "cancelada", "aberta"]).optional(),
+  acaoId: z.string().trim().min(1).describe("`acaoId` da ação dentro do plano (ex.: A1), não o `codigo`."),
+  status: z.enum(["em_andamento", "concluida", "cancelada", "aberta"]).optional().describe("concluida = pedir a prova à pessoa; a ação só fecha com ela."),
   quando: z
     .string()
     .regex(/^\d{4}-\d{2}-\d{2}$/, "Use AAAA-MM-DD.")
@@ -185,7 +199,6 @@ const AtualizarAcaoInput = z.object({
     .object({ nome: z.string().trim().min(2).max(120), cargo: z.string().trim().max(80).optional() })
     .optional()
     .describe("Novo responsável (férias, saída, mudança de função) — Nível ≥ 2. De preferência alguém do organograma da Ficha."),
-  evidencia: z.string().trim().min(3).max(300).optional().describe("Descrição da evidência entregue (foto, áudio, GPS, documento)."),
   observacao: z.string().trim().max(400).optional(),
 });
 
@@ -195,6 +208,9 @@ const AtualizarAcaoInput = z.object({
 export function createMetodologiaTools(deps: MetodologiaToolsDeps): ToolSet {
   const { store, agentId } = deps;
   const now = deps.now ?? (() => new Date());
+  /** `A17`, o código que a pessoa escreve; `acaoId` só vale dentro do plano. */
+  const codigosDasAcoes = async (orgId: string, planoIds: readonly string[]) =>
+    new Map((await store.acoes.detalhes(orgId, planoIds, now())).map((d) => [`${d.planoId}/${d.acaoId}`, codigoDaAcao(d.codigo)]));
 
   const consultarFicha = createTool({
     id: "consultar_ficha_organizacao",
@@ -281,15 +297,16 @@ export function createMetodologiaTools(deps: MetodologiaToolsDeps): ToolSet {
             }
             case "pessoa": {
               if (!input.pessoa) return negar("ENTRADA_INVALIDA", "Informe `pessoa` para tipo = pessoa.");
-              let pessoa: PessoaOrganograma = input.pessoa;
-              if (!pessoa.usuarioId) {
-                const usuarios = await store.listUsuarios(orgId);
-                const tel = pessoa.telefone;
-                const u = usuarios.find(
-                  (x) => (tel && x.telefoneWhatsapp.replace(/\D/g, "") === tel) || normalizar(x.nome) === normalizar(pessoa.nome),
-                );
-                if (u) pessoa = { ...pessoa, usuarioId: u.id };
+              const { usuarioId: _dito, ...dados } = input.pessoa;
+              const usuarios = await store.listUsuarios(orgId);
+              const tel = dados.telefone;
+              const peloTelefone = tel ? usuarios.find((x) => x.ativo && x.telefoneWhatsapp.replace(/\D/g, "") === tel) : undefined;
+              const peloNome = resolverPessoa(dados.nome, usuarios);
+              if (!peloTelefone && peloNome.tipo === "varias") {
+                return negar("HOMONIMO", `Há mais de uma pessoa cadastrada para "${dados.nome}". Peça o telefone de quem ocupa o cargo, para ligar à pessoa certa. Nada foi gravado.`);
               }
+              const usuarioId = peloTelefone?.id ?? (peloNome.tipo === "uma" ? peloNome.id : undefined);
+              const pessoa: PessoaOrganograma = { ...dados, ...(usuarioId ? { usuarioId } : {}) };
               if (!pessoa.reportaA) avisos.push("Sem 'reportaA': não terei a quem escalar as cobranças dessa pessoa.");
               const r = aplicarPessoa(base, pessoa);
               parametros = r.parametros;
@@ -362,19 +379,21 @@ export function createMetodologiaTools(deps: MetodologiaToolsDeps): ToolSet {
         return negar("PRAZO_NO_PASSADO", `Prazo anterior a hoje (${hoje}) em: ${vencidas.map((a) => a.oQue).join("; ")}. Combine uma data a partir de hoje.`);
       }
       const avisos: string[] = [];
-      const acoes = input.acoes.map((a) => {
-        const r = enriquecerResponsavel(a.quem, ficha, usuarios);
-        if (!r.noOrganograma) avisos.push(`${a.quem.nome} não está no organograma: cadastre (cargo e a quem responde) para cobrar e escalar corretamente.`);
-        if (!r.cobravel) avisos.push(`Sem telefone para ${a.quem.nome}: não consigo enviar nem cobrar essa ação pelo WhatsApp.`);
-        return { ...a, quem: r.quem };
-      });
+      const acoes: typeof input.acoes = [];
+      for (const a of input.acoes) {
+        const r = resolverResponsavel(a.quem, ficha, usuarios);
+        if ("status" in r) return r;
+        avisos.push(...r.avisos);
+        acoes.push({ ...a, quem: r.quem });
+      }
       const { confirmado: _confirmado, ...novo } = input;
-      const plano = await criarPlano(store, orgId, { ...novo, acoes }, autorDe(ctx, agentId), agora);
+      const plano = await criarPlano(store, orgId, { ...novo, acoes }, autorDe(ctx, agentId), agora, { confirmarDonos: true });
+      const codigos = await codigosDasAcoes(orgId, [plano.id]);
       return {
         status: "OK",
         planoId: plano.id,
         titulo: plano.titulo,
-        acoes: plano.acoes.map((a) => ({ acaoId: a.id, oQue: a.oQue, quem: a.quem.nome, quando: a.quando, prioridade: a.prioridade })),
+        acoes: plano.acoes.map((a) => ({ acaoId: a.id, codigo: codigos.get(`${plano.id}/${a.id}`), oQue: a.oQue, quem: a.quem.nome, quando: a.quando, prioridade: a.prioridade })),
         cobrancaAtiva: "A IA envia cada ação ao responsável e cobra no prazo; atrasos repetidos são escalados a quem está acima no organograma.",
         ...(avisos.length > 0 ? { avisos: [...new Set(avisos)] } : {}),
       };
@@ -386,7 +405,8 @@ export function createMetodologiaTools(deps: MetodologiaToolsDeps): ToolSet {
     description:
       "Lista os Planos de Ação da Organização efetiva com a situação de cada ação (aberta, em_andamento, atrasada, concluida, " +
       "cancelada), responsável, prazo, prioridade, evidências e cobranças. Use para acompanhar o ACT do PDCA, preparar o fechamento " +
-      "mensal ou quando alguém responder a uma cobrança (somenteMinhas = true).",
+      "mensal ou quando alguém responder a uma cobrança (somenteMinhas = true). Abaixo do Nível 2 só traz as ações da própria pessoa. " +
+      "Ao falar com a pessoa, use sempre o `codigo` (ex.: A17), nunca o `acaoId`.",
     inputSchema: ConsultarPlanosInput,
     execute: async (input, context) => {
       const ctx = lerContexto(context);
@@ -397,21 +417,28 @@ export function createMetodologiaTools(deps: MetodologiaToolsDeps): ToolSet {
       if (!org) return negar("ORGANIZACAO_NAO_ENCONTRADA", "Organização efetiva não encontrada.");
       const hoje = hojeNoFuso(now(), fusoDaOrganizacao(org.parametrosMetodologia));
       const filtro = input.filtro ?? "abertas";
-      const planos = (await listarPlanos(store, orgId)).filter((p) => !input.planoId || p.id === input.planoId);
+      const soMinhas = input.somenteMinhas === true || ctx.maxNivelPermissao < 2;
+      const mostra = (a: AcaoPlano) =>
+        (filtro === "todas" || (filtro === "abertas" ? acaoAberta(a) : situacaoAcao(a, hoje) === "atrasada")) && (!soMinhas || a.quem.usuarioId === ctx.userId);
+      const limite = input.limite ?? 10;
+      const comAcoes = (await listarPlanos(store, orgId))
+        .filter((p) => (!input.planoId || p.id === input.planoId) && (p.acoes.some(mostra) || (input.planoId && !soMinhas)));
+      const planos = soMinhas ? comAcoes : comAcoes.slice(0, limite);
+      const [detalhes, usuarios] = planos.length
+        ? await Promise.all([store.acoes.detalhes(orgId, planos.map((p) => p.id), now()), store.listUsuarios(orgId)])
+        : [[], []];
       const resumos = planos
         .map((p) => {
-          const r = resumirPlano(p, hoje);
-          const acoes = r.acoes.filter((a, i) => {
-            const original = p.acoes[i]!;
-            if (input.somenteMinhas && !ehDoUsuario(original.quem, ctx)) return false;
-            if (filtro === "abertas") return a.situacao !== "concluida" && a.situacao !== "cancelada";
-            if (filtro === "atrasadas") return a.situacao === "atrasada";
-            return true;
+          const { acoes: resumidas, ...plano } = resumirPlano(p, hoje);
+          const acoes = p.acoes.flatMap((a, i) => {
+            const d = detalhes.find((x) => x.planoId === p.id && x.acaoId === a.id);
+            if (!mostra(a) || (soMinhas && donoDaAcao(a, d, usuarios) !== ctx.userId)) return [];
+            return [{ ...(d ? { codigo: codigoDaAcao(d.codigo) } : {}), ...resumidas[i]! }];
           });
-          return { ...r, acoes };
+          return { ...plano, acoes };
         })
-        .filter((r) => input.planoId || r.acoes.length > 0)
-        .slice(0, input.limite ?? 10);
+        .filter((r) => r.acoes.length > 0 || !soMinhas)
+        .slice(0, limite);
       return { status: "OK", hoje, filtro, totalPlanos: resumos.length, planos: resumos };
     },
   });
@@ -419,78 +446,91 @@ export function createMetodologiaTools(deps: MetodologiaToolsDeps): ToolSet {
   const atualizarAcaoTool = createTool({
     id: "atualizar_acao_plano",
     description:
-      "Atualiza uma ação de um Plano de Ação: registra evidência, marca em andamento/concluída, repactua prazo, troca o responsável " +
-      "(férias, saída, mudança de função), cancela ou reabre. Concluir exige evidência quando o plano pede uma. Nível 1 só atualiza " +
-      "as próprias ações (evidência/andamento/conclusão); prazo, responsável, cancelamento e reabertura exigem Nível 2. Prazo novo, " +
-      "responsável novo ou reabertura recomeçam a contagem de cobranças (o histórico fica).",
+      "Atualiza uma ação de um Plano de Ação: marca em andamento, repactua prazo, troca o responsável (férias, saída, mudança de " +
+      "função), cancela ou reabre. NÃO conclui: com status = concluida só abre o pedido de prova, e a ação fecha quando a própria " +
+      "pessoa mandar a prova na conversa. Nunca diga que a ação foi concluída por causa desta ferramenta. Nível 1 só atualiza as próprias ações; prazo, " +
+      "responsável, cancelamento e reabertura exigem Nível 2. Prazo novo, responsável novo ou reabertura recomeçam a contagem de " +
+      "cobranças (o histórico fica).",
     inputSchema: AtualizarAcaoInput,
     execute: async (input, context) => {
       const ctx = lerContexto(context);
       const neg = exigir(ctx, 1, { escrita: true });
       if (neg || !ctx) return neg;
-      if (!input.status && !input.quando && !input.quem && !input.evidencia && !input.observacao) {
-        return negar("ENTRADA_INVALIDA", "Informe ao menos status, quando, quem, evidencia ou observacao.");
+      if (!input.status && !input.quando && !input.quem && !input.observacao) {
+        return negar("ENTRADA_INVALIDA", "Informe ao menos status, quando, quem ou observacao.");
       }
       const orgId = effectiveOrganizationId(ctx);
+      const agora = now();
       try {
-        const plano = await obterPlano(store, orgId, input.planoId);
+        const [plano, { org, ficha }, usuarios, detalhes] = await Promise.all([
+          obterPlano(store, orgId, input.planoId),
+          carregarFicha(store, orgId),
+          store.listUsuarios(orgId),
+          store.acoes.detalhes(orgId, [input.planoId], agora),
+        ]);
+        if (!org) return negar("ORGANIZACAO_NAO_ENCONTRADA", "Organização efetiva não encontrada.");
         const acao = plano.acoes.find((a) => a.id.toUpperCase() === input.acaoId.toUpperCase());
-        if (!acao) return negar("ACAO_NAO_ENCONTRADA", `Ação ${input.acaoId} não existe no plano "${plano.titulo}".`);
+        const detalhe = detalhes.find((d) => d.acaoId === acao?.id);
+        if (!acao || !detalhe) return negar("ACAO_NAO_ENCONTRADA", `Ação ${input.acaoId} não existe no plano "${plano.titulo}".`);
+        const ref = { planoId: plano.id, acaoId: acao.id };
+        const codigo = codigoDaAcao(detalhe.codigo);
         const gestor = ctx.maxNivelPermissao >= 2;
-        if (!gestor && !ehDoUsuario(acao.quem, ctx)) {
-          return negar("NIVEL_INSUFICIENTE", `Essa ação é de ${acao.quem.nome}. No seu nível você só atualiza as suas próprias ações.`);
+        const minha = donoDaAcao(acao, detalhe, usuarios) === ctx.userId;
+        if (!gestor && !minha) return negar("NIVEL_INSUFICIENTE", "Essa ação não é de quem está falando. No nível dessa pessoa, ela só atualiza as próprias ações.");
+
+        if (input.status === "concluida") {
+          if (input.quando || input.quem) return negar("ENTRADA_INVALIDA", "Uma mudança por vez: conclua ou mude prazo e responsável.");
+          if (!acaoAberta(acao)) return negar("TRANSICAO_INVALIDA", `A ação ${codigo} já está ${acao.status}.`);
+          if (!minha) return negar("SO_O_DONO_CONCLUI", `Só ${acao.quem.nome} conclui a ${codigo}, mandando a prova no privado.`);
+          const pedido = await pedirProva(
+            { store },
+            { organizationId: orgId, usuarioId: ctx.userId },
+            { ref, codigo: detalhe.codigo, acao, tipoProva: detalhe.tipoProva },
+            { sessao: "agente", mensagem: ctx.correlationId, correlationId: ctx.correlationId },
+            agora,
+          );
+          return {
+            status: "PROVA_PENDENTE",
+            codigo,
+            situacao: acao.status,
+            diga: ctx.channelType === "whatsapp_group" ? `${pedido}\nMande no privado.` : pedido,
+          };
         }
-        const exigeGestor = input.quando !== undefined || input.quem !== undefined || input.status === "cancelada" || input.status === "aberta";
-        if (exigeGestor && !gestor) {
+
+        const reabre = !acaoAberta(acao) && (input.status === "aberta" || input.status === "em_andamento");
+        if (!gestor && (input.quando !== undefined || input.quem !== undefined || input.status === "cancelada" || input.status === "aberta" || reabre)) {
           return negar(
             "NIVEL_INSUFICIENTE",
-            "Mudar prazo ou responsável, cancelar ou reabrir ação exige Nível 2 (gestão). Registre a justificativa como observação e encaminhe ao gestor.",
+            `Mudar prazo ou responsável, cancelar ou reabrir exige Nível 2. Para pedir ao gestor, a pessoa escreve no privado "prazo ${codigo} 25/12" ou "passar ${codigo} Maria".`,
           );
         }
-        const agora = now();
-        const avisos: string[] = [];
-        let novoResponsavel: ResponsavelAcao | undefined;
-        if (input.quando !== undefined || input.quem !== undefined) {
-          const [{ org, ficha }, usuarios] = await Promise.all([carregarFicha(store, orgId), store.listUsuarios(orgId)]);
-          if (!org) return negar("ORGANIZACAO_NAO_ENCONTRADA", "Organização efetiva não encontrada.");
-          const hoje = hojeNoFuso(agora, fusoDaOrganizacao(org.parametrosMetodologia));
-          if (input.quando !== undefined && input.quando < hoje) {
-            return negar("PRAZO_NO_PASSADO", `O novo prazo (${input.quando}) é anterior a hoje (${hoje}). Combine uma data a partir de hoje.`);
-          }
-          if (input.quem) {
-            const r = enriquecerResponsavel(input.quem, ficha, usuarios);
-            if (!r.noOrganograma) avisos.push(`${input.quem.nome} não está no organograma: cadastre (cargo e a quem responde) para cobrar e escalar corretamente.`);
-            if (!r.cobravel) avisos.push(`Sem telefone para ${input.quem.nome}: não consigo enviar nem cobrar essa ação pelo WhatsApp.`);
-            novoResponsavel = r.quem;
-          }
+        const hoje = hojeNoFuso(agora, fusoDaOrganizacao(org.parametrosMetodologia));
+        if (input.quando !== undefined && input.quando < hoje) {
+          return negar("PRAZO_NO_PASSADO", `O novo prazo (${input.quando}) é anterior a hoje (${hoje}). Combine uma data a partir de hoje.`);
         }
-        if (input.status === "concluida" && acao.evidenciaEsperada && acao.evidencias.length === 0 && !input.evidencia) {
-          return negar("EVIDENCIA_PENDENTE", `Para concluir, peça a evidência combinada: ${acao.evidenciaEsperada}.`);
-        }
-        const r = await atualizarAcao(
-          store,
-          orgId,
-          plano.id,
-          acao.id,
-          {
+        const novo = input.quem ? resolverResponsavel(input.quem, ficha, usuarios) : null;
+        if (novo && "status" in novo) return novo;
+        const r = await store.acoes.mutar(orgId, { autor: autorDe(ctx, agentId), agora, planoIds: [plano.id] }, (e) => {
+          if (!gestor && e.dono(ref) !== ctx.userId) return null;
+          const mudada = atualizarAcaoNaEdicao(e, plano.id, acao.id, {
             ...(input.status ? { status: input.status } : {}),
             ...(input.quando ? { quando: input.quando } : {}),
-            ...(novoResponsavel ? { quem: novoResponsavel } : {}),
-            ...(input.evidencia ? { evidencia: input.evidencia } : {}),
+            ...(novo ? { quem: novo.quem } : {}),
             ...(input.observacao ? { observacao: input.observacao } : {}),
-          },
-          autorDe(ctx, agentId),
-          agora,
-        );
+          });
+          if (novo?.quem.usuarioId && acaoAberta(mudada.acao)) e.confirmarDono(ref, novo.quem.usuarioId, ctx.userId);
+          return mudada;
+        });
+        if (!r) return negar("NIVEL_INSUFICIENTE", "A ação mudou de responsável agora há pouco. Nada foi gravado.");
         return {
           status: "OK",
           planoId: r.plano.id,
           acaoId: r.acao.id,
+          codigo,
           situacao: r.acao.status,
           quem: r.acao.quem.nome,
           quando: r.acao.quando,
-          evidencias: r.acao.evidencias.length,
-          ...(avisos.length > 0 ? { avisos } : {}),
+          ...(novo?.avisos.length ? { avisos: novo.avisos } : {}),
         };
       } catch (error) {
         if (error instanceof PlanoAcaoError) return negar(error.code, error.message);

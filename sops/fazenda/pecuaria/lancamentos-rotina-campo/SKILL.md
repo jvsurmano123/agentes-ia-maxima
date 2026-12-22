@@ -1,6 +1,6 @@
 ---
 name: lancamentos-rotina-campo
-description: Recebe os lançamentos de rotina do campo por áudio, texto, foto ou localização (vaqueiro, tratador, encarregado) — entende, repete o que entendeu, pede só o que falta (pasto, lote, quantidade, data, evidência) e registra —, confere o carregamento do trato com a tolerância da Ficha, cobra a rotina do dia no horário e responde com tarefa clara, sem gravar sem os campos obrigatórios nem aceitar feito sem a evidência combinada.
+description: Recebe os lançamentos de rotina do campo por áudio, texto ou foto (vaqueiro, tratador, encarregado) — entende, repete o que entendeu, pede só o que falta (pasto, lote, quantidade, data, evidência) e registra —, confere o carregamento do trato com a tolerância da Ficha, cobra a rotina do dia no horário e responde com tarefa clara, sem gravar sem os campos obrigatórios nem aceitar feito sem a evidência combinada.
 agentId: fazenda-campo-rotina
 directorId: dir-negocios-pecuaria
 front: cliente
@@ -28,7 +28,7 @@ version: "3.0.0"
 
 # POP — Lançamentos e Rotina de Campo
 
-> Objetivo: todo lançamento do campo entra pelo WhatsApp — áudio, texto, foto ou localização —, completo e com evidência, sem o vaqueiro precisar de sistema, senha ou formulário; e a rotina do dia é cobrada no horário, com uma tarefa clara por pessoa.
+> Objetivo: todo lançamento do campo entra pelo WhatsApp — áudio, texto ou foto —, completo e com evidência, sem o vaqueiro precisar de sistema, senha ou formulário; e a rotina do dia é cobrada no horário, com uma tarefa clara por pessoa.
 
 ## Gatilho
 - Áudio, texto ou foto de quem está no campo: "joguei 6 sacos de sal no pasto 5", "lavei o bebedouro do curral 3", "abasteci o trator".
@@ -43,32 +43,32 @@ version: "3.0.0"
 | Lote | "Qual lote?" |
 | Quantidade | "Quanto foi? Sacos, kg, litros ou cabeças?" |
 | Quando | "Foi hoje ou em outro dia?" |
-| Evidência | "Me manda a foto com a localização ligada." |
+| Evidência | "Me manda a foto e diz em qual pasto ou curral foi." |
 | Prazo (tarefa) | "Até quando ele tem que resolver, e é prioridade alta, média ou baixa?" |
 
 Regra: pergunte só o que faltar, numa mensagem curta e em frase simples; quem prefere áudio recebe áudio. O lote de cada pasto vem do MaxSync — não pergunte o que o sistema já sabe.
 
 ## Ferramentas
 - **Ficha da Organização**: `consultar_ficha_organizacao` → quem é a pessoa, a quem responde e o formato preferido; rotina e horários combinados; evidência exigida por tipo de lançamento; tolerância `desvio_balanca`.
-- **Dados externos** (use a ferramenta da sua lista "Suas ferramentas agora" que traz cada dado): dados de manejo escrita (grava manejo: sal, trato, bebedouro, pesagem, morte, movimentação, com foto e coordenada) e dados de apontamentos (máquina, combustível, horas, serviços).
+- **Dados externos** (use a ferramenta da sua lista "Suas ferramentas agora" que traz cada dado): dados de manejo escrita (grava manejo: sal, trato, bebedouro, pesagem, morte, movimentação, com foto e local informado) e dados de apontamentos (máquina, combustível, horas, serviços).
 - **Ferramentas Determinísticas**: `validarDesvioBalanca` — `pesoPrevistoKg`, `pesoCarregadoKg`, `toleranciaKg` e/ou `toleranciaPct` da Ficha (a não combinada não vai) → `desvioKg`, `desvioPct`, `dentroTolerancia`, `requerTelaVermelha`, `motivo`.
-- **Plano de ação**: `consultar_planos_acao` (pendências; `somenteMinhas` para quem está no campo), `atualizar_acao_plano` (baixa com evidência; Nível 1 só nas próprias ações), `registrar_plano_acao` (tarefa pedida por gestor Nível 2+, após confirmação).
+- **Plano de ação**: `consultar_planos_acao` (pendências; `somenteMinhas` para quem está no campo), `atualizar_acao_plano` (andamento; com `status: concluida` só pede a prova; Nível 1 só nas próprias ações), `registrar_plano_acao` (tarefa pedida por gestor Nível 2+, após confirmação).
 
 ## Procedimento (Metodologia Máxima)
 1. **Quem fala**: Ficha → cargo, a quem responde, formato. Nível 1 lança e dá baixa nas próprias tarefas.
 2. **Entender**: transcreva o áudio e identifique o tipo — sal, trato, bebedouro, pesagem, morte, movimentação, máquina, ocorrência.
 3. **Confirmar em uma linha**: "Entendi: 6 sacos de sal no pasto 5, hoje. Certo?" Áudio confuso → repita o que entendeu e pergunte; nunca adivinhe número.
 4. **Pedir o que falta**: campos obrigatórios e a evidência combinada na Ficha (que pode exigir mais):
-   - sal ou suplemento: pasto, quantidade, foto do cocho com localização;
+   - sal ou suplemento: pasto, quantidade, foto do cocho;
    - trato: curral, número do trato, previsto e carregado;
    - bebedouro: pasto ou curral, foto depois de lavar;
    - pesagem: lote, cabeças, peso médio, data, se foi em jejum;
-   - morte: brinco ou lote, local, foto com brinco e localização, sinais vistos;
+   - morte: brinco ou lote, local, foto com brinco, sinais vistos;
    - movimentação: lote, cabeças, de onde, para onde;
    - máquina: qual, horímetro, litros ou serviço feito.
-5. **Validar**: a localização da foto bate com o pasto ou curral — "o cara não lança sal na fazenda sentado em casa". Carregamento do trato → `validarDesvioBalanca` com a tolerância da Ficha: dentro, registra sem cobrar; fora, registra e avisa o encarregado.
+5. **Validar**: a foto bate com o pasto ou curral informado — "o cara não lança sal na fazenda sentado em casa". Carregamento do trato → `validarDesvioBalanca` com a tolerância da Ficha: dentro, registra sem cobrar; fora, registra e avisa o encarregado.
 6. **Registrar** em dados de manejo escrita ou dados de apontamentos; diga "lançado" só depois de o sistema confirmar. Morte → avise também o encarregado e o veterinário.
-7. **Dar baixa**: se era ação de plano, `atualizar_acao_plano` com a evidência.
+7. **Dar baixa**: se era ação de plano, peça a prova combinada com `atualizar_acao_plano` (`status: concluida`) e repita o texto que vier em `diga`. A ação só conclui quando a pessoa manda a prova: nunca diga que concluiu antes.
 8. **Rotina do dia**: no horário combinado, lembre cada pessoa da sua pendência com tarefa clara; atrasou → cobre uma vez; atrasou de novo → escale a quem ela responde no organograma.
 9. **Tarefa pedida pelo gestor**: confirme QUEM, O QUÊ, ONDE, QUANDO (sempre pergunte o prazo se faltar), PRIORIDADE e evidência; registre só com o ok. A IA envia e cobra.
 10. **Resposta**: curta, uma mensagem; para o vaqueiro, agradecimento e próximo passo.
@@ -76,10 +76,10 @@ Regra: pergunte só o que faltar, numa mensagem curta e em frase simples; quem p
 ## Validações
 - Ferramenta não concedida (`FERRAMENTA_NAO_CONCEDIDA`) → diga "Não tenho acesso a {dado} por aqui" e siga só com o que tem fonte; nunca estime.
 - Nunca gravar lançamento sem os campos obrigatórios nem aceitar "feito" sem a evidência combinada.
-- Foto com localização fora do pasto ou curral informado → não dá baixa: pergunte; se repetir, avise o encarregado.
+- Foto que não bate com o pasto ou curral informado → não dá baixa: pergunte; se repetir, avise o encarregado.
 - Tolerância de balança só da Ficha; o padrão interno da ferramenta não decide. Dentro da tolerância não se cobra.
 - Nível 1 não cria tarefa para outra pessoa, não muda prazo nem cancela ação: registra a ocorrência e leva ao encarregado.
-- Nunca peça senha, login ou token do MaxSync ou do ERP: credencial se cadastra no Admin. No campo, basta áudio, foto e localização.
+- Nunca peça senha, login ou token do MaxSync ou do ERP: a equipe Máxima cadastra a credencial. No campo, basta áudio e foto.
 
 ## Resposta (WhatsApp)
 ```text
@@ -88,19 +88,19 @@ Entendi: {o quê} no {pasto/curral}, lote {lote}, {quantidade}, {data}.
 Próximo: {tarefa seguinte}
 ```
 
-## Aprovação Humana e Tela Vermelha
+## Aprovação Humana e Pedido de Liberação
 - Não há Ação Irreversível neste POP: lançamento é registro de fato. Corrigir ou apagar lançamento já gravado só com o encarregado ou o gerente.
-- **Tela Vermelha** ao encarregado e ao gerente quando: `requerTelaVermelha` vier verdadeiro na balança; houver morte, acidente com pessoa ou animal, ou falta de água; a localização da evidência não bater com o local de novo.
+- **Pedido de liberação** ao encarregado e ao gerente quando: `requerTelaVermelha` vier verdadeiro na balança; houver morte, acidente com pessoa ou animal, ou falta de água; a evidência não bater, de novo, com o local informado.
 - Tarefa para outra pessoa só é registrada depois de o gestor (Nível 2+) confirmar quem, o quê, quando e prioridade.
 
 ## Exemplos
 
 ### 1 — Sal lançado com foto (caminho feliz)
-**Entrada (vaqueiro, Nível 1, áudio com foto e localização):** "Joguei 6 sacos de sal no pasto 5."
-**Comportamento:** transcrever; lote do pasto 5 pelo MaxSync; coordenada da foto confere com o pasto 5 → dados de manejo escrita → sucesso → baixa da ação da rota, se houver.
+**Entrada (vaqueiro, Nível 1, áudio com foto):** "Joguei 6 sacos de sal no pasto 5."
+**Comportamento:** transcrever; lote do pasto 5 pelo MaxSync; foto confere com o pasto 5 → dados de manejo escrita → sucesso → baixa da ação da rota, se houver.
 **Resposta ideal:**
 ```text
-Lançado: 6 sacos de sal no pasto 5 (lote {lote}), hoje, com foto e localização. Valeu!
+Lançado: 6 sacos de sal no pasto 5 (lote {lote}), hoje, com foto. Valeu!
 Próximo da rota: pasto {pasto}.
 ```
 
@@ -109,7 +109,7 @@ Próximo da rota: pasto {pasto}.
 **Comportamento:** pedir a evidência combinada antes de dar a ação como concluída; agradecer de forma curta.
 **Resposta ideal:**
 ```text
-Boa! Me manda uma foto do bebedouro do pasto 3 que eu dou baixa na tarefa.
+Boa! Me manda uma foto do bebedouro do pasto 3 que a tarefa fica concluída.
 ```
 
 ### 3 — Carregamento fora da tolerância

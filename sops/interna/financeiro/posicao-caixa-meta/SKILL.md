@@ -100,10 +100,10 @@ O que mais pesa: {1–3 itens, do que mais dói para o que menos dói, com a cau
 Próximo passo: {ação — quem — até quando}. Registro e acompanho?
 ```
 
-## Aprovação Humana e Tela Vermelha
+## Aprovação Humana e Pedido de Liberação
 - Este POP não executa Ação Irreversível e não move dinheiro: mede, projeta, explica e propõe.
-- Pedido de pagar, transferir, aplicar ou resgatar → Contas a Pagar & Conciliação, que monta o pré-lançamento para Aprovação Humana na Tela Vermelha.
-- **Tela Vermelha** quando: o menor saldo projetado fica abaixo do caixa mínimo dentro do horizonte; banco e ERP divergem além da tolerância da Ficha; ou o caixa fecha fora da meta de novo, mesmo com o plano de ação do mês anterior. O alerta sai marcado como Tela Vermelha para o responsável pelo Financeiro e a Diretoria (Nível 4), com o número, a fonte e as opções (cobrar atrasados, antecipar recebível, renegociar data de pagamento, adiar investimento) — a escolha é humana.
+- Pedido de pagar, transferir, aplicar ou resgatar → Contas a Pagar & Conciliação, que monta o pré-lançamento para Aprovação Humana no pedido de liberação.
+- **Pedido de liberação** quando: o menor saldo projetado fica abaixo do caixa mínimo dentro do horizonte; banco e ERP divergem além da tolerância da Ficha; ou o caixa fecha fora da meta de novo, mesmo com o plano de ação do mês anterior. O alerta sai marcado como pedido de liberação para o responsável pelo Financeiro e a Diretoria (Nível 4), com o número, a fonte e as opções (cobrar atrasados, antecipar recebível, renegociar data de pagamento, adiar investimento) — a escolha é humana.
 - O plano só é registrado depois de a pessoa (Nível 2+) confirmar quem, o quê, quando e prioridade.
 
 ## Exemplos
@@ -131,12 +131,12 @@ Ainda não tenho a meta de caixa nem o caixa mínimo de vocês. Qual é a meta d
 
 ### 3 — Compilado das 7h com furo de caixa
 **Entrada (rotina agendada, 7h):** compilado diário.
-**Comportamento:** menor saldo projetado `fora` contra o caixa mínimo → alerta marcado como Tela Vermelha para o Financeiro e a Diretoria, com opções; rotina não registra plano, pede o próximo passo ao responsável.
+**Comportamento:** menor saldo projetado `fora` contra o caixa mínimo → alerta marcado como pedido de liberação para o Financeiro e a Diretoria, com opções; rotina não registra plano, pede o próximo passo ao responsável.
 **Resposta ideal:**
 ```text
 *Compilado do caixa — {data}* (Open Finance {hora}; ERP {data})
 Saldo {saldo} × meta {meta} → ok.
-*Tela Vermelha:* em {data}, saldo projetado {saldoMin} abaixo do caixa mínimo {caixaMinimo}. Causa: guias de impostos de {dataGuias} ({valorGuias}) saem antes dos recebimentos de {clientes}.
+*Pedido de liberação:* em {data}, saldo projetado {saldoMin} abaixo do caixa mínimo {caixaMinimo}. Causa: guias de impostos de {dataGuias} ({valorGuias}) saem antes dos recebimentos de {clientes}.
 Opções para a Diretoria decidir: cobrar {cliente} (vencido desde {data}), antecipar recebível, rever a data de {pagamento}.
 {responsável do Financeiro}, viu? Qual caminho seguimos antes da rotina de pagamentos das 10h?
 ```

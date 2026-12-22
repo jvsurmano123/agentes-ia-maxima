@@ -29,6 +29,10 @@ export const PLUGGY_TOOL_IDS = {
 
 export const PLUGGY_MIN_NIVEL_PAGAMENTO = 3;
 
+/** Sem o nome de quem recebe, ninguém pode decidir: o pedido de liberação não é aberto. */
+export const RECEBEDOR_SEM_NOME = "RECEBEDOR_SEM_NOME";
+const PRAZO_DO_RECEBEDOR_MS = 5_000;
+
 export const PluggyGrantConfigSchema = z.object({
   baseUrl: z.string().url().default("https://api.pluggy.ai"),
   itemIds: z.array(z.string().min(1)).default([]),
@@ -97,6 +101,8 @@ export interface PluggyClient {
     page?: number;
     pageSize?: number;
   }): Promise<PluggyTransactionsPage>;
+  /** Recebedor cadastrado. Só leitura. */
+  getRecipient(recipientId: string): Promise<{ name?: string | null }>;
   createPaymentRequest(input: PluggyPaymentRequestInput): Promise<PluggyPaymentRequest>;
 }
 
@@ -166,6 +172,9 @@ export function createPluggyHttpClient(options: PluggyHttpClientOptions): Pluggy
       const data = await call<PluggyTransactionsPage>(`/transactions?${qs.toString()}`);
       return { results: data?.results ?? [], total: data?.total, page: data?.page, totalPages: data?.totalPages };
     },
+    async getRecipient(recipientId) {
+      return call<{ name?: string | null }>(`/payments/recipients/${encodeURIComponent(recipientId)}`);
+    },
     async createPaymentRequest(input) {
       return call<PluggyPaymentRequest>(`/payments/requests`, { method: "POST", body: input });
     },
@@ -175,6 +184,7 @@ export function createPluggyHttpClient(options: PluggyHttpClientOptions): Pluggy
 export interface PluggyAdapterOptions extends AdapterBaseOptions {
   client?: PluggyClient;
   now?: () => Date;
+  prazoDoRecebedorMs?: number;
 }
 
 const DateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use o formato AAAA-MM-DD");
@@ -415,13 +425,29 @@ export function createPluggyTools(options: PluggyAdapterOptions): AdapterBuildRe
           statusPluggy: request.status ?? null,
           mensagemUsuario:
             "Pagamento NÃO executado pela plataforma. A solicitação foi criada e precisa ser confirmada " +
-            "pelo titular diretamente no app do banco pelo link informado.",
+            "pelo titular diretamente no app do banco, pelo endereço de confirmação informado.",
         };
       } catch (error) {
         return asToolError(error);
       }
     },
   });
+
+  async function nomeDoRecebedor(recipientId: string): Promise<string | null> {
+    let relogio: ReturnType<typeof setTimeout> | undefined;
+    const prazo = new Promise<null>((resolve) => {
+      relogio = setTimeout(() => resolve(null), options.prazoDoRecebedorMs ?? PRAZO_DO_RECEBEDOR_MS);
+    });
+    const leitura = pluggy.getRecipient(recipientId).then(
+      (r) => (typeof r?.name === "string" && /[a-zà-ÿ]{2}/i.test(r.name) ? r.name.trim() : null),
+      () => null,
+    );
+    try {
+      return await Promise.race([leitura, prazo]);
+    } finally {
+      clearTimeout(relogio);
+    }
+  }
 
   const iniciarPagamento = withHitlGuard(
     iniciarPagamentoRaw,
@@ -431,6 +457,9 @@ export function createPluggyTools(options: PluggyAdapterOptions): AdapterBuildRe
       acaoIrreversivel: "pagamento_bancario",
       minNivelAprovador: 4,
       descricaoAcao: "pagamento bancário via Open Finance",
+      lerDestino: async (input) =>
+        (await nomeDoRecebedor(String((input as { recipientId?: unknown }).recipientId))) ??
+        toolError(RECEBEDOR_SEM_NOME, "O nome de quem vai receber não foi confirmado no cadastro do banco. O pedido de liberação não foi aberto e nada foi feito."),
     },
     {
       ...(options.hitl ?? {}),

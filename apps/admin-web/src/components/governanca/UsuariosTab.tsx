@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { KeyRound, Loader2, Pencil, Plus, RefreshCw, ShieldCheck, Trash2, UserCog, Users } from "lucide-react";
-import type { PapelResponse, Unidade, UsuarioComPapeis } from "@maxima/shared-types";
+import { mascararContato, type PapelResponse, type Unidade, type UsuarioComPapeis } from "@maxima/shared-types";
 import { Modal } from "@/components/Modal";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { ErrorAlert, resumoErro } from "@/components/ErrorAlert";
@@ -11,11 +11,16 @@ import { useOrg } from "@/components/OrgContext";
 import { useToast } from "@/components/Toast";
 import { api } from "@/lib/api";
 import { DESCRICOES_NIVEL, NIVEIS_PERMISSAO, ROTULOS_NIVEL_CURTO } from "@/lib/labels";
+import { corpoDaEdicao, temTelefone } from "@/lib/mudancas";
 import type { ApiErrorInfo, NivelPermissao } from "@/lib/types";
 import { lerPedidoCadastro } from "@/lib/whatsapp-grupos";
 import { RemoverDosGruposDialog, type PedidoRemocaoGrupos } from "@/components/whatsapp/RemoverDosGruposDialog";
+import { MudancasPendentes } from "./MudancasPendentes";
 import { LinhasCarregando } from "./OrganizacoesTab";
+import { PedirMudancaModal, type PedidoMudanca } from "./PedirMudancaModal";
 
+const MUDANCAS_DE_PESSOA = ["telefone", "nivel4"] as const;
+const SO_NIVEL_4 = "Só quem tem Nível 4 da Máxima pode pedir.";
 const MOTIVO_OFFLINE = "mastra-server indisponível — editar Usuários e Papéis fica bloqueado.";
 
 function inicial(nome: string): string {
@@ -35,7 +40,7 @@ type EstadoUsuarioModal =
   | null;
 
 export function UsuariosTab() {
-  const { activeOrg, organizacoes, setActiveOrgId, source } = useOrg();
+  const { activeOrg, organizacoes, setActiveOrgId, source, nivel4Interno } = useOrg();
   const toast = useToast();
   const router = useRouter();
   const params = useSearchParams();
@@ -54,6 +59,8 @@ export function UsuariosTab() {
   const [apagandoUsuario, setApagandoUsuario] = useState<UsuarioComPapeis | null>(null);
   const [apagandoPapel, setApagandoPapel] = useState<PapelResponse | null>(null);
   const [gerenciando, setGerenciando] = useState<UsuarioComPapeis | null>(null);
+  const [pedido, setPedido] = useState<PedidoMudanca | null>(null);
+  const [versaoMudancas, setVersaoMudancas] = useState(0);
   const [alternando, setAlternando] = useState<Set<string>>(() => new Set());
 
   const carregar = useCallback(async () => {
@@ -96,6 +103,16 @@ export function UsuariosTab() {
     setUsuarioModal({ modo: "criar", preenchido: { nome: pedido.nome, telefone: pedido.telefone } });
     router.replace("/governanca?tab=usuarios", { scroll: false });
   }, [params, activeOrg.id, organizacoes, setActiveOrgId, router, toast]);
+
+  // Atalho de "Sem destino": `?usuario=<id>` leva o foco à linha da pessoa.
+  const procurado = params.get("usuario");
+  const carregou = usuarios !== null;
+  useEffect(() => {
+    if (!procurado || !carregou) return;
+    const linha = document.querySelector<HTMLElement>(`[data-usuario-id="${CSS.escape(procurado)}"]`);
+    linha?.scrollIntoView({ block: "center" });
+    linha?.focus({ preventScroll: true });
+  }, [procurado, carregou]);
 
   // Mantém o modal de Papéis sincronizado com a lista recarregada.
   useEffect(() => {
@@ -187,8 +204,21 @@ export function UsuariosTab() {
     );
   }
 
+  function pedirNivel4(usuario: UsuarioComPapeis, papel?: PapelResponse) {
+    setUsuarioModal(null);
+    setGerenciando(null);
+    setPedido({ tipo: "nivel4", pessoa: usuario, papeis: papel ? [papel] : papeisOrdenados.filter((item) => item.nivelPermissao === 4) });
+  }
+
   return (
     <>
+      <MudancasPendentes
+        key={versaoMudancas}
+        orgId={orgId}
+        tipos={MUDANCAS_DE_PESSOA}
+        offline={offline}
+        onMudou={() => void carregar()}
+      />
       <section className="section">
         <div className="section-head">
           <div className="grow">
@@ -223,8 +253,9 @@ export function UsuariosTab() {
             ordenados.map((usuario) => (
               <div
                 key={usuario.id}
-                className="card-row is-compact"
+                className={`card-row is-compact${procurado === usuario.id ? " is-procurado" : ""}`}
                 data-usuario-id={usuario.id}
+                tabIndex={-1}
                 style={usuario.ativo ? undefined : { opacity: 0.6 }}
               >
                 <span className="op-user-avatar" style={{ width: 30, height: 30, fontSize: 12 }} aria-hidden="true">
@@ -246,7 +277,7 @@ export function UsuariosTab() {
                     {!usuario.ativo ? <span className="badge">Inativo</span> : null}
                   </div>
                   <div className="card-row-desc truncate">
-                    <span className="mono">{usuario.telefoneWhatsapp || "—"}</span>
+                    <span className="mono">{usuario.telefoneWhatsapp ? mascararContato(usuario.telefoneWhatsapp) : "Sem WhatsApp"}</span>
                     {usuario.email ? ` · ${usuario.email}` : ""}
                     {usuario.authUserId ? (
                       <span className="text-3" title="Vinculado a uma conta do Supabase Auth">
@@ -388,6 +419,12 @@ export function UsuariosTab() {
         estado={usuarioModal}
         orgId={orgId}
         offline={offline}
+        podePedir={nivel4Interno}
+        onPedirTroca={(usuario) => {
+          setUsuarioModal(null);
+          setPedido({ tipo: "telefone", pessoa: usuario, telefoneAtual: usuario.telefoneWhatsapp });
+        }}
+        onPedirNivel4={(usuario) => pedirNivel4(usuario)}
         onClose={() => setUsuarioModal(null)}
         onSalvo={(titulo, nome, desativado) => {
           setUsuarioModal(null);
@@ -498,10 +535,26 @@ export function UsuariosTab() {
         papeis={papeisOrdenados}
         nomeUnidade={nomeUnidade}
         offline={offline}
+        podePedir={nivel4Interno}
+        onPedirNivel4={pedirNivel4}
         onClose={() => setGerenciando(null)}
         onAlterado={(mensagem) => {
           toast.success(mensagem);
           void carregar();
+        }}
+      />
+      <PedirMudancaModal
+        pedido={pedido}
+        orgId={orgId}
+        offline={offline}
+        onClose={() => {
+          setPedido(null);
+          setVersaoMudancas((valor) => valor + 1);
+        }}
+        onPedida={() => {
+          setPedido(null);
+          setVersaoMudancas((valor) => valor + 1);
+          toast.success("Mudança pedida", "Falta outro operador confirmar.");
         }}
       />
     </>
@@ -515,12 +568,18 @@ function UsuarioModal({
   estado,
   orgId,
   offline,
+  podePedir,
+  onPedirTroca,
+  onPedirNivel4,
   onClose,
   onSalvo,
 }: {
   estado: EstadoUsuarioModal;
   orgId: string;
   offline: boolean;
+  podePedir: boolean;
+  onPedirTroca: (usuario: UsuarioComPapeis) => void;
+  onPedirNivel4: (usuario: UsuarioComPapeis) => void;
   onClose: () => void;
   /** `desativado`: o Usuário estava ativo e foi desativado nesta edição. */
   onSalvo: (titulo: string, nome: string, desativado?: { id: string; nome: string }) => void;
@@ -533,13 +592,15 @@ function UsuarioModal({
   const [erroApi, setErroApi] = useState<ApiErrorInfo | null>(null);
   const [enviando, setEnviando] = useState(false);
   const editando = estado?.modo === "editar";
+  const cadastrado = estado?.modo === "editar" ? estado.usuario : null;
+  const telefoneTravado = cadastrado !== null && temTelefone(cadastrado);
 
   useEffect(() => {
     if (!estado) return;
     const usuario = estado.modo === "editar" ? estado.usuario : null;
     const preenchido = estado.modo === "criar" ? estado.preenchido : undefined;
     setNome(usuario?.nome ?? preenchido?.nome ?? "");
-    setTelefone(usuario?.telefoneWhatsapp ?? preenchido?.telefone ?? "");
+    setTelefone(usuario ? "" : (preenchido?.telefone ?? ""));
     setEmail(usuario?.email ?? "");
     setAtivo(usuario?.ativo ?? true);
     setErroLocal(null);
@@ -553,7 +614,8 @@ function UsuarioModal({
     const telefoneLimpo = telefone.replace(/[^\d+]/g, "");
     const emailLimpo = email.trim();
     if (nomeLimpo.length < 2) return setErroLocal("Informe o nome com pelo menos 2 caracteres.");
-    if (telefoneLimpo.replace(/\D/g, "").length < 10) {
+    const semTelefone = estado.modo === "editar" && !telefoneLimpo;
+    if (!semTelefone && telefoneLimpo.replace(/\D/g, "").length < 10) {
       return setErroLocal("Informe o WhatsApp com DDI e DDD, ex.: 5565999990000.");
     }
     if (emailLimpo && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailLimpo)) return setErroLocal("E-mail inválido.");
@@ -562,12 +624,11 @@ function UsuarioModal({
     setEnviando(true);
     const resposta =
       estado.modo === "editar"
-        ? await api.atualizarUsuario(orgId, estado.usuario.id, {
-            nome: nomeLimpo,
-            telefoneWhatsapp: telefoneLimpo,
-            email: emailLimpo || null,
-            ativo,
-          })
+        ? await api.atualizarUsuario(
+            orgId,
+            estado.usuario.id,
+            corpoDaEdicao(estado.usuario, { nome: nomeLimpo, telefone: telefoneLimpo, email: emailLimpo, ativo }),
+          )
         : await api.criarUsuario(orgId, { nome: nomeLimpo, telefoneWhatsapp: telefoneLimpo, ...(emailLimpo ? { email: emailLimpo } : {}) });
     setEnviando(false);
     if (!resposta.ok) {
@@ -624,22 +685,62 @@ function UsuarioModal({
             data-autofocus
           />
         </div>
-        <div className="field">
-          <label htmlFor="usuario-telefone" className="field-label">
-            WhatsApp <span className="req">*</span>
-          </label>
-          <input
-            id="usuario-telefone"
-            className="input input-mono"
-            inputMode="tel"
-            value={telefone}
-            onChange={(event) => setTelefone(event.target.value)}
-            placeholder="5565999990000"
-            disabled={enviando}
-            autoComplete="off"
-          />
-          <p className="field-hint">Somente números, com DDI (55) e DDD.</p>
-        </div>
+        {cadastrado && telefoneTravado ? (
+          <div className="field">
+            <span className="field-label">WhatsApp</span>
+            <span className="gov-pedir">
+              <span className="mono">{mascararContato(cadastrado.telefoneWhatsapp)}</span>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => onPedirTroca(cadastrado)}
+                disabled={enviando || offline || !podePedir}
+                aria-describedby="usuario-telefone-dica"
+              >
+                Verificar ou trocar número
+              </button>
+            </span>
+            <p className="field-hint" id="usuario-telefone-dica">
+              {podePedir ? "Trocar o número pede dois operadores." : SO_NIVEL_4}
+            </p>
+          </div>
+        ) : (
+          <div className="field">
+            <label htmlFor="usuario-telefone" className="field-label">
+              WhatsApp {cadastrado ? null : <span className="req">*</span>}
+            </label>
+            <input
+              id="usuario-telefone"
+              className="input input-mono"
+              inputMode="tel"
+              value={telefone}
+              onChange={(event) => setTelefone(event.target.value)}
+              placeholder="5565999990000"
+              disabled={enviando}
+              autoComplete="off"
+            />
+            <p className="field-hint">Somente números, com DDI (55) e DDD.</p>
+          </div>
+        )}
+        {cadastrado && cadastrado.maxNivelPermissao !== 4 ? (
+          <div className="field">
+            <span className="field-label">Nível 4</span>
+            <span className="gov-pedir">
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => onPedirNivel4(cadastrado)}
+                disabled={enviando || offline || !podePedir}
+                aria-describedby="usuario-nivel4-dica"
+              >
+                Pedir Nível 4
+              </button>
+            </span>
+            <p className="field-hint" id="usuario-nivel4-dica">
+              {podePedir ? "Quem tem Nível 4 aprova pedidos. Pede dois operadores." : SO_NIVEL_4}
+            </p>
+          </div>
+        ) : null}
         <div className="field">
           <label htmlFor="usuario-email" className="field-label">
             E-mail
@@ -721,6 +822,8 @@ function PapelModal({
     setErroApi(null);
   }, [estado]);
 
+  const subidaTravada = estado?.modo === "editar" && estado.papel.nivelPermissao !== 4 && usuariosComPapel > 0;
+
   // Unidades do escopo que não estão mais na lista (ex.: desativadas/removidas) continuam visíveis para poder desmarcar.
   const opcoesUnidade = useMemo(() => {
     const conhecidas = new Set(unidades.map((unidade) => unidade.id));
@@ -783,7 +886,7 @@ function PapelModal({
           ? usuariosComPapel > 0
             ? `As alterações valem imediatamente para ${usuariosComPapel} ${usuariosComPapel === 1 ? "Usuário" : "Usuários"} com este Papel.`
             : "Nenhum Usuário tem este Papel no momento."
-          : "Papéis concedem um Nível de Permissão. Nível 4 aprova Ações Irreversíveis nas Telas Vermelhas."
+          : "Papéis concedem um Nível de Permissão. Nível 4 aprova Ações Irreversíveis nos Pedidos de liberação."
       }
       size="md"
       onClose={() => (enviando ? undefined : onClose())}
@@ -832,13 +935,16 @@ function PapelModal({
                   name="papel-nivel"
                   checked={nivel === item}
                   onChange={() => setNivel(item)}
-                  disabled={enviando}
+                  disabled={enviando || (item === 4 && subidaTravada)}
                 />
                 <span className="fw-500">{ROTULOS_NIVEL_CURTO[item]}</span>
                 <span className="text-3 truncate">{DESCRICOES_NIVEL[item]}</span>
               </label>
             ))}
           </div>
+          {subidaTravada ? (
+            <p className="field-hint">Este Papel já tem pessoas. Para dar Nível 4, use “Pedir Nível 4” em cada uma.</p>
+          ) : null}
         </div>
         <div className="field">
           <span className="field-label">Unidades</span>
@@ -876,6 +982,8 @@ function GerenciarPapeisModal({
   papeis,
   nomeUnidade,
   offline,
+  podePedir,
+  onPedirNivel4,
   onClose,
   onAlterado,
 }: {
@@ -884,6 +992,8 @@ function GerenciarPapeisModal({
   papeis: PapelResponse[];
   nomeUnidade: Map<string, string>;
   offline: boolean;
+  podePedir: boolean;
+  onPedirNivel4: (usuario: UsuarioComPapeis, papel: PapelResponse) => void;
   onClose: () => void;
   onAlterado: (mensagem: string) => void;
 }) {
@@ -955,20 +1065,37 @@ function GerenciarPapeisModal({
                     <div className="card-row-desc truncate">{escopo}</div>
                   </div>
                   <span className="card-row-control">
-                    <button
-                      type="button"
-                      className={`btn btn-sm${tem ? " btn-danger-text" : ""}`}
-                      onClick={() => void alternar(papel)}
-                      disabled={offline || pendente !== null}
-                    >
-                      {pendente === papel.id ? <Loader2 size={12} className="spin" /> : null}
-                      {tem ? "Revogar" : "Atribuir"}
-                    </button>
+                    {papel.nivelPermissao === 4 && !tem ? (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => usuario && onPedirNivel4(usuario, papel)}
+                        disabled={offline || pendente !== null || !podePedir}
+                        aria-describedby={podePedir ? undefined : "papeis-nivel4-dica"}
+                      >
+                        Pedir Nível 4
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className={`btn btn-sm${tem ? " btn-danger-text" : ""}`}
+                        onClick={() => void alternar(papel)}
+                        disabled={offline || pendente !== null}
+                      >
+                        {pendente === papel.id ? <Loader2 size={12} className="spin" /> : null}
+                        {tem ? "Revogar" : "Atribuir"}
+                      </button>
+                    )}
                   </span>
                 </div>
               );
             })}
           </div>
+        )}
+        {podePedir ? null : (
+          <p className="field-hint" id="papeis-nivel4-dica">
+            Nível 4: {SO_NIVEL_4}
+          </p>
         )}
       </div>
     </Modal>

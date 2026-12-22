@@ -64,4 +64,36 @@ describe("função publicada na Vercel", () => {
       semBanco: 500,
     });
   }, 120_000);
+
+  it("o pacote publicado gera um PDF: fontes no próprio arquivo e bibliotecas achadas a partir do servidor", () => {
+    const saida = "dist/prova-pdf.mjs";
+    const arquivo = path.join(app, saida);
+    try {
+      const build = node("scripts/build-vercel.mjs", "../../packages/pdf-reports/src/index.ts", saida);
+      expect(build.status, build.stderr).toBe(0);
+
+      const dados = {
+        organizacao: "Fazenda Exemplo São João", versao: 1, assunto: "Pagamento da ração", acao: "Pagar a ração",
+        processoDeOrigem: "Contas a pagar", abertoEm: "2026-12-12T10:40", motivo: { texto: "Pagamento precisa de liberação." },
+        limites: [], evidencias: [], riscoSeFizer: [], riscoSeNaoFizer: [], responsaveis: [{ nome: "João Exemplo", papel: "Dono" }],
+        liberacoesNecessarias: 1, liberacoesQueFaltam: 1, prazo: "2026-12-12T22:40", historico: [],
+      };
+      const script = `const m = await import(${JSON.stringify(pathToFileURL(arquivo).href)});
+        const { createRequire } = await import("node:module");
+        const carregadas = () => Object.keys(createRequire(import.meta.url).cache).some((arquivo) => arquivo.includes("pdf-lib"));
+        const antes = carregadas();
+        const { nomeArquivo, bytes } = await m.gerarDetalhesDoPedido(${JSON.stringify(dados)}, "2026-12-12T10:52");
+        process.stdout.write(JSON.stringify({ nomeArquivo, inicio: Buffer.from(bytes.slice(0, 5)).toString(), comFontes: bytes.length > 10_000, antes, depois: carregadas() }));`;
+      const carga = node("--input-type=module", "--eval", script);
+      expect(carga.status, carga.stderr).toBe(0);
+      expect(JSON.parse(carga.stdout)).toEqual({
+        nomeArquivo: "Max_DetalhesDoPedido_FazendaExemploSaoJoao_20261212_v1.pdf", inicio: "%PDF-", comFontes: true,
+        // As bibliotecas só entram na memória quando alguém pede o documento.
+        antes: false, depois: true,
+      });
+    } finally {
+      rmSync(arquivo, { force: true });
+      rmSync(`${arquivo}.map`, { force: true });
+    }
+  }, 120_000);
 });

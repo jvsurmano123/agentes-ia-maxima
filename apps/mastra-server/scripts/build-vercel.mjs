@@ -5,11 +5,13 @@ import { build } from "esbuild";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const appRoot = resolve(here, "..");
-const outFile = resolve(appRoot, "dist/vercel-entry.mjs");
+// Sem argumentos, gera a função publicada. O teste passa outra entrada para conferir um pacote com as mesmas regras.
+const [entrada = "src/vercel-entry.ts", saida = "dist/vercel-entry.mjs"] = process.argv.slice(2);
+const outFile = resolve(appRoot, saida);
 mkdirSync(dirname(outFile), { recursive: true });
 
 await build({
-  entryPoints: [resolve(appRoot, "src/vercel-entry.ts")],
+  entryPoints: [resolve(appRoot, entrada)],
   outfile: outFile,
   bundle: true,
   format: "esm",
