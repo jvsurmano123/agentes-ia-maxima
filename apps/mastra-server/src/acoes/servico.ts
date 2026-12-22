@@ -15,19 +15,21 @@ import {
   type ProvaAcao,
   type TipoProvaCombinada,
 } from "@maxima/shared-types";
-import { formatarDataHora, limparCampo } from "../conversa/texto.js";
+import { formatarDataHora, formatarPrazo, limparCampo } from "../conversa/texto.js";
 import { carregarFicha } from "../metodologia/ficha.js";
 import { atualizarAcaoNaEdicao, fusoDaOrganizacao } from "../metodologia/plano-acao.js";
 import type { Porteiro } from "../porteiro/porta.js";
-import { codigoDaAcao } from "./comandos.js";
+import { codigoDaAcao, codigoDoPedido } from "./comandos.js";
 import type { GuardaDeProvas } from "./guarda.js";
 import { cargoDe, gestorDe, NIVEL_DE_GESTOR, superioresDe } from "./pessoas.js";
 import { capturarProva, idDaMensagem, perguntarAoModelo, type BaixarMidia, type DuvidaDoModelo, type FalhaDoArquivo } from "./prova.js";
-import { TEXTOS_DE_ACAO } from "./textos.js";
+import { TEXTOS_DE_ACAO, type SituacaoDoAviso } from "./textos.js";
 
 export interface AvisoDeAcao {
   organizationId: string;
   usuarioId: string;
+  /** Quem é da equipe Máxima mora em outra Organização. */
+  organizacaoDaPessoa?: string;
   acao: AcaoRef;
   texto: string;
   /** Uma linha, para quando o aviso espera e sai junto com outros. */
@@ -35,17 +37,18 @@ export interface AvisoDeAcao {
   chave: string;
   correlationId: string;
 }
-/** `false` = com certeza não chega agora: a resposta não pode dizer que avisou. */
-export type AvisarPessoa = (aviso: AvisoDeAcao) => Promise<boolean>;
+/** Quem responde à pessoa só diz que avisou com `enviado`. `ate: null` = guardado, sem saber até quando. */
+export type ResultadoDoAviso = { tipo: "enviado" } | { tipo: "adiado"; ate: Date | null } | { tipo: "incerto" } | { tipo: "nao_saiu" };
+export type AvisarPessoa = (aviso: AvisoDeAcao) => Promise<ResultadoDoAviso>;
 
 /** Aviso pela única porta de saída. Fora do horário fica adiado e sai depois. */
 export const avisoPeloPorteiro =
   (porteiro: Pick<Porteiro, "enviar">): AvisarPessoa =>
-  async ({ organizationId, usuarioId, acao, texto, assunto, chave, correlationId }) => {
+  async ({ organizationId, usuarioId, organizacaoDaPessoa, acao, texto, assunto, chave, correlationId }) => {
     const r = await porteiro.enviar({
       organizationId,
       classe: "aviso_sistema",
-      destino: { tipo: "pessoa", usuarioId },
+      destino: { tipo: "pessoa", usuarioId, ...(organizacaoDaPessoa ? { organizacaoDaPessoa } : {}) },
       conteudo: { texto, assunto },
       sensivel: false,
       nivelMinimo: 0,
@@ -53,8 +56,26 @@ export const avisoPeloPorteiro =
       origem: `acao:${acao.planoId}/${acao.acaoId}`,
       correlationId,
     });
-    return r.tipo === "enviado" || r.tipo === "adiado" || (r.tipo === "duplicado" && r.entrega !== "falhou");
+    switch (r.tipo) {
+      case "enviado":
+      case "incerto":
+        return { tipo: r.tipo };
+      case "adiado":
+        return { tipo: "adiado", ate: r.ate };
+      case "duplicado":
+        if (r.entrega === "aceita") return { tipo: "enviado" };
+        if (r.entrega === null) return { tipo: "adiado", ate: null };
+        return { tipo: r.entrega === "falhou" || r.entrega === "cancelada" ? "nao_saiu" : "incerto" };
+      default:
+        return { tipo: "nao_saiu" };
+    }
   };
+
+/** Manda e diz o que houve, já em palavras. Falha na porta = não saiu. */
+async function avisar(deps: DepsDoServico, { agora }: Pick<QuemAge, "agora">, { fuso }: Pick<CadastroDaOrganizacao, "fuso">, aviso: AvisoDeAcao): Promise<SituacaoDoAviso> {
+  const r = await deps.avisar(aviso).catch((): ResultadoDoAviso => ({ tipo: "nao_saiu" }));
+  return r.tipo === "adiado" ? { tipo: "adiado", quando: r.ate && formatarPrazo(r.ate, agora, fuso) } : r;
+}
 
 export interface DepsDoServico {
   store: GovernanceStore;
@@ -159,19 +180,20 @@ function trocarDono(e: EdicaoAcoes, ref: AcaoRef, para: string, por: string, { f
 export interface PedidoFeito {
   tipo: "pedido";
   gestor: string | null;
-  avisado: boolean;
+  /** Do gestor ou, sem ele, da equipe Máxima. */
+  aviso: SituacaoDoAviso;
 }
 export type ResultadoDaProva = { tipo: "concluida" } | { tipo: "recusada" } | { tipo: "nao_encontrada" } | { tipo: "arquivo"; motivo: FalhaDoArquivo } | PedidoFeito;
-export type ResultadoDaMudanca = { tipo: "feita"; avisado: boolean } | { tipo: "nao_encontrada" } | PedidoFeito;
+export type ResultadoDaMudanca = { tipo: "feita"; aviso: SituacaoDoAviso | null } | { tipo: "nao_encontrada" } | PedidoFeito;
 export type ResultadoDaDecisao =
   | { tipo: "nao_encontrado" }
   | { tipo: "encerrado" }
-  | { tipo: "decidido"; pedido: PedidoAcao; solicitante: string; avisado: boolean };
+  | { tipo: "decidido"; pedido: PedidoAcao; solicitante: string; aviso: SituacaoDoAviso };
 
 const DUVIDAS: Readonly<Record<MotivoDuvida, string>> = {
   tipo_diferente: "não é o tipo de prova combinado",
   tipo_indefinido: "não sei conferir sozinho o que foi combinado",
-  repetida: "já foi usada em outra ação",
+  repetida: "já foi mandada antes, nesta ou em outra ação",
   anterior: "é de antes de a ação existir",
   modelo: "o conteúdo pode não ser desta ação",
 };
@@ -208,19 +230,90 @@ async function avisarGestor(
   pedido: PedidoAcao,
   d: { codigo: number; acao: AcaoPlano; prova: ProvaAcao | null; cadastro: CadastroDaOrganizacao },
 ): Promise<PedidoFeito> {
-  if (!pedido.gestorId) return { tipo: "pedido", gestor: null, avisado: false };
-  const avisado = await deps
-    .avisar({
-      organizationId: quem.organizationId,
-      usuarioId: pedido.gestorId,
-      acao: { planoId: pedido.planoId, acaoId: pedido.acaoId },
-      texto: textoDoPedido(pedido, d),
-      assunto: `${quem.nome} espera sua resposta sobre a ${codigoDaAcao(d.codigo)}`,
-      chave: `acoes:pedido:${pedido.id}`,
-      correlationId: quem.correlationId,
-    })
-    .catch(() => false);
-  return { tipo: "pedido", gestor: nomeDe(pedido.gestorId, d.cadastro.usuarios), avisado };
+  if (!pedido.gestorId) return { tipo: "pedido", gestor: null, aviso: await avisarMaxima(deps, quem, pedido, d) };
+  const aviso = await avisar(deps, quem, d.cadastro, {
+    organizationId: quem.organizationId,
+    usuarioId: pedido.gestorId,
+    acao: { planoId: pedido.planoId, acaoId: pedido.acaoId },
+    texto: textoDoPedido(pedido, d),
+    assunto: `${quem.nome} espera sua resposta sobre a ${codigoDaAcao(d.codigo)}`,
+    chave: `acoes:pedido:${pedido.id}:${pedido.gestorId}`,
+    correlationId: quem.correlationId,
+  });
+  return { tipo: "pedido", gestor: nomeDe(pedido.gestorId, d.cadastro.usuarios), aviso };
+}
+
+export const chaveDoAvisoAMaxima = (pedidoId: string): string => `acoes:pedido:${pedidoId}:maxima:`;
+
+/** Pedido sem gestor: avisa quem é da equipe Máxima nas liberações desta Organização. O melhor resultado é o que vale. */
+async function avisarMaxima(
+  deps: DepsDoServico,
+  quem: QuemAge,
+  pedido: PedidoAcao,
+  d: { codigo: number; acao: AcaoPlano; prova: ProvaAcao | null; cadastro: CadastroDaOrganizacao },
+): Promise<SituacaoDoAviso> {
+  const { store } = deps;
+  const org = quem.organizationId;
+  const [equipe, organizacao] = await Promise.all([
+    store.liberacao.lerConfiguracao(org).then((c) => c.responsaveis.equipe_maxima ?? [], () => []),
+    store.getOrganizacao(org),
+  ]);
+  const situacoes: SituacaoDoAviso[] = [];
+  for (const { organizationId: organizacaoDaPessoa, usuarioId } of equipe) {
+    situacoes.push(
+      await avisar(deps, quem, d.cadastro, {
+        organizationId: org,
+        usuarioId,
+        organizacaoDaPessoa,
+        acao: { planoId: pedido.planoId, acaoId: pedido.acaoId },
+        texto: TEXTOS_DE_ACAO.pedido_para_a_maxima({ fazenda: organizacao?.nome ?? "", pedido: textoDoPedido(pedido, d) }),
+        assunto: `${codigoDoPedido(pedido.codigo)} sem gestor em ${limparCampo(organizacao?.nome ?? "", 60)}`,
+        chave: `${chaveDoAvisoAMaxima(pedido.id)}${usuarioId}`,
+        correlationId: quem.correlationId,
+      }),
+    );
+  }
+  const achar = (tipo: SituacaoDoAviso["tipo"]) => situacoes.find((s) => s.tipo === tipo);
+  return achar("enviado") ?? achar("adiado") ?? achar("incerto") ?? { tipo: "nao_saiu" };
+}
+
+// ---------------------------------------------------------------------------
+// Gestor que saiu
+// ---------------------------------------------------------------------------
+/** O gestor deste pedido ainda pode responder? Desativado ou sem Nível 2, não. Sem gestor já é exceção. */
+export async function gestorResponde(store: GovernanceStore, pedido: Pick<PedidoAcao, "organizationId" | "gestorId">, usuarios: readonly UsuarioRecord[]): Promise<boolean> {
+  const { organizationId, gestorId } = pedido;
+  if (gestorId === null) return true;
+  if (!usuarios.some((u) => u.id === gestorId && u.ativo)) return false;
+  return (await nivelNaOrganizacao(store, { usuarioId: gestorId, organizacaoDaPessoa: organizationId }, organizationId)) >= NIVEL_DE_GESTOR;
+}
+
+/**
+ * Pedidos abertos cujo gestor não pode mais responder vão a quem está acima de quem pediu e, sem ninguém, viram
+ * exceção da equipe Máxima. Quem passa a responder é avisado uma vez.
+ */
+export async function reencaminharPedidos(deps: DepsDoServico, quem: Pick<QuemAge, "organizationId" | "correlationId" | "agora">, codigo?: number): Promise<void> {
+  const { store } = deps;
+  const { organizationId: org, correlationId, agora } = quem;
+  const abertos = (await store.acoes.listarPedidos(org, { status: "aberto" })).filter((p) => p.gestorId !== null && (codigo === undefined || p.codigo === codigo));
+  if (abertos.length === 0) return;
+  const cadastro = await lerCadastro(store, org);
+  for (const pedido of abertos) {
+    if (await gestorResponde(store, pedido, cadastro.usuarios)) continue;
+    const ref: AcaoRef = { planoId: pedido.planoId, acaoId: pedido.acaoId };
+    const para = await acharGestor(store, org, pedido.solicitanteId, cadastro);
+    const r = await store.acoes.mutar(org, { autor: { correlationId, userId: null, agentId: null, nome: "sistema" }, agora, planoIds: [ref.planoId] }, (e) => {
+      const novo = e.reencaminhar(pedido.codigo, { de: pedido.gestorId, para });
+      const acao = e.acao(ref);
+      const d = e.detalhe(ref);
+      const prova = e.provas(ref).find((p) => p.id === pedido.valor.provaId) ?? null;
+      return novo && acao && d && acaoAberta(acao) ? { novo, acao, prova, codigo: d.codigo } : null;
+    });
+    if (!r) continue;
+    const { novo, ...d } = r;
+    const deQuemPediu: QuemAge = { ...quem, usuarioId: pedido.solicitanteId, organizacaoDaPessoa: org, nome: nomeDe(pedido.solicitanteId, cadastro.usuarios) };
+    await avisarGestor(deps, deQuemPediu, novo, { ...d, cadastro });
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -303,7 +396,7 @@ export async function pedirPrazo(deps: DepsDoServico, quem: QuemAge, alvo: Pick<
     atualizarAcaoNaEdicao(e, ref.planoId, ref.acaoId, { quando: dia });
     return "feita" as const;
   });
-  if (typeof r === "string") return r === "feita" ? { tipo: "feita", avisado: true } : { tipo: r };
+  if (typeof r === "string") return r === "feita" ? { tipo: "feita", aviso: null } : { tipo: r };
   return avisarGestor(deps, quem, r, { ...alvo, prova: null, cadastro });
 }
 
@@ -327,26 +420,25 @@ export async function passarAdiante(deps: DepsDoServico, quem: QuemAge, alvo: Pi
   });
   if (r === null) return { tipo: "nao_encontrada" };
   if (typeof r !== "number") return avisarGestor(deps, quem, r, { ...alvo, prova: null, cadastro });
-  if (paraUsuarioId === usuarioId) return { tipo: "feita", avisado: true };
-  return { tipo: "feita", avisado: await avisarQuemRecebeu(deps, quem, { ...alvo, para: paraUsuarioId, de: quem.nome, versao: r }) };
+  if (paraUsuarioId === usuarioId) return { tipo: "feita", aviso: null };
+  return { tipo: "feita", aviso: await avisarQuemRecebeu(deps, quem, cadastro, { ...alvo, para: paraUsuarioId, de: quem.nome, versao: r }) };
 }
 
 async function avisarQuemRecebeu(
   deps: DepsDoServico,
   quem: QuemAge,
+  cadastro: CadastroDaOrganizacao,
   d: Pick<AcaoDaPessoa, "ref" | "codigo" | "acao"> & { para: string; de: string; versao: number },
-): Promise<boolean> {
-  return deps
-    .avisar({
-      organizationId: quem.organizationId,
-      usuarioId: d.para,
-      acao: d.ref,
-      texto: TEXTOS_DE_ACAO.recebeu_acao({ acao: d.codigo, de: d.de, descricao: d.acao.oQue, prazo: d.acao.quando }),
-      assunto: `${d.de} passou a ${codigoDaAcao(d.codigo)} para você`,
-      chave: `acoes:repasse:${d.ref.planoId}:${d.ref.acaoId}:${d.versao}`,
-      correlationId: quem.correlationId,
-    })
-    .catch(() => false);
+): Promise<SituacaoDoAviso> {
+  return avisar(deps, quem, cadastro, {
+    organizationId: quem.organizationId,
+    usuarioId: d.para,
+    acao: d.ref,
+    texto: TEXTOS_DE_ACAO.recebeu_acao({ acao: d.codigo, de: d.de, descricao: d.acao.oQue, prazo: d.acao.quando }),
+    assunto: `${d.de} passou a ${codigoDaAcao(d.codigo)} para você`,
+    chave: `acoes:repasse:${d.ref.planoId}:${d.ref.acaoId}:${d.versao}`,
+    correlationId: quem.correlationId,
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -359,6 +451,7 @@ async function avisarQuemRecebeu(
 export async function decidirPedido(deps: DepsDoServico, quem: QuemAge, codigo: number, resposta: { aceita: boolean; motivo: string | null }): Promise<ResultadoDaDecisao> {
   const { store } = deps;
   const { organizationId: org, usuarioId, agora } = quem;
+  await reencaminharPedidos(deps, quem, codigo);
   const lido = await store.acoes.pedidoPorCodigo(org, codigo);
   const daMaxima = quem.organizacaoDaPessoa !== org;
   if (!lido || (lido.gestorId === null ? !daMaxima : lido.gestorId !== usuarioId)) return { tipo: "nao_encontrado" };
@@ -391,23 +484,22 @@ export async function decidirPedido(deps: DepsDoServico, quem: QuemAge, codigo: 
     : resposta.aceita
       ? TEXTOS_DE_ACAO.pedido_aceito({ ...base, mudanca })
       : TEXTOS_DE_ACAO.pedido_recusado({ ...base, motivo: resposta.motivo });
-  const avisado = await deps
-    .avisar({
-      organizationId: org,
-      usuarioId: pedido.solicitanteId,
-      acao: ref,
-      texto,
-      assunto: `Resposta do seu pedido na ${codigoDaAcao(r.codigoDaAcao)}`,
-      chave: `acoes:resposta:${pedido.id}`,
-      correlationId: quem.correlationId,
-    })
-    .catch(() => false);
+  const naAcao = `seu pedido na ${codigoDaAcao(r.codigoDaAcao)}`;
+  const aviso = await avisar(deps, quem, cadastro, {
+    organizationId: org,
+    usuarioId: pedido.solicitanteId,
+    acao: ref,
+    texto,
+    assunto: !d.ok ? `S${naAcao.slice(1)} não vale mais` : `${limparCampo(quem.nome, 40)} ${resposta.aceita ? "aceitou" : "recusou"} ${naAcao}`,
+    chave: `acoes:resposta:${pedido.id}`,
+    correlationId: quem.correlationId,
+  });
   if (!d.ok) return { tipo: "encerrado" };
   const solicitante = nomeDe(pedido.solicitanteId, cadastro.usuarios);
   if (resposta.aceita && pedido.valor.paraUsuarioId) {
-    await avisarQuemRecebeu(deps, quem, { ref, codigo: r.codigoDaAcao, acao, para: pedido.valor.paraUsuarioId, de: solicitante, versao: r.versao });
+    await avisarQuemRecebeu(deps, quem, cadastro, { ref, codigo: r.codigoDaAcao, acao, para: pedido.valor.paraUsuarioId, de: solicitante, versao: r.versao });
   }
-  return { tipo: "decidido", pedido, solicitante, avisado };
+  return { tipo: "decidido", pedido, solicitante, aviso };
 }
 
 export const textoDoPedidoCaido = (codigo: number): string =>

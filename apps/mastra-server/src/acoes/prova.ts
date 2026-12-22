@@ -33,6 +33,40 @@ const PRAZO_DO_MODELO_MS = 8_000;
 /** Id da mensagem no WhatsApp, sem o chat (que traz o telefone). */
 export const idDaMensagem = (msg: InboundChannelMessage): string => msg.idDoProvedor ?? msg.messageId;
 
+// ---------------------------------------------------------------------------
+// A mensagem solta é mesmo a prova combinada?
+// ---------------------------------------------------------------------------
+type Combinado = { acao: { oQue: string; evidenciaEsperada?: string | undefined } };
+/** Sem acento nem plural, para comparar "Bebedouros" com "bebedouro". */
+const palavrasDe = (texto: string): string[] =>
+  (texto.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().match(/[a-z]+|@/g) ?? []).map((p) => (p.length > 3 ? p.replace(/s$/, "") : p));
+const palavrasDaAcao = ({ acao }: Combinado): Set<string> => new Set(palavrasDe(`${acao.oQue} ${acao.evidenciaEsperada ?? ""}`));
+
+/** Jeitos de escrever a mesma unidade, já sem plural. */
+const UNIDADES: readonly (readonly string[])[] = [
+  ["kg", "kgs", "quilo", "kilo", "quilograma"], ["t", "ton", "tonelada"], ["@", "arroba"], ["l", "lt", "litro"], ["sc", "saca", "saco"],
+  ["cab", "cabeca"], ["ha", "hectare"], ["un", "und", "unidade"], ["m", "metro"], ["cm", "centimetro"], ["mm", "milimetro"],
+];
+
+/** Só um número ou um número com a unidade do combinado. "terminei às 15h" tem número, mas é conversa. */
+export function numeroCombinado(texto: string, acao: Combinado): boolean {
+  const partes = /^\s*(?:\d{1,3}(?:\.\d{3})+|\d+)(?:[.,]\d+)?\s*([\p{L}@]*)\s*[.!]*\s*$/u.exec(texto);
+  if (!partes) return false;
+  const [unidade] = palavrasDe(partes[1]!);
+  if (!unidade) return true;
+  const combinadas = palavrasDaAcao(acao);
+  return (UNIDADES.find((u) => u.includes(unidade)) ?? [unidade]).some((u) => combinadas.has(u));
+}
+
+const SEM_ASSUNTO = new Set(
+  "a o as os e de da do das dos em no na ta esta foi aqui ai segue feito feita pronto pronta terminei terminado concluido ok prova foto imagem nota documento comprovante recibo relatorio".split(" "),
+);
+/** Sem legenda, ou com uma que só fala da ação. "A cerca caiu" é outro assunto, mesmo logo depois do pedido. */
+export function legendaDaProva(texto: string | null, acao: Combinado): boolean {
+  const daAcao = palavrasDaAcao(acao);
+  return palavrasDe(texto ?? "").every((p) => SEM_ASSUNTO.has(p) || daAcao.has(p));
+}
+
 async function comPrazo<T>(promessa: Promise<T>, ms: number): Promise<T> {
   let relogio: NodeJS.Timeout | undefined;
   const limite = new Promise<never>((_, falhar) => {

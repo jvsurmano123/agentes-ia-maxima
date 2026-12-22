@@ -76,7 +76,7 @@ emCadaStore("resposta à cobrança", (novoAmbiente) => {
       const [pergunta] = await abertas();
       // Mesma forma que `atender.ts` lê; sem `mensagem`, o texto livre não vira prova da escolhida.
       expect(pergunta).toMatchObject({ tipo: "escolher_acao" });
-      expect(lerContexto(pergunta!)).toEqual({ acoes: [1, 2, 3] });
+      expect(lerContexto(pergunta!)).toEqual({ acoes: [1, 2, 3], correlationId: "c" });
       const escolha = await ler("a2");
       expect(escolha).toMatchObject({ tipo: "acao", como: "codigo", acao: { codigo: 2 }, original: { texto: "já fiz" } });
       if (escolha.tipo === "acao") expect(contextoDaResposta(escolha)).toMatch(/A2 .*segue aberta.*já fiz/);

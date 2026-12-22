@@ -35,7 +35,23 @@ const dia = (iso: string): string => diaCurto(iso);
 const nome = (texto: string): string => limparCampo(texto, 30);
 const descricao = (texto: string): string => limparCampo(texto, 80);
 type SobreAcao = { acao: number };
+/** O que se sabe do aviso a outra pessoa. O texto só diz o que aconteceu. `quando`: já em palavras; `null` = não se sabe a hora. */
+export type SituacaoDoAviso = { tipo: "enviado" } | { tipo: "adiado"; quando: string | null } | { tipo: "incerto" } | { tipo: "nao_saiu" };
 type Mudanca = { tipo: "prazo"; novoPrazo: string } | { tipo: "passar"; para: string } | { tipo: "prova" };
+
+const recebeDepois = (quem: string, quando: string | null): string => `${quem} recebe o aviso ${quando ?? "no próximo horário permitido"}.`;
+function avisoEmPalavras(aviso: SituacaoDoAviso, quem: string): string {
+  switch (aviso.tipo) {
+    case "enviado":
+      return `Já avisei ${quem}.`;
+    case "adiado":
+      return recebeDepois(quem[0]!.toUpperCase() + quem.slice(1), aviso.quando);
+    case "incerto":
+      return `Mandei o aviso para ${quem}, mas o WhatsApp não confirmou.`;
+    case "nao_saiu":
+      return `Ainda não consegui avisar ${quem}.`;
+  }
+}
 
 function pedidoEmPalavras(m: Mudanca): string {
   if (m.tipo === "prazo") return `novo prazo ${dia(m.novoPrazo)}`;
@@ -105,8 +121,10 @@ export const TEXTOS_DE_ACAO = {
     `Isso é a prova da *${codigoDaAcao(d.acao)}* (${descricao(d.descricao)})?\n*1* Sim  *3* Não`,
   concluida: (d: SobreAcao & { descricao: string }) =>
     `*${codigoDaAcao(d.acao)}* concluída: ${descricao(d.descricao)}.\nGuardei a prova que você mandou.`,
-  prova_em_analise: (d: SobreAcao & { gestor: string }) =>
-    `Recebi a prova da *${codigoDaAcao(d.acao)}* e pedi para ${nome(d.gestor)} conferir. A ação segue aberta até a resposta.`,
+  prova_em_analise: (d: SobreAcao & { gestor: string; aviso: SituacaoDoAviso }) =>
+    d.aviso.tipo === "enviado"
+      ? `Recebi a prova da *${codigoDaAcao(d.acao)}* e pedi para ${nome(d.gestor)} conferir. A ação segue aberta até a resposta.`
+      : `Recebi a prova da *${codigoDaAcao(d.acao)}*. Quem confere é ${nome(d.gestor)}. ${avisoEmPalavras(d.aviso, nome(d.gestor))} A ação segue aberta até a resposta.`,
 
   pedir_data: (d: SobreAcao) => `Qual o novo prazo da *${codigoDaAcao(d.acao)}*? Ex.: *prazo ${codigoDaAcao(d.acao)} 25/12*.`,
   data_passada: (d: SobreAcao) => `Essa data já passou. Nada mudou.\nMande assim: *prazo ${codigoDaAcao(d.acao)} 25/12*.`,
@@ -118,14 +136,21 @@ export const TEXTOS_DE_ACAO = {
     `Achei mais de uma pessoa com esse nome. Qual delas?\n${d.opcoes.slice(0, 5).map((o, i) => `${i + 1}. ${limparCampo(o, 60)}`).join("\n")}`,
 
   prazo_mudou: (d: SobreAcao & { novoPrazo: string }) => `Novo prazo da *${codigoDaAcao(d.acao)}*: ${dia(d.novoPrazo)}.`,
-  passada_adiante: (d: SobreAcao & { para: string }) => `A *${codigoDaAcao(d.acao)}* agora é de ${nome(d.para)}. Já avisei.`,
+  passada_adiante: (d: SobreAcao & { para: string; aviso: SituacaoDoAviso }) =>
+    `A *${codigoDaAcao(d.acao)}* agora é de ${nome(d.para)}. ${d.aviso.tipo === "enviado" ? "Já avisei." : avisoEmPalavras(d.aviso, nome(d.para))}${d.aviso.tipo === "nao_saiu" ? " Fale com a pessoa." : ""}`,
   recebeu_acao: (d: SobreAcao & { de: string; descricao: string; prazo: string }) =>
     `${nome(d.de)} passou uma ação para você.\n*${codigoDaAcao(d.acao)}* · ${descricao(d.descricao)}, até ${dia(d.prazo)}\nResponda *feito ${codigoDaAcao(d.acao)}* quando terminar.`,
 
-  pedido_enviado: (d: SobreAcao & { gestor: string; mudanca: Mudanca }) =>
-    `Pedi para ${nome(d.gestor)}: ${pedidoEmPalavras(d.mudanca)}, na *${codigoDaAcao(d.acao)}*. Até a resposta, nada muda.`,
-  pedido_sem_gestor: (d: SobreAcao) =>
-    `Não achei um gestor cadastrado para responder sobre a *${codigoDaAcao(d.acao)}*. Avisei a equipe Máxima. Até lá, nada muda.`,
+  pedido_enviado: (d: SobreAcao & { gestor: string; mudanca: Mudanca; aviso: SituacaoDoAviso }) =>
+    d.aviso.tipo === "enviado"
+      ? `Pedi para ${nome(d.gestor)}: ${pedidoEmPalavras(d.mudanca)}, na *${codigoDaAcao(d.acao)}*. Até a resposta, nada muda.`
+      : `Seu pedido na *${codigoDaAcao(d.acao)}* está registrado: ${pedidoEmPalavras(d.mudanca)}. ${avisoEmPalavras(d.aviso, nome(d.gestor))} Até a resposta, nada muda.`,
+  /** `aviso` = o que aconteceu com quem é da equipe Máxima nas liberações desta Organização. */
+  pedido_sem_gestor: (d: SobreAcao & { aviso: SituacaoDoAviso }) =>
+    `Não achei um gestor cadastrado para responder sobre a *${codigoDaAcao(d.acao)}*. Seu pedido está registrado para a equipe Máxima. ${avisoEmPalavras(d.aviso, "a equipe Máxima")} Até a resposta, nada muda.`,
+  /** O pedido sem gestor, a quem é da equipe Máxima. */
+  pedido_para_a_maxima: (d: { fazenda: string; pedido: string }) =>
+    `*${limparCampo(d.fazenda, 60)}*: quem pediu não tem gestor cadastrado. Cadastre o gestor ou responda atendendo essa fazenda.\n${d.pedido}`,
   /** P9, a quem decide. `duvida` só no pedido de prova. */
   pedido_ao_gestor: (d: SobreAcao & { pedido: number; solicitante: string; descricao: string; mudanca: Mudanca; duvida: string | null }) =>
     [
@@ -139,8 +164,8 @@ export const TEXTOS_DE_ACAO = {
   pedido_nao_encontrado: (d: { pedido: number }) =>
     `Não achei pedido esperando você com o código ${codigoDoPedido(d.pedido)}. Nada mudou.`,
   pedido_ja_respondido: (d: { pedido: number }) => `O pedido *${codigoDoPedido(d.pedido)}* já foi respondido ou não vale mais. Nada mudou.`,
-  decisao_registrada: (d: { pedido: number; aceito: boolean; solicitante: string }) =>
-    `Pedido *${codigoDoPedido(d.pedido)}* ${d.aceito ? "aceito" : "recusado"}. Já avisei ${nome(d.solicitante)}.`,
+  decisao_registrada: (d: { pedido: number; aceito: boolean; solicitante: string; aviso: SituacaoDoAviso }) =>
+    `Pedido *${codigoDoPedido(d.pedido)}* ${d.aceito ? "aceito" : "recusado"}. ${avisoEmPalavras(d.aviso, nome(d.solicitante))}`,
   pedido_aceito: (d: SobreAcao & { gestor: string; mudanca: Mudanca }) =>
     `${nome(d.gestor)} aceitou seu pedido na *${codigoDaAcao(d.acao)}*: ${d.mudanca.tipo === "prova" ? "prova conferida, ação concluída" : pedidoEmPalavras(d.mudanca)}.`,
   pedido_recusado: (d: SobreAcao & { gestor: string; motivo: string | null }) =>
@@ -153,5 +178,6 @@ export const TEXTOS_DE_ACAO = {
 
   /** C06 e C12. */
   descartado: () => "Descartado. Nada foi registrado.",
-  resposta_invalida: () => "Não entendi. Responda *1* para confirmar ou *3* para descartar.",
+  /** `referencia` vale a qualquer hora; o número, só logo depois da pergunta. */
+  resposta_invalida: (d: { referencia: string }) => `Não entendi. Responda *SIM ${d.referencia}* para confirmar ou *NÃO ${d.referencia}* para descartar.`,
 };

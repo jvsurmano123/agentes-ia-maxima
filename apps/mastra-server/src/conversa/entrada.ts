@@ -41,10 +41,11 @@ export function criarEntrada(deps: DepsDaEntrada) {
   async function esperasDe(entrada: EntradaDaConversa, pessoa: PessoaDaConversa): Promise<EsperasAbertas> {
     const [liberacoes, interacoes, escolhaDeFazenda] = await Promise.all([
       store.liberacao.esperasDaPessoa({ organizationId: pessoa.organizationId, usuarioId: pessoa.usuarioId }),
-      interacoesParaArbitro({ store }, pessoa, entrada.agora),
+      interacoesParaArbitro({ store }, { ...entrada, pessoa }),
       deps.escolhaDeFazenda(entrada),
     ]);
-    return { liberacoes, interacoes, escolhaDeFazenda };
+    // `LIBERA` acabou de pedir um SIM, e essa resposta não fica no histórico: a última pergunta foi outra.
+    return { liberacoes, interacoes: liberacoes.length ? interacoes.map((i) => ({ ...i, recente: false })) : interacoes, escolhaDeFazenda };
   }
 
   const leitor: DepsDoLeitor = {

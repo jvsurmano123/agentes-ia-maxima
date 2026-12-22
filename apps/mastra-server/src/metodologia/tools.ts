@@ -486,7 +486,7 @@ export function createMetodologiaTools(deps: MetodologiaToolsDeps): ToolSet {
             { store },
             { organizationId: orgId, usuarioId: ctx.userId },
             { ref, codigo: detalhe.codigo, acao, tipoProva: detalhe.tipoProva },
-            { sessao: "agente", mensagem: ctx.correlationId },
+            { sessao: "agente", mensagem: ctx.correlationId, correlationId: ctx.correlationId },
             agora,
           );
           return {

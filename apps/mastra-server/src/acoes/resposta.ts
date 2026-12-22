@@ -4,12 +4,13 @@
  * aqui conclui ação.
  */
 import { acaoAberta, donoDaAcao, type EnvioRecord, type GovernanceStore } from "@maxima/governance-db";
-import type { AcaoRef, CobrancaAcao, InboundChannelMessage, InteracaoPendente } from "@maxima/shared-types";
+import { hojeNoFuso, type AcaoRef, type CobrancaAcao, type InboundChannelMessage, type InteracaoPendente } from "@maxima/shared-types";
 import type { EntradaDaConversa, RespostaDaConversa } from "../conversa/contrato.js";
 import { limparCampo } from "../conversa/texto.js";
 import { codigoDaAcao, lerComandoDeAcao } from "./comandos.js";
 import { lerContexto } from "./pendencias.js";
 import { conferirCobrancas, enviosJuntados, gravarConferidas } from "./recibos.js";
+import { fusoDaOrganizacao } from "../metodologia/plano-acao.js";
 import { TEXTOS_DE_ACAO } from "./textos.js";
 
 export interface AcaoRespondida extends AcaoRef {
@@ -31,7 +32,7 @@ export type RespostaACobranca =
   /** Não é resposta a uma cobrança: siga adiante. */
   | { tipo: "nenhuma" };
 
-type Store = Pick<GovernanceStore, "acoes" | "envios" | "listUsuarios">;
+type Store = Pick<GovernanceStore, "acoes" | "envios" | "listUsuarios" | "getOrganizacao">;
 type Cobrada = AcaoRespondida & { cobrancas: CobrancaAcao[] };
 
 const DIA_MS = 86_400_000;
@@ -121,8 +122,8 @@ export async function lerRespostaDeCobranca(store: Store, entrada: EntradaDaConv
   const pergunta = interacoes.find((i) => i.tipo === "escolher_acao" && lerContexto(i).acoes);
 
   if (achado.tipo === "uma") {
-    const { cobrancas, ...acao } = achado.acao;
-    await marcar(store, org, cobrancas, msg.messageId, agora);
+    const { cobrancas: _cobrancas, ...acao } = achado.acao;
+    await marcar(store, org, await respondidasPor(store, entrada, org, achado), msg.messageId, agora);
     let original: { texto: string; mensagemId: string } | null = null;
     if (pergunta && achado.como === "codigo") {
       const fechada = await store.acoes.fecharInteracao(org, pergunta.id, { usuarioId, desfecho: "confirmada" }, agora);
@@ -145,7 +146,7 @@ export async function lerRespostaDeCobranca(store: Store, entrada: EntradaDaConv
       sessao: msg.sessionId,
       tipo: "escolher_acao",
       // Sem `mensagem`: texto livre não vira prova quando a pessoa escolher.
-      contexto: { acoes: acoes.map((a) => a.codigo), texto: msg.text.slice(0, 1_000), mensagemId: msg.messageId },
+      contexto: { acoes: acoes.map((a) => a.codigo), texto: msg.text.slice(0, 1_000), mensagemId: msg.messageId, correlationId: entrada.correlationId },
       expiraEm: new Date(agora.getTime() + VALIDADE_DA_PERGUNTA_MS),
       mensagemOrigem: msg.messageId,
     },
@@ -167,7 +168,24 @@ export async function marcarRespondida(store: Store, entrada: EntradaDaConversa)
   if (comando && !["codigo", "feito", "prazo", "passar"].includes(comando.tipo)) return;
   const lido = await identificar(store, entrada);
   if (lido?.achado?.tipo !== "uma" || (lido.achado.como === "unica" && comando?.tipo !== "feito")) return;
-  await marcar(store, entrada.organizationId!, lido.achado.acao.cobrancas, entrada.msg.messageId, entrada.agora);
+  const org = entrada.organizationId!;
+  const { achado } = lido;
+  // Comando sobre a ação ou arquivo para a prova pedida é resposta em qualquer dia.
+  const cobrancas = comando || entrada.msg.media ? achado.acao.cobrancas : await respondidasPor(store, entrada, org, achado);
+  await marcar(store, org, cobrancas, entrada.msg.messageId, entrada.agora);
+}
+
+/** Quem cita a cobrança ou diz o código responde em qualquer dia. Outra mensagem só conta no dia da cobrança. */
+async function respondidasPor(store: Store, { agora }: EntradaDaConversa, org: string, { como, acao }: Extract<Achado, { tipo: "uma" }>): Promise<CobrancaAcao[]> {
+  if (como === "codigo" || como === "citacao") return acao.cobrancas;
+  const hoje = hojeNoFuso(agora, fusoDaOrganizacao((await store.getOrganizacao(org))?.parametrosMetodologia));
+  return acao.cobrancas.filter((c) => c.diaLocal === hoje);
+}
+
+/** A prova chegou: liga a mensagem dela às cobranças que esta pessoa recebeu sobre a ação. */
+export async function marcarPelaProva(store: Store, org: string, usuarioId: string, ref: AcaoRef, mensagemId: string, agora: Date): Promise<void> {
+  const recebidas = (await store.acoes.listarCobrancas(org, { planoId: ref.planoId, destinatarioId: usuarioId })).filter(mesma(ref));
+  await marcar(store, org, recebidas.filter((c) => c.resultado === "aceita" || c.resultado === "incerta"), mensagemId, agora);
 }
 
 async function marcar(store: Store, org: string, cobrancas: readonly CobrancaAcao[], mensagemId: string, agora: Date): Promise<void> {

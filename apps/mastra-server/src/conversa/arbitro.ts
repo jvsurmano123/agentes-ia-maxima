@@ -14,6 +14,8 @@ export interface InteracaoAberta {
   referencia: string;
   /** Completa "Para ...": `confirmar a prova da A17`. */
   paraQue: string;
+  /** A pergunta foi a última mensagem do Max para a pessoa, há no máximo 15 minutos. Sem isso, só com o código. */
+  recente: boolean;
 }
 
 export interface EsperasAbertas {
@@ -59,31 +61,31 @@ export function arbitrar(texto: string, abertas: EsperasAbertas): DonoDaResposta
   }
   const [unica, ...demais] = interacoes.filter((i) => i.tipo === "confirmacao");
   if (!unica) return null;
-  if (demais.length) return { dono: "perguntar" };
+  if (demais.length || !unica.recente) return { dono: "perguntar" };
   return { dono: "interacao", id: unica.id, resposta: comando.tipo === "sim" ? "confirmar" : "descartar" };
 }
 
 function donoDoNumero(numero: number, { interacoes, escolhaDeFazenda }: EsperasAbertas): DonoDaResposta | null {
   const [unica, ...demais] = interacoes;
   if (!unica) return escolhaDeFazenda ? { dono: "fazenda", numero } : null;
-  if (demais.length || escolhaDeFazenda) return { dono: "perguntar" };
+  if (demais.length || escolhaDeFazenda || !unica.recente) return { dono: "perguntar" };
   if (unica.tipo !== "confirmacao") return { dono: "interacao", id: unica.id, numero };
   return { dono: "interacao", id: unica.id, resposta: PELO_NUMERO[numero] ?? "invalida" };
 }
 
 /** C11: diz como responder a cada coisa sem ambiguidade. Toda saída oferecida aqui é aceita por `arbitrar` ou pelo código da ação. */
 export function textoDaPergunta({ liberacoes, interacoes, escolhaDeFazenda }: EsperasAbertas): string {
-  const soUma = interacoes.length === 1 && !escolhaDeFazenda;
   const itens = liberacoes.map((codigo) => `Para liberar o pedido *${codigo}*, responda *SIM ${codigo}*.`);
   for (const i of interacoes) {
     const como =
-      i.tipo === "confirmacao" ? `responda *${soUma ? "1" : `SIM ${i.referencia}`}*`
-      : i.tipo === "escolha" ? "responda o código dela"
+      i.tipo === "confirmacao" ? `responda *SIM ${i.referencia}* ou *NÃO ${i.referencia}*`
+      : i.tipo === "escolha" ? (i.referencia === "ACAO" ? "responda o código dela" : `responda *${i.referencia}*`)
       : `comece a mensagem com *feito ${i.referencia}*`;
     itens.push(`Para ${limparCampo(i.paraQue, 60)}, ${como}.`);
   }
   if (escolhaDeFazenda) itens.push("Para escolher a fazenda, responda o nome dela.");
   const mostra = itens.slice(0, 5);
   if (itens.length > mostra.length) mostra.push(`E mais ${itens.length - mostra.length}: mande *pendências*.`);
-  return `Há mais de uma coisa esperando você. Nada foi feito ainda.\n${mostra.join("\n")}`;
+  if (itens.length > 1) return `Há mais de uma coisa esperando você. Nada foi feito ainda.\n${mostra.join("\n")}`;
+  return `Para eu não me confundir, preciso do código. Nada foi feito ainda.\n${mostra.join("\n")}\nSe era outro assunto, me diga em uma frase.`;
 }

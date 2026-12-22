@@ -4,7 +4,7 @@ import type { GovernanceStore } from "@maxima/governance-db";
 import type { AcaoRef, InboundChannelMessage, NivelPermissao } from "@maxima/shared-types";
 import { atenderAcoes, interacoesParaArbitro, responderInteracao, type DepsDaConversaDeAcoes } from "../acoes/atender.js";
 import { criarGuardaMemoria } from "../acoes/guarda.js";
-import type { AvisoDeAcao } from "../acoes/servico.js";
+import type { AvisoDeAcao, ResultadoDoAviso } from "../acoes/servico.js";
 import { arbitrar, textoDaPergunta } from "../conversa/arbitro.js";
 import type { PessoaDaConversa } from "../conversa/contrato.js";
 import { criarPlano } from "../metodologia/plano-acao.js";
@@ -31,7 +31,7 @@ export function jpeg(semente: string, gps = false): Uint8Array {
 
 let fone = 0;
 export type Pessoa = PessoaDaConversa;
-export type Envio = Partial<InboundChannelMessage> & { agora?: Date; em?: GovernanceStore; organizationId?: string };
+export type Envio = Partial<InboundChannelMessage> & { agora?: Date; em?: GovernanceStore; organizationId?: string; correlationId?: string };
 
 export async function cenario(store: GovernanceStore, outra: GovernanceStore = store) {
   const s = randomBytes(4).toString("hex");
@@ -71,7 +71,7 @@ export async function cenario(store: GovernanceStore, outra: GovernanceStore = s
     // Como o porteiro: a mesma chave sai uma vez só.
     avisar: async (a) => {
       if (!avisos.some((x) => x.chave === a.chave)) avisos.push(a);
-      return true;
+      return { tipo: "enviado" } satisfies ResultadoDoAviso;
     },
     baixarMidia: async (msg) => {
       baixadas.push(msg);
@@ -99,11 +99,11 @@ export async function cenario(store: GovernanceStore, outra: GovernanceStore = s
     ...extra,
   });
   /** Devolve o que a pessoa lê, ou `null` se a mensagem segue para o agente. */
-  const manda = async (p: Pessoa, texto: string, { agora = depois(1), em = store, organizationId = p.organizationId, ...extra }: Envio = {}): Promise<string | null> => {
+  const manda = async (p: Pessoa, texto: string, { agora = depois(1), em = store, organizationId = p.organizationId, correlationId = "c", ...extra }: Envio = {}): Promise<string | null> => {
     const d = { ...deps, store: em };
-    const entrada = { msg: mensagem(p, texto, { timestamp: agora.toISOString(), ...extra }), pessoa: p, organizationId, correlationId: "c", agora };
+    const entrada = { msg: mensagem(p, texto, { timestamp: agora.toISOString(), ...extra }), pessoa: p, organizationId, correlationId, agora };
     if (!entrada.msg.media && !entrada.msg.isGroup) {
-      const esperas = { liberacoes: [], interacoes: await interacoesParaArbitro(d, p, agora), escolhaDeFazenda: false };
+      const esperas = { liberacoes: [], interacoes: await interacoesParaArbitro(d, entrada), escolhaDeFazenda: false };
       const dono = arbitrar(texto, esperas);
       if (dono?.dono === "perguntar") return textoDaPergunta(esperas);
       if (dono?.dono === "interacao") return (await responderInteracao(d, entrada, dono)).textos.join("\n---\n");
@@ -115,6 +115,13 @@ export async function cenario(store: GovernanceStore, outra: GovernanceStore = s
     midias.set(messageId, bytes && { bytes, mimeType: "image/jpeg" });
     return manda(p, legenda, { ...extra, messageId, media: { kind: "image", mimeType: "image/jpeg", mediaMessageId: messageId, ...extra.media } });
   };
+
+  /** O que o Max disse à pessoa, como fica no histórico. `id` = a mensagem que ela pode citar. */
+  const maxDisse = (p: Pessoa, correlationId: string, em: Date, id: string = randomUUID()) =>
+    store.registrarMensagemWhatsapp(org, {
+      sessionName: "sessao", chatId: `${p.telefone}@c.us`, canal: "whatsapp_dm", riskProfile: "farm", direcao: "outbound_agente",
+      providerMessageId: id, correlationId, texto: "resposta do Max", statusEntrega: "enviada", enviadoEm: em.toISOString(),
+    });
 
   const autor = { correlationId: "c", userId: carla.usuarioId, agentId: null, nome: carla.nome };
   type Nova = { oQue?: string; de?: Pessoa; quando?: string; prova?: string };
@@ -143,7 +150,7 @@ export async function cenario(store: GovernanceStore, outra: GovernanceStore = s
   };
   return {
     store, outra, org, maxima, deps, avisos, noPrivado, citadas, midias, baixadas, guarda, autor,
-    dudu, carla, rui, ana, consultor, pessoa, linha, organograma, mensagem, manda, foto, plano, estado, cobrar,
+    dudu, carla, rui, ana, consultor, pessoa, linha, organograma, mensagem, manda, foto, maxDisse, plano, estado, cobrar,
     provas: (ref: AcaoRef) => store.acoes.listarProvas(org, ref.planoId),
     pedidos: () => store.acoes.listarPedidos(org),
   };

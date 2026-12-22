@@ -251,6 +251,17 @@ function contrato(nome: string, duas: () => [GovernanceStore, GovernanceStore]) 
         expect((await provar(ref(so), outroArquivo)).prova.duvidas).toEqual([]);
       });
 
+      it("arquivo recusado ou em análise na própria ação volta sempre com dúvida; o aceito, não", async () => {
+        const p = await criar([{ evidenciaEsperada: "foto" }]);
+        const sha256 = "c".repeat(64);
+        const { prova } = await provar(ref(p), { sha256, duvidaDoModelo: true });
+        expect((await provar(ref(p), { sha256 }, outra)).prova).toMatchObject({ situacao: "em_analise", duvidas: ["repetida"] });
+        const { pedido } = await pedir({ ...ref(p), tipo: "prova", provaId: prova.id });
+        await decidir(p, pedido.codigo, false);
+        expect((await store.acoes.obterProva(org, prova.id))!.situacao).toBe("recusada");
+        expect((await provar(ref(p), { sha256 })).prova.duvidas).toEqual(["repetida"]);
+      });
+
       it("anterior ao plano é dúvida; no mesmo segundo da criação, não", async () => {
         const p = await criar();
         const em = async (ms: number) => (await provar(ref(p), { mensagemEm: new Date(AGORA.getTime() + ms).toISOString() })).prova.duvidas;
@@ -320,6 +331,21 @@ function contrato(nome: string, duas: () => [GovernanceStore, GovernanceStore]) 
         expect(await decidir(p, 99, true)).toEqual({ ok: false, motivo: "inexistente" });
         await store.updateUsuario(org, gestor, { ativo: false });
         expect(await decidir(p, pedido.codigo, true)).toEqual({ ok: false, motivo: "nao_autorizado" });
+      });
+
+      it("gestor que saiu: o pedido troca de quem responde uma vez, sem recomeçar a suspensão", async () => {
+        const p = await criar();
+        const { pedido } = await pedir(ref(p));
+        await store.updateUsuario(org, gestor, { ativo: false });
+        const trocar = (de: string | null, para: string | null, em = store) =>
+          em.acoes.mutar(org, { autor, agora: depois(60), planoIds: [p.id] }, (e) => e.reencaminhar(pedido.codigo, { de, para }));
+        for (const para of [dono, gestor + "x"]) await expect(trocar(gestor, para)).rejects.toMatchObject({ code: "ENTRADA_INVALIDA" });
+        const juntas = await Promise.all([trocar(gestor, colega), trocar(gestor, colega, outra)]);
+        expect(juntas.filter(Boolean)).toHaveLength(1);
+        expect(await store.acoes.pedidoPorCodigo(org, pedido.codigo)).toMatchObject({ gestorId: colega, status: "aberto", suspendeAte: pedido.suspendeAte });
+        expect((await store.listAuditLogs(org, { eventType: "acao.pedido_reencaminhado", limit: 10 })).map((l) => l.payload)).toMatchObject([{ de: gestor, para: colega }]);
+        expect(await decidir(p, pedido.codigo, false, { por: colega })).toMatchObject({ ok: true });
+        expect(await trocar(colega, null)).toBeNull();
       });
 
       it("ao aceitar, cai se o prazo mudou, venceu, a ação fechou, o dono mudou ou quem recebe saiu", async () => {

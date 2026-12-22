@@ -8,6 +8,7 @@ export const MOTIVOS_SEM_DESTINO: Record<ExcecaoCobranca["motivo"], string> = {
   sem_superior: "Sem superior cadastrado",
   superior_parou: "O superior também pediu para parar",
   sem_dono_confirmado: "Responsável não confirmado",
+  pedido_sem_gestor: "Pedido sem gestor para responder",
 };
 
 export const SITUACOES_ENVIO: Record<EnvioResumo["situacao"], { rotulo: string; tom: string }> = {
