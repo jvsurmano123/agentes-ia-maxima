@@ -58,7 +58,7 @@ const RE_DDD_SOLTO = new RegExp(
   "g",
 );
 /** Celular sem DDD: `99999-0000`, `9 9999-0000`. */
-const RE_SEM_DDD = new RegExp(`(^|[^\\d])(9(?:\\d{4}|[${S}]${NAO_DATA}\\d{4})[${S}]{1,3}\\d{4})(?!\\d|[${HIFEN}]\\d|[.,]\\d{1,2}(?!\\d))`, "g");
+const RE_SEM_DDD = new RegExp(`(^|[^\\d])(9(?:\\d{4}|[${S}]${NAO_DATA}\\d{4})[${S}]{1,3}\\d{4})(?!\\d|[${HIFEN}]\\d|[.,]\\d{1,2}(?![\\d/]|[${S}]{1,3}\\d{4}))`, "g");
 /** Internacional, com `+` ou `00`: `+595 981 123456`. */
 const RE_INTERNACIONAL = new RegExp(`(^|[^\\w+])((?:\\+|00)[${S}]{0,2}\\(?[1-9](?:[${S}()]{0,3}\\d){7,14})(?!\\d)`, "g");
 /** Número logo depois de "tel", "fone", "WhatsApp"...: a palavra resolve o que sozinho seria ambíguo (`3333-4444`). */
@@ -74,7 +74,7 @@ const RE_ROTULADO = new RegExp(
 const RE_ANTES_CODIGO =
   /(?:\b(?:lotes?|nf-?e?|nfs-?e|notas?(?: fisca(?:l|is))?|brincos?|sisbov|ncm|cfop|pedidos?|contratos?|processos?|s[eé]rie|gta|protocolos?|contas?|ag[eê]ncia|boletos?|item|itens|placas?|matr[ií]cula|cep|animal|animais|faixa)(?:[\s:.#-]{0,3}(?:n[º°o.]{0,2}|n[uú]mero))?[\s:.#-]{0,3}|[a-z\d]-)$/i;
 const RE_ANTES_DINHEIRO = /(?:R\$|US\$|\$|€)\s{0,3}$/i;
-const RE_DEPOIS_MEDIDA = /^(?:,\d{1,2}(?!\d)|\s{0,2}(?:ms|ns|kg|g|t|ton|toneladas?|arrobas?|@|ha|hectares?|l|litros?|ml|m|km|m[²³23]|%|cabe[cç]as?|reais|sacas?|sc)(?![a-zà-ú\d]))/i;
+const RE_DEPOIS_MEDIDA = /^(?:,\d{1,2}(?![\d/]|[\s.-]{1,3}\d{4})|\s{0,2}(?:ms|ns|kg|g|t|ton|toneladas?|arrobas?|@|ha|hectares?|l|litros?|ml|m|km|m[²³23]|%|cabe[cç]as?|reais|sacas?|sc)(?![a-zà-ú\d]))/i;
 
 /** Grau com quatro casas ou mais (`-15.601410`), sozinho ou seguido do par. */
 const RE_COORDENADA = /^(?:1[0-7]\d|\d{1,2})\.\d{4,9}(?:\s|$)/;

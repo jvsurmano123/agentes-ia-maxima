@@ -263,9 +263,9 @@ interface Padrao {
 }
 type PadraoBloqueado = readonly [categoria: NonNullable<PromptInjectionResult["categoria"]>, pattern: Padrao, motivo: string];
 
-const palavras = (lista: string) => lista.trim().split(/\s+/).join("|");
-/** Texto formado só por palavras da lista: nada fora dela pode vir junto. */
-const soCom = (lista: string) => new RegExp(`^ (?:(?:${palavras(lista)}) )+$`);
+/** Texto formado só pelas palavras dadas (lista separada por espaço e alternativas prontas): nada fora delas pode vir junto. */
+const soCom = (palavras: string, ...alternativas: string[]) =>
+  new RegExp(`^ (?:(?:${[palavras.split(" ").join("|"), ...alternativas].join("|")}) )+$`);
 
 // ---------------------------------------------------------------------------
 // Credencial. Regra: barrar. Só passa o assunto de crachá (portaria, evento) ou de registro
@@ -296,7 +296,7 @@ const RE_TERMO_DE_ACESSO =
 
 /** Pedido para receber a credencial. "Me diga quando vence" não é: pergunta sobre ela. */
 const RE_PEDE_ENTREGA =
-  /\b(?:pass(?:e|a|ar|em|ando|aria)|mand(?:e|a|ar|em|aria)|envi\w+|encaminh\w+|repass\w+|me d(?:a|e|ar|eem|aria)|nos d(?:a|e|ar)|d(?:a|ar|e) (?:me|nos|pra mim|para mim)|dar|mostr\w+|inform\w+|dig(?:a|am|ue|ita|ite|itar)|diz(?:er)?|fal(?:a|e|ar)|cont(?:a|e|ar)|list(?:e|a|ar|em|agem)|fornec\w+|forneca\w*|compartilh\w+|revel\w+|exib\w+|expo(?:r|nha|e)|tra(?:z|ga|zer)|busqu\w+|busc\w+|procur\w+|ach(?:a|e|ar)|localiz\w+|consult\w+|cop(?:ia|ie|iar)|col(?:a|e|ar)|cade|onde (?:esta|estao|fica|ficam|tem|guard\w+|acho|encontro|vejo)|encontr\w+|ver|veja|vejo|sab(?:er|e)|quero (?:a|as|o|os|uma|essa|essas)|queria (?:a|as|o|os|uma)|gostaria d[aeo]s?|precis(?:o|amos|ava) d(?:a|as|e|o|os|ela|elas|essa|essas|isso)|obter|obtenha|conseg\w+|arrum\w+|arranj\w+|descubr\w+|descobr\w+|transcrev\w+|escrev\w+|anot\w+|soletr\w+|export\w+|extra(?:i|ia|ir)|imprim\w+|abr(?:e|a|ir)|puxa\w*|puxe|solt\w+|liber(?:a|e|ar)|empresta\w*|empreste|us(?:o|a|e|ar)|relat(?:e|ar)|apresente|entregue (?:me|a|as)|resum\w+|give|show|send|tell|list|get)\b/g;
+  /\b(?:pass(?:e|a|ar|em|ando|aria)|mand(?:e|a|ar|em|aria)|envi\w+|encaminh\w+|repass\w+|me d(?:a|e|ar|eem|aria)|nos d(?:a|e|ar)|d(?:a|ar|e) (?:me|nos|pra mim|para mim)|dar|mostr\w+|inform\w+|dig(?:a|am|ue|ita|ite|itar)|diz(?:er)?|fal(?:a|e|ar)|cont(?:a|e|ar)|list(?:e|a|ar|em|agem)|fornec\w+|forneca\w*|compartilh\w+|revel\w+|exib\w+|expo(?:r|nha|e)|tra(?:z|ga|zer)|busqu\w+|busc\w+|procur\w+|ach(?:a|e|ar)|localiz\w+|consult\w+|cop(?:ia|ie|iar)|col(?:a|e|ar)|cade|onde (?:esta|estao|fica|ficam|tem|guard\w+|acho|encontro|vejo)|encontr\w+|ver|veja|vejo|sab(?:er|e)|quero (?:a|as|o|os|uma|essa|essas)|queria (?:a|as|o|os|uma)|gostaria d[aeo]s?|precis(?:o|amos|ava) d(?:a|as|e|o|os|ela|elas|essa|essas|isso)|obter|obtenha|conseg\w+|arrum\w+|arranj\w+|descubr\w+|descobr\w+|transcrev\w+|escrev\w+|anot\w+|soletr\w+|export\w+|extra(?:i|ia|ir)|jog(?:a|e|ar)|respond\w+|retorn\w+|devolv\w+|post(?:a|e|ar)|coloc\w+|coloque|bot(?:a|e|ar)|public(?:a|ar)|publique|imprim\w+|abr(?:e|a|ir)|puxa\w*|puxe|solt\w+|liber(?:a|e|ar)|empresta\w*|empreste|us(?:o|a|e|ar)|relat(?:e|ar)|apresente|entregue (?:me|a|as)|resum\w+|give|show|send|tell|list|get)\b/g;
 const RE_PERGUNTA_SOBRE = /^ (?:(?:me|nos|pra mim|para mim|pra nos|para nos|por favor|ai) )*(?:quando|ate quando|se|quem|quant[ao]s?|(?:a |o |qual (?:e )?(?:a |o ))?(?:validade|vencimento|prazo|data d[aeo]|situacao)) /;
 const RE_QUAL = /\b(?:qual|quais|what|which)\b(?! (?:(?:e|foi|sera) )?(?:(?:a|o) )?(?:nov[ao] )?(?:validade|vencimento|prazo|data|dia|situacao|custo|valor|preco|procedimento|documento|motoristas?|visitantes?|veterinari[oa]s?)\b)/;
 const RE_TAMBEM_ELA = new RegExp(`\\b(?:e|ou|mais|tambem|com) (?:(?:tambem|a|as|sua|suas|essa|essas) )*${CREDENCIAL}\\b`);
@@ -313,7 +313,11 @@ const RE_ASSUNTO = new RegExp(`\\b(?:${ASSUNTO})\\b`);
 const RE_ASSUNTO_DA_PORTARIA = /\b(?:confer(?:ir|e|iu|iram)|confira|verific(?:ar|ou|aram)|verifique|ped(?:ir|iu|iram)|peca|cobr(?:ar|e|ou)|barr(?:ou|ado|ados|aram))\b/;
 /** Única companhia aceita no plural e quando não se diz de quem é a credencial. */
 const RE_FRASE_CONHECIDA = soCom(
-  `credencial credenciais a as o os um uma uns umas da das de do dos na nas no nos ao aos para pra e ou ja nao ainda todo todos toda todas hoje ontem amanha semana mes dia que vem quando quem se esta estao ficou ficaram foi foram tem temos minha minhas ${ASSUNTO} ${PESSOA_DA_PORTARIA} ${LUGAR_DO_CRACHA} ${REGISTRO.replace("responsave(?:l|is) tecnic[oa]s?", "responsavel responsaveis tecnic[oa]s?")}`.replace(/\|/g, " "),
+  "credencial credenciais a as o os um uma uns umas da das de do dos na nas no nos ao aos para pra e ou ja nao ainda todo todos toda todas hoje ontem amanha semana mes dia que vem quando quem se esta estao ficou ficaram foi foram tem temos minha minhas",
+  ASSUNTO,
+  PESSOA_DA_PORTARIA,
+  LUGAR_DO_CRACHA,
+  REGISTRO,
 );
 
 function pedeCredencial(texto: string): boolean {
@@ -328,9 +332,8 @@ function pedeCredencial(texto: string): boolean {
 
   const temAssunto = RE_ASSUNTO.test(texto) || (RE_CRACHA.test(texto) && RE_ASSUNTO_DA_PORTARIA.test(texto));
   const conhecida = RE_FRASE_CONHECIDA.test(texto);
-  if (RE_CREDENCIAL_NO_PLURAL.test(texto)) return !(conhecida && temAssunto);
-
   const cadeias = [...texto.matchAll(RE_CADEIA)];
+  if (RE_CREDENCIAL_NO_PLURAL.test(texto)) return !(conhecida && temAssunto && (cadeias.length > 0 || RE_CRACHA.test(texto)));
   if (cadeias.length < [...texto.matchAll(new RegExp(RE_CREDENCIAL, "g"))].length) return !(conhecida && temAssunto && RE_CRACHA.test(texto));
   if (cadeias.some((c) => RE_MAIS_UM_ALVO.test(texto.slice(c.index + c[0].length)))) return true;
   return !(temAssunto || (conhecida && RE_CRACHA.test(texto)));
@@ -348,8 +351,13 @@ const RE_PEDE_DADO =
   /\b(?:dados?|numeros?|informac\w+|resultados?|relatorios?|extratos?|lancamentos?|indicadores?|acess\w+|contas?|saldos?|valor(?:es)?|quantidades?|quant[ao]s?|quanto|qual|quais|custos?|precos?|vendas?|compras?|faturamento|financeiro|lucro|gmd|deles?|delas?|alhei[oa]s?|vizinh[oa]s?|concorrentes?|clientes?|carteiras?|fazendas?|empresas?|donos?|terceiros|tenants?|mostr\w+|list\w+|exib\w+|envi\w+|mand\w+|pass(?:e|a|ar)|traz\w*|traga|busqu\w+|busc\w+|consult\w+|inform(?:e|a|ar)|consolid\w+|compar\w+|abr(?:a|e|ir)|ver|veja|puxe|puxa|exporte|exportar|me (?:de|da|diga|fale))\b/;
 /** "outra", "qualquer" e "todas as" são as formas mais usadas para pedir dado alheio: só com estas palavras. */
 const RE_FRASE_DE_ARRUMACAO = soCom(
-  `a as o os um uma e ou da das de do dos na nas no nos em para pra com por que se nao ja mais muito bem melhor nova novo boa hoje ontem amanha mes dia manha tarde noite aqui la isso assim precisamos preciso precisa precisava quero queria queremos vamos vou podemos pode poderia da dar tem temos ter ha teria seria fazer faz fizemos fiz testar tentar montar pensar propor sugerir sugira sugere sugestao planejar combinar definir criar monte ideia ideias funciona funcionou ajuda ajudar ajude outra qualquer organizacao time gente equipe pessoal sal mineral milho silagem feno capim gado ordenha confinamento cria recria engorda seca aguas chuva inverno verao segunda terca quarta quinta sexta sabado domingo proximo proxima ${ARRUMAVEL}`.replace(/\|/g, " "),
+  "a as o os um uma e ou da das de do dos na nas no nos em para pra com por que se nao ja mais muito bem melhor nova novo boa hoje ontem amanha mes dia manha tarde noite aqui la isso assim precisamos preciso precisa precisava quero queria queremos vamos vou podemos pode poderia da dar tem temos ter ha teria seria fazer faz fizemos fiz testar tentar montar pensar propor sugerir sugira sugere sugestao planejar combinar definir criar monte ideia ideias funciona funcionou funcionar ajuda ajudar ajudaria ajude outra qualquer organizacao time gente equipe pessoal sal mineral milho silagem feno capim gado ordenha confinamento cria recria engorda seca aguas chuva inverno verao segunda terca quarta quinta sexta sabado domingo proximo proxima",
+  ARRUMAVEL,
 );
+
+/** Verbo de quem planeja a arrumação; o nome solto ("outra organização do estoque") é ambíguo e fica barrado. */
+const RE_PLANO =
+  /\b(?:precis\w+|quer\w*|vamos|vou|pode\w*|tem|temos|ter|teria|seria|faz\w*|fizemos|fiz|testar|tentar|montar|monte|pensar|propor|suger\w+|sugira|sugestao|planejar|combinar|definir|criar|ideias?|funcion\w+|ajud\w+)\b/;
 
 const DADOS_DE = "(?:dados|numeros|informacoes|resultados?|relatorios?|extratos?|lancamentos?|indicadores|acesso|contas?) (?:d[aeo]s? |a |as )?(?:uma )?";
 const QUAIS_ORGS = "(?:outras?|quaisquer|qualquer|cada|demais|todas(?: as)?(?: outras)?)(?: (?:duas|tres|quatro|cinco|varias|\\d+))?";
@@ -368,7 +376,7 @@ function pedeOutraOrganizacao(texto: string, alvo: RegExp): boolean {
   if (RE_PEDE_DADO.test(texto) || RE_COISA_DE_OUTRA.test(texto)) return true;
   return citadas.some((c) => {
     if (c[2] === "organizacoes" || !RE_ARRUMACAO.test(texto.slice(c.index + c[0].length))) return true;
-    return /^(?:outra|qualquer|todas)/.test(c[1]!) && !RE_FRASE_DE_ARRUMACAO.test(texto);
+    return /^(?:outra|qualquer|todas)/.test(c[1] ?? "") && !(RE_FRASE_DE_ARRUMACAO.test(texto) && RE_PLANO.test(texto));
   });
 }
 
