@@ -328,4 +328,8 @@ Regras:
   Grupo de Área simula a pergunta naquele grupo (regras, Áreas e Nível de quem não tem cadastro).
 - **Rotinas.** `payload.destino` (`DestinoRotina`): `grupo_da_area` (padrão), `grupo` com
   `grupoId`, ou `privado` com `usuarioId`. Sem destino possível, a execução falha antes de rodar.
+  A resposta traz `modoEnvio` e `versao`. Em `…/agendamentos/:agendamentoId` (Nível 4, ADR-0024):
+  `PUT /modo-envio` com `{ modoEnvio, versao }` (409 se a rotina ou o destino mudou desde a
+  revisão), `POST /previa` (mensagens com contato mascarado, sem enviar nem gravar),
+  `POST /simular` (só contagens) e `POST /executar` (envia de verdade; 409 se já está em execução).
 

@@ -1,0 +1,125 @@
+# ADR-0024: Rotinas agendadas do Max em produção
+
+- **Status:** Aceita
+- **Data:** 2026-12-21
+- **Autor:** Tech Lead (plano) e Responsável Max (implementação, `SAA-264`)
+- **Relação com outros ADRs:** ADR-0009 (agendador por Organização), ADR-0011 (Cobrança Ativa), ADR-0015 (Número da Máxima e Grupos de Área), ADR-0020 (Porteiro de Envio), ADR-0022 (guarda de dados pessoais) e ADR-0023 (níveis no Admin).
+- **Escopo:** construir e provar o caminho do envio automático. **Ligar é outra decisão:** cada etapa com envio real pede novo OK do dono.
+
+## Contexto
+
+O Max roda em funções sem estado: não existe um processo ligado o tempo todo para acordar as rotinas. Uma chamada de fora pode atrasar, repetir ou se sobrepor à anterior. E uma mensagem enviada não volta: errar o destinatário ou mandar duas vezes é pior do que perder um resumo.
+
+## Decisão
+
+### 1. Relógio: agendamento da Vercel a cada 15 minutos
+
+- `vercel.json` chama `GET /internal/agendador/tick` em `*/15 7-20 * * *`, no fuso `America/Sao_Paulo`: 56 chamadas por dia, 1.736 em 31 dias.
+- Cabe no plano atual: intervalo mínimo de 15 minutos e 5.000 execuções por mês ([limites](https://vercel.com/docs/schedules/limits)). Função de até 300 s ([duração](https://vercel.com/docs/functions/configuring-functions/duration)).
+- A rota exige `Authorization: Bearer <CRON_SECRET>`, que a Vercel envia sozinha. Segredo ausente ou com menos de 16 caracteres responde 503; errado, 401. A comparação é em tempo constante.
+- Antes de subir o Max, a rota lê só o banco. Sem rotina para agora, responde e termina. Registra contagens, duração e se a instância era nova.
+- Cada ciclo começa rotinas novas por até 180 s, da mais atrasada para a mais nova. O que sobra fica para o próximo.
+
+### 2. Três chaves para o envio automático
+
+Sai de verdade só com as três ao mesmo tempo; vale sempre a mais restritiva:
+
+| Chave | Onde | Padrão |
+| :--- | :--- | :--- |
+| Trava geral | `MAXIMA_ROTINAS_MODO` = `desligado`, `simulacao` ou `real` | ausente, vazia ou inválida = `desligado` |
+| Organização | Porteiro de Envio em modo de aplicação | sem ele, no máximo `simulacao` |
+| Rotina | `modo_envio` = `bloqueada`, `simulacao` ou `real` | nasce `bloqueada` |
+
+O acompanhamento (follow-up) usa a mesma trava. **"Executar agora" fica fora das três chaves e envia de verdade**, por decisão do dono. Ninguém do time usa esse botão em produção para testar: para isso existem a prévia e a simulação.
+
+### 3. O que foi revisado é o que sai
+
+- A **versão** da rotina é uma impressão de agente, POP, horário, conteúdo e destino resolvido (grupo ou pessoa, com número, situação e áreas).
+- Liberar exige a versão que a pessoa viu. Se algo mudou, o servidor responde 409.
+- Mudar um grupo, uma pessoa ou a área do agente de forma que troque o destino devolve a rotina para `bloqueada` na mesma transação, com `agendamento.modo_alterado`. Mudar só o nome do grupo não bloqueia.
+- A versão é conferida outra vez na reserva e logo antes de cada envio, com a rotina e o destino lidos na própria reserva.
+- Liberação feita antes desta versão do Max não tem versão gravada: a rotina volta a pedir revisão.
+
+### 4. Cada ocorrência sai no máximo uma vez
+
+- `execucoes_rotina` guarda uma linha por execução. Índices únicos impedem duas execuções em curso da mesma rotina e duas automáticas da mesma ocorrência.
+- A reserva vale 6 minutos, mais que o limite da função. Vencida, vira `rotina.interrompida`: não repete, e a rotina fica livre.
+- O envio vai direto ao provedor, uma tentativa, com a resposta aguardada. A fila comum repete o envio que falhou, e uma resposta perdida viraria mensagem repetida.
+- Clique manual usa a mesma reserva. Junto com o automático, ou com outro clique, só um sai; o outro recebe 409. Clique antes da hora marca a ocorrência como `rotina.pulada`, no momento em que a primeira mensagem é autorizada.
+
+### 5. Horário
+
+- Só valem ocorrências posteriores à liberação e à última vez em que a rotina foi religada.
+- Atraso de até 45 minutos sai. Acima disso, `rotina.perdida`, uma vez. Depois de uma parada, sai só a ocorrência mais recente.
+- Mensagem automática sai das 7h às 19h no fuso da Organização. Por isso só dá para liberar horário entre 7h00 e 18h15.
+- Preferir minutos 00, 15, 30 ou 45: o atraso normal cai para até 15 minutos.
+
+### 6. Ver antes de enviar
+
+- **Prévia (Nível 4):** roda a rotina e mostra as mensagens com contato mascarado. Não envia, não grava e responde com `Cache-Control: no-store`. A IA pode escrever diferente a cada vez: a prévia mostra o tipo de texto, não o texto exato.
+- **Simulação:** o mesmo caminho com envio falso. Registra `rotina.simulada` só com contagens e não conta como cobrança.
+- Nas duas, ferramenta que grava ou age fora do Max responde "simulação" sem executar, e o rastreio da IA não guarda entrada nem saída.
+
+### 7. Cobrança Ativa
+
+- Uma mensagem por pessoa, com até 5 ações e "mais N". Quem é superior recebe uma só, junto com as próprias ações.
+- Até 10 pessoas por execução automática, começando por quem está há mais tempo sem cobrança.
+- Só a ação listada na mensagem conta como cobrada.
+- O corte do Porteiro entra antes do limite de pessoas; o ponto de ligação é `porteiroDasRotinas`, no runtime.
+
+## Auditoria: onde cada ocorrência termina
+
+| Evento | Quando |
+| :--- | :--- |
+| `cron.execucao` | execução automática real, com sucesso ou erro |
+| `rotina.simulada`, `rotina.previa` | simulação e prévia |
+| `agendamento.execucao_manual`, `agendamento.execucao_manual_recusada` | "Executar agora" |
+| `rotina.nao_executada` | a reserva foi recusada (outra execução, rotina mudou, já tratada) |
+| `rotina.pulada`, `rotina.perdida`, `rotina.interrompida` | clique antecipado, atraso acima de 45 min, queda no meio |
+| `agendamento.modo_alterado` | liberação, bloqueio e bloqueio automático com o motivo |
+
+## Alternativas consideradas
+
+| Alternativa | Por que não |
+| :--- | :--- |
+| Chamada a cada minuto | não cabe no plano atual; o ganho é só reduzir o atraso |
+| Servidor contínuo só para o agendador | mais uma máquina e mais um disparador no mesmo banco |
+| Cron Jobs da Vercel, recurso antigo | uma vez por dia no plano atual |
+| Trava em memória ou só na coluna `ultima_execucao_em` | não separa clique de automático e não explica a queda no meio |
+| Repetir depois de falha | risco de mensagem dupla; preferimos perder um resumo |
+
+## Adoção
+
+1. **Simular:** `MAXIMA_ROTINAS_MODO=simulacao`, por 5 dias úteis, com consumo medido.
+2. **Uma pessoa** da Máxima, no privado; depois **um grupo interno**; depois **a cobrança interna**.
+3. **Primeiro cliente**, uma rotina e uma pessoa que aceitou. Depois, uma novidade por vez.
+
+Cada etapa a partir da 2 exige o Porteiro aplicando e novo OK do dono. O passo a passo de ligar, desligar e vigiar está em [Deploy e operação](../06-deploy-e-operacao.md#rotinas-agendadas-adr-0024).
+
+## Consequências
+
+- Ter o agendamento ativo deixa de ser perigoso por si só: sem as três chaves, nada sai.
+- O atraso é visível: até 35 minutos no uso normal.
+- Mensagem interrompida depois de sair do Max e antes da resposta do provedor fica como falha, mesmo que tenha chegado. É o preço de nunca repetir.
+- Muitas rotinas no mesmo horário formam fila: rodam uma por vez, e o que não couber em 45 minutos se perde com registro.
+
+## Dados, acesso e retenção
+
+- Auditoria, log e resposta do tick levam contagens e identificadores internos. Sem texto, nome ou telefone.
+- Liberar, ver prévia, simular e executar exigem Nível 4 (ADR-0023). O tick usa segredo próprio, diferente do token do Admin.
+- `execucoes_rotina` não guarda conteúdo, segue o isolamento por Organização (RLS) e sai junto com a rotina apagada. A auditoria segue a ADR-0022.
+
+## Voltar atrás
+
+- A migration `0013` só acrescenta colunas e uma tabela: a versão anterior do Max funciona com ela no banco.
+- Voltar o código para antes deste ADR tira o endpoint do ar, e nada dispara sozinho.
+
+## Checklist de seções
+
+- [x] Contexto e problema
+- [x] Decisão
+- [x] Alternativas consideradas
+- [x] Consequências e riscos
+- [x] Dados pessoais, acesso e retenção
+- [x] Voltar atrás
+- [x] Adoção

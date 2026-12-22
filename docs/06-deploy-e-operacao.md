@@ -116,6 +116,41 @@ Use `request_rollback` (MCP ou API da Vercel) ou o **Instant Rollback** do paine
 - O rollback não desfaz migration, e o deploy antigo roda com as variáveis de ambiente de quando foi criado.
 - Se o Admin novo depende de rota nova da API, volte o Admin antes da API.
 
+## Rotinas agendadas (ADR-0024)
+
+O agendamento está em `apps/mastra-server/vercel.json` e **nasce ativo no primeiro deploy de produção que o contém**. Quem segura o envio é a trava geral: com `MAXIMA_ROTINAS_MODO` ausente, a chamada responde e não faz nada.
+
+| Variável (projeto da API) | Para que serve | Sem ela |
+| :--- | :--- | :--- |
+| `CRON_SECRET` | segredo aleatório de 32 caracteres ou mais, só do agendador (`openssl rand -hex 32`) | o tick responde 503 e nada dispara |
+| `MAXIMA_ROTINAS_MODO` | `desligado`, `simulacao` ou `real` | vale `desligado` |
+
+Mudar variável na Vercel só vale depois de um novo deploy.
+
+**Ligar a simulação:** migrations aplicadas, `CRON_SECRET` criado, `MAXIMA_ROTINAS_MODO=simulacao` e deploy. No Admin, veja a prévia de cada rotina e libere para simulação. Nada sai.
+
+**Envio real:** só com OK do dono para aquela etapa e com o Porteiro de Envio aplicando na Organização. Sem o Porteiro, `real` funciona como simulação.
+
+**Desligar, do mais rápido ao mais completo:**
+
+1. Bloquear a rotina no Admin: vale já para o próximo envio dela, inclusive no meio de uma execução automática.
+2. `vercel schedules disable agendador-de-rotinas`: para todas, sem deploy.
+3. `MAXIMA_ROTINAS_MODO=desligado` e novo deploy.
+
+Nenhum dos três para o botão **Executar agora**, que envia de verdade.
+
+**Conferir:**
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' https://<api>/internal/agendador/tick   # 401 = protegido; 503 = falta o segredo
+```
+
+Cada chamada deixa uma linha `[agendador]` no log com `devidas`, `executadas`, `falhas`, `duracaoMs` e `instanciaNova`. No Admin, em Auditoria, procure `rotina.` e `cron.execucao`.
+
+**Consumo:** são 56 chamadas por dia, 1.736 em 31 dias, de um limite de 5.000 no plano atual. Some a CPU e a memória de todos os projetos da conta na página Usage. Com 50% do limite, avise o Boss; com 75%, use o passo 2.
+
+**Voltar um deploy:** a Vercel restaura o agendamento daquele deploy. Anterior a este recurso, nada dispara sozinho. A migration `0013` pode ficar no banco.
+
 ## Gateway WhatsApp (Evolution API v2 na VPS)
 
 A Evolution API v2 roda isolada na VPS em `/opt/evolution-api` (Postgres 16 + Redis 7 dedicados) atrás do Caddy com HTTPS automático (`https://evolution.187-127-1-42.sslip.io`), sem interferir no WAHA Core do Máxima Sensores.

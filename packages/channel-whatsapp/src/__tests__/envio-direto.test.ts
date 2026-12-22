@@ -26,7 +26,7 @@ describe("sendNow", () => {
     const { driver, canal } = montar();
     const enviar = vi.spyOn(driver, "sendMessage").mockRejectedValue(new Error(`sem resposta para ${TELEFONE}@c.us`));
     const erro = await canal.sendNow(mensagem, { espacar: false }).catch((e: Error) => e);
-    expect(String(erro)).toContain("corr-1");
+    expect(erro).toMatchObject({ correlationId: "corr-1" });
     expect(String(erro)).not.toContain(TELEFONE);
     expect(enviar).toHaveBeenCalledOnce();
   });

@@ -5,7 +5,7 @@
 - **Autor:** Engenheiro Backend, IA e Dados
 - **Issue Linear:** `SAA-99` (mãe `SAA-95`, fatia `SAA-95b`); matriz inteira aplicada na `SAA-264`
 - **Relação com outros ADRs:** ADR-0007 (RBAC em 5 níveis, escopo por Unidade/Centro de Custo e Carteira), ADR-0017 (salvaguardas do Studio), ADR-0020 (Porteiro de Envio) e `SAA-95a` (operador obrigatório em `/api/*`, já na `main`).
-- **Escopo:** a matriz das 74 rotas com verbo de escrita de `/api/admin/*`: 72 com nível exigido e 2 prévias `POST .../impacto`, isentas porque não gravam. Começou com `DELETE /organizacoes/:orgId` (`SAA-99`) e o recorte por Unidade/Centro de Custo (`SAA-195`/`SAA-95b2`), seguiu com usuários, papéis, concessões, conexões de IA e sessões (`SAA-100`), Carteiras (`SAA-199`) e Rotinas (`SAA-237`), e a `SAA-264` aplicou as demais.
+- **Escopo:** a matriz das 76 rotas com verbo de escrita de `/api/admin/*`: 74 com nível exigido e 2 prévias `POST .../impacto`, isentas porque não gravam. Começou com `DELETE /organizacoes/:orgId` (`SAA-99`) e o recorte por Unidade/Centro de Custo (`SAA-195`/`SAA-95b2`), seguiu com usuários, papéis, concessões, conexões de IA e sessões (`SAA-100`), Carteiras (`SAA-199`) e Rotinas (`SAA-237`), e a `SAA-264` aplicou as demais.
 
 ## Decisão
 
@@ -18,7 +18,7 @@
 
 ### Matriz rota × nível mínimo (`/api/admin/*`)
 
-**`apps/mastra-server/src/admin/product-routes.ts` (41 rotas de escrita)**
+**`apps/mastra-server/src/admin/product-routes.ts` e `rotinas-routes.ts` (43 rotas de escrita)**
 
 | Rota | Nível |
 | :--- | :--- |
@@ -35,7 +35,7 @@
 | `DELETE …/unidades/:unidadeId` | `O4` |
 | `POST …/grupos`; `PUT …/grupos/:grupoId`; `DELETE …/grupos/:grupoId` | `O4` |
 | `PATCH …/whatsapp-conversas/:conversaId`; `POST …/whatsapp-conversas/:conversaId/responder` | `O2` (também na interna) |
-| `POST …/agendamentos`; `PUT …/agendamentos/:agendamentoId`; `PUT …/agendamentos/:agendamentoId/modo-envio`; `DELETE …/agendamentos/:agendamentoId`; `POST …/agendamentos/:agendamentoId/executar` | `O4` |
+| `POST …/agendamentos`; `PUT …/agendamentos/:agendamentoId`; `PUT …/agendamentos/:agendamentoId/modo-envio`; `DELETE …/agendamentos/:agendamentoId`; `POST …/agendamentos/:agendamentoId/previa`; `POST …/agendamentos/:agendamentoId/simular`; `POST …/agendamentos/:agendamentoId/executar` | `O4` |
 
 **`apps/mastra-server/src/admin/central-ia-routes.ts` (6 rotas)**
 
