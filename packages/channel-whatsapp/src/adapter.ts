@@ -1,5 +1,6 @@
 import {
   exigirUrlDeMidiaPublica,
+  mascararTexto,
   type InboundChannelMessage,
   type OutboundChannelMessage,
   type SessionRiskProfile,
@@ -206,7 +207,7 @@ export class WhatsAppChannelAdapter {
   private requireRiskProfile(sessionId: string): SessionRiskProfile {
     const riskProfile = this.sessions.get(sessionId);
     if (!riskProfile) {
-      throw new Error(`Unknown WhatsApp session: ${sessionId}`);
+      throw new Error(`Unknown WhatsApp session: ${mascararTexto(sessionId)}`);
     }
     return riskProfile;
   }
