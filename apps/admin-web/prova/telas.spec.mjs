@@ -87,6 +87,12 @@ async function foto(page, info, nome) {
     return ruins;
   });
   expect(estouros, `${nome}: rolagem lateral`).toEqual([]);
+  const barra = await page.evaluate(() => {
+    const b = document.querySelector(".view-bar");
+    const cortado = [...document.querySelectorAll(".topbar [aria-current=page]")].some((el) => el.scrollWidth > el.clientWidth + 1);
+    return { passa: b.scrollHeight - b.clientHeight, cortado };
+  });
+  expect(barra, `${nome}: barra e título inteiros`).toEqual({ passa: 0, cortado: false });
   if (!ehCelular(page)) return;
   const pequenos = await page.evaluate(() => {
     const raiz = document.querySelector("[role=dialog]") ?? document.querySelector("main.canvas");
@@ -203,12 +209,23 @@ test("409 não libera e pede outra prévia, que leva a versão nova", async ({ p
   await dialogo(page).getByRole("button", { name: "Liberar envio" }).click();
   await expect(dialogo(page).getByText("A rotina mudou depois da sua revisão")).toBeVisible();
   await expect(dialogo(page).getByRole("button", { name: "Liberar envio" })).toHaveCount(0);
+  await expect(dialogo(page).getByText(/passam a sair sozinhas/)).toHaveCount(0);
   await foto(page, info, "08-mudou-409");
   await dialogo(page).getByRole("button", { name: "Gerar outra prévia" }).click();
   await dialogo(page).getByRole("button", { name: "Liberar envio" }).click();
   await dialogo(page).getByRole("button", { name: "Liberar envio" }).click();
   await expect(linha(page, 1).getByText("Envio liberado")).toBeVisible();
   expect(estado.chamadas.filter((c) => c.acao === "modo-envio").map((c) => c.corpo.versao)).toEqual(["v1-1", "v2-1"]);
+});
+
+test("só simular no horário também leva a versão da prévia", async ({ page }, info) => {
+  const estado = await abrir(page);
+  await verPrevia(page, 3).click();
+  await dialogo(page).getByRole("button", { name: "Só simular no horário" }).click();
+  await foto(page, info, "11-confirmar-simulacao");
+  await dialogo(page).getByRole("button", { name: "Deixar só em simulação" }).click();
+  await expect(linha(page, 3).getByText("Só simulação")).toBeVisible();
+  expect(estado.chamadas.at(-1).corpo).toEqual({ modoEnvio: "simulacao", versao: "v1-3" });
 });
 
 test("bloquear é um clique e não pede versão", async ({ page }) => {
