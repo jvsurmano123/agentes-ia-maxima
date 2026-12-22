@@ -442,6 +442,7 @@ export async function montarSemana(stores: readonly [GovernanceStore, Governance
     diz,
     ok,
     naOrg,
+    mudar,
     verificar,
     configurarResponsaveis,
     ligarLiberacao,
