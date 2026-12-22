@@ -418,13 +418,13 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
     await requireOrg(orgId);
     return c.json({ carteiras: (await store.listCarteirasDaOrg(orgId)).map(toCarteira) });
   });
-  admin.post("/organizacoes/:orgId/carteiras", async (c) => {
+  admin.post("/organizacoes/:orgId/carteiras", requireNivel(4, { store, manager }, { acao: "Criar Carteira" }), async (c) => {
     const input = await body(c, CreateCarteiraRequestSchema);
     const carteira = await store.createCarteira(c.req.param("orgId"), input);
     runtime.registerOrganization(input.targetOrganizationId);
     return c.json(carteira, 201);
   });
-  admin.put("/organizacoes/:orgId/carteiras/:carteiraId", async (c) => {
+  admin.put("/organizacoes/:orgId/carteiras/:carteiraId", requireNivel(4, { store, manager }, { acao: "Mudar Nível da Carteira" }), async (c) => {
     const orgId = c.req.param("orgId");
     const input = await body(c, UpdateCarteiraRequestSchema);
     await requireOrg(orgId);
@@ -432,7 +432,7 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
     const detalhada = (await store.listCarteirasDaOrg(orgId)).find((x) => x.id === carteira.id);
     return c.json(detalhada ? toCarteira(detalhada) : toCarteiraBasica(carteira));
   });
-  admin.delete("/organizacoes/:orgId/carteiras/:carteiraId", async (c) => {
+  admin.delete("/organizacoes/:orgId/carteiras/:carteiraId", requireNivel(4, { store, manager }, { acao: "Excluir Carteira" }), async (c) => {
     await store.deleteCarteira(c.req.param("orgId"), c.req.param("carteiraId"));
     return c.json({ ok: true });
   });
