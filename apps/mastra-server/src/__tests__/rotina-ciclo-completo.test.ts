@@ -6,7 +6,7 @@ import { randomInt, randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import { InMemoryChannelDriver, InMemoryMessageQueue } from "@maxima/channel-whatsapp";
 import { InMemoryGovernanceStore, PostgresGovernanceStore, runMigrations, type GovernanceStore } from "@maxima/governance-db";
-import { AgendamentoResponseSchema, PreviaAgendamentoResponseSchema, SimularAgendamentoResponseSchema, type AgendamentoResponse } from "@maxima/shared-types";
+import { AgendamentoResponseSchema, PreviaAgendamentoResponseSchema, SESSAO_NUMERO_MAXIMA, SimularAgendamentoResponseSchema, type AgendamentoResponse } from "@maxima/shared-types";
 import { ToolRegistry } from "@maxima/tool-registry";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../app.js";
@@ -14,6 +14,7 @@ import { createTestConfig } from "../config.js";
 import { createScriptedModel } from "../models/scripted-model.js";
 import { createMaximaRuntime, type MaximaRuntime } from "../runtime.js";
 import { criarTickHandler, ROTA_TICK } from "../scheduler/tick.js";
+import { criarOperador } from "./autorizacao-harness.js";
 
 const KEY = "0123456789abcdef".repeat(4);
 const PG_URL = process.env.GOVERNANCE_DB_TEST_URL;
@@ -39,6 +40,9 @@ function contrato(nome: string, criarStores: () => Promise<[GovernanceStore, Gov
   describe.skipIf(pular)(`rotina com envio seguro, do cadastro ao envio — ${nome}`, { timeout: 60_000 }, () => {
     let stores: [GovernanceStore, GovernanceStore];
     let org: string;
+    let interna: string;
+    let sessaoInterna: string;
+    let operador: { id: string; login: string };
     let grupoId: string;
     let chat: string;
     let a: Servidor;
@@ -50,11 +54,12 @@ function contrato(nome: string, criarStores: () => Promise<[GovernanceStore, Gov
       stores = await criarStores();
     }, 60_000);
 
-    async function subir(original: GovernanceStore, sessionId: string, limiteEnvioRotinasMs?: number, porteiro = true): Promise<Servidor> {
-      // O banco do CI é dividido com outras suítes: aqui o ciclo só enxerga a Organização deste teste.
+    async function subir(original: GovernanceStore, sessionId: string, limiteEnvioRotinasMs?: number): Promise<Servidor> {
+      // O banco do CI é dividido com outras suítes: aqui o ciclo só enxerga as Organizações deste teste e o número delas.
       const store = new Proxy(original, {
         get(alvo, chave) {
-          if (chave === "listAllOrganizacoes") return async () => [(await alvo.getOrganizacao(org))!];
+          if (chave === "listAllOrganizacoes") return async () => [(await alvo.getOrganizacao(org))!, (await alvo.getOrganizacao(interna))!];
+          if (chave === "findSessaoWahaByName") return async (nome: string) => (nome === SESSAO_NUMERO_MAXIMA ? null : alvo.findSessaoWahaByName(nome));
           // O store é da suíte: parar o runtime não pode encerrar o pool dos testes seguintes.
           if (chave === "close") return async () => {};
           const valor = Reflect.get(alvo, chave) as unknown;
@@ -62,7 +67,7 @@ function contrato(nome: string, criarStores: () => Promise<[GovernanceStore, Gov
         },
       });
       const config = createTestConfig({ cronTickMs: 0, rotinasModo: "real" });
-      const driver = new InMemoryChannelDriver({ sessions: { [sessionId]: "farm" } });
+      const driver = new InMemoryChannelDriver({ sessions: { [sessionId]: "farm", [sessaoInterna]: "internal" } });
       const modelo = createScriptedModel({ modelId: "anthropic/claude-scripted", respond: async () => ({ text: await responderModelo() }) });
       const runtime = await createMaximaRuntime({
         config,
@@ -74,7 +79,6 @@ function contrato(nome: string, criarStores: () => Promise<[GovernanceStore, Gov
         enableMemory: false,
         enableObservability: false,
         env: {},
-        ...(porteiro ? { porteiroDasRotinas: { aplicando: () => true } } : {}),
         ...(limiteEnvioRotinasMs !== undefined ? { limiteEnvioRotinasMs } : {}),
       });
       let subidas = 0;
@@ -92,7 +96,7 @@ function contrato(nome: string, criarStores: () => Promise<[GovernanceStore, Gov
       const naOrg: Servidor["naOrg"] = async (metodo, caminho, corpo) => {
         const res = await app.request(`/api/admin/organizacoes/${org}${caminho}`, {
           method: metodo,
-          headers: { authorization: "Bearer test-admin-token", "content-type": "application/json" },
+          headers: { authorization: "Bearer test-admin-token", "x-operator-id": operador.login, "content-type": "application/json" },
           ...(corpo !== undefined ? { body: JSON.stringify(corpo) } : {}),
         });
         return { status: res.status, corpo: await res.json() };
@@ -119,6 +123,11 @@ function contrato(nome: string, criarStores: () => Promise<[GovernanceStore, Gov
       }
       const sufixo = randomUUID().slice(0, 8);
       ({ id: org } = await stores[0].createOrganizacao({ slug: `saa264-${sufixo}`, nome: `Fazenda ${sufixo}`, tipo: "cliente" }));
+      ({ id: interna } = await stores[0].createOrganizacao({ slug: `saa264-equipe-${sufixo}`, nome: `Equipe ${sufixo}`, tipo: "interna" }));
+      sessaoInterna = `interna-${sufixo}`;
+      await stores[0].registrarSessaoWaha(interna, { sessionName: sessaoInterna, riskProfile: "internal" });
+      operador = await criarOperador(stores[0], interna, 4, { [org]: 4 });
+      await stores[0].envios.definirConfiguracaoEnvio(org, { modo: "aplicar" }, operador.id);
       const sessionId = `sessao-${sufixo}`;
       await stores[0].registrarSessaoWaha(org, { sessionName: sessionId, riskProfile: "farm" });
       chat = `1203630${randomInt(1e9, 9e9)}@g.us`;
@@ -359,25 +368,47 @@ function contrato(nome: string, criarStores: () => Promise<[GovernanceStore, Gov
       expect(await eventos("agendamento.execucao_manual")).toEqual([]);
     });
 
-    it("chave geral e rotina em real, sem porteiro ligado: nada sai sozinho", async () => {
-      const { sessionId } = (await stores[0].listGruposWhatsapp(org))[0]!;
-      const semPorteiro = await subir(stores[0], sessionId, undefined, false);
-      try {
-        const rotina = await criar();
-        await liberar(rotina.id, rotina.versao);
-        relogio = as("09:00");
-        expect((await semPorteiro.tick()).status).toBe(200);
-        // Direto no agendador, sem passar pela pergunta do tick.
-        await semPorteiro.runtime.cron.tick();
-        expect(semPorteiro.driver.getSentMessages()).toEqual([]);
-        expect((await eventos("cron.execucao")).filter((e) => e.ok === true && e.mensagens !== 0)).toEqual([]);
-        // A mesma rotina sai no servidor com porteiro: é ele que faz a diferença.
-        relogio = as("09:00", 2);
-        await a.tick();
-        expect(enviadas()).toHaveLength(1);
-      } finally {
-        await semPorteiro.runtime.stop();
-      }
+    it("chave geral e rotina em real, Organização só medindo: nada sai sozinho", async () => {
+      const rotina = await criar();
+      await liberar(rotina.id, rotina.versao);
+      await stores[0].envios.definirConfiguracaoEnvio(org, { modo: "registrar" }, operador.id);
+      relogio = as("09:00");
+      expect((await a.tick()).status).toBe(200);
+      // Direto no agendador, sem passar pela pergunta do tick.
+      await a.runtime.cron.tick();
+      expect(enviadas()).toEqual([]);
+      expect((await eventos("cron.execucao")).filter((e) => e.ok === true && e.mensagens !== 0)).toEqual([]);
+      // A mesma rotina sai com a Organização em `aplicar`: é isso que faz a diferença.
+      await stores[0].envios.definirConfiguracaoEnvio(org, { modo: "aplicar" }, operador.id);
+      relogio = as("09:00", 2);
+      await a.tick();
+      expect(enviadas()).toHaveLength(1);
+    });
+
+    it("dado sensível no texto não vai a grupo: a prévia avisa, o clique e o relógio explicam", async () => {
+      const rotina = await criar();
+      responderModelo = async () => `${TEXTO} Contato: 65999990000.`;
+      expect((await a.pedir("POST", `/${rotina.id}/previa`)).corpo).toMatchObject({ ok: true, avisos: [expect.stringContaining("dado sensível")] });
+      expect((await executar(a, rotina.id)).corpo).toMatchObject({ ok: false, erro: expect.stringContaining("dado sensível") });
+      await liberar(rotina.id, (await atual(rotina.id)).versao);
+      relogio = as("09:00", 2);
+      expect((await a.tick()).corpo).toMatchObject({ falhas: 1 });
+      expect(enviadas()).toEqual([]);
+    });
+
+    it("a mensagem entregue entra uma vez na conversa, com a rotina e o agente; a que falhou, não", async () => {
+      const rotina = await criar();
+      await liberar(rotina.id, rotina.versao);
+      relogio = as("09:00");
+      vi.spyOn(a.driver, "sendMessage").mockRejectedValueOnce(new Error("tempo esgotado"));
+      expect((await a.tick()).corpo).toMatchObject({ falhas: 1 });
+      expect((await stores[0].listWhatsappConversas(org)).conversas).toEqual([]);
+      relogio = as("09:10");
+      expect((await executar(a, rotina.id)).corpo).toMatchObject({ ok: true, texto: TEXTO });
+      const { conversas } = await stores[0].listWhatsappConversas(org);
+      expect(conversas).toHaveLength(1);
+      const gravada = await stores[0].getWhatsappConversa(org, conversas[0]!.id);
+      expect(gravada!.mensagens).toMatchObject([{ direcao: "outbound_rotina", texto: TEXTO, agenteId: "fazenda-campo-rotina" }]);
     });
 
     it("clique com a tela desatualizada: 409, nada sai e a recusa fica na auditoria", async () => {
@@ -412,7 +443,10 @@ function contrato(nome: string, criarStores: () => Promise<[GovernanceStore, Gov
 
     it("no privado, telefone não aparece em log nem em evento de rotina, mesmo se o provedor o devolver no erro", async () => {
       const telefone = `5500${randomInt(1e8, 9e8)}`;
-      await stores[0].createUsuario(org, { nome: "Pessoa de teste", telefoneWhatsapp: `+${telefone}` });
+      const pessoa = await stores[0].createUsuario(org, { nome: "Pessoa de teste", telefoneWhatsapp: `+${telefone}` });
+      // Quem recebe precisa do Nível que o agente exige.
+      const papel = await stores[0].createPapel(org, { nome: "Gestão", nivelPermissao: 4 });
+      await stores[0].atribuirPapel(org, pessoa.id, papel.id);
       const { sessionId } = (await stores[0].listGruposWhatsapp(org))[0]!;
       const rotina = await criar("0 9 * * *", { sessionId, chatId: `${telefone}@s.whatsapp.net` });
       const { versao, mensagens } = PreviaAgendamentoResponseSchema.parse((await a.pedir("POST", `/${rotina.id}/previa`)).corpo);
@@ -458,7 +492,7 @@ function contrato(nome: string, criarStores: () => Promise<[GovernanceStore, Gov
       expect(enviadas()).toHaveLength(1);
     });
 
-    it("execução que cruza as 19h não envia", async () => {
+    it("execução que cruza as 19h não envia: a mensagem fica guardada para a manhã", async () => {
       const rotina = await criar("15 18 * * *");
       await liberar(rotina.id, rotina.versao);
       relogio = as("18:58");
@@ -466,8 +500,10 @@ function contrato(nome: string, criarStores: () => Promise<[GovernanceStore, Gov
         relogio = as("19:00");
         return TEXTO;
       };
-      expect((await a.tick()).corpo).toMatchObject({ devidas: 1, executadas: 0, falhas: 1 });
+      expect((await a.tick()).corpo).toMatchObject({ devidas: 1, executadas: 1, falhas: 0 });
       expect(enviadas()).toEqual([]);
+      expect(await eventos("cron.execucao")).toMatchObject([{ ok: true, mensagens: 0 }]);
+      expect((await stores[0].envios.listarEnvios(org)).envios).toMatchObject([{ status: "adiado", adiadoAte: as("07:00", 2) }]);
     });
 
     it("bloqueada enquanto o agente escreve: nada sai e a auditoria diz por quê", async () => {
@@ -574,7 +610,7 @@ function contrato(nome: string, criarStores: () => Promise<[GovernanceStore, Gov
 }
 
 contrato("memória", async () => {
-  const store = new InMemoryGovernanceStore({ vaultKey: KEY, now });
+  const store = new InMemoryGovernanceStore({ vaultKey: KEY, now, cadastroInicial: true });
   return [store, store];
 });
 
@@ -593,7 +629,7 @@ contrato(
       await pool.end();
     }
     // Um pool por instância, como em dois processos.
-    const nova = () => new PostgresGovernanceStore({ connectionString: PG_URL!, vaultKey: KEY, now });
+    const nova = () => new PostgresGovernanceStore({ connectionString: PG_URL!, vaultKey: KEY, now, cadastroInicial: true });
     abertos.push(nova(), nova());
     return [abertos[0]!, abertos[1]!];
   },
