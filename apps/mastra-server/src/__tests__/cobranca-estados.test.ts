@@ -89,13 +89,24 @@ describe("estado da cobrança", () => {
     expect(resumoCobranca(await c.cobrar())).toContain("sem confirmação");
     c.noCanal(undefined);
     c.as(dia(18, 14));
-    await c.cobrar();
+    expect(resumoCobranca(await c.cobrar())).toBe("Cobrança de planos (2026-12-18): hoje já foi cobrado: 0 aceitas, 1 sem confirmação. Não se repete hoje.");
     expect(c.porta.pedidos).toHaveLength(1);
     expect(await situacoes()).toEqual([["incerta", "sem confirmação"]]);
     c.as(dia(19));
     await c.cobrar();
     expect(c.enviadas).toHaveLength(1);
     expect(await doCiclo()).toBe(1);
+  });
+
+  it("sem nada cobrado nem a cobrar, continua dizendo que não há ação vencendo", async () => {
+    expect(resumoCobranca(await c.cobrar())).toContain("nenhuma ação vencendo ou atrasada");
+  });
+
+  it("parada no meio: o erro leva o que já tinha saído", async () => {
+    await c.criar([{ oQue: "Trocar boia", quem: c.doBento }, { oQue: "Conferir estoque", quem: { nome: "Carla Gerente", usuarioId: c.carla } }]);
+    let vezes = 0;
+    await expect(c.cobrar({ autorizar: async () => (vezes += 1) === 1 })).rejects.toMatchObject({ name: "EnvioNaoAutorizadoError", parcial: { mensagens: 1 } });
+    expect(c.enviadas).toHaveLength(1);
   });
 
   it("ação que só entrou em 'mais N' não conta como cobrada", async () => {
@@ -114,7 +125,7 @@ describe("estado da cobrança", () => {
     c.store.acoes.resolverCobrancas = resolver;
     expect((await c.cobrancas())[0]).toMatchObject({ resultado: "aguardando", envioId: null });
     c.as(dia(18, 14));
-    await c.cobrar();
+    expect(resumoCobranca(await c.cobrar())).toContain("hoje já foi cobrado: 1 aceita, 0 sem confirmação");
     expect(c.enviadas).toHaveLength(1);
     expect((await c.cobrancas())[0]).toMatchObject({ resultado: "aceita", envioId: expect.any(String) });
   });
@@ -130,7 +141,9 @@ describe("mensagem que esperou o horário", () => {
     expect([r.mensagens, r.aguardando]).toEqual([0, 1]);
     expect([await situacoes(), await doCiclo()]).toEqual([[["aguardando", null]], 0]);
     c.as(dia(19, 9));
-    expect((await c.cobrar()).mensagens).toBe(0); // ainda na fila: não manda outra por cima
+    const naFila = await c.cobrar();
+    expect(naFila.mensagens).toBe(0); // ainda na fila: não manda outra por cima
+    expect(resumoCobranca(naFila)).toContain("1 guardada para o próximo horário permitido");
     c.as(dia(19, 10));
     await c.porta.sairAdiadas(c.org);
     c.as(dia(19));

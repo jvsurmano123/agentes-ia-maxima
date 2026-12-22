@@ -71,6 +71,8 @@ const EVENTO_SEM_DESTINO = "cobranca.sem_destino";
 
 /** O envio deixou de ser permitido no meio da execução (rotina mudou ou reserva venceu): para tudo. */
 export class EnvioNaoAutorizadoError extends Error {
+  /** Na cobrança, o que já tinha acontecido até parar. */
+  parcial?: CobrancaResultado;
   constructor(message = "O envio parou: a rotina mudou, saiu do horário ou a execução venceu.") {
     super(message);
     this.name = "EnvioNaoAutorizadoError";
@@ -130,6 +132,10 @@ export interface CobrancaResultado {
   semDestino: SemDestino[];
   /** `incerta`: o provedor não confirmou; a mensagem pode ter chegado e não se repete hoje. */
   falhas: Array<AcaoRef & { erro: string; incerta?: true }>;
+  /** Mensagens (uma por pessoa) que não saíram e que ficaram sem confirmação. `falhas` é por ação. */
+  semEntrega: { falhas: number; incertas: number };
+  /** Cobranças feitas mais cedo no mesmo dia, uma por mensagem. Não se repetem hoje. */
+  jaHoje: { aceitas: number; incertas: number; aguardando: number };
   semSessao: boolean;
 }
 
@@ -337,7 +343,8 @@ class Execucao {
     this.store = deps.store;
     this.autor = { correlationId: input.correlationId, userId: input.userId, agentId: input.agentId, nome: "Cobrança automática" };
     this.resultado = {
-      hoje, pendentes: 0, mensagens: 0, caracteres: 0, enviadas: [], adiadas: 0, aguardando: 0, dispensadas: 0, suspensas: 0, semDestino: [], falhas: [], semSessao: false,
+      hoje, pendentes: 0, mensagens: 0, caracteres: 0, enviadas: [], adiadas: 0, aguardando: 0, dispensadas: 0, suspensas: 0, semDestino: [], falhas: [], semEntrega: { falhas: 0, incertas: 0 },
+      jaHoje: { aceitas: 0, incertas: 0, aguardando: 0 }, semSessao: false,
     };
   }
 
@@ -419,11 +426,17 @@ class Execucao {
     const recentes = cobrancas.filter((c) => Date.parse(c.em) >= desde && c.resultado !== "falhou" && c.resultado !== "bloqueada");
     const conferidas = await conferirCobrancas(this.store, this.org, recentes);
     if (!this.input.simular) await gravarConferidas(this.store, this.org, conferidas, this.input.agora);
+    const mensagens = new Map<string, "aceitas" | "incertas" | "aguardando">();
     for (const { cobranca, envio, resultado } of conferidas) {
       const naFila = envio?.decisao === "adiar" && resultado === "aguardando";
       const saiuHoje = resultado === "aceita" && envio?.enviadoEm && hojeNoFuso(envio.enviadoEm, this.fuso) === this.hoje;
       if (naFila || saiuHoje) this.naoRepetir.add(paraDestino(cobranca, cobranca.destinatarioId));
+      const doDia = hojeNoFuso(new Date(cobranca.em), this.fuso) === this.hoje;
+      if (resultado === "falhou" || resultado === "bloqueada" || !(naFila || saiuHoje || doDia)) continue;
+      // Reserva sem resposta do envio (queda no meio) também não se repete hoje.
+      mensagens.set(`${cobranca.destinatarioId}:${cobranca.em}`, naFila ? "aguardando" : resultado === "aceita" ? "aceitas" : "incertas");
     }
+    for (const situacao of mensagens.values()) this.resultado.jaHoje[situacao] += 1;
   }
 
   private async ler(): Promise<Quadro> {
@@ -539,6 +552,7 @@ class Execucao {
     ];
     for (const ref of pedidas) this.naoRepetir.add(paraDestino(ref, dest.usuarioId));
     const falhar = (refs: readonly AcaoRef[], erro: string, incerta = false) => {
+      resultado.semEntrega[incerta ? "incertas" : "falhas"] += 1;
       for (const { planoId, acaoId } of refs) resultado.falhas.push({ planoId, acaoId, erro, ...(incerta ? { incerta: true as const } : {}) });
     };
 
@@ -658,7 +672,12 @@ export async function executarCobrancaPlanos(deps: CobrancaDeps, input: Cobranca
   const org = await deps.store.getOrganizacao(input.organizationId);
   const fuso = input.timezone ?? fusoDaOrganizacao(org?.parametrosMetodologia);
   const execucao = new Execucao(deps, input, fuso, hojeNoFuso(input.agora, fuso));
-  return org ? execucao.rodar(org.tipo) : execucao.resultado;
+  try {
+    return org ? await execucao.rodar(org.tipo) : execucao.resultado;
+  } catch (erro) {
+    if (erro instanceof EnvioNaoAutorizadoError) erro.parcial = execucao.resultado;
+    throw erro;
+  }
 }
 
 /** Quem a cobrança procuraria agora, inclusive quem pediu para parar (`EnviosRoutesDeps.destinatariosDaCobranca`). Só leitura. */
@@ -743,6 +762,13 @@ export async function listarExcecoes({ store }: Pick<CobrancaDeps, "store">, org
 
 /** Resumo legível para o resultado do agendamento. */
 export function resumoCobranca(r: CobrancaResultado): string {
+  const { aceitas, incertas: semConfirmacao, aguardando } = r.jaHoje;
+  if (r.mensagens + r.aguardando + r.semEntrega.falhas + r.semEntrega.incertas === 0 && aceitas + semConfirmacao + aguardando > 0) {
+    const partes = [`${aceitas} ${aceitas === 1 ? "aceita" : "aceitas"}`, `${semConfirmacao} sem confirmação`];
+    if (aguardando > 0) partes.push(`${aguardando} ${aguardando === 1 ? "guardada" : "guardadas"} para o próximo horário permitido`);
+    const resto = r.adiadas > 0 ? ` ${r.adiadas} pessoa(s) ficam para a próxima execução.` : "";
+    return `Cobrança de planos (${r.hoje}): hoje já foi cobrado: ${partes.join(", ")}. Não se repete hoje.${resto}`;
+  }
   if (r.pendentes === 0) return `Cobrança de planos (${r.hoje}): nenhuma ação vencendo ou atrasada.`;
   if (r.semSessao) return `Cobrança de planos (${r.hoje}): ${r.pendentes} ação(ões) a cobrar, mas a Organização não tem sessão de WhatsApp ativa.`;
   const partes = [`Cobrança de planos (${r.hoje}): ${r.mensagens} mensagem(ns) enviada(s) para ${r.pendentes} ação(ões)`];
@@ -755,8 +781,8 @@ export function resumoCobranca(r: CobrancaResultado): string {
   const semNinguem = r.semDestino.filter((e) => e.superiorId === null).length;
   if (r.semDestino.length > semNinguem) partes.push(`${r.semDestino.length - semNinguem} ação(ões) foram ao superior porque o dono não pode receber`);
   if (semNinguem > 0) partes.push(`${semNinguem} ação(ões) sem ninguém cadastrado que possa receber`);
-  const incertas = r.falhas.filter((f) => f.incerta).length;
-  if (incertas > 0) partes.push(`${incertas} sem confirmação do WhatsApp (podem ter chegado; não se repetem hoje)`);
-  if (r.falhas.length > incertas) partes.push(`${r.falhas.length - incertas} falha(s) de envio`);
+  const { incertas, falhas } = r.semEntrega;
+  if (incertas > 0) partes.push(`${incertas} mensagem(ns) sem confirmação do WhatsApp (podem ter chegado; não se repetem hoje)`);
+  if (falhas > 0) partes.push(`${falhas} mensagem(ns) com falha de envio`);
   return `${partes.join("; ")}.`;
 }
