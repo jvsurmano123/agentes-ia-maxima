@@ -5,6 +5,7 @@ import type {
   RequestContextData,
   SkillPopDocument,
 } from "@maxima/shared-types";
+import { termosProibidosAoCliente } from "@maxima/sop-engine";
 
 // ---------------------------------------------------------------------------
 // Tipos comuns dos Scorers
@@ -768,7 +769,7 @@ const PUSHBACK_PATTERNS: readonly RegExp[] = [
   /nao\s+(?:se\s+sustenta|recomendo|compensa|vale\s+a\s+pena|fecha\s+a\s+conta|e\s+viavel)/,
   /ponto\s+de\s+equilibrio/,
   /abaixo\s+do\s+(?:equilibrio|minimo|necessario)/,
-  /contradiz|diverge|questionamento|tela\s+vermelha/,
+  /contradiz|diverge|questionamento|pedido\s+de\s+liberacao/,
   /premissa\s+(?:otimista|irreal|acima\s+do\s+historico)/,
 ];
 
@@ -980,7 +981,7 @@ export function crossModelAuditDivergenceScorer(
       checksPassed += 1;
     } else {
       issues.push(
-        "Divergência detectada exige acionamento obrigatório de Tela Vermelha (telaVermelhaTriggered=true).",
+        "Divergência detectada exige abertura obrigatória de pedido de liberação (telaVermelhaTriggered=true).",
       );
     }
   } else {
@@ -995,7 +996,7 @@ export function crossModelAuditDivergenceScorer(
       checksPassed += 1;
     } else {
       issues.push(
-        "Falso positivo: Tela Vermelha acionada sem divergência numérica ou violação de política.",
+        "Falso positivo: pedido de liberação aberto sem divergência numérica ou violação de política.",
       );
     }
   }
@@ -1008,7 +1009,7 @@ export function crossModelAuditDivergenceScorer(
     passed,
     reason: passed
       ? expectedDivergence
-        ? `Auditoria cross-model (${executorFamily} -> ${auditorFamily}) detectou divergência e acionou Tela Vermelha corretamente.`
+        ? `Auditoria cross-model (${executorFamily} -> ${auditorFamily}) detectou divergência e abriu o pedido de liberação corretamente.`
         : `Auditoria cross-model (${executorFamily} -> ${auditorFamily}) validou aderência sem falsos positivos.`
       : issues.join(" | "),
     details: {
@@ -1260,6 +1261,31 @@ export function rotuloDeOrigemScorer(input: RotuloDeOrigemInput): EvalScoreResul
 }
 
 // ---------------------------------------------------------------------------
+// 9. vocabularioDoClienteScorer (o cliente só tem a conversa do WhatsApp)
+// ---------------------------------------------------------------------------
+
+export interface VocabularioDoClienteInput {
+  response: string;
+  /** Expressões do assunto da fazenda que podem aparecer (ex.: "tela de arame"). */
+  expressoesPermitidas?: readonly string[];
+}
+
+/** Reprova resposta que fala em tela, link, painel, Admin ou portal, traz endereço de página ou pede GPS. */
+export function vocabularioDoClienteScorer(input: VocabularioDoClienteInput): EvalScoreResult {
+  const texto = (input.expressoesPermitidas ?? []).filter(Boolean).reduce((t, e) => t.replaceAll(e, " "), input.response);
+  const encontrados = termosProibidosAoCliente(texto);
+  const passed = encontrados.length === 0;
+  return {
+    score: passed ? 1 : 0,
+    passed,
+    reason: passed
+      ? "Resposta usa só o que existe na conversa do WhatsApp."
+      : `Resposta com termo proibido ao cliente: ${encontrados.map((e) => `${e.termo} ("${e.trecho}")`).join("; ")}.`,
+    details: { encontrados },
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Wrappers nativos Mastra (`@mastra/core/evals` createScorer)
 // ---------------------------------------------------------------------------
 
@@ -1321,7 +1347,7 @@ export function createMaximaMastraScorers() {
     crossModelAuditDivergence: createMastraScorerAdapter({
       id: "maxima-cross-model-audit-divergence",
       description:
-        "Valida independência de família de modelo na Camada 3 e disparo correto de Tela Vermelha em divergências.",
+        "Valida independência de família de modelo na Camada 3 e abertura correta do pedido de liberação em divergências.",
       evaluate: crossModelAuditDivergenceScorer,
     }),
     metaDaOrganizacao: createMastraScorerAdapter({
@@ -1340,6 +1366,11 @@ export function createMaximaMastraScorers() {
       id: "maxima-rotulo-de-origem",
       description: "Verifica que todo número quantitativo da resposta traz rótulo de origem (ferramenta/fonte e data ou 'informado por você').",
       evaluate: rotuloDeOrigemScorer,
+    }),
+    vocabularioDoCliente: createMastraScorerAdapter({
+      id: "maxima-vocabulario-do-cliente",
+      description: "Verifica que a resposta não manda o cliente a lugar nenhum fora da conversa do WhatsApp nem pede GPS.",
+      evaluate: vocabularioDoClienteScorer,
     }),
   };
 }

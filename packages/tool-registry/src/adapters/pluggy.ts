@@ -415,7 +415,7 @@ export function createPluggyTools(options: PluggyAdapterOptions): AdapterBuildRe
           statusPluggy: request.status ?? null,
           mensagemUsuario:
             "Pagamento NÃO executado pela plataforma. A solicitação foi criada e precisa ser confirmada " +
-            "pelo titular diretamente no app do banco pelo link informado.",
+            "pelo titular diretamente no app do banco, pelo endereço de confirmação informado.",
         };
       } catch (error) {
         return asToolError(error);

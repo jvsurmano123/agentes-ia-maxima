@@ -64,7 +64,7 @@ export function avaliarCurvaConsumo(
 export const avaliarCurvaConsumoTool = createTool({
   id: "avaliarCurvaConsumo",
   description:
-    "Compara o consumo realizado de matéria seca com a meta de consumo (% do peso vivo) da Ficha da Organização, retornando desvio e status (abaixo, na_meta, acima) e sinal de Tela Vermelha fora da tolerância. Meta obrigatória (sem meta na Ficha, pergunte ao nutricionista/gestor); tolerância não informada = zero. Função pura, agnóstica à origem dos dados.",
+    "Compara o consumo realizado de matéria seca com a meta de consumo (% do peso vivo) da Ficha da Organização, retornando desvio e status (abaixo, na_meta, acima) e sinal de pedido de liberação fora da tolerância. Meta obrigatória (sem meta na Ficha, pergunte ao nutricionista/gestor); tolerância não informada = zero. Função pura, agnóstica à origem dos dados.",
   inputSchema: AvaliarCurvaConsumoInputSchema,
   outputSchema: AvaliarCurvaConsumoOutputSchema,
   execute: async (inputData) => avaliarCurvaConsumo(inputData),

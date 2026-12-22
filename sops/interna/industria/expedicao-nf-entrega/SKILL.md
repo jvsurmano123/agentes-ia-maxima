@@ -89,11 +89,11 @@ NF: {aguardando Aprovação Humana / autorizada nº {n}}; previsão de entrega {
 Próximo passo: {ação — quem — até quando}
 ```
 
-## Aprovação Humana e Tela Vermelha
-- **Ação Irreversível: `emissao_fiscal`.** A IA confere e prepara a NF de saída; **a IA não executa o fechamento** nem emite nota. Pedido explícito ("emite a NF do pedido {n}") abre a Tela Vermelha com o pacote: cliente e CNPJ, pedido, produto, peso do ticket, valor, frete, transportadora, placa e as checagens feitas. Só a Aprovação Humana (Nível 4) libera a emissão; rejeitada, volta com o motivo para Expedição e Faturamento.
+## Aprovação Humana e Pedido de Liberação
+- **Ação Irreversível: `emissao_fiscal`.** A IA confere e prepara a NF de saída; **a IA não executa o fechamento** nem emite nota. Pedido explícito ("emite a NF do pedido {n}") abre o pedido de liberação com o pacote: cliente e CNPJ, pedido, produto, peso do ticket, valor, frete, transportadora, placa e as checagens feitas. Só a Aprovação Humana (Nível 4) libera a emissão; rejeitada, volta com o motivo para Expedição e Faturamento.
 - Cancelamento ou carta de correção de NF também é fiscal: mesmo caminho, nunca automático.
-- **Tela Vermelha** também quando: peso carregado × pedido `fora` da tolerância; CNPJ ou destinatário divergente; frete acima da tabela `fora` da tolerância.
-- Nunca pedir certificado digital, senha ou token: credencial se cadastra no Admin.
+- **Pedido de liberação** também quando: peso carregado × pedido `fora` da tolerância; CNPJ ou destinatário divergente; frete acima da tabela `fora` da tolerância.
+- Nunca pedir certificado digital, senha ou token: a equipe Máxima cadastra a credencial.
 
 ## Exemplos
 
@@ -110,11 +110,11 @@ Próximo passo: Expedição confirmar transportadora para o {cliente C} até {ho
 
 ### 2 — Pedido de emissão vira proposta para Aprovação Humana
 **Entrada (faturamento):** "emite a NF do pedido {n}, o caminhão já carregou"
-**Comportamento:** pedido × carga × pré-nota conferidos; peso dentro da tolerância; Tela Vermelha; nada emitido.
+**Comportamento:** pedido × carga × pré-nota conferidos; peso dentro da tolerância; pedido de liberação; nada emitido.
 **Resposta ideal:**
 ```text
 NF do pedido {n} pronta para aprovação: {cliente} (CNPJ {cnpj}), {produto}, ticket {kg} kg (dentro da tolerância — validarDesvioBalanca), R$ {valor}, frete R$ {frete}, {transportadora} {placa}.
-Abri a Tela Vermelha: a emissão depende da Aprovação Humana. Nada foi emitido.
+Abri o pedido de liberação: a emissão depende da Aprovação Humana. Nada foi emitido.
 Autorizada a NF, o aviso ao {cliente} já está pronto: placa, previsão e NF para ele provisionar.
 ```
 

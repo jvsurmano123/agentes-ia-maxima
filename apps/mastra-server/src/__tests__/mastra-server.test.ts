@@ -70,7 +70,7 @@ function respondExecutor(call: ScriptedCall): ScriptedReply {
       return { text: `Não tenho acesso a essa informação: FERRAMENTA_NAO_CONCEDIDA (${String(out.requestedCapability)}).` };
     }
     if (out?.status === "HITL_REQUIRED") {
-      return { text: `[${specId}] Pré-pedido preparado e bloqueado: aguardando Aprovação Humana na Tela Vermelha.` };
+      return { text: `[${specId}] Pré-pedido preparado e bloqueado: aguardando Aprovação Humana no pedido de liberação.` };
     }
     return { text: `[${specId}] Dados de ${last.toolName}: ${JSON.stringify(out?.dados ?? out)}` };
   }

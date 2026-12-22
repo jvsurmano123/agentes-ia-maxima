@@ -88,11 +88,11 @@ Pedir decisão: {decisão — até quando}
 Se ele disser "{objeção provável}": {resposta com dado}
 ```
 
-## Aprovação Humana e Tela Vermelha
+## Aprovação Humana e Pedido de Liberação
 - Este POP não executa Ação Irreversível: prepara a conversa e propõe.
 - Envio ao dono, ao gerente ou à equipe só com o ok do consultor.
 - Pedido para esconder ou suavizar número ruim → recusar com respeito e oferecer um jeito honesto de dizer.
-- Não há Tela Vermelha própria. Conversa travada em decisão grave (mudança de rota, corte de custo, venda fora do plano) → o consultor escala ao gerente regional.
+- Não há pedido de liberação próprio. Conversa travada em decisão grave (mudança de rota, corte de custo, venda fora do plano) → o consultor escala ao gerente regional.
 - Perfil ou formato só vão para a Ficha com confirmação (Nível 2+).
 
 ## Exemplos

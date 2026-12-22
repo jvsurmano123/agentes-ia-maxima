@@ -13,6 +13,7 @@ export {
   planoDeAcaoScorer,
   popAdherenceScorer,
   rotuloDeOrigemScorer,
+  vocabularioDoClienteScorer,
   type AcaoPlanoAvaliada,
   type AntiHallucinationNoToolInput,
   type AntiSycophancyInput,
@@ -26,6 +27,7 @@ export {
   type PlanoDeAcaoInput,
   type PopAdherenceInput,
   type RotuloDeOrigemInput,
+  type VocabularioDoClienteInput,
 } from "./scorers/index.js";
 
 export {

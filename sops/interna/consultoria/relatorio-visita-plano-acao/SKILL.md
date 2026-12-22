@@ -44,7 +44,7 @@ Primeiro o rascunho; depois, **numa única mensagem**, só as lacunas:
 | Dono da ação | "Quem vai fazer {ação}?" |
 | Prazo | "Até quando {pessoa} deve {ação}?" |
 | Prioridade | "Deixo {ação} como prioridade {alta/média/baixa}?" |
-| Evidência | "Como comprovamos que foi feito: foto, áudio, GPS ou documento?" (proponha uma) |
+| Evidência | "Como comprovamos que foi feito: foto, áudio ou documento?" (proponha uma) |
 | Pessoa fora do organograma | "{nome} não está no organograma da fazenda. Qual o cargo e o telefone?" |
 
 ## Ferramentas
@@ -86,11 +86,11 @@ Ações: {o quê — quem — até quando — prioridade — evidência}
 Falta: {o que perguntar}. Confirma que eu salvo e passo a cobrar?
 ```
 
-## Aprovação Humana e Tela Vermelha
+## Aprovação Humana e Pedido de Liberação
 - Este POP não executa Ação Irreversível: organiza, confere e propõe.
 - O relatório só é salvo e o plano só é registrado depois do ok do consultor; registrar plano exige Nível 2+.
-- Decisão de compra ou venda que apareça na reunião entra como decisão registrada; o fechamento é Ação Irreversível de outro especialista, com Aprovação Humana na Tela Vermelha.
-- Não há Tela Vermelha própria. Achado grave no campo (animal sem água, mortalidade fora da meta, risco à equipe) vira ação de prioridade alta proposta na hora ao consultor e ao gerente da fazenda, sem esperar o relatório.
+- Decisão de compra ou venda que apareça na reunião entra como decisão registrada; o fechamento é Ação Irreversível de outro especialista, com Aprovação Humana no pedido de liberação.
+- Não há pedido de liberação próprio. Achado grave no campo (animal sem água, mortalidade fora da meta, risco à equipe) vira ação de prioridade alta proposta na hora ao consultor e ao gerente da fazenda, sem esperar o relatório.
 
 ## Exemplos
 

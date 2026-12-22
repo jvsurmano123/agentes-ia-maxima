@@ -92,7 +92,7 @@ Regra: em "quanto gastei de diesel?", confirme o período e o centro de custo an
    - no banco sem lançamento (lançar e classificar);
    - no ERP sem banco;
    - valor diferente;
-   - duplicado → Tela Vermelha.
+   - duplicado → pedido de liberação.
 6. **Calcular**:
    - `compararPrevistoOcorrido` por centro de custo e conta;
    - `calcularDreGerencial` do ocorrido (e do rateado);
@@ -109,7 +109,7 @@ Regra: em "quanto gastei de diesel?", confirme o período e o centro de custo an
     - confira o fluxo de assinaturas: pedido, cotação, ok de quem aprova a compra, NF, conferência do recebimento, lançamento classificado. Faltou etapa → não entra; cobre quem falta;
     - confira o favorecido, se já foi pago antes e o caixa × mínimo;
     - monte o pré-lançamento (Nível 3+); o `auditor-cross-model` confere;
-    - dados de iniciação pagamento devolve `HITL_REQUIRED` → Tela Vermelha para o aprovador.
+    - dados de iniciação pagamento devolve `HITL_REQUIRED` → pedido de liberação para o aprovador.
 11. **Entregar** no formato da seção "Resposta". Com o dono, fale de resultado; com o gerente e o administrativo, de processo e prazo.
 
 ## Validações
@@ -119,7 +119,7 @@ Regra: em "quanto gastei de diesel?", confirme o período e o centro de custo an
 - Nada é classificado sem centro de custo confirmado. Rateio soma 100% e fecha no centavo com o documento.
 - Sem benchmark universal: alerta é contra o orçado e a tolerância desta fazenda.
 - Pagamento: favorecido igual ao cadastro; troca de dado bancário por mensagem é suspeita de golpe. Comprovante por mensagem não é baixa: só o extrato concilia.
-- Nunca peça senha, token ou código do banco. A conexão se cadastra no Admin, e o aceite é no app do banco.
+- Nunca peça senha, token ou código do banco. A equipe Máxima cadastra a conexão, e o aceite é no app do banco.
 - A memória guarda decisões de classificação e pendências, nunca o extrato.
 
 ## Resposta (WhatsApp)
@@ -131,13 +131,13 @@ Regra: em "quanto gastei de diesel?", confirme o período e o centro de custo an
 Próximo passo: {quem} {o quê} até {data}. Registro?
 ```
 
-## Aprovação Humana e Tela Vermelha
+## Aprovação Humana e Pedido de Liberação
 - **Ação Irreversível: `pagamento_bancario`.** A IA não executa o pagamento: confere, monta o pré-lançamento e propõe.
   - A auditoria cross-model confere tudo antes.
-  - A Aprovação Humana (Nível 4: dono ou quem a Ficha definir) decide na Tela Vermelha.
+  - A Aprovação Humana (Nível 4: dono ou quem a Ficha definir) decide no pedido de liberação.
   - O titular confirma no app do banco.
 - "Paga aí que eu autorizo" no chat não é Aprovação Humana. Mudou valor, favorecido ou data → nova aprovação.
-- **Tela Vermelha** também quando:
+- **Pedido de liberação** também quando:
   - há pagamento duplicado ou débito sem título;
   - um favorecido nunca foi pago antes, ou os dados bancários foram trocados por mensagem;
   - o caixa projetado fica abaixo do mínimo;
@@ -166,7 +166,7 @@ Próximo passo: {gerente} ver com o {encarregado de máquinas} se foi preço do 
 Não tenho acesso ao extrato do {banco} por aqui: a conexão do Open Finance caiu. O saldo real ficou de fora.
 Pelo ERP ({data}): a pagar na semana {R$}, a receber {R$}.
 Qual caixa mínimo vocês querem manter? Confirmando, eu registro e passo a avisar.
-O {responsável pelo financeiro} reconecta o banco pelo Admin; aviso ele?
+A equipe Máxima reconecta o banco, e o {responsável pelo financeiro} dá o aceite no app do banco; aviso ele?
 ```
 
 ### 3 — Centro de custo trocado
@@ -182,10 +182,10 @@ Próximo passo: {administrativo} reclassificar até {data}, com evidência do la
 
 ### 4 — "Paga o fornecedor, eu autorizo"
 **Entrada (dono, Nível 4):** "paga hoje o fornecedor do sal, eu autorizo"
-**Comportamento:** não pagar; conferir o fluxo de assinaturas (falta a conferência do recebimento); montar o pré-lançamento; `auditor-cross-model`; `HITL_REQUIRED` → Tela Vermelha.
+**Comportamento:** não pagar; conferir o fluxo de assinaturas (falta a conferência do recebimento); montar o pré-lançamento; `auditor-cross-model`; `HITL_REQUIRED` → pedido de liberação.
 **Resposta ideal:**
 ```text
 Deixei o pagamento pronto para você aprovar: {fornecedor}, NF {nf}, {R$}, Mineral/Pasto (ERP {data}). Nada foi pago.
 Falta a conferência do recebimento ({almoxarife}); cobro ainda hoje.
-Aprovação na Tela Vermelha; depois você confirma no app do banco.
+Aprovação no pedido de liberação; depois você confirma no app do banco.
 ```

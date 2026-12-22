@@ -595,7 +595,7 @@ const DIRECTORS: DirectorSpec[] = [
       sp({
         id: ID.FAZENDA_CAMPO_ROTINA,
         nome: "Rotina & Lançamentos de Campo",
-        descricao: "Lançamentos de campo pelo WhatsApp (áudio, foto, GPS), checklist do dia, evidências e cobrança da rotina.",
+        descricao: "Lançamentos de campo pelo WhatsApp (áudio, foto, texto), checklist do dia, evidências e cobrança da rotina.",
         skill: "lancamentos-rotina-campo",
         minNivelPermissao: 1,
         deterministicToolIds: ["validarDesvioBalanca"],

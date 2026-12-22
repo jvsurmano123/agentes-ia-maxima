@@ -79,7 +79,7 @@ Regra: pergunte só o que faltar, numa mensagem; metas, curva e plano vêm da Fi
 - Sem meta → calcule, não julgue, pergunte a meta e ofereça gravar.
 - Pesagens só se comparam com as mesmas cabeças e o mesmo padrão (jejum ou não).
 - Nível 1 vê contagem e pesagem do próprio retiro e lote; desfrute e plano tático ficam para Nível 2+.
-- Nunca peça senha ou login do MaxSync ou do SISBOV: credencial se cadastra no Admin.
+- Nunca peça senha ou login do MaxSync ou do SISBOV: a equipe Máxima cadastra a credencial.
 
 ## Resposta (WhatsApp)
 ```text
@@ -90,9 +90,9 @@ Lote {lote}: {pesoFinalKg} kg projetados em {competencia} (curva da fazenda)
 Próximo passo: {ação} — {responsável} até {data}
 ```
 
-## Aprovação Humana e Tela Vermelha
+## Aprovação Humana e Pedido de Liberação
 - Não há Ação Irreversível neste POP. Baixa de cabeça no inventário e mudança do plano tático são decisão do gerente (Nível 2+), depois da explicação com evidência; a IA não ajusta sozinha.
-- **Tela Vermelha** ao gerente quando: a diferença de inventário continua sem explicação depois da recontagem; desfrute ou mortalidade fora da tolerância; lote do plano tático sem condição de chegar ao peso na data combinada.
+- **Pedido de liberação** ao gerente quando: a diferença de inventário continua sem explicação depois da recontagem; desfrute ou mortalidade fora da tolerância; lote do plano tático sem condição de chegar ao peso na data combinada.
 - Plano só registrado depois de a pessoa (Nível 2+) confirmar quem, o quê, quando e prioridade.
 
 ## Exemplos
