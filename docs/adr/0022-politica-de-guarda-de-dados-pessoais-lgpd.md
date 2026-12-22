@@ -47,7 +47,9 @@ O que existe hoje (`origin/main` `eb9f8cc`; inventário completo no levantamento
 
 **Quem acessa hoje:** runtime `maxima_app` com RLS forçada por Organização (`repository.ts:5326-5356`); equipe Vercel (1 OWNER, que enxerga segredos dos projetos), administradores do projeto Supabase, root/Docker da VPS (veem volumes, logs e ambiente da Evolution) e operadores internos no Admin. O operador interno é obrigatório desde `SAA-95a`, mas as rotas por Organização do Admin só chamam `requireOrg(orgId)` (`product-routes.ts:236-243`, chamado p.ex. em `:342, :899, :999, :1099`; as rotas de grupos (`:439`), concessão (`:1085`) e agendamentos (`:1195`) nem chamam `requireOrg` no handler; e `app.ts:647-656` lê telas-vermelhas sem conferir Carteira/Nível), que só confere se a Organização existe; o filtro por Carteira/Nível é apenas na UI (`apps/admin-web/src/components/Providers.tsx:85-87`), e o middleware `app.ts:397-419` só exige operador interno ativo. Qualquer operador interno ativo consegue ler, responder ou exportar conversas de outra Organização se souber o ID, e o mesmo vale para as demais rotas por Organização do Admin (usuários, grupos, concessões, agendamentos etc.).
 
-Máscaras existentes: `mascararTelefone` (`apps/mastra-server/src/metodologia/tools.ts:104-106`) só é usada na auditoria da Ficha (`:296`); não existe máscara de CPF; chaves de API já são mascaradas (`repository.ts:2209`).
+**Atualização (SAA-264):** ler, responder e exportar conversas, e toda escrita do Admin, exigem Nível de Permissão conferido no servidor (ADR-0023). O parágrafo acima descreve o estado anterior.
+
+Máscaras existentes: telefone e identificador do WhatsApp têm regra única em `packages/shared-types/src/mascara.ts`, usada em log, erro, auditoria e prévia; não existe máscara de CPF; chaves de API já são mascaradas em `packages/governance-db/src/repository.ts`.
 
 ## Decisão
 
@@ -188,3 +190,16 @@ Máscaras existentes: `mascararTelefone` (`apps/mastra-server/src/metodologia/to
 - Sem construção (D14), as lacunas continuam: conversa sem prazo, auditoria com texto livre, logs com JID, exportação do Admin com telefone completo, leitura cruzada entre Organizações por rota sem Carteira/Nível e traces sem filtro de dado sensível.
 - Alguns prazos (5 anos para decisões com dinheiro; 24 h da mídia; logs e backups de 30 dias) precisam de confirmação do jurídico e do dono e podem custar plano ou log drain.
 - Expurgo em backup não é seletivo: o dado sai do banco vivo, mas leva até o prazo de backup definido (proposto 30 dias; hoje não confirmado) para sumir de todas as cópias.
+
+## Checklist de seções
+
+- [x] Contexto e problema: seção Contexto.
+- [x] Decisão: §1 a §9.
+- [x] Alternativas consideradas: seção "Alternativas consideradas e descartadas".
+- [x] Consequências e riscos: seção Consequências.
+- [x] Dados/PII: tabela do Contexto, §3 e §4.
+- [x] Acesso e permissões: §4 e §7; níveis no Admin na ADR-0023.
+- [x] Retenção e expurgo: §2.
+- [x] Rollback/reversão: esta atualização só descreve o que o código já faz; reverter o código volta ao estado anterior, sem mudança de banco.
+- [x] Dependências e impacto: §9.
+- [x] Plano de migração/adoção: §8.
