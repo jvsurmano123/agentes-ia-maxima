@@ -783,7 +783,7 @@ function PapelModal({
           ? usuariosComPapel > 0
             ? `As alterações valem imediatamente para ${usuariosComPapel} ${usuariosComPapel === 1 ? "Usuário" : "Usuários"} com este Papel.`
             : "Nenhum Usuário tem este Papel no momento."
-          : "Papéis concedem um Nível de Permissão. Nível 4 aprova Ações Irreversíveis nas Telas Vermelhas."
+          : "Papéis concedem um Nível de Permissão. Nível 4 aprova Ações Irreversíveis nos Pedidos de liberação."
       }
       size="md"
       onClose={() => (enviando ? undefined : onClose())}

@@ -426,7 +426,7 @@ function CorpoRaioX({
         <div className="alert alert-error xr-tela" role="alert">
           <ShieldAlert size={15} />
           <div className="alert-body">
-            <div className="alert-title">Tela Vermelha aberta</div>
+            <div className="alert-title">Pedido de liberação aberto</div>
             <div>
               Execução pausada para Aprovação Humana — nenhuma Ação Irreversível foi executada.
               {visao.workflowRunId ? (
@@ -437,7 +437,7 @@ function CorpoRaioX({
               ) : null}
             </div>
             <Link href={linkTelaVermelha(visao.telaVermelhaId)}>
-              Abrir Tela Vermelha <ArrowRight size={12} />
+              Abrir pedido de liberação <ArrowRight size={12} />
             </Link>
           </div>
         </div>

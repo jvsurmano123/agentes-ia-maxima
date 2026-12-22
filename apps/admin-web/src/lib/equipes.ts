@@ -302,14 +302,19 @@ export function acessoDoOperador(operador: OperadorSessao | null): AcessoAdmin {
   };
 }
 
+/** Nível 4 da Máxima: muda chaves, modo de envio e cadastro sensível. Sem perfil (dev), sim. O servidor confere de novo. */
+export function ehNivel4Interno(perfil: AuthMeResponse | null | undefined): boolean {
+  if (!perfil) return true;
+  return perfil.organizacoes.some((org) => org.tipo === "interna" && org.via === "propria" && org.nivelPermissao === 4);
+}
+
 /**
  * Organizações do seletor: a Máxima e as fazendas da Carteira do operador. Nível 4 da Máxima vê
  * todas (inclusive inativas, para reativar em Governança). Sem perfil (dev), a lista inteira.
  */
 export function organizacoesDoOperador(todas: readonly Organizacao[], perfil: AuthMeResponse | null | undefined): Organizacao[] {
   if (!perfil || !perfil.acessoAdmin) return [...todas];
-  const nivel4Interno = perfil.organizacoes.some((org) => org.tipo === "interna" && org.via === "propria" && org.nivelPermissao === 4);
-  if (nivel4Interno) return [...todas];
+  if (ehNivel4Interno(perfil)) return [...todas];
   const visiveis = new Set(perfil.organizacoes.map((org) => org.id));
   return todas.filter((org) => visiveis.has(org.id));
 }
