@@ -35,20 +35,15 @@ import {
 import { ALL_DETERMINISTIC_TOOLS } from "@maxima/deterministic-tools";
 import {
   GovernanceError,
-  destinoDependeDaArea,
-  enderecoEscrito,
   InMemoryGovernanceStore,
   nivelMaximoDosPapeis,
   PostgresGovernanceStore,
   type AberturaPedido,
   type GovernanceStore,
-  type GrupoWhatsappRecord,
   type ModoEnvioRotina,
   type TelaVermelhaRecord,
 } from "@maxima/governance-db";
 import {
-  lerDestinoRotina,
-  ehRotinaCobranca,
   mascararContato,
   mascararIdDeMensagem,
   mascararTexto,
@@ -98,7 +93,6 @@ import {
 import { getAgentDefinition, requireAgentDefinition, type MaximaAgentDefinition } from "./hierarchy/catalog.js";
 import { detectIrreversibleAction, requiresCriticalWorkflow, routeDemand } from "./hierarchy/router.js";
 import { createMaximaMemory, hardenMastraStorageFunctions, type MaximaMemory } from "./memory/memory.js";
-import { avisosDeGrupo, EnvioNaoAutorizadoError, executarCobrancaPlanos, MAX_PESSOAS_POR_EXECUCAO, resumoCobranca } from "./metodologia/index.js";
 import { fusoDaOrganizacao } from "./metodologia/plano-acao.js";
 import { CentralIa, rotuloChamada } from "./models/central-ia.js";
 import { createCentralIaModelResolver, type ModelResolver } from "./models/model-resolver.js";
@@ -118,7 +112,6 @@ import {
   FOLLOW_UP_WORKFLOW_ID,
   type CronJobContext,
   type CronJobOutput,
-  type MensagemDaRotina,
 } from "./scheduler/cron-dispatcher.js";
 import { criarGuardaMemoria, type GuardaDeProvas } from "./acoes/guarda.js";
 import { MAXIMA_MENSAGEM_KEY, type MensagemEmAtendimento } from "./acoes/avisar.js";
@@ -131,6 +124,7 @@ import { guardaDoBanco } from "./porteiro/recibos.js";
 import { abrirPedidosDasFerramentas } from "./liberacao/abrir.js";
 import type { AvisosDeLiberacao } from "./liberacao/contrato.js";
 import { criarExecutorDeLiberacao, verificadorDeReserva } from "./liberacao/execucao.js";
+import { criarExecutorDeRotinas } from "./scheduler/executar-rotina.js";
 import { modoEfetivo } from "./scheduler/modo-envio.js";
 import {
   ARCHITECT_SANDBOX_WORKFLOW_ID,
@@ -161,12 +155,8 @@ import {
   grupoAtendido,
   JANELA_CONTEXTO_GRUPO_MS,
   grupoDaArea,
-  recusaDoEndereco,
-  recusaDoNumeroDoGrupo,
-  SessaoNaoAtendeError,
   jaRespondeuDesconhecido,
   dadosDoNumeroInformados,
-  numeroDaMaxima,
   ouvirAudiosDoChamado,
   participanteDoRemetente,
   pedeDadoPessoal,
@@ -232,15 +222,6 @@ export interface MaximaRuntimeOptions {
   limiteCicloRotinasMs?: number;
   /** Tempo depois do qual nenhum envio de rotina começa, no ciclo e no "Executar agora". */
   limiteEnvioRotinasMs?: number;
-  /**
-   * Ponto de ligação do porteiro de entrega (Missão 5). Sem ele, nenhuma rotina automática sai como
-   * `real` (ADR-0024 §2).
-   */
-  porteiroDasRotinas?: {
-    aplicando(organizationId: string): boolean | Promise<boolean>;
-    /** Quem não pode receber sai da cobrança antes do limite de pessoas. */
-    podeReceber?(organizationId: string, telefone: string): Promise<boolean>;
-  };
 }
 
 /** Estado do storage do Mastra (workflows suspensos, memória, traces). */
@@ -871,12 +852,12 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     aoAbrir: guardarAbertura,
   });
   const architect = createArchitectSandboxWorkflow({ store, knownDeterministicTools: Object.keys(ALL_DETERMINISTIC_TOOLS), aoAbrir: guardarAbertura });
-  // ADR-0024 §2: sem porteiro em `aplicar` na Organização (Missão 5), nada automático sai como `real`.
+  // ADR-0024 §2: sem a Organização em `aplicar`, nada automático sai como `real`.
   const modoAutomatico = async (organizationId: string, rotina: ModoEnvioRotina | null) =>
     modoEfetivo({
       geral: config.rotinasModo,
       rotina,
-      porteiroAplicando: (await options.porteiroDasRotinas?.aplicando(organizationId)) === true,
+      porteiroAplicando: await operacao.porteiro.aplicando(organizationId),
     });
   /** Área do agente para a versão da rotina: `""` = agente sem área (ou fora da equipe). */
   const areaParaRotina = async (organizationId: string, agentId: string): Promise<string> => {
@@ -887,9 +868,9 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     store,
     now,
     modoEnvio: (organizationId) => modoAutomatico(organizationId, null),
-    send: async (m) => {
-      await channel.sendNow({ sessionId: m.sessionId, chatId: m.chatId, text: m.text, correlationId: m.correlationId }, { espacar: espacarEnvios });
-    },
+    porteiro: operacao.porteiro,
+    // Agente fora da equipe: só quem tem o Nível mais alto recebe.
+    nivelDoAgente: async (organizationId, agentId) => (await agentManager.getDefinition(organizationId, agentId))?.minNivelPermissao ?? 4,
   });
 
   const observability =
@@ -2492,245 +2473,30 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     );
   }
 
-  type EntregarRotina = (m: MensagemDaRotina, antesDeSair?: () => Promise<void>) => Promise<void>;
-
-  async function runScheduledJob(job: CronJobContext): Promise<CronJobOutput> {
-    const { agendamento } = job;
-    if (job.origem === "automatica") {
-      // Defesa em profundidade: o agendador já conferiu; o runtime confere de novo.
-      const permitido = await modoAutomatico(agendamento.organizationId, agendamento.modoEnvio);
-      if (permitido === "desligado" || (job.modo === "real" && permitido !== "real")) {
-        throw new Error(`Envio automático barrado pela trava geral das rotinas (modo ${permitido}).`);
-      }
-    }
-    const simulacao = job.modo !== "real";
-    const mensagens = { total: 0, caracteres: 0 };
-    const comecou = Date.now();
-    const tempoRestanteMs =
-      job.tempoRestanteMs ?? (() => (options.limiteEnvioRotinasMs === undefined ? Infinity : options.limiteEnvioRotinasMs - (Date.now() - comecou)));
-    /** Única saída de mensagem da rotina: simula, ou confere a reserva e envia. */
-    const entregar: EntregarRotina = async (m, antesDeSair) => {
-      // Vale para qualquer destino e também na prévia: rotina de uma Organização só fala por número que a atende.
-      if (!(await store.sessaoAtendeOrganizacao(agendamento.organizationId, m.sessionId))) throw new SessaoNaoAtendeError();
-      if (simulacao) job.aoSimular?.(m);
-      else {
-        const { titulo: _titulo, ...mensagem } = m;
-        await channel.sendNow(mensagem, {
-          espacar: espacarEnvios,
-          antesDeEnviar: async () => {
-            if (tempoRestanteMs() <= 0) throw new EnvioNaoAutorizadoError("O tempo da execução acabou antes do envio.");
-            if (!(await job.autorizarEnvio?.())) throw new EnvioNaoAutorizadoError();
-            await antesDeSair?.();
-          },
-        });
-      }
-      mensagens.total += 1;
-      mensagens.caracteres += m.text.length;
-    };
-    if (ehRotinaCobranca(agendamento.payload)) {
-      const { texto, adiadas, avisos } = await cobrarPlanos(job, entregar, simulacao, () => tempoRestanteMs() > 0);
-      return { text: texto, mensagens, adiadas, avisos };
-    }
-    return { text: await rodarAgenteDaRotina(job, entregar, simulacao, tempoRestanteMs()), mensagens };
-  }
-
-  /** Cobrança ativa do Plano de Ação: rotina determinística (sem LLM) — a IA envia e cobra. */
-  async function cobrarPlanos(
-    job: CronJobContext,
-    entregar: EntregarRotina,
-    simular: boolean,
-    haTempo: () => boolean,
-  ): Promise<{ texto: string; adiadas: number; avisos: string[] }> {
-    const { organizationId, agentId, timezone, payload } = job.agendamento;
-    const sessao = payload.sessionId;
-    const { podeReceber } = options.porteiroDasRotinas ?? {};
-    const resultado = await executarCobrancaPlanos(
-      {
-        store,
-        send: entregar,
-        haTempo,
-        areaDoAgente: async (id) => {
-          const d = await agentManager.getDefinition(organizationId, id);
-          return d ? areaDoAgente(d) : null;
-        },
-        chatPrivado,
-        ...(podeReceber ? { podeReceber: (contato: { telefone: string }) => podeReceber(organizationId, contato.telefone) } : {}),
-      },
-      {
-        organizationId,
-        correlationId: job.requestContext.correlationId,
-        userId: job.requestContext.userId,
-        agentId,
-        agora: now(),
-        timezone,
-        simular,
-        ...(job.origem === "automatica" || simular ? { maxPessoas: MAX_PESSOAS_POR_EXECUCAO } : {}),
-        ...(typeof sessao === "string" ? { sessionId: sessao } : {}),
-      },
-    );
-    if (resultado.mensagens === 0 && resultado.falhas.length > 0) {
-      const { erro, incerta } = resultado.falhas.find((f) => f.incerta) ?? resultado.falhas[0]!;
-      throw new Error(
-        incerta
-          ? `O WhatsApp não confirmou a cobrança. Ela pode ter chegado e não se repete hoje: ${erro}`
-          : `Nenhuma cobrança saiu: ${erro}`,
-      );
-    }
-    return { texto: resumoCobranca(resultado), adiadas: resultado.adiadas, avisos: avisosDeGrupo(resultado) };
-  }
-
-  async function rodarAgenteDaRotina(
-    job: CronJobContext,
-    entregar: EntregarRotina,
-    simulacao: boolean,
-    tempoMs: number,
-  ): Promise<string> {
-    const { agentId, organizationId: orgId } = job.agendamento;
-    // Só agentes da equipe da Organização (ADR-0012): fora do catálogo, a rotina falha com motivo claro.
-    const def = await agentManager.getDefinition(orgId, agentId);
-    if (!def) {
-      throw new GovernanceError(
-        "NAO_ENCONTRADO",
-        `O agente '${agentId}' não existe (ou está oculto) na equipe desta Organização: a rotina não foi executada.`,
-      );
-    }
-    // A área pode mudar entre a reserva e aqui: automático só segue para a área que foi revisada.
-    const { payload, areaLiberada } = job.agendamento;
-    if (job.origem === "automatica" && destinoDependeDaArea(payload) && areaLiberada !== null && (areaDoAgente(def) ?? "") !== areaLiberada) {
-      throw new GovernanceError("CONFLITO", "A área do agente mudou depois da liberação. Nada foi enviado: revise e libere a rotina de novo.");
-    }
-    // Destino antes de rodar o agente: sem destino, a rotina falha com o motivo (ADR-0015).
-    const destino = await destinoDaRotina(job, def);
-    if ("erro" in destino) {
-      throw new GovernanceError("NAO_ENCONTRADO", `${destino.erro} A rotina não foi executada.`);
-    }
-    const prompt =
-      typeof job.agendamento.payload?.prompt === "string"
-        ? job.agendamento.payload.prompt
-        : `Execute a rotina agendada${job.agendamento.sopId ? ` do POP ${job.agendamento.sopId}` : ""} para a Organização.`;
-    const routing: RoutingDecision = {
-      directorId: def.tier === 2 ? def.parentDirectorId : def.tier === 1 ? def.id : null,
-      specialistId: def.tier === 2 ? def.id : null,
-      architect: false,
-      score: 0,
-      motivo: `Agendamento ${job.agendamento.id}.`,
-    };
-    const { correlationId } = job.requestContext;
-    const runState = createRunState(correlationId, routing);
-    const agent = await agentManager.getAgent(orgId, agentId);
-    const prazo = Number.isFinite(tempoMs) ? AbortSignal.timeout(Math.max(1, Math.round(tempoMs))) : null;
-    const out = await runAgent(agent, prompt, {
-      ctx: job.requestContext,
-      runState,
-      useMemory: false,
-      semRastroNemEscrita: simulacao,
-      ...(prazo ? { abortSignal: prazo } : {}),
-    });
-    // Interrompido, o agente pode devolver um pedaço de texto: nada disso sai.
-    if (prazo?.aborted) throw new Error("O agente não terminou a tempo. Nada foi enviado.");
-    const safe = enforceAntiHallucination(out.tripwire ? out.tripwire.reason : out.text, runState.toolLog);
-    const aberturas = simulacao
-      ? []
-      : await abrirPedidosDasFerramentas(store, {
-          contexto: job.requestContext,
-          runId: correlationId,
-          agentId,
-          duplaAprovacao: def.requiresDualApproval === true,
-          executorText: safe.text,
-          toolLog: runState.toolLog,
-        });
-    if (aberturas.length > 0) {
-      await responderAberturas(effectiveOrganizationId(job.requestContext), aberturas);
+  const { runScheduledJob } = criarExecutorDeRotinas({
+    store,
+    agentManager,
+    porteiro: operacao.porteiro,
+    now,
+    chatPrivado,
+    areaDoAgente,
+    modoAutomatico,
+    async reterEscritas(contexto, def, texto, toolLog) {
+      const aberturas = await abrirPedidosDasFerramentas(store, {
+        contexto,
+        runId: contexto.correlationId,
+        agentId: def.id,
+        duplaAprovacao: def.requiresDualApproval === true,
+        executorText: texto,
+        toolLog,
+      });
+      if (aberturas.length === 0) return texto;
+      await responderAberturas(effectiveOrganizationId(contexto), aberturas);
       // A rotina fala no grupo ou no privado de outra pessoa: sai só o aviso genérico.
-      safe.text = RESPOSTA_RETIDA;
-    }
-    if (!safe.text) return safe.text;
-    let deliveryError: string | null = null;
-    // Número que não atende a Organização não deixa conversa gravada: por ela, alguém poderia responder.
-    let guardar = !simulacao;
-    try {
-      await entregar({ sessionId: destino.sessionId, chatId: destino.chatId, text: safe.text, correlationId, titulo: destino.titulo });
-    } catch (err) {
-      deliveryError = textoDoErro(err).slice(0, 300);
-      if (err instanceof SessaoNaoAtendeError) guardar = false;
-      throw err;
-    } finally {
-      if (guardar) {
-        await store
-          .registrarMensagemWhatsapp(orgId, {
-            sessionName: destino.sessionId,
-            chatId: destino.chatId,
-            canal: destino.canal,
-            ...(destino.titulo ? { titulo: destino.titulo } : {}),
-            ...(destino.grupoId ? { grupoId: destino.grupoId } : {}),
-            direcao: "outbound_rotina",
-            correlationId,
-            texto: safe.text,
-            statusExecucao: "respondido",
-            statusEntrega: deliveryError ? "falha" : "enviada",
-            erroEntrega: deliveryError,
-            agenteId: agentId,
-          })
-          .catch(() => undefined);
-      }
-    }
-    return safe.text;
-  }
-
-  interface DestinoResolvido {
-    sessionId: string;
-    chatId: string;
-    canal: "whatsapp_group" | "whatsapp_dm";
-    grupoId: string | null;
-    titulo: string | null;
-  }
-
-  /**
-   * Para onde vai a mensagem da rotina (ADR-0015): `payload.destino` (grupo da área — padrão —,
-   * um grupo, ou o privado de uma pessoa) ou o formato antigo `{ sessionId, chatId }`.
-   */
-  async function destinoDaRotina(job: CronJobContext, def: MaximaAgentDefinition): Promise<DestinoResolvido | { erro: string }> {
-    const orgId = job.agendamento.organizationId;
-    const payload = (job.agendamento.payload ?? {}) as Record<string, unknown>;
-    const endereco = enderecoEscrito(payload);
-    if (endereco) {
-      const { sessionId, chatId } = endereco;
-      const erro = await recusaDoEndereco(store, orgId, endereco, job.grupos);
-      if (erro) return { erro };
-      return { sessionId, chatId, canal: chatId.endsWith("@g.us") ? "whatsapp_group" : "whatsapp_dm", grupoId: null, titulo: null };
-    }
-    const destino = lerDestinoRotina(payload);
-    if (!destino) return { erro: "O destino da rotina é inválido: escolha o grupo da área, um grupo ou o privado de uma pessoa." };
-    if (destino.tipo === "privado") {
-      const usuario = await store.getUsuario(orgId, destino.usuarioId).catch(() => null);
-      if (!usuario || !usuario.ativo) return { erro: "A pessoa escolhida como destino não existe ou está desativada nesta Organização." };
-      if (!usuario.telefoneWhatsapp) return { erro: `${usuario.nome} não tem WhatsApp cadastrado.` };
-      const numero = await numeroDaMaxima(store);
-      if (!numero) return { erro: "O Número da Máxima não está configurado." };
-      return { sessionId: numero.sessionName, chatId: chatPrivado(usuario.telefoneWhatsapp), canal: "whatsapp_dm", grupoId: null, titulo: usuario.nome };
-    }
-    const grupos = job.grupos ?? (await store.listGruposWhatsapp(orgId).catch(() => []));
-    const noGrupo = async (g: GrupoWhatsappRecord): Promise<DestinoResolvido | { erro: string }> =>
-      (await store.sessaoAtendeOrganizacao(orgId, g.sessionId))
-        ? { sessionId: g.sessionId, chatId: g.wahaGroupId, canal: "whatsapp_group", grupoId: g.id, titulo: g.nome }
-        : { erro: recusaDoNumeroDoGrupo(g.nome) };
-    if (destino.tipo === "grupo") {
-      const grupo = grupos.find((g) => g.id === destino.grupoId && g.ativo && g.configuradoEm !== null);
-      if (!grupo) return { erro: "O grupo escolhido como destino não existe, está pausado ou não foi configurado." };
-      return noGrupo(grupo);
-    }
-    const area = areaDoAgente(def);
-    const grupo = grupoDaArea(grupos, area);
-    if (!grupo) {
-      const areaNome = area ? ((await agentManager.getDefinition(orgId, area).catch(() => undefined))?.nome ?? area) : null;
-      return {
-        erro: areaNome
-          ? `Nenhum Grupo de Área atende a área ${areaNome} nesta Organização: configure um grupo para a área ou escolha outro destino na rotina.`
-          : "Nenhum grupo desta Organização atende todas as áreas: configure um grupo Geral ou escolha outro destino na rotina.",
-      };
-    }
-    return noGrupo(grupo);
-  }
+      return RESPOSTA_RETIDA;
+    },
+    ...(options.limiteEnvioRotinasMs !== undefined ? { limiteEnvioMs: options.limiteEnvioRotinasMs } : {}),
+  });
 
   const conversa: ConversaLigada = operacao.ligarConversa({
     executor: executorDeLiberacao,

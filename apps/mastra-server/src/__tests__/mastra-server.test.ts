@@ -16,6 +16,7 @@ import { AGENT_CATALOG, listAgentsByTier } from "../hierarchy/catalog.js";
 import type { MastraModelConfig } from "@mastra/core/llm";
 import type { ModelResolver } from "../models/model-resolver.js";
 import { createScriptedModel, type ScriptedCall, type ScriptedReply } from "../models/scripted-model.js";
+import { credencialDoOperador } from "../porteiro/credencial.js";
 import { createMaximaRuntime, type MaximaRuntime, type MaximaRuntimeOptions } from "../runtime.js";
 import { CronDispatcher, cronMatches, parseCron, SYSTEM_CRON_USER_ID } from "../scheduler/cron-dispatcher.js";
 import type { AvisosDeLiberacao } from "../liberacao/contrato.js";
@@ -299,6 +300,10 @@ async function criarRotinaReal(h: Harness, orgId: string, input: Parameters<InMe
   const ag = await h.store.createAgendamento(orgId, input);
   return h.store.alterarModoEnvioAgendamento(orgId, ag.id, "real", null);
 }
+
+/** O operador que clicou em "Executar agora". */
+const credencialDe = (userId: string, organizationId: string) =>
+  credencialDoOperador({ get: () => ({ tipo: "equipe", ref: { userId, organizationId }, nome: "Operador", nivelInterno: 4 }) });
 
 function resolvedOrgIds(h: Harness): string[] {
   const ids = h.resolveSpy.mock.calls.map(
@@ -798,6 +803,7 @@ describe("@maxima/mastra-server", () => {
       });
       await criarRotinaReal(h, h.fx.boaVista, { agentId: "fazenda-recria-suplementacao", cronExpr: "0 7 * * *", timezone: "America/Sao_Paulo" });
       await criarRotinaReal(h, h.fx.maxima, { agentId: "max-caixa-orcamento", cronExpr: "0 7 * * 1-5", timezone: "America/Sao_Paulo" });
+      const credencial = credencialDe(h.fx.users.ana, h.fx.maxima);
       const seen: Array<{ org: string; ctxOrg: string; target: string | null; carteira: number; user: string }> = [];
       // Trava aberta só neste dispatcher: o teste cobre o roteamento, que é o mesmo do "Executar agora".
       const dispatcher = new CronDispatcher({
@@ -812,7 +818,7 @@ describe("@maxima/mastra-server", () => {
             carteira: job.requestContext.carteira.length,
             user: job.requestContext.userId,
           });
-          return h.runtime.runScheduledJob({ ...job, origem: "manual" });
+          return h.runtime.runScheduledJob({ ...job, origem: "manual", credencial });
         },
       });
       // 2099-12-17 (quinta) 07:00 em São Paulo = 10:00Z, sempre depois da liberação.
@@ -838,11 +844,12 @@ describe("@maxima/mastra-server", () => {
     });
 
     it("rotina sem destino falha com o motivo, sem rodar o agente; destino privado e grupo escolhido", async () => {
+      const credencial = credencialDe(h.fx.users.ana, h.fx.maxima);
       const dispatcher = new CronDispatcher({
         store: h.store,
         listOrganizationIds: () => h.runtime.listOrganizationIds(),
         modoEnvio: () => "real",
-        execute: (job) => h.runtime.runScheduledJob({ ...job, origem: "manual" }),
+        execute: (job) => h.runtime.runScheduledJob({ ...job, origem: "manual", credencial }),
       });
       // A Máxima não tem Grupo de Área: a rotina falha antes de chamar o modelo.
       await criarRotinaReal(h, h.fx.maxima, { agentId: "max-caixa-orcamento", cronExpr: "0 7 * * *", timezone: "America/Sao_Paulo" });
