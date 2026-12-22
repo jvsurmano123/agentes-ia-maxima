@@ -19,6 +19,7 @@ import {
   listarPlanos,
   NUCLEO_MAXIMA,
   PLANO_ACAO_EVENT_TYPE,
+  registrarCobrancas,
   renderContextoOrganizacao,
   renderIdentidade,
   renderQuemFala,
@@ -470,6 +471,28 @@ describe("Cobrança ativa", () => {
       expect(d2.enviados.slice(0, 2).every((e) => !cobrados.has(e.chatId))).toBe(true);
       // "Executar agora" não tem limite.
       expect((await cobrar(D(20))).enviados).toHaveLength(12);
+    });
+
+    it("quem já foi cobrado em datas diferentes: vem primeiro quem está há mais tempo sem cobrança", async () => {
+      // Ordem do cadastro e das ações diferente da ordem das cobranças. A Ana tem a cobrança mais antiga
+      // de todas, mas também a mais recente: vale a última.
+      const cobradaEm: Record<string, number[]> = { Ana: [14, 20], Beto: [18], Caio: [19], Duda: [17] };
+      for (const [i, nome] of Object.keys(cobradaEm).entries()) await pessoa(nome, `556590000030${i}`, { reportaA: undefined });
+      await plano("Plano A", Object.keys(cobradaEm).flatMap((nome) => acoes(nome, 1)));
+      const [p] = await listarPlanos(fx.store, fx.org);
+      const autor = { correlationId: "c", userId: null, agentId: null, nome: "Teste" };
+      for (const a of p!.acoes) {
+        const para = a.quem.nome;
+        for (const dia of cobradaEm[para]!) {
+          await registrarCobrancas(fx.store, fx.org, [{ planoId: p!.id, acaoId: a.id, escalada: false }], { para, resultado: "enviada" }, autor, D(dia));
+        }
+      }
+      const cobrados = async (dia: number, maxPessoas?: number) =>
+        (await cobrar(D(dia), { simular: maxPessoas === undefined, ...(maxPessoas ? { maxPessoas } : {}) })).r.enviadas.map((e) => e.para);
+      expect(await cobrados(21)).toEqual(["Duda", "Beto", "Caio", "Ana"]);
+      // Com limite, a vez roda: quem ficou de fora abre o dia seguinte.
+      expect(await cobrados(21, 2)).toEqual(["Duda", "Beto"]);
+      expect(await cobrados(22, 2)).toEqual(["Caio", "Ana"]);
     });
 
     it("simulação monta as mesmas mensagens e não conta como cobrança", async () => {
