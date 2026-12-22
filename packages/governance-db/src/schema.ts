@@ -642,6 +642,10 @@ export const agendamentosOrg = pgTable(
     modoEnvio: text("modo_envio").$type<"bloqueada" | "simulacao" | "real">().notNull().default("bloqueada"),
     modoAlteradoEm: tstz("modo_alterado_em"),
     modoAlteradoPor: text("modo_alterado_por"),
+    versaoLiberada: text("versao_liberada"),
+    areaLiberada: text("area_liberada"),
+    religadaEm: tstz("religada_em"),
+    ocorrenciasAte: tstz("ocorrencias_ate"),
   },
   (t) => [
     index("agendamentos_org_org_ativo_idx").on(t.organizationId, t.ativo),
@@ -650,6 +654,38 @@ export const agendamentosOrg = pgTable(
       "agendamentos_org_cron_expr_check",
       sql`array_length(regexp_split_to_array(btrim(${t.cronExpr}), '\\s+'), 1) between 5 and 6`,
     ),
+  ],
+);
+
+/** Execuções de rotina (migration 0013, ADR-0024): reserva única por ocorrência. */
+export const execucoesRotina = pgTable(
+  "execucoes_rotina",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id").notNull(),
+    agendamentoId: uuid("agendamento_id").notNull(),
+    origem: text("origem", { enum: ["automatica", "manual"] }).notNull(),
+    modo: text("modo", { enum: ["simulacao", "real"] }).notNull(),
+    previstaEm: tstz("prevista_em"),
+    status: text("status", { enum: ["reservada", "concluida", "simulada", "falhou", "interrompida"] })
+      .notNull()
+      .default("reservada"),
+    envios: integer("envios").notNull().default(0),
+    correlationId: text("correlation_id").notNull(),
+    reservadaEm: tstz("reservada_em").notNull(),
+    expiraEm: tstz("expira_em").notNull(),
+    finalizadaEm: tstz("finalizada_em"),
+  },
+  (t) => [
+    foreignKey({ name: "execucoes_rotina_org_fk", columns: [t.organizationId], foreignColumns: [organizacoes.id] }).onDelete("cascade"),
+    foreignKey({ name: "execucoes_rotina_agendamento_fk", columns: [t.agendamentoId], foreignColumns: [agendamentosOrg.id] }).onDelete("cascade"),
+    uniqueIndex("execucoes_rotina_em_curso_key").on(t.organizationId, t.agendamentoId).where(sql`${t.status} = 'reservada'`),
+    uniqueIndex("execucoes_rotina_ocorrencia_key").on(t.organizationId, t.agendamentoId, t.previstaEm).where(sql`${t.origem} = 'automatica'`),
+    index("execucoes_rotina_org_reservada_idx").on(t.organizationId, t.agendamentoId, t.reservadaEm),
+    check("execucoes_rotina_origem_check", sql`${t.origem} in ('automatica', 'manual')`),
+    check("execucoes_rotina_modo_check", sql`${t.modo} in ('simulacao', 'real')`),
+    check("execucoes_rotina_envios_check", sql`${t.envios} >= 0`),
+    check("execucoes_rotina_status_check", sql`${t.status} in ('reservada', 'concluida', 'simulada', 'falhou', 'interrompida')`),
   ],
 );
 
@@ -1036,6 +1072,7 @@ export const TENANT_TABLE_NAMES = [
   "ia_funcoes",
   "whatsapp_participantes",
   "whatsapp_kits",
+  "execucoes_rotina",
 ] as const;
 
 export const GOVERNANCE_TABLE_NAMES = ["organizacoes", ...TENANT_TABLE_NAMES] as const;
@@ -1066,6 +1103,7 @@ export const governanceSchema = {
   iaFuncoes,
   whatsappParticipantes,
   whatsappKits,
+  execucoesRotina,
 };
 
 export type OrganizacaoRow = typeof organizacoes.$inferSelect;
@@ -1081,6 +1119,7 @@ export type AgenteDinamicoRow = typeof agentesDinamicos.$inferSelect;
 export type SkillDinamicaRow = typeof skillsDinamicas.$inferSelect;
 export type TelaVermelhaRow = typeof telasVermelhas.$inferSelect;
 export type AgendamentoOrgRow = typeof agendamentosOrg.$inferSelect;
+export type ExecucaoRotinaRow = typeof execucoesRotina.$inferSelect;
 export type AuditLogRow = typeof auditLogs.$inferSelect;
 export type ProvedorLlmRow = typeof provedoresLlm.$inferSelect;
 export type IaFuncaoRow = typeof iaFuncoes.$inferSelect;

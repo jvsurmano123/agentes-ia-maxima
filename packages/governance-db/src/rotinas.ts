@@ -1,0 +1,205 @@
+/**
+ * Regras das rotinas agendadas compartilhadas pelos dois stores (ADR-0024): a versão do que foi
+ * revisado, a comparação na reserva e os textos de auditoria. Funções puras, sem acesso a dados.
+ */
+import { createHash } from "node:crypto";
+import { DestinoRotinaSchema, ROTINA_COBRANCA_PLANO_ACAO } from "@maxima/shared-types";
+import type {
+  AgendamentoOrgRecord,
+  AppendAuditLogInput,
+  ExecucaoRotinaRecord,
+  GrupoWhatsappRecord,
+  MotivoReservaRecusada,
+  ReservarExecucaoInput,
+  UsuarioRecord,
+} from "./types.js";
+
+/** Reserva sem conclusão por mais que isto = processo caído. Maior que o limite da função (300 s). */
+export const RESERVA_ROTINA_MS = 6 * 60_000;
+
+/** O que o banco sabe do destino no momento da leitura. */
+export interface EstadoDestinoRotina {
+  grupos: readonly GrupoWhatsappRecord[];
+  usuarios: readonly Pick<UsuarioRecord, "id" | "ativo" | "telefoneWhatsapp">[];
+}
+
+type RotinaVersionavel = Pick<AgendamentoOrgRecord, "agentId" | "sopId" | "cronExpr" | "timezone" | "payload">;
+
+/** JSON com chaves em ordem: o `jsonb` do Postgres não preserva a ordem de gravação. */
+function canonico(valor: unknown): unknown {
+  if (Array.isArray(valor)) return valor.map(canonico);
+  if (valor !== null && typeof valor === "object") {
+    return Object.fromEntries(
+      Object.entries(valor)
+        .filter(([, v]) => v !== undefined)
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+        .map(([k, v]) => [k, canonico(v)]),
+    );
+  }
+  return valor;
+}
+
+const doGrupo = (g: GrupoWhatsappRecord) => ({
+  id: g.id,
+  chat: g.wahaGroupId,
+  sessao: g.sessionId,
+  ativo: g.ativo,
+  configurado: g.configuradoEm !== null,
+  todas: g.todasAreas,
+  areas: [...g.areas].sort(),
+});
+
+/** Mesma ordem de desempate do envio: o configurado primeiro vence. */
+const porConfiguracao = (a: GrupoWhatsappRecord, b: GrupoWhatsappRecord) =>
+  (a.configuradoEm ?? "").localeCompare(b.configuradoEm ?? "") || a.criadoEm.localeCompare(b.criadoEm) || a.id.localeCompare(b.id);
+
+export const ehCobrancaDePlanos = (payload: Record<string, unknown> | null | undefined): boolean =>
+  payload?.rotina === ROTINA_COBRANCA_PLANO_ACAO;
+
+function destinoVersionado(rotina: RotinaVersionavel, estado: EstadoDestinoRotina, area: string | null): unknown {
+  const payload = rotina.payload ?? {};
+  const cobranca = ehCobrancaDePlanos(payload);
+  // Formato antigo `{ sessionId, chatId }`: o endereço está no próprio conteúdo.
+  if (!cobranca && payload.destino === undefined && typeof payload.sessionId === "string" && typeof payload.chatId === "string") return null;
+  const lido = DestinoRotinaSchema.safeParse(payload.destino ?? { tipo: "grupo_da_area" });
+  const destino = lido.success ? lido.data : null;
+  if (!cobranca && destino?.tipo === "privado") {
+    const u = estado.usuarios.find((x) => x.id === destino.usuarioId);
+    return u ? { ativo: u.ativo, telefone: u.telefoneWhatsapp } : "inexistente";
+  }
+  if (!cobranca && destino?.tipo === "grupo") {
+    const g = estado.grupos.find((x) => x.id === destino.grupoId);
+    return g ? doGrupo(g) : "inexistente";
+  }
+  // Grupo da área: contam só os grupos que podem receber. Área desconhecida (e cobrança, que segue a
+  // área de cada plano) considera todos os grupos ativos e configurados.
+  const semRecorte = cobranca || area === null;
+  return estado.grupos
+    .filter((g) => g.ativo && g.configuradoEm !== null)
+    .filter((g) => semRecorte || g.todasAreas || (area !== "" && g.areas.includes(area!)))
+    .sort(porConfiguracao)
+    .map(doGrupo);
+}
+
+/**
+ * Impressão do que a pessoa revisou: conteúdo, horário e destino. Qualquer mudança nesses dados muda a
+ * versão. `area` é a área do agente (`""` = agente sem área; `null` = não informada).
+ */
+export function versaoDaRotina(rotina: RotinaVersionavel, estado: EstadoDestinoRotina, area: string | null): string {
+  const dados = {
+    agente: rotina.agentId,
+    pop: rotina.sopId,
+    cron: rotina.cronExpr,
+    fuso: rotina.timezone,
+    payload: rotina.payload ?? {},
+    area,
+    destino: destinoVersionado(rotina, estado, area),
+  };
+  return createHash("sha256").update(JSON.stringify(canonico(dados))).digest("hex").slice(0, 32);
+}
+
+/** A rotina ainda é a que foi liberada? Sem versão gravada (liberada por uma versão antiga) = não. */
+export function liberacaoVigente(rotina: AgendamentoOrgRecord, estado: EstadoDestinoRotina): boolean {
+  return rotina.versaoLiberada !== null && rotina.versaoLiberada === versaoDaRotina(rotina, estado, rotina.areaLiberada);
+}
+
+/** Ocorrências até este instante (inclusive) não saem mais. `null` = nunca liberada. */
+export function rotinaValeDepoisDe(rotina: Pick<AgendamentoOrgRecord, "modoAlteradoEm" | "religadaEm" | "ocorrenciasAte">): string | null {
+  const marcos = [rotina.modoAlteradoEm, rotina.religadaEm, rotina.ocorrenciasAte].filter((x): x is string => x !== null);
+  return marcos.length === 0 ? null : marcos.sort((a, b) => Date.parse(b) - Date.parse(a))[0]!;
+}
+
+/** O destino é escolhido pela área do agente? Só aí mudar a área muda quem recebe. */
+export function destinoDependeDaArea(payload: Record<string, unknown> | null | undefined): boolean {
+  if (ehCobrancaDePlanos(payload)) return false;
+  if (payload?.destino === undefined) return !(typeof payload?.sessionId === "string" && typeof payload.chatId === "string");
+  return (payload.destino as { tipo?: unknown } | null)?.tipo === "grupo_da_area";
+}
+
+const depois = (a: string, b: string) => Date.parse(a) > Date.parse(b);
+
+/** Decisão única da reserva, sob a trava da rotina. `null` = pode reservar. */
+export function motivoParaNaoReservar(
+  rotina: AgendamentoOrgRecord,
+  execucoes: { emCurso: boolean; ultimoEnvioEncerradoEm: string | null },
+  input: ReservarExecucaoInput,
+  estado: EstadoDestinoRotina,
+): MotivoReservaRecusada | null {
+  if (execucoes.emCurso) return "em_execucao";
+  if (input.origem === "manual") {
+    const atendido =
+      input.pedidoEm && execucoes.ultimoEnvioEncerradoEm && Date.parse(execucoes.ultimoEnvioEncerradoEm) >= input.pedidoEm.getTime();
+    return atendido ? "ja_executada" : null;
+  }
+  if (!rotina.ativo) return "pausada";
+  if (input.modo === "real" ? rotina.modoEnvio !== "real" : rotina.modoEnvio === "bloqueada") return "bloqueada";
+  const outraArea =
+    destinoDependeDaArea(rotina.payload) && input.area !== undefined && rotina.areaLiberada !== null && input.area !== rotina.areaLiberada;
+  if (outraArea || !liberacaoVigente(rotina, estado)) return "desatualizada";
+  const base = rotinaValeDepoisDe(rotina);
+  if (!input.previstaEm || !base || input.previstaEm.getTime() <= Date.parse(base)) return "ja_tratada";
+  return null;
+}
+
+/** Relê tudo antes de cada envio: a reserva ainda vale e nada mudou desde que ela foi feita. */
+export function envioAindaVale(
+  execucao: ExecucaoRotinaRecord,
+  rotina: AgendamentoOrgRecord | null,
+  estado: EstadoDestinoRotina,
+  agora: Date,
+): rotina is AgendamentoOrgRecord {
+  if (!rotina || execucao.status !== "reservada" || execucao.modo !== "real" || Date.parse(execucao.expiraEm) <= agora.getTime()) return false;
+  if (execucao.origem === "manual") return true;
+  const mudouDepois = rotina.modoAlteradoEm !== null && depois(rotina.modoAlteradoEm, execucao.reservadaEm);
+  return rotina.ativo && rotina.modoEnvio === "real" && !mudouDepois && liberacaoVigente(rotina, estado);
+}
+
+/** O clique manual substitui a próxima ocorrência só quando ela sairia sozinha. */
+export function cliquePulaOcorrencia(execucao: ExecucaoRotinaRecord, rotina: AgendamentoOrgRecord): boolean {
+  if (execucao.origem !== "manual" || !execucao.previstaEm || !rotina.ativo || rotina.modoEnvio !== "real") return false;
+  const base = rotinaValeDepoisDe(rotina);
+  return base === null || depois(execucao.previstaEm, base);
+}
+
+export function auditDaExecucao(
+  rotina: Pick<AgendamentoOrgRecord, "agentId" | "sopId"> | null,
+  execucao: ExecucaoRotinaRecord,
+  eventType: "rotina.interrompida" | "rotina.pulada",
+): AppendAuditLogInput {
+  return {
+    correlationId: execucao.correlationId,
+    eventType,
+    agentId: rotina?.agentId ?? null,
+    sopId: rotina?.sopId ?? null,
+    payload: {
+      agendamentoId: execucao.agendamentoId,
+      execucaoId: execucao.id,
+      origem: execucao.origem,
+      previstaEm: execucao.previstaEm,
+      envios: execucao.envios,
+    },
+  };
+}
+
+export interface OcorrenciasPerdidas {
+  primeira: Date;
+  ultima: Date;
+  quantidade: number;
+  motivo: "atraso" | "substituida";
+}
+
+export function auditDaPerda(rotina: AgendamentoOrgRecord, p: OcorrenciasPerdidas): AppendAuditLogInput {
+  return {
+    correlationId: `rotina-perdida:${rotina.id}:${p.ultima.toISOString()}`,
+    eventType: "rotina.perdida",
+    agentId: rotina.agentId,
+    sopId: rotina.sopId,
+    payload: {
+      agendamentoId: rotina.id,
+      primeira: p.primeira.toISOString(),
+      ultima: p.ultima.toISOString(),
+      quantidade: p.quantidade,
+      motivo: p.motivo,
+    },
+  };
+}

@@ -343,9 +343,74 @@ export interface AgendamentoOrgRecord {
   modoEnvio: ModoEnvioRotina;
   modoAlteradoEm: string | null;
   modoAlteradoPor: string | null;
+  /** Impressão do que foi revisado na liberação (`versaoDaRotina`); `null` = nunca liberada. */
+  versaoLiberada: string | null;
+  /** Área do agente na liberação: `""` = agente sem área; `null` = não informada. */
+  areaLiberada: string | null;
+  religadaEm: string | null;
+  /** Última ocorrência já tratada (enviada, perdida ou pulada). */
+  ocorrenciasAte: string | null;
 }
 
 export type ModoEnvioRotina = "bloqueada" | "simulacao" | "real";
+
+export interface AlterarModoEnvioOpcoes {
+  /** Versão que a pessoa revisou. Se a rotina ou o destino mudou, a liberação é recusada (`CONFLITO`). */
+  versao?: string;
+  /** Área atual do agente (`""` = sem área). */
+  area?: string | null;
+}
+
+export type OrigemExecucaoRotina = "automatica" | "manual";
+export type StatusExecucaoRotina = "reservada" | "concluida" | "simulada" | "falhou" | "interrompida";
+
+export interface ExecucaoRotinaRecord {
+  id: string;
+  organizationId: string;
+  agendamentoId: string;
+  origem: OrigemExecucaoRotina;
+  modo: "simulacao" | "real";
+  /** Ocorrência do horário: a que esta execução atende (automática) ou a que o clique substitui (manual). */
+  previstaEm: string | null;
+  status: StatusExecucaoRotina;
+  /** Envios autorizados até agora. */
+  envios: number;
+  correlationId: string;
+  reservadaEm: string;
+  expiraEm: string;
+  finalizadaEm: string | null;
+}
+
+export interface ReservarExecucaoInput {
+  origem: OrigemExecucaoRotina;
+  modo: "simulacao" | "real";
+  previstaEm: Date | null;
+  correlationId: string;
+  agora: Date;
+  /** Manual: quando o clique chegou. Execução encerrada depois disso atende o mesmo pedido. */
+  pedidoEm?: Date;
+  /** Automática: área atual do agente (`""` = sem área). */
+  area?: string | null;
+}
+
+export type MotivoReservaRecusada =
+  | "inexistente"
+  | "em_execucao"
+  | "ja_executada"
+  | "pausada"
+  | "bloqueada"
+  | "desatualizada"
+  | "ja_tratada";
+
+export type ReservaExecucaoRotina =
+  | {
+      ok: true;
+      execucao: ExecucaoRotinaRecord;
+      /** Rotina e destino lidos na própria reserva: é com eles que o envio acontece. */
+      rotina: AgendamentoOrgRecord;
+      grupos: GrupoWhatsappRecord[];
+    }
+  | { ok: false; motivo: MotivoReservaRecusada };
 
 export interface AuditLogRecord {
   id: string;

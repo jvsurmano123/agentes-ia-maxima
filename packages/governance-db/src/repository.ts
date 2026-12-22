@@ -16,7 +16,7 @@
  */
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { and, asc, desc, eq, gte, ilike, inArray, isNull, lt, lte, ne, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, ilike, inArray, isNull, lt, lte, ne, or, sql, type SQL } from "drizzle-orm";
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
 import type { PgTable } from "drizzle-orm/pg-core";
 import pg from "pg";
@@ -104,7 +104,9 @@ import {
   whatsappKits,
   whatsappMensagens,
   whatsappParticipantes,
+  execucoesRotina,
   type AgendamentoOrgRow,
+  type ExecucaoRotinaRow,
   type AgenteDinamicoRow,
   type AuditLogRow,
   type CarteiraRow,
@@ -127,9 +129,28 @@ import {
   type WhatsappMensagemRow,
   type WhatsappParticipanteRow,
 } from "./schema.js";
+import {
+  RESERVA_ROTINA_MS,
+  auditDaExecucao,
+  auditDaPerda,
+  cliquePulaOcorrencia,
+  destinoDependeDaArea,
+  envioAindaVale,
+  liberacaoVigente,
+  motivoParaNaoReservar,
+  rotinaValeDepoisDe,
+  versaoDaRotina,
+  type EstadoDestinoRotina,
+  type OcorrenciasPerdidas,
+} from "./rotinas.js";
 import type {
   AbrirTelaVermelhaInput,
   AgendamentoOrgRecord,
+  AlterarModoEnvioOpcoes,
+  ExecucaoRotinaRecord,
+  ReservaExecucaoRotina,
+  ReservarExecucaoInput,
+  StatusExecucaoRotina,
   AgenteDinamicoRecord,
   AppendAuditLogInput,
   AprovadorRef,
@@ -434,6 +455,24 @@ export interface GovernanceStore {
    * inexistente na Organização. O modo é relido aqui: vale o gravado agora, não o da listagem.
    */
   reivindicarExecucaoAgendamento(organizationId: string, agendamentoId: string, at: Date): Promise<boolean>;
+  /**
+   * Reserva uma execução (ADR-0024 §3): no máximo uma em curso por rotina e uma por ocorrência, com a
+   * versão liberada conferida na mesma transação. Rotina que mudou desde a liberação volta a `bloqueada`.
+   */
+  reservarExecucaoRotina(organizationId: string, agendamentoId: string, input: ReservarExecucaoInput): Promise<ReservaExecucaoRotina>;
+  /** Confere de novo, logo antes de cada envio, e renova a reserva. `false` = não envie. */
+  autorizarEnvioRotina(organizationId: string, execucaoId: string, agora: Date): Promise<boolean>;
+  /** `false` = a execução já não estava em curso (vencida ou encerrada por outro processo). */
+  finalizarExecucaoRotina(
+    organizationId: string,
+    execucaoId: string,
+    status: Exclude<StatusExecucaoRotina, "reservada" | "interrompida">,
+    agora: Date,
+  ): Promise<boolean>;
+  /** Reservas vencidas (processo caiu) viram `interrompida`, com `rotina.interrompida`. Devolve quantas. */
+  interromperExecucoesVencidas(organizationId: string, agora: Date): Promise<number>;
+  /** Marca ocorrências que não vão mais sair e grava um único `rotina.perdida`. `false` = já tratadas. */
+  registrarOcorrenciasPerdidas(organizationId: string, agendamentoId: string, perdidas: OcorrenciasPerdidas): Promise<boolean>;
 
   // Audit log (append-only)
   appendAuditLog(organizationId: string, input: AppendAuditLogInput): Promise<AuditLogRecord>;
@@ -464,7 +503,13 @@ export interface GovernanceStore {
     autorId?: string | null,
   ): Promise<AgendamentoOrgRecord>;
   /** Único caminho que muda o modo de envio; grava autor (`null` = operador dev, sem login), horário e auditoria. */
-  alterarModoEnvioAgendamento(organizationId: string, agendamentoId: string, modo: ModoEnvioRotina, autorId: string | null): Promise<AgendamentoOrgRecord>;
+  alterarModoEnvioAgendamento(
+    organizationId: string,
+    agendamentoId: string,
+    modo: ModoEnvioRotina,
+    autorId: string | null,
+    opcoes?: AlterarModoEnvioOpcoes,
+  ): Promise<AgendamentoOrgRecord>;
   deleteAgendamento(organizationId: string, agendamentoId: string): Promise<void>;
   getAgendamento(organizationId: string, agendamentoId: string): Promise<AgendamentoOrgRecord | null>;
   // Conexões e Funções de IA (migrations 0003 e 0010, ADR-0014) -------------
@@ -1591,6 +1636,12 @@ function validarAgendamento(input: CreateAgendamentoInput) {
   };
 }
 
+/** Só rotina liberada tem ocorrência a perder, e cada ocorrência é tratada uma vez. */
+function aindaNaoTratada(rotina: AgendamentoOrgRecord, ocorrencia: Date): boolean {
+  const base = rotinaValeDepoisDe(rotina);
+  return rotina.modoEnvio !== "bloqueada" && base !== null && ocorrencia.getTime() > Date.parse(base);
+}
+
 /** Início (UTC) do minuto de `at`: fronteira da deduplicação do agendador. */
 function inicioDoMinuto(at: Date): Date {
   return new Date(Math.floor(at.getTime() / 60_000) * 60_000);
@@ -1791,6 +1842,43 @@ function prepararModoEnvio(modo: ModoEnvioRotina, autorId: string | null) {
   return { modoEnvio: modo, modoAlteradoPor: autorId ?? "dev" };
 }
 
+const SEM_LIBERACAO = { versaoLiberada: null, areaLiberada: null } as const;
+
+/** Versão e área gravadas na liberação; recusa se a pessoa revisou outra versão. */
+function prepararLiberacao(
+  rotina: AgendamentoOrgRecord,
+  modo: ModoEnvioRotina,
+  estado: EstadoDestinoRotina,
+  opcoes: AlterarModoEnvioOpcoes,
+): { versaoLiberada: string | null; areaLiberada: string | null } {
+  if (modo === "bloqueada") return SEM_LIBERACAO;
+  const areaLiberada = opcoes.area ?? null;
+  const versaoLiberada = versaoDaRotina(rotina, estado, areaLiberada);
+  if (opcoes.versao !== undefined && opcoes.versao !== versaoLiberada) {
+    throw new GovernanceError("CONFLITO", "A rotina ou o destino dela mudou depois da sua revisão. Confira de novo antes de liberar.");
+  }
+  return { versaoLiberada, areaLiberada };
+}
+
+/** Volta para `bloqueada` sem ação direta de uma pessoa na rotina. */
+function prepararRebaixamento(atual: AgendamentoOrgRecord, detalhe: Record<string, unknown>) {
+  const audit = auditModoEnvio(atual, "bloqueada", null);
+  return {
+    mudanca: { modoEnvio: "bloqueada" as const, modoAlteradoPor: "sistema", ...SEM_LIBERACAO },
+    audit: { ...audit, payload: { ...audit.payload, autor: "sistema", ...detalhe } },
+  };
+}
+
+/** Campos do grupo que mudam quem recebe ou por qual número. O nome não muda o destino. */
+const CAMPOS_DESTINO_GRUPO = ["sessionId", "ativo", "areas", "todasAreas"] as const;
+const mudaDestino = (dados: UpdateGrupoWhatsappPatch): boolean => CAMPOS_DESTINO_GRUPO.some((c) => dados[c] !== undefined);
+
+const mudaDestinoPrivado = (dados: UpdateUsuarioPatch): boolean => dados.telefoneWhatsapp !== undefined || dados.ativo !== undefined;
+
+/** Área gravada no registro do agente, na mesma regra do servidor (Diretor = a própria área). */
+const areaDoRegistro = (a: Pick<AgenteDinamicoRecord, "agentId" | "tier" | "parentDirectorId">): string =>
+  (a.tier === 1 ? a.agentId : a.parentDirectorId) ?? "";
+
 function auditModoEnvio(anterior: AgendamentoOrgRecord, novo: ModoEnvioRotina, autorId: string | null): AppendAuditLogInput {
   return {
     correlationId: `governance:${anterior.id}`,
@@ -1813,7 +1901,7 @@ function prepararBloqueioPorEdicao(
   const campos = CAMPOS_SENSIVEIS_ROTINA.filter((campo) => !isDeepStrictEqual(atual[campo], dados[campo]));
   if (atual.modoEnvio === "bloqueada" || campos.length === 0) return null;
   const audit = auditModoEnvio(atual, "bloqueada", autorId);
-  return { mudanca: prepararModoEnvio("bloqueada", autorId), audit: { ...audit, payload: { ...audit.payload, campos } } };
+  return { mudanca: { ...prepararModoEnvio("bloqueada", autorId), ...SEM_LIBERACAO }, audit: { ...audit, payload: { ...audit.payload, campos } } };
 }
 
 function prepararPatchAgendamento(atual: AgendamentoOrgRecord, patch: UpdateAgendamentoPatch) {
@@ -2710,6 +2798,8 @@ interface TenantBucket {
   skills: Map<string, SkillDinamicaRecord>;
   telas: Map<string, TelaVermelhaRecord>;
   agendamentos: Map<string, AgendamentoOrgRecord>;
+  /** Execuções de rotina (migration 0013). */
+  execucoes: Map<string, ExecucaoRotinaRecord>;
   /** Pedidos de Agente da fazenda (migration 0008). */
   pedidos: Map<string, PedidoAgenteRecord>;
   /** Conversas do Playground (com os turnos em ordem). */
@@ -2742,6 +2832,7 @@ function novoBucket(): TenantBucket {
     skills: new Map(),
     telas: new Map(),
     agendamentos: new Map(),
+    execucoes: new Map(),
     pedidos: new Map(),
     conversas: new Map(),
     whatsappConversas: new Map(),
@@ -3082,6 +3173,7 @@ export class InMemoryGovernanceStore implements GovernanceStore {
     };
     bucket.grupos.set(record.id, clone(record));
     this.wahaGroupIndex.set(record.wahaGroupId, { organizationId, id: record.id });
+    if (record.ativo) this.rebaixarDesatualizadas(organizationId, { motivo: "grupo_criado", grupoId: record.id });
     return clone(record);
   }
 
@@ -3433,6 +3525,7 @@ export class InMemoryGovernanceStore implements GovernanceStore {
       escopo,
     };
     bucket.agentes.set(record.id, clone(record));
+    this.rebaixarPorAreaDoAgente(organizationId, record);
     this.registrarAudit(organizationId, {
       correlationId: `governance:${record.id}`,
       eventType: "agente_dinamico.criado",
@@ -3477,6 +3570,7 @@ export class InMemoryGovernanceStore implements GovernanceStore {
       atualizadoPor: aprovador?.userId ?? atual.atualizadoPor,
     };
     bucket.agentes.set(record.id, clone(record));
+    this.rebaixarPorAreaDoAgente(organizationId, record);
     this.registrarAudit(organizationId, {
       correlationId: `governance:${record.id}`,
       eventType: "agente_dinamico.status",
@@ -3514,6 +3608,7 @@ export class InMemoryGovernanceStore implements GovernanceStore {
       escopo: prep.escopo,
     };
     bucket.agentes.set(record.id, clone(record));
+    this.rebaixarPorAreaDoAgente(organizationId, record);
     this.registrarAudit(organizationId, {
       correlationId: `governance:${record.id}`,
       eventType: atual ? "agente.atualizado" : "agente.criado",
@@ -3569,6 +3664,7 @@ export class InMemoryGovernanceStore implements GovernanceStore {
       atualizadoPor: prep.ator,
     };
     bucket.agentes.set(record.id, clone(record));
+    this.rebaixarPorAreaDoAgente(organizationId, record);
     this.registrarAudit(organizationId, {
       correlationId: `governance:${record.id}`,
       eventType: "agente.atualizado",
@@ -3623,6 +3719,7 @@ export class InMemoryGovernanceStore implements GovernanceStore {
       escopo,
     };
     bucket.agentes.set(record.id, clone(record));
+    this.rebaixarPorAreaDoAgente(organizationId, record);
     this.registrarAudit(organizationId, {
       correlationId: `governance:${record.id}`,
       eventType: "agente.clonado",
@@ -4076,6 +4173,10 @@ export class InMemoryGovernanceStore implements GovernanceStore {
       modoEnvio: "bloqueada",
       modoAlteradoEm: null,
       modoAlteradoPor: null,
+      versaoLiberada: null,
+      areaLiberada: null,
+      religadaEm: null,
+      ocorrenciasAte: null,
     };
     bucket.agendamentos.set(record.id, clone(record));
     return record;
@@ -4104,6 +4205,132 @@ export class InMemoryGovernanceStore implements GovernanceStore {
     const a = this.ler(organizationId).agendamentos.get(agendamentoId);
     if (!a?.ativo || a.modoEnvio !== "real" || (a.ultimaExecucaoEm && new Date(a.ultimaExecucaoEm) >= inicioDoMinuto(at))) return false;
     a.ultimaExecucaoEm = at.toISOString();
+    return true;
+  }
+
+  private estadoDestino(bucket: TenantBucket): EstadoDestinoRotina {
+    return { grupos: [...bucket.grupos.values()], usuarios: [...bucket.usuarios.values()] };
+  }
+
+  private rebaixarRotina(organizationId: string, atual: AgendamentoOrgRecord, detalhe: Record<string, unknown>): void {
+    const { mudanca, audit } = prepararRebaixamento(atual, detalhe);
+    Object.assign(atual, mudanca, { modoAlteradoEm: this.iso() });
+    this.registrarAudit(organizationId, audit);
+  }
+
+  /** Devolve a `bloqueada` toda rotina liberada cujo destino deixou de ser o revisado. */
+  private rebaixarDesatualizadas(organizationId: string, detalhe: Record<string, unknown>): void {
+    const bucket = this.escrever(organizationId);
+    const estado = this.estadoDestino(bucket);
+    for (const a of bucket.agendamentos.values()) {
+      if (a.modoEnvio !== "bloqueada" && !liberacaoVigente(a, estado)) this.rebaixarRotina(organizationId, a, detalhe);
+    }
+  }
+
+  private rebaixarPorAreaDoAgente(organizationId: string, agente: AgenteDinamicoRecord): void {
+    if (agente.escopo !== "organizacao") return;
+    for (const a of this.escrever(organizationId).agendamentos.values()) {
+      if (a.agentId !== agente.agentId || a.modoEnvio === "bloqueada" || a.areaLiberada === null) continue;
+      if (destinoDependeDaArea(a.payload) && a.areaLiberada !== areaDoRegistro(agente)) {
+        this.rebaixarRotina(organizationId, a, { motivo: "area_do_agente" });
+      }
+    }
+  }
+
+  private interromperVencidas(organizationId: string, agora: Date, agendamentoId?: string): number {
+    const bucket = this.escrever(organizationId);
+    let total = 0;
+    for (const e of bucket.execucoes.values()) {
+      if (e.status !== "reservada" || Date.parse(e.expiraEm) > agora.getTime()) continue;
+      if (agendamentoId !== undefined && e.agendamentoId !== agendamentoId) continue;
+      Object.assign(e, { status: "interrompida", finalizadaEm: agora.toISOString() });
+      this.registrarAudit(organizationId, auditDaExecucao(bucket.agendamentos.get(e.agendamentoId) ?? null, e, "rotina.interrompida"));
+      total += 1;
+    }
+    return total;
+  }
+
+  async reservarExecucaoRotina(
+    organizationId: string,
+    agendamentoId: string,
+    input: ReservarExecucaoInput,
+  ): Promise<ReservaExecucaoRotina> {
+    assertUuid(agendamentoId, "agendamentoId");
+    const bucket = this.escrever(organizationId);
+    const rotina = bucket.agendamentos.get(agendamentoId);
+    if (!rotina) return { ok: false, motivo: "inexistente" };
+    this.interromperVencidas(organizationId, input.agora, agendamentoId);
+    const daRotina = [...bucket.execucoes.values()].filter((e) => e.agendamentoId === agendamentoId);
+    const encerradas = daRotina.filter((e) => e.envios > 0 && (e.status === "concluida" || e.status === "falhou")).map((e) => e.finalizadaEm!);
+    const estado = this.estadoDestino(bucket);
+    const motivo = motivoParaNaoReservar(
+      rotina,
+      { emCurso: daRotina.some((e) => e.status === "reservada"), ultimoEnvioEncerradoEm: encerradas.sort().at(-1) ?? null },
+      input,
+      estado,
+    );
+    if (motivo === "desatualizada") this.rebaixarRotina(organizationId, rotina, { motivo: "liberacao_desatualizada" });
+    if (motivo) return { ok: false, motivo };
+    const agora = input.agora.toISOString();
+    const execucao: ExecucaoRotinaRecord = {
+      id: randomUUID(),
+      organizationId,
+      agendamentoId,
+      origem: input.origem,
+      modo: input.modo,
+      previstaEm: input.previstaEm?.toISOString() ?? null,
+      status: "reservada",
+      envios: 0,
+      correlationId: input.correlationId,
+      reservadaEm: agora,
+      expiraEm: new Date(input.agora.getTime() + RESERVA_ROTINA_MS).toISOString(),
+      finalizadaEm: null,
+    };
+    bucket.execucoes.set(execucao.id, execucao);
+    if (input.origem === "automatica") rotina.ocorrenciasAte = execucao.previstaEm;
+    if (!rotina.ultimaExecucaoEm || Date.parse(rotina.ultimaExecucaoEm) < input.agora.getTime()) rotina.ultimaExecucaoEm = agora;
+    return { ok: true, execucao: clone(execucao), rotina: clone(rotina), grupos: estado.grupos.map(clone) };
+  }
+
+  async autorizarEnvioRotina(organizationId: string, execucaoId: string, agora: Date): Promise<boolean> {
+    assertUuid(execucaoId, "execucaoId");
+    const bucket = this.escrever(organizationId);
+    const execucao = bucket.execucoes.get(execucaoId);
+    if (!execucao) return false;
+    const rotina = bucket.agendamentos.get(execucao.agendamentoId) ?? null;
+    if (!envioAindaVale(execucao, rotina, this.estadoDestino(bucket), agora)) return false;
+    if (cliquePulaOcorrencia(execucao, rotina)) {
+      rotina.ocorrenciasAte = execucao.previstaEm;
+      this.registrarAudit(organizationId, auditDaExecucao(rotina, execucao, "rotina.pulada"));
+    }
+    execucao.envios += 1;
+    execucao.expiraEm = new Date(agora.getTime() + RESERVA_ROTINA_MS).toISOString();
+    return true;
+  }
+
+  async finalizarExecucaoRotina(
+    organizationId: string,
+    execucaoId: string,
+    status: Exclude<StatusExecucaoRotina, "reservada" | "interrompida">,
+    agora: Date,
+  ): Promise<boolean> {
+    assertUuid(execucaoId, "execucaoId");
+    const execucao = this.escrever(organizationId).execucoes.get(execucaoId);
+    if (execucao?.status !== "reservada") return false;
+    Object.assign(execucao, { status, finalizadaEm: agora.toISOString() });
+    return true;
+  }
+
+  async interromperExecucoesVencidas(organizationId: string, agora: Date): Promise<number> {
+    return this.interromperVencidas(organizationId, agora);
+  }
+
+  async registrarOcorrenciasPerdidas(organizationId: string, agendamentoId: string, perdidas: OcorrenciasPerdidas): Promise<boolean> {
+    assertUuid(agendamentoId, "agendamentoId");
+    const rotina = this.escrever(organizationId).agendamentos.get(agendamentoId);
+    if (!rotina || !aindaNaoTratada(rotina, perdidas.ultima)) return false;
+    rotina.ocorrenciasAte = perdidas.ultima.toISOString();
+    this.registrarAudit(organizationId, auditDaPerda(rotina, perdidas));
     return true;
   }
 
@@ -4500,6 +4727,7 @@ export class InMemoryGovernanceStore implements GovernanceStore {
     }
     bucket.usuarios.set(usuarioId, clone(record));
     const campos = camposDoPatch(dados);
+    if (mudaDestinoPrivado(dados)) this.rebaixarDesatualizadas(organizationId, { motivo: "pessoa_alterada", usuarioId });
     if (campos.length > 0) {
       this.registrarAudit(organizationId, {
         correlationId: `governance:${usuarioId}`,
@@ -4576,6 +4804,7 @@ export class InMemoryGovernanceStore implements GovernanceStore {
       eventType: "grupo_whatsapp.excluido",
       payload: { grupoId, wahaGroupId: atual.wahaGroupId },
     });
+    this.rebaixarDesatualizadas(organizationId, { motivo: "grupo_excluido", grupoId });
   }
 
   async listSessoesWaha(organizationId: string): Promise<SessaoWahaRecord[]> {
@@ -4645,6 +4874,8 @@ export class InMemoryGovernanceStore implements GovernanceStore {
       ...atual,
       ...dados,
       ...(bloqueio && { ...bloqueio.mudanca, modoAlteradoEm: this.now().toISOString() }),
+      ...(dados.ativo && !atual.ativo ? { religadaEm: this.iso() } : {}),
+      ...(atual.cronExpr !== dados.cronExpr || atual.timezone !== dados.timezone ? { ocorrenciasAte: null } : {}),
     };
     bucket.agendamentos.set(agendamentoId, clone(record));
     this.registrarAudit(organizationId, {
@@ -4664,13 +4895,16 @@ export class InMemoryGovernanceStore implements GovernanceStore {
     agendamentoId: string,
     modo: ModoEnvioRotina,
     autorId: string | null,
+    opcoes: AlterarModoEnvioOpcoes = {},
   ): Promise<AgendamentoOrgRecord> {
     assertUuid(agendamentoId, "agendamentoId");
     const mudanca = prepararModoEnvio(modo, autorId);
-    const atual = this.escrever(organizationId).agendamentos.get(agendamentoId);
+    const bucket = this.escrever(organizationId);
+    const atual = bucket.agendamentos.get(agendamentoId);
     if (!atual) throw new GovernanceError("NAO_ENCONTRADO", "Agendamento não encontrado.");
+    const liberacao = prepararLiberacao(atual, modo, this.estadoDestino(bucket), opcoes);
     const audit = auditModoEnvio(atual, modo, autorId);
-    Object.assign(atual, mudanca, { modoAlteradoEm: this.now().toISOString() });
+    Object.assign(atual, mudanca, liberacao, { modoAlteradoEm: this.now().toISOString() });
     this.registrarAudit(organizationId, audit);
     return clone(atual);
   }
@@ -5089,6 +5323,7 @@ export class InMemoryGovernanceStore implements GovernanceStore {
       eventType: "grupo_whatsapp.atualizado",
       payload: { grupoId, wahaGroupId: record.wahaGroupId, campos },
     });
+    if (mudaDestino(dados)) this.rebaixarDesatualizadas(organizationId, { motivo: "grupo_alterado", grupoId, campos });
     return clone(record);
   }
 
@@ -5260,6 +5495,15 @@ const toAgendamento = (r: AgendamentoOrgRow): AgendamentoOrgRecord => ({
   ...r,
   ultimaExecucaoEm: isoOrNull(r.ultimaExecucaoEm),
   modoAlteradoEm: isoOrNull(r.modoAlteradoEm),
+  religadaEm: isoOrNull(r.religadaEm),
+  ocorrenciasAte: isoOrNull(r.ocorrenciasAte),
+});
+const toExecucao = (r: ExecucaoRotinaRow): ExecucaoRotinaRecord => ({
+  ...r,
+  previstaEm: isoOrNull(r.previstaEm),
+  reservadaEm: iso(r.reservadaEm),
+  expiraEm: iso(r.expiraEm),
+  finalizadaEm: isoOrNull(r.finalizadaEm),
 });
 const toAudit = (r: AuditLogRow): AuditLogRecord => ({ ...r, criadoEm: iso(r.criadoEm) });
 const toConversaPlayground = (r: PlaygroundConversaRow): PlaygroundConversaRecord => ({
@@ -5714,6 +5958,7 @@ export class PostgresGovernanceStore implements GovernanceStore {
     if (input.unidadeId != null) assertUuid(input.unidadeId, "unidadeId");
     const { campos, configurado } = prepararConfiguracaoNovoGrupo(input);
     return this.withTenant(organizationId, async (tx) => {
+      await this.travarRotinas(tx, organizationId);
       const [row] = await tx
         .insert(gruposWhatsapp)
         .values({
@@ -5728,6 +5973,7 @@ export class PostgresGovernanceStore implements GovernanceStore {
           criadoEm: this.now(),
         })
         .returning();
+      if (row!.ativo) await this.rebaixarDesatualizadas(tx, organizationId, { motivo: "grupo_criado", grupoId: row!.id });
       return toGrupo(row!);
     });
   }
@@ -6214,7 +6460,9 @@ export class PostgresGovernanceStore implements GovernanceStore {
         agentId: definition.id,
         payload: { status: "sandbox", origin: "architect_sandbox", escopo },
       });
-      return toAgente(row!);
+      const agente = toAgente(row!);
+      await this.rebaixarPorAreaDoAgente(tx, organizationId, agente);
+      return agente;
     });
   }
 
@@ -6265,7 +6513,9 @@ export class PostgresGovernanceStore implements GovernanceStore {
         agentId,
         payload: { de: atual.status, para: status, escopo },
       });
-      return toAgente(row!);
+      const agente = toAgente(row!);
+      await this.rebaixarPorAreaDoAgente(tx, organizationId, agente);
+      return agente;
     });
   }
 
@@ -6338,7 +6588,9 @@ export class PostgresGovernanceStore implements GovernanceStore {
           aprovadoPor,
         },
       });
-      return toAgente(row!);
+      const agente = toAgente(row!);
+      await this.rebaixarPorAreaDoAgente(tx, organizationId, agente);
+      return agente;
     });
   }
 
@@ -6401,7 +6653,9 @@ export class PostgresGovernanceStore implements GovernanceStore {
           aprovadoPor,
         },
       });
-      return toAgente(row!);
+      const agente = toAgente(row!);
+      await this.rebaixarPorAreaDoAgente(tx, organizationId, agente);
+      return agente;
     });
   }
 
@@ -6453,7 +6707,9 @@ export class PostgresGovernanceStore implements GovernanceStore {
         agentId: prep.definition.id,
         payload: { origemAgentId: input.sourceAgentId, origin: "custom", escopo, status: prep.status, aprovadoPor },
       });
-      return toAgente(row!);
+      const agente = toAgente(row!);
+      await this.rebaixarPorAreaDoAgente(tx, organizationId, agente);
+      return agente;
     });
   }
 
@@ -7092,6 +7348,206 @@ export class PostgresGovernanceStore implements GovernanceStore {
     });
   }
 
+  /**
+   * Trava da Organização para o que decide envio: liberar, reservar, autorizar e mudar destino nunca se
+   * cruzam. Sempre a PRIMEIRA trava da transação, para não haver espera circular com as linhas.
+   */
+  private async travarRotinas(tx: GovernanceTx, organizationId: string): Promise<void> {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`rotinas:${organizationId}`}, 0))`);
+  }
+
+  private async estadoDestino(tx: GovernanceTx, organizationId: string): Promise<EstadoDestinoRotina> {
+    const grupos = await tx.select().from(gruposWhatsapp).where(eq(gruposWhatsapp.organizationId, organizationId));
+    const pessoas = await tx
+      .select({ id: usuarios.id, ativo: usuarios.ativo, telefoneWhatsapp: usuarios.telefoneWhatsapp })
+      .from(usuarios)
+      .where(eq(usuarios.organizationId, organizationId));
+    return { grupos: grupos.map(toGrupo), usuarios: pessoas };
+  }
+
+  private async rebaixarRotina(
+    tx: GovernanceTx,
+    organizationId: string,
+    atual: AgendamentoOrgRecord,
+    detalhe: Record<string, unknown>,
+  ): Promise<void> {
+    const { mudanca, audit } = prepararRebaixamento(atual, detalhe);
+    await tx
+      .update(agendamentosOrg)
+      .set({ ...mudanca, modoAlteradoEm: this.now() })
+      .where(and(eq(agendamentosOrg.organizationId, organizationId), eq(agendamentosOrg.id, atual.id)));
+    await this.audit(tx, organizationId, audit);
+  }
+
+  private async rotinasLiberadas(tx: GovernanceTx, organizationId: string, agentId?: string): Promise<AgendamentoOrgRecord[]> {
+    const conds = [eq(agendamentosOrg.organizationId, organizationId), ne(agendamentosOrg.modoEnvio, "bloqueada")];
+    if (agentId !== undefined) conds.push(eq(agendamentosOrg.agentId, agentId));
+    const rows = await tx.select().from(agendamentosOrg).where(and(...conds)).orderBy(agendamentosOrg.id).for("update");
+    return rows.map(toAgendamento);
+  }
+
+  /** Devolve a `bloqueada` toda rotina liberada cujo destino deixou de ser o revisado. Exige `travarRotinas`. */
+  private async rebaixarDesatualizadas(tx: GovernanceTx, organizationId: string, detalhe: Record<string, unknown>): Promise<void> {
+    const liberadas = await this.rotinasLiberadas(tx, organizationId);
+    if (liberadas.length === 0) return;
+    const estado = await this.estadoDestino(tx, organizationId);
+    for (const a of liberadas) if (!liberacaoVigente(a, estado)) await this.rebaixarRotina(tx, organizationId, a, detalhe);
+  }
+
+  /** Mudança de agente não toma a trava da Organização: a reserva confere a área outra vez. */
+  private async rebaixarPorAreaDoAgente(tx: GovernanceTx, organizationId: string, agente: AgenteDinamicoRecord): Promise<void> {
+    if (agente.escopo !== "organizacao") return;
+    for (const a of await this.rotinasLiberadas(tx, organizationId, agente.agentId)) {
+      if (a.areaLiberada === null || !destinoDependeDaArea(a.payload) || a.areaLiberada === areaDoRegistro(agente)) continue;
+      await this.rebaixarRotina(tx, organizationId, a, { motivo: "area_do_agente" });
+    }
+  }
+
+  private async interromperVencidas(tx: GovernanceTx, organizationId: string, agora: Date, agendamentoId?: string): Promise<number> {
+    const conds = [
+      eq(execucoesRotina.organizationId, organizationId),
+      eq(execucoesRotina.status, "reservada"),
+      lte(execucoesRotina.expiraEm, agora),
+    ];
+    if (agendamentoId !== undefined) conds.push(eq(execucoesRotina.agendamentoId, agendamentoId));
+    const rows = await tx
+      .update(execucoesRotina)
+      .set({ status: "interrompida", finalizadaEm: agora })
+      .where(and(...conds))
+      .returning();
+    for (const row of rows) {
+      const [rotina] = await tx
+        .select({ agentId: agendamentosOrg.agentId, sopId: agendamentosOrg.sopId })
+        .from(agendamentosOrg)
+        .where(and(eq(agendamentosOrg.organizationId, organizationId), eq(agendamentosOrg.id, row.agendamentoId)));
+      await this.audit(tx, organizationId, auditDaExecucao(rotina ?? null, toExecucao(row), "rotina.interrompida"));
+    }
+    return rows.length;
+  }
+
+  private async travarAgendamento(tx: GovernanceTx, organizationId: string, agendamentoId: string): Promise<AgendamentoOrgRecord | null> {
+    const [row] = await tx
+      .select()
+      .from(agendamentosOrg)
+      .where(and(eq(agendamentosOrg.organizationId, organizationId), eq(agendamentosOrg.id, agendamentoId)))
+      .for("update");
+    return row ? toAgendamento(row) : null;
+  }
+
+  async reservarExecucaoRotina(
+    organizationId: string,
+    agendamentoId: string,
+    input: ReservarExecucaoInput,
+  ): Promise<ReservaExecucaoRotina> {
+    assertUuid(agendamentoId, "agendamentoId");
+    return this.withTenant(organizationId, async (tx): Promise<ReservaExecucaoRotina> => {
+      await this.travarRotinas(tx, organizationId);
+      const rotina = await this.travarAgendamento(tx, organizationId, agendamentoId);
+      if (!rotina) return { ok: false, motivo: "inexistente" };
+      await this.interromperVencidas(tx, organizationId, input.agora, agendamentoId);
+      const daRotina = and(eq(execucoesRotina.organizationId, organizationId), eq(execucoesRotina.agendamentoId, agendamentoId));
+      const emCurso = (await contar(tx, execucoesRotina, and(daRotina, eq(execucoesRotina.status, "reservada")))) > 0;
+      const [ultima] = await tx
+        .select({ em: execucoesRotina.finalizadaEm })
+        .from(execucoesRotina)
+        .where(and(daRotina, gt(execucoesRotina.envios, 0), inArray(execucoesRotina.status, ["concluida", "falhou"])))
+        .orderBy(desc(execucoesRotina.finalizadaEm))
+        .limit(1);
+      const estado = await this.estadoDestino(tx, organizationId);
+      const motivo = motivoParaNaoReservar(rotina, { emCurso, ultimoEnvioEncerradoEm: isoOrNull(ultima?.em ?? null) }, input, estado);
+      if (motivo === "desatualizada") await this.rebaixarRotina(tx, organizationId, rotina, { motivo: "liberacao_desatualizada" });
+      if (motivo) return { ok: false, motivo };
+      const [row] = await tx
+        .insert(execucoesRotina)
+        .values({
+          organizationId,
+          agendamentoId,
+          origem: input.origem,
+          modo: input.modo,
+          previstaEm: input.previstaEm,
+          correlationId: input.correlationId,
+          reservadaEm: input.agora,
+          expiraEm: new Date(input.agora.getTime() + RESERVA_ROTINA_MS),
+        })
+        .returning();
+      const ultimaExecucaoEm =
+        rotina.ultimaExecucaoEm && Date.parse(rotina.ultimaExecucaoEm) >= input.agora.getTime() ? new Date(rotina.ultimaExecucaoEm) : input.agora;
+      const [salva] = await tx
+        .update(agendamentosOrg)
+        .set({ ultimaExecucaoEm, ...(input.origem === "automatica" ? { ocorrenciasAte: input.previstaEm } : {}) })
+        .where(and(eq(agendamentosOrg.organizationId, organizationId), eq(agendamentosOrg.id, agendamentoId)))
+        .returning();
+      return { ok: true, execucao: toExecucao(row!), rotina: toAgendamento(salva!), grupos: [...estado.grupos] };
+    });
+  }
+
+  async autorizarEnvioRotina(organizationId: string, execucaoId: string, agora: Date): Promise<boolean> {
+    assertUuid(execucaoId, "execucaoId");
+    return this.withTenant(organizationId, async (tx) => {
+      await this.travarRotinas(tx, organizationId);
+      const alvo = and(eq(execucoesRotina.organizationId, organizationId), eq(execucoesRotina.id, execucaoId));
+      const [lida] = await tx.select().from(execucoesRotina).where(alvo);
+      if (!lida) return false;
+      const rotina = await this.travarAgendamento(tx, organizationId, lida.agendamentoId);
+      const [row] = await tx.select().from(execucoesRotina).where(alvo).for("update");
+      if (!row) return false;
+      const execucao = toExecucao(row);
+      if (!envioAindaVale(execucao, rotina, await this.estadoDestino(tx, organizationId), agora)) return false;
+      if (cliquePulaOcorrencia(execucao, rotina)) {
+        await tx
+          .update(agendamentosOrg)
+          .set({ ocorrenciasAte: row.previstaEm })
+          .where(and(eq(agendamentosOrg.organizationId, organizationId), eq(agendamentosOrg.id, rotina.id)));
+        await this.audit(tx, organizationId, auditDaExecucao(rotina, execucao, "rotina.pulada"));
+      }
+      await tx
+        .update(execucoesRotina)
+        .set({ envios: row.envios + 1, expiraEm: new Date(agora.getTime() + RESERVA_ROTINA_MS) })
+        .where(alvo);
+      return true;
+    });
+  }
+
+  async finalizarExecucaoRotina(
+    organizationId: string,
+    execucaoId: string,
+    status: Exclude<StatusExecucaoRotina, "reservada" | "interrompida">,
+    agora: Date,
+  ): Promise<boolean> {
+    assertUuid(execucaoId, "execucaoId");
+    return this.withTenant(organizationId, async (tx) => {
+      const rows = await tx
+        .update(execucoesRotina)
+        .set({ status, finalizadaEm: agora })
+        .where(
+          and(eq(execucoesRotina.organizationId, organizationId), eq(execucoesRotina.id, execucaoId), eq(execucoesRotina.status, "reservada")),
+        )
+        .returning({ id: execucoesRotina.id });
+      return rows.length > 0;
+    });
+  }
+
+  async interromperExecucoesVencidas(organizationId: string, agora: Date): Promise<number> {
+    return this.withTenant(organizationId, async (tx) => {
+      await this.travarRotinas(tx, organizationId);
+      return this.interromperVencidas(tx, organizationId, agora);
+    });
+  }
+
+  async registrarOcorrenciasPerdidas(organizationId: string, agendamentoId: string, perdidas: OcorrenciasPerdidas): Promise<boolean> {
+    assertUuid(agendamentoId, "agendamentoId");
+    return this.withTenant(organizationId, async (tx) => {
+      const rotina = await this.travarAgendamento(tx, organizationId, agendamentoId);
+      if (!rotina || !aindaNaoTratada(rotina, perdidas.ultima)) return false;
+      await tx
+        .update(agendamentosOrg)
+        .set({ ocorrenciasAte: perdidas.ultima })
+        .where(and(eq(agendamentosOrg.organizationId, organizationId), eq(agendamentosOrg.id, agendamentoId)));
+      await this.audit(tx, organizationId, auditDaPerda(rotina, perdidas));
+      return true;
+    });
+  }
+
   // ---- Audit log ------------------------------------------------------------
   async appendAuditLog(organizationId: string, input: AppendAuditLogInput): Promise<AuditLogRecord> {
     return this.withTenant(organizationId, (tx) => this.audit(tx, organizationId, input));
@@ -7304,6 +7760,7 @@ export class PostgresGovernanceStore implements GovernanceStore {
     const dados = validarPatchUsuario(patch);
     const campos = camposDoPatch(dados);
     return this.withTenant(organizationId, async (tx) => {
+      if (mudaDestinoPrivado(dados)) await this.travarRotinas(tx, organizationId);
       const where = and(eq(usuarios.organizationId, organizationId), eq(usuarios.id, usuarioId));
       const [row] =
         campos.length > 0
@@ -7317,6 +7774,7 @@ export class PostgresGovernanceStore implements GovernanceStore {
           payload: { usuarioId, campos },
         });
       }
+      if (mudaDestinoPrivado(dados)) await this.rebaixarDesatualizadas(tx, organizationId, { motivo: "pessoa_alterada", usuarioId });
       return toUsuario(row);
     });
   }
@@ -7397,6 +7855,7 @@ export class PostgresGovernanceStore implements GovernanceStore {
   async deleteGrupoWhatsapp(organizationId: string, grupoId: string): Promise<void> {
     assertUuid(grupoId, "grupoId");
     await this.withTenant(organizationId, async (tx) => {
+      await this.travarRotinas(tx, organizationId);
       const [row] = await tx
         .delete(gruposWhatsapp)
         .where(and(eq(gruposWhatsapp.organizationId, organizationId), eq(gruposWhatsapp.id, grupoId)))
@@ -7407,6 +7866,7 @@ export class PostgresGovernanceStore implements GovernanceStore {
         eventType: "grupo_whatsapp.excluido",
         payload: { grupoId, wahaGroupId: row.wahaGroupId },
       });
+      await this.rebaixarDesatualizadas(tx, organizationId, { motivo: "grupo_excluido", grupoId });
     });
   }
 
@@ -7496,7 +7956,12 @@ export class PostgresGovernanceStore implements GovernanceStore {
       const bloqueio = prepararBloqueioPorEdicao(atual, dados, autorId);
       const [salvo] = await tx
         .update(agendamentosOrg)
-        .set({ ...dados, ...(bloqueio && { ...bloqueio.mudanca, modoAlteradoEm: this.now() }) })
+        .set({
+          ...dados,
+          ...(bloqueio && { ...bloqueio.mudanca, modoAlteradoEm: this.now() }),
+          ...(dados.ativo && !atual.ativo ? { religadaEm: this.now() } : {}),
+          ...(atual.cronExpr !== dados.cronExpr || atual.timezone !== dados.timezone ? { ocorrenciasAte: null } : {}),
+        })
         .where(where)
         .returning();
       await this.audit(tx, organizationId, {
@@ -7517,14 +7982,17 @@ export class PostgresGovernanceStore implements GovernanceStore {
     agendamentoId: string,
     modo: ModoEnvioRotina,
     autorId: string | null,
+    opcoes: AlterarModoEnvioOpcoes = {},
   ): Promise<AgendamentoOrgRecord> {
     assertUuid(agendamentoId, "agendamentoId");
     const mudanca = prepararModoEnvio(modo, autorId);
     return this.withTenant(organizationId, async (tx) => {
+      await this.travarRotinas(tx, organizationId);
       const where = and(eq(agendamentosOrg.organizationId, organizationId), eq(agendamentosOrg.id, agendamentoId));
       const [row] = await tx.select().from(agendamentosOrg).where(where).for("update");
       if (!row) throw new GovernanceError("NAO_ENCONTRADO", "Agendamento não encontrado.");
-      const [salvo] = await tx.update(agendamentosOrg).set({ ...mudanca, modoAlteradoEm: this.now() }).where(where).returning();
+      const liberacao = prepararLiberacao(toAgendamento(row), modo, await this.estadoDestino(tx, organizationId), opcoes);
+      const [salvo] = await tx.update(agendamentosOrg).set({ ...mudanca, ...liberacao, modoAlteradoEm: this.now() }).where(where).returning();
       await this.audit(tx, organizationId, auditModoEnvio(toAgendamento(row), modo, autorId));
       return toAgendamento(salvo!);
     });
@@ -8033,6 +8501,7 @@ export class PostgresGovernanceStore implements GovernanceStore {
     assertUuid(grupoId, "grupoId");
     const { dados, campos } = validarPatchGrupo(patch);
     return this.withTenant(organizationId, async (tx) => {
+      if (mudaDestino(dados)) await this.travarRotinas(tx, organizationId);
       const where = and(eq(gruposWhatsapp.organizationId, organizationId), eq(gruposWhatsapp.id, grupoId));
       const [atual] = await tx
         .select({ id: gruposWhatsapp.id, areas: gruposWhatsapp.areas, todasAreas: gruposWhatsapp.todasAreas })
@@ -8069,6 +8538,7 @@ export class PostgresGovernanceStore implements GovernanceStore {
         eventType: "grupo_whatsapp.atualizado",
         payload: { grupoId, wahaGroupId: row.wahaGroupId, campos },
       });
+      if (mudaDestino(dados)) await this.rebaixarDesatualizadas(tx, organizationId, { motivo: "grupo_alterado", grupoId, campos });
       return toGrupo(row);
     });
   }

@@ -27,6 +27,7 @@ const MIGRATION_0009_URL = new URL("../../drizzle/0009_whatsapp_conversas.sql", 
 const MIGRATION_0010_URL = new URL("../../drizzle/0010_central_de_ia.sql", import.meta.url);
 const MIGRATION_0011_URL = new URL("../../drizzle/0011_numero_maxima_grupos.sql", import.meta.url);
 const MIGRATION_0012_URL = new URL("../../drizzle/0012_rotinas_modo_envio.sql", import.meta.url);
+const MIGRATION_0013_URL = new URL("../../drizzle/0013_execucoes_rotina.sql", import.meta.url);
 
 async function expectGovErr(p: Promise<unknown>, code: GovernanceError["code"]): Promise<void> {
   await expect(p).rejects.toSatisfy((e: unknown) => e instanceof GovernanceError && e.code === code);
@@ -1085,7 +1086,7 @@ describe("InMemoryGovernanceStore — garantias específicas", () => {
 // ===========================================================================
 // 5. Verificação estrutural da migration SQL (RLS + zero dados de negócio)
 // ===========================================================================
-describe("migrations 0001 + 0002 + 0003 + 0006 + 0007 + 0008 + 0009 + 0010 + 0011 + 0012 — verificação estrutural", () => {
+describe("migrations 0001 + 0002 + 0003 + 0006 + 0007 + 0008 + 0009 + 0010 + 0011 + 0012 + 0013 — verificação estrutural", () => {
   const sqlText = readFileSync(MIGRATION_URL, "utf8");
   const sql0001 = sqlText.replace(/--.*$/gm, "");
   const sql0002 = readFileSync(MIGRATION_0002_URL, "utf8").replace(/--.*$/gm, "");
@@ -1097,10 +1098,11 @@ describe("migrations 0001 + 0002 + 0003 + 0006 + 0007 + 0008 + 0009 + 0010 + 001
   const sql0010 = readFileSync(MIGRATION_0010_URL, "utf8").replace(/--.*$/gm, "");
   const sql0011 = readFileSync(MIGRATION_0011_URL, "utf8").replace(/--.*$/gm, "");
   const sql0012 = readFileSync(MIGRATION_0012_URL, "utf8").replace(/--.*$/gm, "");
-  /** Esquema final = 0001..0012 (o schema Drizzle reflete o estado após todas as migrations). */
-  const semComentarios = `${sql0001}\n${sql0002}\n${sql0003}\n${sql0006}\n${sql0007}\n${sql0008}\n${sql0009}\n${sql0010}\n${sql0011}\n${sql0012}`;
+  const sql0013 = readFileSync(MIGRATION_0013_URL, "utf8").replace(/--.*$/gm, "");
+  /** Esquema final = 0001..0013 (o schema Drizzle reflete o estado após todas as migrations). */
+  const semComentarios = `${sql0001}\n${sql0002}\n${sql0003}\n${sql0006}\n${sql0007}\n${sql0008}\n${sql0009}\n${sql0010}\n${sql0011}\n${sql0012}\n${sql0013}`;
   const todasMigracoes = semComentarios;
-  const posteriores = `${sql0002}\n${sql0003}\n${sql0006}\n${sql0007}\n${sql0008}\n${sql0009}\n${sql0010}\n${sql0011}\n${sql0012}`;
+  const posteriores = `${sql0002}\n${sql0003}\n${sql0006}\n${sql0007}\n${sql0008}\n${sql0009}\n${sql0010}\n${sql0011}\n${sql0012}\n${sql0013}`;
   const tabelasCriadas = [...semComentarios.matchAll(/CREATE TABLE public\.([a-z_]+)\s*\(/g)].map((x) => x[1]!);
 
   function blocoTabela(nome: string): string {
@@ -1115,7 +1117,7 @@ describe("migrations 0001 + 0002 + 0003 + 0006 + 0007 + 0008 + 0009 + 0010 + 001
     return [...posteriores.matchAll(new RegExp(`ALTER TABLE public\\.${nome}\\b[\\s\\S]*?;`, "g"))].map((x) => x[0]).join("\n");
   }
 
-  it("cria exatamente as 24 tabelas de governança definidas no schema Drizzle", () => {
+  it("cria exatamente as 25 tabelas de governança definidas no schema Drizzle", () => {
     expect([...tabelasCriadas].sort()).toEqual([...GOVERNANCE_TABLE_NAMES].sort());
     const drizzleNames = Object.values(governanceSchema).map((t) => getTableConfig(t).name);
     expect(drizzleNames.sort()).toEqual([...GOVERNANCE_TABLE_NAMES].sort());
@@ -1211,7 +1213,7 @@ describe("migrations 0001 + 0002 + 0003 + 0006 + 0007 + 0008 + 0009 + 0010 + 001
       /(gado|bovin|animal|rebanho|lote|curral|pasto|cattle|custo|cost|despesa|receita|lancamento|extrato|transac|banc|bank|conta_|pagamento|payment|boleto|nota|fiscal|invoice|nfe|estoque|inventar|inventory|pedido|order|compra|venda|sale)/i;
     for (const t of tabelasCriadas) expect(t, t).not.toMatch(proibido);
     expect(semComentarios).not.toMatch(/CREATE TABLE (?!public\.)/);
-    expect(tabelasCriadas).toHaveLength(24);
+    expect(tabelasCriadas).toHaveLength(25);
   });
 });
 
