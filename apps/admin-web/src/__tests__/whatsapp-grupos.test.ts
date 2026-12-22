@@ -136,6 +136,7 @@ describe("WhatsApp · normalizadores tolerantes", () => {
 
   it("Grupo de Área: exige id, Organização e grupo do WhatsApp; preenche nomes das Áreas e o nível", () => {
     expect(normalizarGrupoArea({ id: GRUPO_1, organizationId: ORG_A })).toBeNull();
+    expect(normalizarGrupoArea({ id: GRUPO_1, organizationId: ORG_A, wahaGroupId: WAHA_GROUP, aviso: "Falta o número." })).toMatchObject({ aviso: "Falta o número." });
     const lido = normalizarGrupoArea({
       id: GRUPO_1,
       organizationId: ORG_A,

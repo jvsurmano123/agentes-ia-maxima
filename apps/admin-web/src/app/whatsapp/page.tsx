@@ -626,10 +626,9 @@ function WhatsappView() {
         onClose={() => setConfigurando(null)}
         onSalvo={(grupo, primeira) => {
           setConfigurando(null);
-          toast.success(primeira ? "Grupo configurado" : "Configuração salva", grupo.nome, {
-            rotulo: "Abrir",
-            onClick: () => abrirDetalhe(grupo),
-          });
+          const abrir = { rotulo: "Abrir", onClick: () => abrirDetalhe(grupo) };
+          if (grupo.aviso) toast.info(grupo.nome, grupo.aviso);
+          else toast.success(primeira ? "Grupo configurado" : "Configuração salva", grupo.nome, abrir);
           void carregar({ silencioso: true });
         }}
       />

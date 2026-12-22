@@ -565,9 +565,6 @@ export interface ConfigurarGrupoInput {
   apresentar: boolean;
 }
 
-/** `aviso`: a configuração foi salva e falta algo para o Max atender no grupo. */
-export type GrupoAreaConfigurado = GrupoAreaResumo & { aviso?: string };
-
 /** Texto com que o Max se apresenta num grupo recém-configurado. */
 export function textoApresentacao(areasNomes: readonly string[] | null): string {
   const tema = areasNomes && areasNomes.length > 0 ? `sobre ${listaNatural(areasNomes)}` : "sobre todas as áreas";
@@ -634,7 +631,7 @@ export async function configurarGrupo(
   ator: string,
   /** De quem configura. `null` = sem operador identificado (desenvolvimento). */
   credencial: CredencialOperador | null,
-): Promise<GrupoAreaConfigurado> {
+): Promise<GrupoAreaResumo> {
   if (!WAHA_GROUP_RE.test(wahaGroupId)) {
     throw new GovernanceError("ENTRADA_INVALIDA", "Grupo do WhatsApp inválido (esperado o id terminado em @g.us).");
   }
