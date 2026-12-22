@@ -55,7 +55,7 @@ it("concessão: endereço, capacidades e config só para quem edita; os outros v
 
 it("pedido travado: lista e detalhe trazem o resumo, nunca o conteúdo da ação", async () => {
   const tela = await store.abrirTelaVermelha(orgs.agua, {
-    workflowRunId: "run-1", agentId: "agente-teste", motivo: "acao_irreversivel_hitl", resumo: "Pagar título de teste",
+    workflowRunId: "run-1", agentId: "agente-teste", motivo: "violacao_regra_deterministica", resumo: "Pagar título de teste",
     payloadExecutor: { conta: "conta-secreta-9" },
   });
   const { login } = await criarOperador(store, orgs.maxima, 4);

@@ -98,9 +98,14 @@ describe("Nível para simular uma conversa", () => {
     await esperarRecusa(semFazenda.login, { senderPhone: RENAN, ...noGrupo }, orgs.agua, 2);
   });
 
-  it("em grupo de fazenda, número sem cadastro também pede o Nível 4 da Máxima", async () => {
-    const daFazenda = await criarOperador(store, orgs.maxima, 3, { [orgs.agua]: 4 });
-    await esperarRecusa(daFazenda.login, { senderPhone: "5500099998888", isGroup: true, chatId: GRUPO_AGUA }, orgs.maxima, 4);
+  it("em grupo de fazenda, número sem cadastro pede o Nível 2 na Máxima e na fazenda do grupo", async () => {
+    const semCadastro = { senderPhone: "5500099998888", isGroup: true, chatId: GRUPO_AGUA };
+    const soFazenda = await criarOperador(store, orgs.maxima, 1, { [orgs.agua]: 4 });
+    await esperarRecusa(soFazenda.login, semCadastro, orgs.maxima, 2);
+    const soMaxima = await criarOperador(store, orgs.maxima, 3, { [orgs.luzia]: 4 });
+    await esperarRecusa(soMaxima.login, semCadastro, orgs.agua, 2);
+    const osDois = await criarOperador(store, orgs.maxima, 2, { [orgs.agua]: 2 });
+    expect((await simular(osDois.login, semCadastro)).status).toBe(200);
   });
 
   it("também não salva a conversa numa Organização sem acesso", async () => {
