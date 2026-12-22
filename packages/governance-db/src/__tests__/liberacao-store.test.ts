@@ -6,7 +6,8 @@ import { randomBytes, randomInt, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Motor } from "../liberacao/livro.js";
+import type { Livro, Motor } from "../liberacao/livro.js";
+import * as op from "../liberacao/operacoes.js";
 import type { ConfiguracaoProposta, NovoPedido, Pedido, RefPessoa, Responsavel, ResultadoComando } from "../liberacao/index.js";
 import { runMigrations } from "../migrate.js";
 import { InMemoryGovernanceStore, PostgresGovernanceStore, type GovernanceStore } from "../repository.js";
@@ -259,6 +260,7 @@ function contrato(nome: string, obter: () => GovernanceStore) {
       it("recusa Organização inexistente, conteúdo que não é objeto e responsável de nível baixo", async () => {
         await expect(store.liberacao.abrirPedido(randomUUID(), novo())).rejects.toMatchObject({ code: "NAO_ENCONTRADO" });
         await expect(abrir({ payload: "texto" })).rejects.toMatchObject({ code: "ENTRADA_INVALIDA" });
+        await expect(abrir({ acaoIrreversivel: null })).rejects.toMatchObject({ code: "ENTRADA_INVALIDA" });
         await expect(abrir({ responsaveis: [vaga(m.dono, { nivelMinimo: 1 as 2 })] })).rejects.toMatchObject({ code: "ENTRADA_INVALIDA" });
       });
 
@@ -301,10 +303,15 @@ function contrato(nome: string, obter: () => GovernanceStore) {
       it("C02: SIM depois de 10 min não vale; o pedido segue aberto e aceita novo LIBERA", async () => {
         const p = await abrir();
         await libera(m.dono, p);
-        avancar(10 * MIN + 1000);
+        avancar(10 * MIN);
+        expect(await store.liberacao.cancelarConfirmacoes(ref(m.dono))).toEqual([]);
         expect(await sim(m.dono)).toMatchObject({ tipo: "confirmacao_vencida", pedido: { status: "aberta" } });
         expect(await sim(m.dono)).toEqual({ tipo: "sem_espera" });
-        expect((await liberar(m.dono, p)).tipo).toBe("liberado");
+        await libera(m.dono, p);
+        avancar(9 * MIN);
+        await libera(m.dono, p);
+        avancar(9 * MIN);
+        expect((await sim(m.dono)).tipo).toBe("liberado");
       });
 
       it("C03 e C04: com duas esperas o SIM solto pergunta e o SIM com código decide só aquele", async () => {
@@ -362,6 +369,7 @@ function contrato(nome: string, obter: () => GovernanceStore) {
         const p = await abrir();
         expect(await nega(m.dono, p)).toMatchObject({ tipo: "negado", pedido: { status: "rejeitada" } });
         expect(await libera(m.dono, p)).toMatchObject({ tipo: "encerrado" });
+        expect(await store.liberacao.registrarMotivo(ref(m.dono), "** \n")).toBeNull();
         const r = await store.liberacao.registrarMotivo(ref(m.dono), "*caro* demais\nveja www.exemplo.test");
         expect(r).toMatchObject({ motivo: "caro demais veja", pedido: { id: p.id } });
         expect(await store.liberacao.registrarMotivo(ref(m.dono), "outro")).toBeNull();
@@ -382,7 +390,9 @@ function contrato(nome: string, obter: () => GovernanceStore) {
         expect(alertas).toEqual([false, false, false, false, true, false]);
         expect((await liberar(m.dono, p)).tipo).toBe("liberado");
         avancar(HORA);
-        expect(await errar()).toBe(false);
+        const depois = [];
+        for (let i = 0; i < 5; i++) depois.push(await errar());
+        expect(depois).toEqual([false, false, false, false, true]);
       });
 
       it("pedidos da pessoa: só os que esperam por ela", async () => {
@@ -393,6 +403,14 @@ function contrato(nome: string, obter: () => GovernanceStore) {
         expect(await lista(m.vaqueiro)).toEqual([]);
         await liberar(m.dono, p);
         expect(await lista(m.dono)).toEqual([]);
+      });
+
+      it("fazenda desativada: nem quem é da Máxima decide", async () => {
+        const p = await abrir({ auditorDivergiu: true, responsaveis: [vaga(m.consultor, { fase: "auditor" }), vaga(m.dono)] });
+        await store.updateOrganizacao(m.org, { ativa: false });
+        expect(await libera(m.consultor, p)).toMatchObject({ tipo: "nao_encontrado" });
+        await store.updateOrganizacao(m.org, { ativa: true });
+        expect((await libera(m.consultor, p)).tipo).toBe("confirmar");
       });
 
       it("J04: código, telefone e texto livre não entram na auditoria", async () => {
@@ -467,6 +485,8 @@ function contrato(nome: string, obter: () => GovernanceStore) {
       it("auditor discordou: a Máxima resolve antes e só então nasce o pedido do cliente, com código e prazo novos", async () => {
         const p = await abrir({ ...acima, auditorDivergiu: true, responsaveis: [vaga(m.consultor, { fase: "auditor" }), vaga(m.dono), vaga(m.socio)] });
         expect(p).toMatchObject({ fase: "auditor", liberacoesExigidas: 1 });
+        const daFazenda = await abrir({ auditorDivergiu: true, responsaveis: [vaga(m.dono, { fase: "auditor" })] });
+        expect(await libera(m.dono, daFazenda)).toMatchObject({ tipo: "nao_encontrado" });
         expect(await libera(m.dono, p)).toMatchObject({ tipo: "nao_encontrado" });
         avancar(HORA);
         const r = await liberar(m.consultor, p);
@@ -513,7 +533,9 @@ function contrato(nome: string, obter: () => GovernanceStore) {
         const p = await abrir();
         await liberar(m.dono, p);
         await reservar(p);
-        avancar(5 * MIN);
+        avancar(5 * MIN - 1);
+        expect(await store.liberacao.trabalhoDoRelogio(m.org)).toEqual([]);
+        avancar(1);
         const itens = await store.liberacao.trabalhoDoRelogio(m.org);
         expect(itens).toMatchObject([{ tipo: "resultado", execucao: { situacao: "incerto" } }]);
         expect(await store.liberacao.finalizarExecucao(m.org, p.id, { situacao: "concluido" })).toBe(false);
@@ -549,6 +571,7 @@ function contrato(nome: string, obter: () => GovernanceStore) {
         expect(await itens()).toEqual([["aviso", 1]]);
         await enviar();
         expect(await itens()).toEqual([]);
+        expect(await store.liberacao.reservarAviso(m.org, p.id, m.gerente.usuarioId, "aviso")).toBe(false);
         expect(await libera(m.dono, p)).toMatchObject({ tipo: "nao_encontrado" });
         avancar(HORA);
         expect(await itens()).toEqual([["lembrete", 1]]);
@@ -565,6 +588,32 @@ function contrato(nome: string, obter: () => GovernanceStore) {
         expect(await itens()).toEqual([]);
         expect(await status(p)).toBe("expirada");
         expect(await reservar(p)).toBeNull();
+      });
+
+      it("lembrete, subida e fim só para quem recebeu o aviso; quem já liberou não é cobrado", async () => {
+        const p = await abrir({ payload: { valor: 60_000 } });
+        await store.liberacao.reservarAviso(m.org, p.id, m.dono.usuarioId, "aviso");
+        avancar(HORA);
+        expect(await itens()).toEqual([
+          ["aviso", 1],
+          ["lembrete", 1],
+        ]);
+        avancar(2 * HORA);
+        expect(await itens()).toEqual([
+          ["aviso", 1],
+          ["subida", 1],
+        ]);
+        await liberar(m.dono, p);
+        expect(await itens()).toEqual([["aviso", 1]]);
+        avancar(9 * HORA);
+        expect(await itens()).toEqual([["expiracao", 2]]);
+        avancar(DIA);
+        expect(await itens()).toEqual([]);
+      });
+
+      it("M02: o relógio não manda aviso a número sem prova de posse", async () => {
+        await abrir({ responsaveis: [vaga(m.operador), vaga(m.vaqueiro)] });
+        expect(await itens()).toEqual([]);
       });
 
       it("E06: decidido, só resta executar e avisar o resultado", async () => {
@@ -597,6 +646,12 @@ function contrato(nome: string, obter: () => GovernanceStore) {
         await nega(m.dono, p);
         avancar(HORA);
         expect(await reenviar()).toBeNull();
+
+        const outro = await abrir();
+        avancar(12 * HORA);
+        expect(await store.liberacao.reservarReenvio(m.org, outro.id, m.operador.usuarioId)).toBeNull();
+        await chave(false);
+        expect(await store.liberacao.reservarReenvio(m.org, (await abrir()).id, m.operador.usuarioId)).toBeNull();
       });
     });
 
@@ -637,7 +692,8 @@ function contrato(nome: string, obter: () => GovernanceStore) {
         const p = await abrir({ payload: { valor: 50_000.01 } });
         expect(await admin(p, m.dono)).toEqual({ tipo: "sem_permissao" });
         expect(await admin(p, m.operador)).toMatchObject({ tipo: "falta_outra" });
-        expect(await admin(p, m.operador)).toMatchObject({ tipo: "falta_outra" });
+        expect(await admin(p, m.operador)).toMatchObject({ tipo: "falta_outra", pedido: { aprovacoes: [{ via: "admin" }] } });
+        expect((await store.liberacao.obterPedido(m.org, p.id))!.pedido.aprovacoes).toHaveLength(1);
         expect(await admin(p, m.consultor)).toMatchObject({ tipo: "liberado" });
         const b2b = await abrir({ motivo: "dupla_aprovacao_b2b", acaoIrreversivel: "confirmacao_pedido_b2b" });
         expect(await admin(b2b, m.operador)).toMatchObject({ tipo: "b2b_parado" });
@@ -645,6 +701,23 @@ function contrato(nome: string, obter: () => GovernanceStore) {
         avancar(12 * HORA);
         expect(await admin(vence, m.operador)).toMatchObject({ tipo: "encerrado", pedido: { status: "expirada" } });
         expect(await admin({ ...vence, id: randomUUID() }, m.operador)).toEqual({ tipo: "nao_encontrado" });
+      });
+
+      it("desligada: operador que liberou e saiu não conta, na 2ª liberação ou ao ser invalidado", async () => {
+        await chave(false);
+        const p = await abrir({ payload: { valor: 60_000 } });
+        const q = await abrir({ payload: { valor: 61_000 } });
+        await admin(p, m.operador);
+        await admin(q, m.operador);
+        await store.updateUsuario(m.maxima, m.operador.usuarioId, { ativo: false });
+        expect(await admin(p, m.consultor)).toMatchObject({ tipo: "encerrado", pedido: { motivoEncerramento: "responsavel_mudou" } });
+        expect((await store.liberacao.invalidarPorPessoa(ref(m.operador))).map((c) => c.pedido.id)).toEqual([q.id]);
+      });
+
+      it("pedir a chave que já vale não mexe nos abertos", async () => {
+        const p = await abrir();
+        expect(await chave(true)).toEqual({ ok: true, caidos: [] });
+        expect(await status(p)).toBe("aberta");
       });
 
       it("ligar exige dono e equipe Máxima com número verificado", async () => {
@@ -700,7 +773,9 @@ function contrato(nome: string, obter: () => GovernanceStore) {
         await expect(store.liberacao.confirmarMudanca(m.org, mudanca.id, ref(m.operador))).rejects.toMatchObject({ code: "APROVADOR_DUPLICADO" });
         await expect(store.liberacao.confirmarMudanca(m.org, mudanca.id, ref(m.socio))).rejects.toMatchObject({ code: "NAO_AUTORIZADO" });
         await expect(propor({})).rejects.toMatchObject({ code: "CONFLITO" });
+        await expect(store.liberacao.cancelarMudanca(m.org, mudanca.id, ref(m.socio))).rejects.toMatchObject({ code: "NAO_AUTORIZADO" });
         expect((await store.liberacao.cancelarMudanca(m.org, mudanca.id, ref(m.consultor))).situacao).toBe("cancelada");
+        await expect(store.liberacao.cancelarMudanca(m.org, mudanca.id, ref(m.consultor))).rejects.toMatchObject({ code: "CONFLITO" });
         await expect(store.liberacao.confirmarMudanca(m.org, mudanca.id, ref(m.consultor))).rejects.toMatchObject({ code: "CONFLITO" });
         expect(await store.liberacao.listarMudancas(m.outraOrg)).toEqual([]);
       });
@@ -717,6 +792,48 @@ function contrato(nome: string, obter: () => GovernanceStore) {
         await store.liberacao.trabalhoDoRelogio(m.org);
         expect((await store.liberacao.listarMudancas(m.org))[0]).toMatchObject({ id: mudanca.id, situacao: "expirada" });
         expect((await store.getUsuario(m.org, m.dono.usuarioId))!.telefoneWhatsapp).toBe(m.dono.telefone);
+      });
+
+      it("troca confirmada: o número antigo para na hora e a mesma mudança não se confirma de novo", async () => {
+        const mudanca = await propor({});
+        await store.liberacao.confirmarMudanca(m.org, mudanca.id, ref(m.consultor));
+        await expect(store.liberacao.confirmarMudanca(m.org, mudanca.id, ref(m.consultor))).rejects.toMatchObject({ code: "CONFLITO" });
+        expect(await libera(m.dono, await abrir())).toMatchObject({ tipo: "nao_encontrado" });
+      });
+
+      it("troca de número de quem é da Máxima derruba os pedidos das fazendas da Carteira", async () => {
+        const p = await abrir({ auditorDivergiu: true, responsaveis: [vaga(m.consultor, { fase: "auditor" })] });
+        const mudanca = await store.liberacao.proporMudanca(m.maxima, {
+          tipo: "telefone",
+          usuarioId: m.consultor.usuarioId,
+          telefoneNovo: novoTelefone(),
+          operador: m.operador.usuarioId,
+          organizacaoDoOperador: m.maxima,
+          justificativa: "troca de aparelho",
+        });
+        const r = await store.liberacao.confirmarMudanca(m.maxima, mudanca.id, ref(m.consultor));
+        expect(r).toMatchObject({ ok: true, caidos: [{ pedido: { id: p.id } }] });
+        expect(await status(p)).toBe("substituida");
+      });
+
+      it("A16: número ocupado depois da proposta impede a confirmação; depois dela, impede a posse", async () => {
+        const [x, y] = [novoTelefone(), novoTelefone()];
+        const ocupar = (telefoneWhatsapp: string) => store.createUsuario(m.outraOrg, { nome: "Chegou antes", telefoneWhatsapp });
+        const a = await propor({ telefoneNovo: x });
+        await ocupar(x);
+        await expect(store.liberacao.confirmarMudanca(m.org, a.id, ref(m.consultor))).rejects.toMatchObject({ code: "CONFLITO" });
+        const b = await propor({ telefoneNovo: y, usuarioId: m.socio.usuarioId });
+        const r = await store.liberacao.confirmarMudanca(m.org, b.id, ref(m.consultor));
+        await ocupar(y);
+        await expect(store.liberacao.provarPosse({ telefone: y, codigo: r.ok ? r.codigoDePosse! : "" })).rejects.toMatchObject({ code: "CONFLITO" });
+        expect((await store.getUsuario(m.org, m.socio.usuarioId))!.telefoneWhatsapp).toBe(m.socio.telefone);
+      });
+
+      it("posse não vale para cadastro desativado", async () => {
+        const telefone = novoTelefone();
+        const r = await store.liberacao.confirmarMudanca(m.org, (await propor({ telefoneNovo: telefone })).id, ref(m.consultor));
+        await store.updateUsuario(m.org, m.dono.usuarioId, { ativo: false });
+        expect(await store.liberacao.provarPosse({ telefone, codigo: r.ok ? r.codigoDePosse! : "" })).toBeNull();
       });
 
       it("A16: número de outra conta é recusado, com ou sem o 9º dígito e em qualquer Organização", async () => {
@@ -739,6 +856,56 @@ function contrato(nome: string, obter: () => GovernanceStore) {
         await store.liberacao.trabalhoDoRelogio(m.org);
         expect(await nivel()).toBe(4);
         await expect(propor({ tipo: "nivel4", papelId: m.papeis.gerente })).rejects.toMatchObject({ code: "ENTRADA_INVALIDA" });
+        await expect(propor({ tipo: "nivel4", carteiraDe: m.outraOrg })).rejects.toMatchObject({ code: "ENTRADA_INVALIDA" });
+      });
+
+      const elevar = async (p: Pessoa, campos: object) => {
+        const mudanca = await store.liberacao.proporMudanca(p.organizationId, {
+          tipo: "nivel4",
+          usuarioId: p.usuarioId,
+          operador: m.operador.usuarioId,
+          organizacaoDoOperador: m.maxima,
+          justificativa: "elevação de teste",
+          ...campos,
+        } as Parameters<typeof store.liberacao.proporMudanca>[1]);
+        const r = await store.liberacao.confirmarMudanca(p.organizationId, mudanca.id, ref(m.consultor));
+        return { mudanca, codigo: r.ok ? r.codigoDePosse! : "" };
+      };
+
+      it("Nível 4 pela Carteira: vale 24 h depois da posse", async () => {
+        const { codigo } = await elevar(m.consultor, { carteiraDe: m.outraOrg });
+        expect(await store.liberacao.provarPosse({ telefone: m.consultor.telefone, codigo })).toMatchObject({ situacao: "em_espera" });
+        const alvos = async () => (await store.listCarteiraDoUsuario(m.maxima, m.consultor.usuarioId)).map((c) => c.targetOrganizationId);
+        expect(await alvos()).toEqual([m.org]);
+        avancar(DIA);
+        await store.liberacao.trabalhoDoRelogio(m.maxima);
+        expect((await alvos()).sort()).toEqual([m.org, m.outraOrg].sort());
+      });
+
+      it("Nível 4: quem já decide segue decidindo no nível atual durante a espera", async () => {
+        const { codigo } = await elevar(m.gerente, { papelId: m.papeis.dono });
+        await store.liberacao.provarPosse({ telefone: m.gerente.telefone, codigo });
+        expect((await libera(m.gerente, await abrir({ responsaveis: [vaga(m.gerente)] }))).tipo).toBe("confirmar");
+      });
+
+      it("Nível 4: número trocado antes da posse invalida o código", async () => {
+        const { codigo } = await elevar(m.gerente, { papelId: m.papeis.dono });
+        await store.updateUsuario(m.org, m.gerente.usuarioId, { telefoneWhatsapp: novoTelefone() });
+        expect(await store.liberacao.provarPosse({ telefone: m.gerente.telefone, codigo })).toBeNull();
+      });
+
+      it.each([
+        ["o número muda", () => store.updateUsuario(m.org, m.gerente.usuarioId, { telefoneWhatsapp: novoTelefone() })],
+        ["o cadastro é desativado", () => store.updateUsuario(m.org, m.gerente.usuarioId, { ativo: false })],
+        ["o Papel deixa de ser Nível 4", () => store.updatePapel(m.org, m.papeis.dono, { nivelPermissao: 3 })],
+      ])("Nível 4: se %s durante a espera, a mudança não vale", async (_, mudar) => {
+        const { mudanca, codigo } = await elevar(m.gerente, { papelId: m.papeis.dono });
+        expect(await store.liberacao.provarPosse({ telefone: m.gerente.telefone, codigo })).not.toBeNull();
+        await mudar();
+        avancar(DIA);
+        await store.liberacao.trabalhoDoRelogio(m.org);
+        expect((await store.liberacao.listarMudancas(m.org)).find((x) => x.id === mudanca.id)).toMatchObject({ situacao: "expirada" });
+        expect((await store.listPapeisDoUsuario(m.org, m.gerente.usuarioId)).map((p) => p.id)).toEqual([m.papeis.gerente]);
       });
 
       it("K08: responsáveis e limite só mudam com 2 operadores, e derrubam os abertos", async () => {
@@ -755,6 +922,54 @@ function contrato(nome: string, obter: () => GovernanceStore) {
         expect((await store.liberacao.invalidarPorPessoa(ref(m.dono))).map((c) => c.pedido.id)).toEqual([a.id]);
         expect(await sim(m.dono)).toEqual({ tipo: "sem_espera" });
         expect(await status(b)).toBe("aberta");
+      });
+    });
+
+    // Corridas entre achar e decidir: a operação confere de novo dentro da transação. O Postgres tem as suas no bloco final.
+    describe.runIf(nome.startsWith("InMemory"))("conferido de novo na transação", () => {
+      const rodar = <T>(operacao: (l: Livro) => T) => motorEmUso.atual!.rodar(m.org, {}, operacao);
+
+      it("D05: conteúdo guardado diferente da impressão derruba o pedido no SIM", async () => {
+        const p = await abrir();
+        await libera(m.dono, p);
+        await rodar((l) => void l.pedidos.mudar(l.pedidos.obter(p.id)!, { payload: { valor: 999 } }));
+        expect(await sim(m.dono)).toMatchObject({ tipo: "encerrado", pedido: { status: "substituida", motivoEncerramento: "conteudo_mudou" } });
+      });
+
+      it("código que não é mais o do pedido", async () => {
+        const p = await abrir();
+        expect(await rodar((l) => op.registrarLibera(l, p.id, { ...cmd(m.dono, p), codigo: "ZZZZ" }))).toEqual({ recusa: "codigo_desconhecido" });
+      });
+
+      it("motivo que já foi recebido ou venceu", async () => {
+        const esperar = async () => {
+          await nega(m.dono, await abrir());
+          return (await motorEmUso.atual!.esperasDaPessoa(ref(m.dono), "motivo")).at(-1)!.id;
+        };
+        const gravar = (id: string) => rodar((l) => op.registrarMotivo(l, id, ref(m.dono), "caro"));
+        const a = await esperar();
+        expect(await gravar(a)).toMatchObject({ motivo: "caro" });
+        expect(await gravar(a)).toBeNull();
+        const b = await esperar();
+        avancar(10 * MIN);
+        expect(await gravar(b)).toBeNull();
+      });
+
+      it("posse já provada ou vinda de outro número", async () => {
+        const telefone = novoTelefone();
+        const { id } = await store.liberacao.proporMudanca(m.org, {
+          tipo: "telefone",
+          usuarioId: m.dono.usuarioId,
+          telefoneNovo: telefone,
+          operador: m.operador.usuarioId,
+          organizacaoDoOperador: m.maxima,
+          justificativa: "troca de aparelho",
+        });
+        const r = await store.liberacao.confirmarMudanca(m.org, id, ref(m.consultor));
+        const provar = (numero: string) => rodar((l) => op.provarPosse(l, id, numero, r.ok ? r.codigoDePosse! : ""));
+        expect(await provar(m.dono.telefone)).toBeNull();
+        expect(await provar(telefone)).toMatchObject({ situacao: "aplicada" });
+        expect(await provar(telefone)).toBeNull();
       });
     });
 

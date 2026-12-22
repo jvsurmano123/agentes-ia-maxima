@@ -1,7 +1,18 @@
 /** Regras puras do Pedido de Liberação (SAA-257). */
 import { describe, expect, it } from "vitest";
 import { type ConfigLiberacao, CONFIG_PADRAO, gerarCodigo, hashDoConteudo, lerValorCentavos, liberacoesExigidas, telefoneCanonico } from "../index.js";
-import { gerarCodigoDePosse, lerConfig, limparMotivo, valorDoPedido } from "../liberacao/regras.js";
+import {
+  ehOperadorPleno,
+  gerarCodigoDePosse,
+  impedimentos,
+  lerConfig,
+  liberacaoCompleta,
+  limparMotivo,
+  podeDecidirPeloAdmin,
+  recusaDoCadastro,
+  valorDoPedido,
+} from "../liberacao/regras.js";
+import type { Pedido, PessoaRelida } from "../liberacao/tipos.js";
 
 const LIMITE = CONFIG_PADRAO.limiteCentavos;
 const pessoasPara = (valor: unknown) => liberacoesExigidas(lerValorCentavos({ valor }, "valor"), false, LIMITE);
@@ -76,5 +87,75 @@ describe("código, conteúdo e textos", () => {
     for (const liberacao of [undefined, { ligada: true }, { ...ligada, prazos: { lembreteMin: 60, subidaMin: 30, expiracaoMin: 720 } }]) {
       expect(lerConfig({ liberacao })).toEqual(CONFIG_PADRAO);
     }
+  });
+});
+
+describe("quem decide", () => {
+  const agora = new Date("2026-12-01T12:00:00.000Z");
+  const pessoa = (campos: Partial<PessoaRelida> = {}): PessoaRelida => ({
+    organizationId: "maxima",
+    usuarioId: "p1",
+    ativa: true,
+    interna: true,
+    nivel: 4,
+    nivelProprio: 4,
+    telefone: "5500000000001",
+    telefoneVerificado: "5500000000001",
+    elegivelEm: agora,
+    ...campos,
+  });
+
+  it("cadastro sem nível nesta Organização não decide", () => {
+    expect(recusaDoCadastro(pessoa(), agora)).toBeNull();
+    expect(recusaDoCadastro(pessoa({ nivel: null }), agora)).toBe("pessoa_inativa");
+  });
+
+  it("no Admin decide só pessoa ativa da Máxima com Nível 4 na fazenda; o cadastro pede Nível 4 na Máxima", () => {
+    expect([podeDecidirPeloAdmin(pessoa()), ehOperadorPleno(pessoa())]).toEqual([true, true]);
+    for (const campos of [{ ativa: false }, { interna: false }]) {
+      expect([podeDecidirPeloAdmin(pessoa(campos)), ehOperadorPleno(pessoa(campos))]).toEqual([false, false]);
+    }
+    expect([podeDecidirPeloAdmin(pessoa({ nivel: 3 })), ehOperadorPleno(pessoa({ nivel: 3 }))]).toEqual([false, true]);
+    expect([podeDecidirPeloAdmin(pessoa({ nivelProprio: 3 })), ehOperadorPleno(pessoa({ nivelProprio: 3 }))]).toEqual([true, false]);
+  });
+
+  it("para ligar, cada papel exige o lado certo e o nível mínimo", () => {
+    const pessoas = [
+      pessoa({ organizationId: "fazenda", usuarioId: "dono", interna: false }),
+      pessoa({ organizationId: "fazenda", usuarioId: "gerente", interna: false, nivel: 3 }),
+      pessoa({ usuarioId: "consultor", nivel: 2 }),
+    ];
+    const ref = (usuarioId: string) => {
+      const { organizationId } = pessoas.find((p) => p.usuarioId === usuarioId)!;
+      return { organizationId, usuarioId };
+    };
+    const faltam = (dono: string, equipe: string) =>
+      impedimentos(
+        "fazenda",
+        { responsaveis: { dono: [ref(dono)], equipe_maxima: [ref(equipe)] } },
+        (r) => pessoas.find((p) => p.usuarioId === r.usuarioId),
+        agora,
+      ).map((i) => i.papel);
+    expect(faltam("dono", "consultor")).toEqual([]);
+    expect(faltam("gerente", "consultor")).toEqual(["dono"]);
+    expect(faltam("dono", "dono")).toEqual(["equipe_maxima"]);
+    pessoas.push(pessoa({ usuarioId: "operador" }));
+    expect(faltam("operador", "consultor")).toEqual(["dono"]);
+  });
+
+  it("F01 e F10: completa com pessoas diferentes; no B2B, uma de cada lado", () => {
+    const pedido = (motivo: Pedido["motivo"], ...quem: [string, string][]) =>
+      ({
+        organizationId: "fazenda",
+        motivo,
+        acaoIrreversivel: null,
+        fase: "cliente",
+        liberacoesExigidas: 2,
+        aprovacoes: quem.map(([organizationId, userId]) => ({ organizationId, userId, decisao: "aprovada" })),
+      }) as unknown as Pedido;
+    expect(liberacaoCompleta(pedido("acao_irreversivel_hitl", ["fazenda", "a"], ["fazenda", "a"]))).toBe(false);
+    expect(liberacaoCompleta(pedido("acao_irreversivel_hitl", ["fazenda", "a"], ["fazenda", "b"]))).toBe(true);
+    expect(liberacaoCompleta(pedido("dupla_aprovacao_b2b", ["fazenda", "a"], ["fazenda", "b"]))).toBe(false);
+    expect(liberacaoCompleta(pedido("dupla_aprovacao_b2b", ["fazenda", "a"], ["maxima", "c"]))).toBe(true);
   });
 });
