@@ -20,7 +20,7 @@ const METODOS = ["log", "info", "warn", "error", "debug"] as const;
 
 type Provedor = "evolution" | "waha";
 const sufixo = { evolution: "s.whatsapp.net", waha: "c.us" } as const;
-const idDaMensagem = (p: Provedor, chat: string) => (p === "waha" ? `false_${chat}_3EB0C0FFEE_${PESSOA}@c.us` : `3EB0${PESSOA}`);
+const idDaMensagem = (p: Provedor, chat: string) => (p === "waha" ? `false_${chat}_3EB0C0FFEE_${PESSOA}@c.us` : "3EB0C767D097B7C7C5A1");
 
 function webhook(p: Provedor, emGrupo: boolean, texto: string) {
   const pessoa = `${PESSOA}@${sufixo[p]}`;
@@ -115,6 +115,7 @@ describe.each<[Provedor, string, boolean]>([
     expect(semIds).not.toMatch(/\d{10,}/);
     expect(semIds).not.toMatch(/@(c\.us|s\.whatsapp\.net|lid|g\.us)/);
     expect(semIds).not.toContain("99999-0003");
+    expect(semIds).not.toContain("3EB0C");
   }
 
   it.each(["recusa", "rede"] as const)("falha de entrega (%s): log e erroEntrega mascarados, no mesmo correlationId", async (falha) => {

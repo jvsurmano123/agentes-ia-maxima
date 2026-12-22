@@ -44,6 +44,7 @@ import {
   DestinoRotinaSchema,
   ehRotinaCobranca,
   mascararContato,
+  mascararIdDeMensagem,
   mascararTexto,
   PlaygroundSimulateRequestSchema,
   type PlaygroundEventoGravado,
@@ -985,7 +986,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
       }, emoji);
       return true;
     } catch (err) {
-      console.warn(`[whatsapp] falha ao reagir à mensagem ${mascararTexto(msg.messageId)} [correlationId=${correlationId}]:`, redactSecrets(err instanceof Error ? err.message : String(err)));
+      console.warn(`[whatsapp] falha ao reagir à mensagem ${mascararIdDeMensagem(msg.messageId)} [correlationId=${correlationId}]:`, redactSecrets(err instanceof Error ? err.message : String(err)));
       return false;
     }
   }
@@ -1234,7 +1235,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
           eventType: `mensagem.${result.status}`,
           payload: {
             canal: msg.isGroup ? "whatsapp_group" : "whatsapp_dm",
-            chatId: msg.chatId,
+            chatId: mascararContato(msg.chatId),
             organizationId: result.organizationId,
             rota: result.routing,
             trilha: result.trail,
@@ -1988,7 +1989,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
         userId: ctx.userId,
         agentId: targetAgentId,
         eventType: "mensagem.erro",
-        payload: { erro: detalhe.slice(0, 500) },
+        payload: { erro: redactSecrets(detalhe).slice(0, 500) },
       });
       return finish({
         status: "erro",
@@ -2454,7 +2455,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
         .then(() => undefined)
         .catch((error) => {
           console.error(
-            `[whatsapp] falha ao processar mensagem ${mascararTexto(alvo.messageId)} na sessão ${mascararTexto(alvo.sessionId)} [correlationId=${correlationId}]:`,
+            `[whatsapp] falha ao processar mensagem ${mascararIdDeMensagem(alvo.messageId)} na sessão ${mascararTexto(alvo.sessionId)} [correlationId=${correlationId}]:`,
             redactSecrets(error instanceof Error ? error.message : String(error)),
           );
         });

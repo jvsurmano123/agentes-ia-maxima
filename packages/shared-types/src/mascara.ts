@@ -16,18 +16,41 @@ export function mascararContato(chatId: string | null | undefined): string {
 
 const UUID = "\\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\b";
 const JID = "[a-z0-9._:+%-]{1,128}(?:@|%40)(?:c\\.us|s\\.whatsapp\\.net|lid|g\\.us)(?![a-z0-9])";
-/** Telefone brasileiro escrito com separadores: `+55 (65) 99999-0000`. */
-const FORMATADO = "(?:\\+?55[\\s-]?)?\\(?\\d{2}\\)?[\\s-]?9?\\d{4}[\\s-]\\d{4}(?!\\d)";
-const SENSIVEL = new RegExp(`(${UUID})|(${JID})|\\d{10,}|${FORMATADO}`, "gi");
+const DDI = "(?:\\+?55[\\s.-]*)?";
+const DDD = "\\(?\\d{2}\\)?";
+/** Dois anos seguidos (`2026-2027`) são safra, não telefone fixo. */
+const FIXO = "(?!(?:19|20)\\d{2}[\\s.-](?:19|20)\\d{2})\\d{4}[\\s.-]\\d{4}";
+const CELULAR = "9[\\s.-]?\\d{4}[\\s.-]?\\d{4}";
+/** Telefone brasileiro escrito com separadores: `+55 (65) 9 9999-0000`, `65 3333.4444`. Não começa no meio de um número. */
+const FORMATADO = `(^[.,-]?|[^\\d.,-]|[^\\d][.,-])(\\+?${DDI}${DDD}[\\s.-]*(?:${CELULAR}|${FIXO}))(?!\\d)`;
+/** Id de mensagem do WhatsApp: hexadecimal longo em maiúsculas (`3EB0...`). */
+const ID_DE_MENSAGEM = /(^|[^A-Za-z0-9])([0-9A-F]{16,40})(?![A-Za-z0-9])/g;
+
+const RE_UUID = new RegExp(`(${UUID})`, "gi");
+const RE_CONTATO = new RegExp(`(${JID})|\\d{10,}`, "gi");
+const RE_FORMATADO = new RegExp(FORMATADO, "g");
+
+/** `***` + 4 últimos caracteres. No WAHA o id carrega o chat e o telefone; no Evolution, é só o código. */
+export function mascararIdDeMensagem(messageId: string | null | undefined): string {
+  const codigo = (messageId ?? "").replace(/@[a-z.]+/gi, "").replace(/[^A-Za-z0-9]/g, "");
+  return `***${codigo.length > 8 ? codigo.slice(-4) : ""}`;
+}
 
 /**
- * Mascara, dentro de um texto livre (erro do provedor, id de mensagem), todo JID do WhatsApp,
- * toda sequência de 10 ou mais dígitos e telefone formatado. UUIDs ficam como estão: são ids
- * internos, como o `correlationId`.
+ * Mascara, dentro de um texto livre (erro do provedor), todo JID do WhatsApp, toda sequência de 10
+ * ou mais dígitos, telefone formatado e id de mensagem. UUIDs ficam como estão: são ids internos,
+ * como o `correlationId`.
  */
 export function mascararTexto(texto: string): string {
-  return texto.replace(SENSIVEL, (trecho, uuid?: string, jid?: string) => {
-    if (uuid) return uuid;
-    return mascararContato(jid ? trecho.replace(/%40/i, "@") : trecho);
-  });
+  return texto
+    .split(RE_UUID)
+    .map((trecho, i) =>
+      i % 2 === 1
+        ? trecho
+        : trecho
+            .replace(RE_CONTATO, (achado, jid?: string) => mascararContato(jid ? achado.replace(/%40/i, "@") : achado))
+            .replace(RE_FORMATADO, (_, antes: string, telefone: string) => `${antes}${mascararContato(telefone)}`)
+            .replace(ID_DE_MENSAGEM, (_, antes: string, id: string) => `${antes}${mascararIdDeMensagem(id)}`),
+    )
+    .join("");
 }
