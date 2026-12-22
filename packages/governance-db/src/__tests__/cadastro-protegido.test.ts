@@ -129,7 +129,7 @@ function contrato(nome: string, obter: () => Par) {
         expect(u.telefoneWhatsapp).toBe(semNono(dono.telefone));
         await expect(store.updateUsuario(org, dono.usuarioId, { telefoneWhatsapp: semNono(ana.telefone) })).rejects.toMatchObject({
           code: "CONFLITO",
-          message: "Telefone WhatsApp já cadastrado.",
+          message: "Este número de WhatsApp já está cadastrado. Com ou sem o 9º dígito, é o mesmo número.",
         });
       });
 

@@ -141,6 +141,30 @@ describe("quem é avisado", () => {
     expect(await m.status(p)).toBe("aberta");
   });
 
+  it("caso:K07 do começo ao fim, o grupo só recebe a frase genérica; aviso, confirmação e detalhes ficam no privado", async () => {
+    const doGrupo = { isGroup: true, chatId: "120363000000000001@g.us" };
+    const p = await m.abrir({ origem: "grupo" });
+    expect(p.resposta).toBe(T.M04());
+    const detalhe = [p.codigo, "Fornecedor Exemplo", "12.400", "Pagamento"];
+    for (const trecho of detalhe) expect(p.resposta).not.toContain(trecho);
+    // M01: só para o responsável, como pessoa, nunca para o chat do grupo.
+    const [aviso, ...outros] = m.porteiro.saidas;
+    expect(outros).toEqual([]);
+    expect(aviso).toMatchObject({ para: m.dono.nome, pedido: { destino: { tipo: "pessoa", usuarioId: m.dono.usuarioId } } });
+    for (const trecho of detalhe) expect(aviso!.texto).toContain(trecho);
+    m.saiu();
+    // M05 e M23 pedidos no grupo não saem: a resposta é a de "só vale no privado", sem o conteúdo.
+    for (const comando of ["LIBERA", "DETALHES"]) {
+      const resposta = await m.escrever(m.dono, `${comando} ${p.codigo}`, doGrupo);
+      expect(resposta).toEqual([T.M25({ codigo: p.codigo })]);
+      expect(resposta!.join()).not.toMatch(/Fornecedor Exemplo|12\.400/);
+    }
+    expect((await m.escrever(m.dono, `LIBERA ${p.codigo}`))!.join()).toContain("Fornecedor Exemplo");
+    await m.escrever(m.dono, "SIM");
+    expect(await m.status(p)).toBe("aprovada");
+    for (const s of m.porteiro.saidas) expect(s.pedido.destino.tipo).toBe("pessoa");
+  });
+
   it("caso:A11 pedido nascido em grupo: o grupo recebe a frase genérica, sem valor, código nem destino", async () => {
     const p = await m.abrir({ origem: "grupo" });
     expect(p.resposta).toBe(T.M04());
