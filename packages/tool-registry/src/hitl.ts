@@ -1,11 +1,13 @@
 import { createHash } from "node:crypto";
 import { createTool } from "@mastra/core/tools";
-import type { AcaoIrreversivelTipo } from "@maxima/shared-types";
-import type {
-  AnyTool,
-  HitlApproval,
-  HitlGuardOptions,
-  HitlRequiredResult,
+import type { AcaoIrreversivelTipo, ConcessaoFerramenta } from "@maxima/shared-types";
+import { z } from "zod";
+import {
+  sanitizeToolId,
+  type AnyTool,
+  type HitlApproval,
+  type HitlGuardOptions,
+  type HitlRequiredResult,
 } from "./types.js";
 
 /** JSON canônico (chaves ordenadas) para hash estável de payloads. */
@@ -57,8 +59,9 @@ export function buildHitlRequired(
 }
 
 /**
- * Procura uma aprovação válida (mesma Organização, mesma tool, não expirada, hash
- * compatível, não consumida e aceita pelo verificador opcional). Consome o token.
+ * Procura uma aprovação válida (mesma Organização, tool e conteúdo, não expirada, não consumida) e a
+ * consome. O token é marcado antes de qualquer espera: duas chamadas juntas não passam com o mesmo, e
+ * aprovação recusada na conferência não volta a valer.
  */
 export async function consumeMatchingApproval(
   options: HitlGuardOptions,
@@ -74,12 +77,12 @@ export async function consumeMatchingApproval(
   for (const approval of approvals) {
     if (approval.organizationId !== options.organizationId) continue;
     if (approval.toolId !== toolId) continue;
-    if (!approval.token) continue;
+    if (!approval.token || approval.payloadHash !== payloadHash) continue;
     if (consumed?.has(approval.token)) continue;
     if (approval.expiresAt && new Date(approval.expiresAt).getTime() <= now.getTime()) continue;
-    if (approval.payloadHash && approval.payloadHash !== payloadHash) continue;
-    if (options.verifier && !(await options.verifier(approval))) continue;
     consumed?.add(approval.token);
+    if (options.verifier && !(await options.verifier(approval))) continue;
+    if (approval.confirmarReserva && !(await approval.confirmarReserva())) continue;
     return approval;
   }
   return null;
@@ -95,6 +98,7 @@ export function withHitlGuard(
   options: HitlGuardOptions,
 ): AnyTool {
   const original = tool;
+  const guarda: HitlGuardOptions = { ...options, consumedTokens: options.consumedTokens ?? new Set() };
   return createTool({
     id: spec.toolId,
     description:
@@ -104,7 +108,7 @@ export function withHitlGuard(
     inputSchema: original.inputSchema as any,
     ...(original.mcp ? { mcp: original.mcp } : {}),
     execute: async (input: unknown, context: unknown) => {
-      const approval = await consumeMatchingApproval(options, spec.toolId, input);
+      const approval = await consumeMatchingApproval(guarda, spec.toolId, input);
       if (!approval) {
         return buildHitlRequired(spec, options.organizationId, input);
       }
@@ -115,4 +119,59 @@ export function withHitlGuard(
       return original.execute(input as any, context as any);
     },
   }) as AnyTool;
+}
+
+// ---------------------------------------------------------------------------
+// Como ler o conteúdo de uma escrita na hora de pedir liberação
+// ---------------------------------------------------------------------------
+/** Caminho com pontos no payload: `valor`, `titulo.valor`. */
+const CaminhoSchema = z.string().regex(/^[^.\s]+(?:\.[^.\s]+)*$/);
+
+/**
+ * `config.liberacao` da concessão, por operação REST ou ferramenta MCP (nome cru ou id completo):
+ * `{ "pagar_titulo": { "campoValor": "valor", "campoReferencia": "tituloId", "campoDestino": "favorecido" } }`.
+ * Quem escreve é o administrador. Sem ela, o valor é ilegível e a ação pede 2 pessoas.
+ */
+export const LiberacaoDaConcessaoSchema = z.record(
+  z.string().min(1),
+  z.strictObject({
+    /** Valor em reais (número). */
+    campoValor: CaminhoSchema.optional(),
+    /** Identidade do negócio: a mesma referência com outro conteúdo substitui o pedido aberto. */
+    campoReferencia: CaminhoSchema.optional(),
+    /** Nome de quem recebe, mostrado a quem decide. */
+    campoDestino: CaminhoSchema.optional(),
+  }),
+);
+
+export interface LeituraDaEscrita {
+  /** Nome da concessão que oferece a ferramenta. */
+  fonte: string | null;
+  campoValor: string | null;
+  campoReferencia: string | null;
+  campoDestino: string | null;
+}
+
+/** Concessões que discordam sobre a mesma ferramenta não valem: na dúvida, nenhum campo. */
+export function leituraDaEscrita(grants: readonly ConcessaoFerramenta[], toolKey: string | null, toolId: string): LeituraDaEscrita {
+  const achadas = grants.filter((g) => g.ativa && g.modo === "escrita_hitl" && g.toolKey === toolKey).map((g) => lerConcessao(g, toolId));
+  const [primeira] = achadas;
+  const mesma = achadas.every((l) => JSON.stringify(l) === JSON.stringify(primeira));
+  return primeira && mesma ? primeira : { fonte: null, campoValor: null, campoReferencia: null, campoDestino: null };
+}
+
+function lerConcessao(grant: ConcessaoFerramenta, toolId: string): LeituraDaEscrita {
+  const base = { fonte: grant.nome, campoReferencia: null, campoDestino: null };
+  // O formato do pagamento é definido aqui no código, não na concessão.
+  if (grant.tipo === "open_finance_pluggy") return { ...base, campoValor: "valor" };
+  const lida = LiberacaoDaConcessaoSchema.safeParse(grant.config.liberacao ?? {});
+  const regra = Object.entries(lida.success ? lida.data : {}).find(
+    ([nome]) => sanitizeToolId(nome) === toolId || sanitizeToolId(`${grant.toolKey}_${nome}`) === toolId,
+  )?.[1];
+  return {
+    ...base,
+    campoValor: regra?.campoValor ?? null,
+    campoReferencia: regra?.campoReferencia ?? null,
+    campoDestino: regra?.campoDestino ?? null,
+  };
 }

@@ -5,7 +5,7 @@
  * de balança), Tool-First (números sem evidência / FERRAMENTA_NAO_CONCEDIDA) e detecta
  * Ações Irreversíveis que exigem trava HITL.
  */
-import type { AcaoIrreversivelTipo } from "@maxima/shared-types";
+import { AcaoIrreversivelTipoSchema, type AcaoIrreversivelTipo } from "@maxima/shared-types";
 import type { TelaVermelhaMotivo } from "@maxima/governance-db";
 import type { ToolExecutionRecord } from "../context.js";
 import type { MaximaAgentDefinition } from "../hierarchy/catalog.js";
@@ -24,7 +24,9 @@ export interface DeterministicViolation {
   detalhe: string;
 }
 
+/** Escrita que a trava segurou: o payload é o que a ferramenta recebeu, já com o escopo do servidor. */
 export interface HitlRequest {
+  agentId: string;
   toolId: string;
   toolKey: string | null;
   acaoIrreversivel: AcaoIrreversivelTipo | null;
@@ -54,9 +56,29 @@ function asRecord(v: unknown): Record<string, unknown> | null {
   return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
 }
 
+/** Só vale o sinal que a própria ferramenta devolveu: conteúdo lido não abre pedido em nome de outra. */
+export function escritasTravadas(toolLog: readonly ToolExecutionRecord[]): HitlRequest[] {
+  return toolLog.flatMap((rec) => {
+    const out = rec.error ? null : asRecord(rec.output);
+    if (out?.status !== "HITL_REQUIRED" || out.toolId !== rec.toolId || out.organizationId !== rec.organizationId) return [];
+    const acao = AcaoIrreversivelTipoSchema.safeParse(out.acaoIrreversivel);
+    return [
+      {
+        agentId: rec.agentId,
+        toolId: rec.toolId,
+        toolKey: typeof out.toolKey === "string" ? out.toolKey : null,
+        acaoIrreversivel: acao.success ? acao.data : null,
+        payload: out.payload ?? rec.input,
+        payloadHash: typeof out.payloadHash === "string" ? out.payloadHash : null,
+        organizationId: rec.organizationId,
+      },
+    ];
+  });
+}
+
 export function validateDeterministically(input: DeterministicValidationInput): DeterministicValidationResult {
   const violations: DeterministicViolation[] = [];
-  const hitlRequests: HitlRequest[] = [];
+  const hitlRequests = escritasTravadas(input.toolLog);
   const text = input.executorText.trim();
 
   if (!text) {
@@ -97,16 +119,6 @@ export function validateDeterministically(input: DeterministicValidationInput): 
     }
     if (rec.toolId === "validarDesvioBalanca" && out.requerTelaVermelha === true) {
       violations.push({ code: "DESVIO_BALANCA", motivoTela: "violacao_regra_deterministica", detalhe: String(out.motivo ?? "Desvio de balança.") });
-    }
-    if (out.status === "HITL_REQUIRED") {
-      hitlRequests.push({
-        toolId: String(out.toolId ?? rec.toolId),
-        toolKey: typeof out.toolKey === "string" ? out.toolKey : null,
-        acaoIrreversivel: (out.acaoIrreversivel as AcaoIrreversivelTipo | null) ?? null,
-        payload: out.payload ?? rec.input,
-        payloadHash: typeof out.payloadHash === "string" ? out.payloadHash : null,
-        organizationId: rec.organizationId,
-      });
     }
   }
 

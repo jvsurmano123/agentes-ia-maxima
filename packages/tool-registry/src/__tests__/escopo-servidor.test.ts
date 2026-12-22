@@ -48,11 +48,11 @@ const PARAMS = {
 
 function rest(opcoes: { escopo?: Config; extra?: Config; operacao?: Config; approvals?: HitlApproval[] } = {}) {
   const enviados: Array<{ url: string; corpo: Config; texto: string }> = [];
+  const approvals = opcoes.approvals ?? [];
   const operacao = { id: "indicadores", description: "Consulta indicadores", method: "POST", path: "/rpc/indicadores", params: PARAMS, ...opcoes.operacao };
   const { tools, skipped } = createRestToolFromGrant({
     grant: concessao("rest_api", { baseUrl: "https://central.example.com/v1", operations: [operacao], ...(opcoes.escopo ? { escopoServidor: opcoes.escopo, usarIdDaOrganizacao: true } : {}), ...opcoes.extra }, "escrita_hitl"),
-    // Sem aprovação própria no teste, libera a escrita para enxergar o que sairia.
-    hitl: { organizationId: ORG, approvals: opcoes.approvals ?? [{ token: "t", organizationId: ORG, toolId: "central_indicadores", approvedByUserId: ORG, approvedAt: "2026-12-17T10:00:00.000Z" }] },
+    hitl: { organizationId: ORG, approvals },
     fetch: async (url, init) => {
       const texto = typeof init?.body === "string" ? init.body : "{}";
       enviados.push({ url: String(url), corpo: JSON.parse(texto) as Config, texto: `${String(url)} ${texto} ${JSON.stringify(init?.headers)}` });
@@ -60,7 +60,16 @@ function rest(opcoes: { escopo?: Config; extra?: Config; operacao?: Config; appr
     },
   });
   expect(skipped).toEqual([]);
-  return { tool: tools.central_indicadores!, enviados };
+  const tool = tools.central_indicadores!;
+  if (opcoes.approvals) return { tool, enviados };
+  // Sem aprovação própria no teste, libera cada escrita para enxergar o que sairia.
+  const liberar = async (input: unknown, contexto: unknown) => {
+    const pendente = await tool.execute!(input as never, contexto as never) as { status?: string; payloadHash: string };
+    if (pendente.status !== "HITL_REQUIRED") return pendente;
+    approvals.push({ token: `t${approvals.length}`, organizationId: ORG, toolId: "central_indicadores", payloadHash: pendente.payloadHash, approvedByUserId: ORG, approvedAt: "2026-12-17T10:00:00.000Z" });
+    return tool.execute!(input as never, contexto as never);
+  };
+  return { tool: { ...tool, execute: liberar } as unknown as AnyTool, enviados };
 }
 
 const SCHEMA_MCP = {
