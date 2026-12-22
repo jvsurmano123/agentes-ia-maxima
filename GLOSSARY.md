@@ -81,8 +81,8 @@ O aceite explícito e auditável de uma pessoa com **Nível de Permissão** auto
 _Avoid_: OK informal, confirmação implícita, aprovação por link externo
 
 **Pedido de Liberação**:
-A trava automática acionada quando uma **Ação Irreversível**, **Ferramenta Determinística** ou auditoria independente exige revisão e **Aprovação Humana**. Para o usuário, acontece 100% no privado do WhatsApp (mensagem ao responsável autorizado com código do pedido, opção de ver o PDF "Detalhes do pedido" e confirmação em 2 passos; silêncio nunca libera). O termo legado *Tela Vermelha* não é usado em mensagens ou materiais voltados ao usuário, ficando restrito a identificadores internos do código enquanto existir compatibilidade.
-_Avoid_: Tela Vermelha (em texto ao usuário), erro genérico, alerta comum, página de aprovação
+A trava automática acionada quando uma **Ação Irreversível**, **Ferramenta Determinística** ou auditoria independente exige revisão e **Aprovação Humana**. Para o usuário, acontece 100% no privado do WhatsApp (mensagem ao responsável autorizado com código do pedido, opção de ver o PDF "Detalhes do pedido" e confirmação em 2 passos; silêncio nunca libera). É também o termo dos POPs, das instruções dos agentes e dos nomes de arquivo, porque a resposta do modelo repete o que lê. O termo legado *Tela Vermelha* fica restrito a identificadores internos do código e ao título de seção de POP personalizado antigo, que o validador ainda aceita.
+_Avoid_: Tela Vermelha (em qualquer texto), erro genérico, alerta comum, página de aprovação
 
 ## Equipes de Agentes
 
