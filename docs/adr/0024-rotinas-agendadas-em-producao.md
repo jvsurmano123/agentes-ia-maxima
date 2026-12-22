@@ -107,7 +107,7 @@ Cada etapa a partir da 2 exige o Porteiro aplicando e novo OK do dono. O passo a
 - Ter o agendamento ativo deixa de ser perigoso por si só: sem as três chaves, nada sai.
 - O atraso é visível: até 35 minutos no uso normal.
 - Mensagem interrompida depois de sair do Max e antes da resposta do provedor fica como falha, mesmo que tenha chegado. É o preço de nunca repetir.
-- A Organização parada por mais de 7 dias registra como perdidas só as ocorrências dos últimos 7.
+- Depois de uma parada de mais de 7 dias, entram como perdidas só as ocorrências dos últimos 7.
 - A faixa das 7h às 19h usa o fuso cadastrado na Organização; sem ele, vale o de Brasília.
 - Trocar o Número da Máxima não bloqueia as rotinas do privado: quem recebe continua a mesma pessoa.
 - Muitas rotinas no mesmo horário formam fila: rodam uma por vez, e o que não couber em 45 minutos se perde com registro.
