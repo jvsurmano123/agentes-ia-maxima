@@ -108,7 +108,7 @@ const ADORNO = `(?:${ID_COLADO}|numero|nomes?|names?|slug|sigla|key|chave|sel|re
 /** Curtas: dentro de outra palavra seriam outra coisa (`organico`, `branch`, `produto_ref`). Só inteiras ou com adorno. */
 const PALAVRA_CURTA = new RegExp(`^${ADORNO}{0,3}(?:farm|org|sitio|rancho|ranch|finca|granja|chacara|haras|estancia|produtora?)(?:s|es)?${ADORNO}{0,3}$`);
 /** Abreviadas ou de duplo sentido: só com id ou código (`cod_emp`, `idfil`, `property_id`). */
-const ABREVIADAS = "faz|fzda?|emp|empr|fil|estab|estabel|cia|prop|property|properties|branch|branches";
+const ABREVIADAS = "faz|fzda?|emp|empr|fil|estab|estabel|cia|prop|property|properties|branch|branches|clientes?|clients?|customers?|accounts?";
 const ABREVIADA = new RegExp(`^(?:${ABREVIADAS})$`);
 const ABREVIADA_COLADA = new RegExp(`^(?:p|x)?(?:(?:${ID_COLADO})(?:${ABREVIADAS})|(?:${ABREVIADAS})(?:${ID_COLADO}))$`);
 const MARCA_DE_ID = new RegExp(`^(?:${ID_COLADO}|numero|identificador|identifier)$`);

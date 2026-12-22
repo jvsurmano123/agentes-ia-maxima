@@ -347,7 +347,7 @@ const NOMES_DE_ESCOPO = [
   // ordem e ligação
   "id_da_fazenda", "codigo_da_fazenda", "fazenda_selecionada", "ID da Fazenda", "id-da-fazenda", "idDaFazenda", "nomeDaFazenda", "fazenda_atual_do_usuario",
   // colados
-  "codfilial", "idempresa", "propriedadeid", "CODFILIAL", "IDFazenda", "cdempresa", "empresaid", "minhafazendaatual", "codcoligada", "idorg", "orgcode", "farmcode", "codprodutor", "xorgid",
+  "codfilial", "cliente_id", "codCliente", "customerId", "account_id", "idempresa", "propriedadeid", "CODFILIAL", "IDFazenda", "cdempresa", "empresaid", "minhafazendaatual", "codcoligada", "idorg", "orgcode", "farmcode", "codprodutor", "xorgid",
   // prefixo, sufixo, plural, acento, codificação, número
   "p_empresa", "in_filial", "filtro_empresa_eq", "empresas[]", "filiais", "produtores", "Organizações", "organização_ativa", "id%5Fda%5Ffazenda", "fazenda2", "ｆazenda_escolhida",
   // idioma
