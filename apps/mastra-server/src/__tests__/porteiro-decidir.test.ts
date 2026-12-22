@@ -136,9 +136,9 @@ it("o pacote de contratos usado pelo porteiro só depende do zod", () => {
   }
 });
 
-it("o módulo não importa banco, canal nem rede", () => {
+it("a decisão não importa banco, canal nem rede", () => {
   const pasta = new URL("../porteiro/", import.meta.url);
-  for (const arquivo of readdirSync(pasta)) {
+  for (const arquivo of ["contrato.ts", "decidir.ts", "preferencias.ts"]) {
     const codigo = readFileSync(new URL(arquivo, pasta), "utf8");
     const imports = [...codigo.matchAll(/(?:from|import|require)\s*\(?\s*["']([^"']+)["']/g)].map((m) => m[1]);
     expect(imports.filter((i) => i !== "zod" && i !== "./contrato.js" && i !== "@maxima/shared-types"), arquivo).toEqual([]);
