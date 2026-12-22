@@ -215,6 +215,8 @@ export interface MaximaRuntimeOptions {
    * rajada (`null`).
    */
   esperaRajadaMs?: number | null;
+  /** Esperar o ritmo do número antes de cada envio. Padrão: só com gateway real. */
+  espacarEnvios?: boolean;
   /** Onde ficam os arquivos de prova. Ausente = memória (desenvolvimento e testes). */
   guardaDeProvas?: GuardaDeProvas;
   /** O modelo pode levantar uma dúvida sobre a prova; nunca reprova. Ausente = só as regras fixas. */
@@ -710,6 +712,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
 
   const isRealGateway =
     channelParts.driver.driverKind === "evolution" || channelParts.driver.driverKind === "waha";
+  const espacarEnvios = options.espacarEnvios ?? isRealGateway;
 
   const channel = new WhatsAppChannelAdapter({
     driver: channelParts.driver,
@@ -801,7 +804,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     canal: channel,
     driver: channelParts.driver,
     now,
-    espacar: isRealGateway,
+    espacar: espacarEnvios,
     rotinasLigadas: () => config.rotinasModo === "real",
     chaveDoCofre: config.encryptionKey,
     chatPrivado,
@@ -858,7 +861,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     now,
     modoEnvio: (organizationId) => modoAutomatico(organizationId, null),
     send: async (m) => {
-      await channel.sendNow({ sessionId: m.sessionId, chatId: m.chatId, text: m.text, correlationId: m.correlationId }, { espacar: isRealGateway });
+      await channel.sendNow({ sessionId: m.sessionId, chatId: m.chatId, text: m.text, correlationId: m.correlationId }, { espacar: espacarEnvios });
     },
   });
 
@@ -1064,7 +1067,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
       const providerMessageIds: string[] = [];
       for (let i = 0; i < chunks.length; i += 1) {
         const chunk = chunks[i]!;
-        if (i > 0) {
+        if (i > 0 && espacarEnvios) {
           const delayMs = channel.pacingPolicy.computeInterMessageDelay(msg.riskProfile);
           await new Promise((r) => setTimeout(r, Math.min(delayMs, 3_000)));
         }
@@ -2468,7 +2471,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
       else {
         const { titulo: _titulo, ...mensagem } = m;
         await channel.sendNow(mensagem, {
-          espacar: isRealGateway,
+          espacar: espacarEnvios,
           antesDeEnviar: async () => {
             if (tempoRestanteMs() <= 0) throw new EnvioNaoAutorizadoError("O tempo da execução acabou antes do envio.");
             if (!(await job.autorizarEnvio?.())) throw new EnvioNaoAutorizadoError();
