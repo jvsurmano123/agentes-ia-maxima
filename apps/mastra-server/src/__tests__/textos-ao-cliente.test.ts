@@ -39,8 +39,12 @@ interface Texto {
 const EXCECOES: readonly { arquivo: string; texto: string; motivo: string }[] = [
   { arquivo: "apps/mastra-server/src/agents/dynamic-manager.ts", texto: "Operador não identificado: entre no Admin com o seu login da equipe Máxima.", motivo: "erro do Studio, só a equipe Máxima vê" },
   { arquivo: "apps/mastra-server/src/agents/dynamic-manager.ts", texto: "O Admin é exclusivo da equipe Máxima.", motivo: "erro do Studio, só a equipe Máxima vê" },
+  { arquivo: "apps/mastra-server/src/operacao.ts", texto: "admin:executar:", motivo: "origem técnica do envio de um operador" },
+  { arquivo: "apps/mastra-server/src/operacao.ts", texto: "admin:whatsapp-teste", motivo: "origem técnica do envio de teste" },
   { arquivo: "apps/mastra-server/src/porteiro/contrato.ts", texto: "admin:", motivo: "prefixo técnico da origem do envio" },
+  { arquivo: "apps/mastra-server/src/porteiro/credencial.ts", texto: "Enviar mensagem pelo Admin exige um operador identificado. Entre com o seu login. Nada foi enviado.", motivo: "erro da rota do Admin, só a equipe Máxima vê" },
   { arquivo: "apps/mastra-server/src/porteiro/decidir.ts", texto: "admin:whatsapp-teste", motivo: "origem técnica do envio de teste" },
+  { arquivo: "apps/mastra-server/src/porteiro/modo.ts", texto: "admin:", motivo: "prefixo técnico da origem do envio" },
   { arquivo: "apps/mastra-server/src/whatsapp/admin.ts", texto: "O provedor de WhatsApp configurado não gera link de convite.", motivo: "convite de grupo, só a equipe Máxima vê" },
   { arquivo: "apps/mastra-server/src/whatsapp/admin.ts", texto: "Não foi possível gerar o link de convite", motivo: "convite de grupo, só a equipe Máxima vê" },
   { arquivo: "apps/mastra-server/src/whatsapp/admin.ts", texto: "admin", motivo: "papel do participante no grupo do WhatsApp, valor técnico" },
@@ -66,8 +70,12 @@ const EXCECOES: readonly { arquivo: string; texto: string; motivo: string }[] = 
 /** Fora daqui: `admin/` e `app.ts` (só a equipe Máxima usa) e a configuração do servidor. */
 const FONTES_DE_RESPOSTA = [
   "apps/mastra-server/src/runtime.ts",
+  "apps/mastra-server/src/operacao.ts",
+  "apps/mastra-server/src/acoes",
   "apps/mastra-server/src/agents",
+  "apps/mastra-server/src/conversa",
   "apps/mastra-server/src/hierarchy",
+  "apps/mastra-server/src/liberacao",
   "apps/mastra-server/src/metodologia",
   "apps/mastra-server/src/porteiro",
   "apps/mastra-server/src/processors",
