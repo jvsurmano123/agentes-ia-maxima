@@ -27,7 +27,8 @@ const AGORA = new Date("2026-12-18T19:00:00.000Z");
 const HOJE = "2026-12-18";
 const depois = (min: number) => new Date(AGORA.getTime() + min * 60_000);
 const autor = { correlationId: "teste", userId: null, agentId: null, nome: "Teste" };
-const now = () => AGORA;
+let relogio = AGORA;
+const now = () => relogio;
 
 function contrato(nome: string, duas: () => [GovernanceStore, GovernanceStore]) {
   describe(`${nome} — ações (SAA-257)`, () => {
@@ -84,6 +85,7 @@ function contrato(nome: string, duas: () => [GovernanceStore, GovernanceStore]) 
     const cobrancasNoRetrato = async (p: PlanoAcao) => (await store.acoes.listarRetratos(org, { planoId: p.id }))[0]!.acoes[0]!.cobrancas;
 
     beforeEach(async () => {
+      relogio = AGORA;
       [store, outra] = duas();
       const s = randomBytes(4).toString("hex");
       org = (await store.createOrganizacao({ slug: `acoes-a-${s}`, nome: "Fazenda A", tipo: "cliente" })).id;
@@ -120,6 +122,9 @@ function contrato(nome: string, duas: () => [GovernanceStore, GovernanceStore]) 
         await evento(p.id, 9, { ...p, titulo: "Versão nove" });
         await evento(p.id, 10, { ...p, titulo: "Versão dez" });
         expect((await store.acoes.listarRetratos(org))[0]).toMatchObject({ versao: 10, titulo: "Versão dez" });
+        relogio = depois(1);
+        await evento(p.id, 10, { ...p, titulo: "Dez outra vez" });
+        expect((await store.acoes.listarRetratos(org))[0]).toMatchObject({ versao: 10, titulo: "Dez outra vez" });
       });
 
       it("duas instâncias com 20 mudanças cada: todas ficam", async () => {
@@ -329,7 +334,13 @@ function contrato(nome: string, duas: () => [GovernanceStore, GovernanceStore]) 
         await expect(pedir({ ...ref(p), quando: "2026-12-17" })).rejects.toMatchObject({ code: "ENTRADA_INVALIDA" });
         await expect(pedir({ ...ref(p), tipo: "passar", paraUsuarioId: deFora })).rejects.toMatchObject({ code: "ENTRADA_INVALIDA" });
         await expect(pedir({ ...ref(p), gestorId: dono })).rejects.toMatchObject({ code: "ENTRADA_INVALIDA" });
-        expect((await pedir({ ...ref(p), gestorId: null })).pedido.gestorId).toBeNull();
+      });
+
+      it("sem gestor cadastrado o pedido existe, e quem pediu não o decide", async () => {
+        const p = await criar();
+        const { pedido } = await pedir({ ...ref(p), gestorId: null });
+        expect(pedido.gestorId).toBeNull();
+        expect(await decidir(p, pedido.codigo, true, { por: dono })).toEqual({ ok: false, motivo: "nao_autorizado" });
       });
 
       it("a decisão sobre a prova chega à prova", async () => {
