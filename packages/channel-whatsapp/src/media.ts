@@ -1,4 +1,5 @@
-import type { InboundChannelMessage } from "@maxima/shared-types";
+import { ehUrlDeMidiaPublica, type InboundChannelMessage } from "@maxima/shared-types";
+import { baixarMidiaPublica } from "./protecao.js";
 import type { ChannelDriver, DownloadedMedia } from "./types.js";
 
 export type FetchLikeMedia = (input: string, init?: RequestInit) => Promise<Response>;
@@ -175,8 +176,9 @@ async function resolveMediaBytes(
     if (downloaded) return downloaded;
   }
 
-  if (media.url && /^https?:\/\//i.test(media.url)) {
-    const res = await fetchImpl(media.url);
+  // Mídia guardada no próprio provedor já saiu por `downloadMedia`; aqui, só endereço público.
+  if (media.url && ehUrlDeMidiaPublica(media.url)) {
+    const res = await baixarMidiaPublica(media.url, fetchImpl);
     if (!res.ok) return null;
     const arrayBuffer = await res.arrayBuffer();
     return {

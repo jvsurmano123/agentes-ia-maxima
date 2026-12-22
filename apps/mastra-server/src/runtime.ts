@@ -21,6 +21,7 @@ import {
   WahaGowsDriver,
   WhatsAppChannelAdapter,
   formatMarkdownForWhatsApp,
+  mascararErro,
   processInboundMedia,
   splitWhatsAppMessage,
   type AudioTranscriber,
@@ -42,6 +43,8 @@ import {
 import {
   DestinoRotinaSchema,
   ehRotinaCobranca,
+  mascararContato,
+  mascararTexto,
   PlaygroundSimulateRequestSchema,
   type PlaygroundEventoGravado,
   type PlaygroundRunEvent,
@@ -236,6 +239,8 @@ export interface HandleInboundOptions {
   onEvent?: RunEventListener;
   /** Cancela a execução do LLM (ex.: cliente do Playground desconectou). */
   abortSignal?: AbortSignal;
+  /** Uso interno: id criado na chegada da mensagem, o mesmo dos logs do canal. */
+  correlationId?: string;
   /** Uso interno: chamada num Grupo de Área já registrada na chegada (rajada, ADR-0015). */
   chamadaDoGrupo?: {
     correlationId: string;
@@ -591,7 +596,11 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     sessions: config.waha.sessions,
     ...(config.whatsapp.webhookSecret ? { webhookSecret: config.whatsapp.webhookSecret } : {}),
     onInboundMessage: async (msg) => {
-      await atenderMensagem(msg);
+      const correlationId = randomUUID();
+      // A fila grava o erro do trabalho: ele sai daqui mascarado e com o correlationId.
+      await atenderMensagem(msg, correlationId).catch((error) => {
+        throw mascararErro(error, correlationId);
+      });
     },
     onEnsureSession: async (sessionId) => {
       const stored = await store.findSessaoWahaByName(sessionId).catch(() => null);
@@ -934,7 +943,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
   }
 
   /** 👍 na mensagem (agradecimento no grupo). Falha no envio não interrompe nada. */
-  async function reagir(msg: InboundChannelMessage, emoji: string): Promise<boolean> {
+  async function reagir(msg: InboundChannelMessage, emoji: string, correlationId: string): Promise<boolean> {
     if (!channelParts.driver.sendReaction) return false;
     try {
       await channelParts.driver.sendReaction(msg.sessionId, {
@@ -945,14 +954,14 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
       }, emoji);
       return true;
     } catch (err) {
-      console.warn(`[whatsapp] falha ao reagir à mensagem ${msg.messageId}:`, redactSecrets(err instanceof Error ? err.message : String(err)));
+      console.warn(`[whatsapp] falha ao reagir à mensagem ${mascararTexto(msg.messageId)} [correlationId=${correlationId}]:`, redactSecrets(err instanceof Error ? err.message : String(err)));
       return false;
     }
   }
 
   async function handleInboundMessage(msg: InboundChannelMessage, opts: HandleInboundOptions = {}): Promise<InboundHandlingResult> {
     const startedAt = Date.now();
-    const correlationId = opts.chamadaDoGrupo?.correlationId ?? randomUUID();
+    const correlationId = opts.chamadaDoGrupo?.correlationId ?? opts.correlationId ?? randomUUID();
     const shouldDeliver = opts.deliver !== false;
     const targetAgentId = opts.targetAgentId && opts.targetAgentId !== "orquestrador" ? opts.targetAgentId : "orquestrador";
     const mode: "orquestrador" | "direto" = targetAgentId === "orquestrador" ? "orquestrador" : "direto";
@@ -1020,7 +1029,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
         });
       } catch (err) {
         console.warn(
-          `[whatsapp] falha ao salvar mensagem inbound no histórico (${msg.sessionId} → ${chatKey}):`,
+          `[whatsapp] falha ao salvar mensagem inbound no histórico (${mascararTexto(msg.sessionId)} → ${mascararContato(chatKey)}) [correlationId=${correlationId}]:`,
           redactSecrets(err instanceof Error ? err.message : String(err)),
         );
       }
@@ -1125,7 +1134,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
         providerMessageIds = entrega.providerMessageIds;
       } catch (err) {
         deliveryError = redactSecrets(err instanceof Error ? err.message : String(err)).slice(0, 300);
-        console.error(`[whatsapp] falha ao entregar resposta (${msg.sessionId} → ${msg.chatId}):`, deliveryError);
+        console.error(`[whatsapp] falha ao entregar resposta (${mascararTexto(msg.sessionId)} → ${mascararContato(msg.chatId)}) [correlationId=${correlationId}]:`, deliveryError);
       }
       const latencyMs = Math.max(0, Date.now() - startedAt);
       const fullResult: InboundHandlingResult = { ...result, delivered, latencyMs };
@@ -1179,7 +1188,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
               });
             } catch (err) {
               console.warn(
-                `[whatsapp] falha ao salvar resposta do agente no histórico (${msg.sessionId} → ${chatKey}):`,
+                `[whatsapp] falha ao salvar resposta do agente no histórico (${mascararTexto(msg.sessionId)} → ${mascararContato(chatKey)}) [correlationId=${correlationId}]:`,
                 redactSecrets(err instanceof Error ? err.message : String(err)),
               );
             }
@@ -1356,7 +1365,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
 
     // 1d. Agradecimento no grupo ("valeu, Max"): só a reação 👍, sem LLM.
     if (grupoAtual && !msg.media && ehAgradecimento(msg.text)) {
-      const reagiu = shouldDeliver ? await reagir(msg, REACAO_AGRADECIMENTO) : false;
+      const reagiu = shouldDeliver ? await reagir(msg, REACAO_AGRADECIMENTO, correlationId) : false;
       guard("agradecimento", targetAgentId, reagiu ? "reacao_enviada" : "reacao");
       return finish({
         status: "respondido",
@@ -1676,7 +1685,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
             privadoDoGrupo: { grupoNome: grupoAtual.nome, pedido: text },
           }).catch((err) => {
             console.warn(
-              `[whatsapp] falha ao responder no privado o pedido do grupo ${grupoAtual.nome}:`,
+              `[whatsapp] falha ao responder no privado o pedido do grupo ${mascararTexto(grupoAtual.nome)} [correlationId=${correlationId}]:`,
               redactSecrets(err instanceof Error ? err.message : String(err)),
             );
           });
@@ -1969,18 +1978,17 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
    * fica registrada na chegada; o Max espera e responde uma vez só, pela última chamada da mesma
    * pessoa, juntando as mensagens seguidas dela (ADR-0015).
    */
-  async function atenderMensagem(recebida: InboundChannelMessage): Promise<void> {
+  async function atenderMensagem(recebida: InboundChannelMessage, correlationId: string = randomUUID()): Promise<void> {
     if (esperaRajadaMs === null || !recebida.isGroup || recebida.media || recebida.messageId.startsWith("sim_")) {
-      await handleInboundMessage(recebida, { deliver: true });
+      await handleInboundMessage(recebida, { deliver: true, correlationId });
       return;
     }
     const grupo = await grupoAtendido(store, recebida.chatId);
     if (!grupo) {
-      await handleInboundMessage(recebida, { deliver: true });
+      await handleInboundMessage(recebida, { deliver: true, correlationId });
       return;
     }
     const msg = await comTelefoneDoParticipante(store, recebida, grupo);
-    const correlationId = randomUUID();
     const registrada = await registrarMensagemDoGrupo({ store }, msg, grupo, { correlationId }).then(
       () => true,
       () => false,
@@ -2327,6 +2335,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
       }
 
       const msg = event.message;
+      const correlationId = randomUUID();
       const configuredRisk = channel.getRiskProfile(msg.sessionId);
       if (!configuredRisk) {
         return { result: { outcome: "ignored", reason: "unknown_session" } };
@@ -2355,7 +2364,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
           await registrarContextoGrupo({ store }, alvo);
         })().catch((error) => {
           console.warn(
-            `[whatsapp] falha ao guardar contexto do grupo ${alvo.chatId}:`,
+            `[whatsapp] falha ao guardar contexto do grupo ${mascararContato(alvo.chatId)} [correlationId=${correlationId}]:`,
             redactSecrets(error instanceof Error ? error.message : String(error)),
           );
         });
@@ -2367,11 +2376,11 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
         return { result: { outcome: "ignored", reason: "duplicate_message", message: alvo } };
       }
 
-      const backgroundWork = atenderMensagem(alvo)
+      const backgroundWork = atenderMensagem(alvo, correlationId)
         .then(() => undefined)
         .catch((error) => {
           console.error(
-            `[whatsapp] falha ao processar mensagem ${alvo.messageId} na sessão ${alvo.sessionId}:`,
+            `[whatsapp] falha ao processar mensagem ${mascararTexto(alvo.messageId)} na sessão ${mascararTexto(alvo.sessionId)} [correlationId=${correlationId}]:`,
             redactSecrets(error instanceof Error ? error.message : String(error)),
           );
         });

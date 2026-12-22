@@ -9,6 +9,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseEnv } from "node:util";
+import { mascararTexto } from "@maxima/shared-types";
 
 const APP_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -47,10 +48,13 @@ export function loadEnvFiles(
   return out;
 }
 
-/** Remove credenciais de connection strings em mensagens de erro (nunca logar segredos). */
+/** Tira de uma mensagem de erro as credenciais e os contatos do WhatsApp (nunca logar nenhum dos dois). */
 export function redactSecrets(message: string): string {
-  return message
-    .replace(/(postgres(?:ql)?:\/\/)[^\s'"]+/gi, "$1***")
-    .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, "$1***")
-    .replace(/\b(sk-[A-Za-z0-9_-]{6,}|gsk_[A-Za-z0-9]{10,}|AIza[0-9A-Za-z_-]{10,})\b/g, "***");
+  // Credenciais primeiro: a máscara de dígitos partiria uma chave no meio.
+  return mascararTexto(
+    message
+      .replace(/(postgres(?:ql)?:\/\/)[^\s'"]+/gi, "$1***")
+      .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, "$1***")
+      .replace(/\b(sk-[A-Za-z0-9_-]{6,}|gsk_[A-Za-z0-9]{10,}|AIza[0-9A-Za-z_-]{10,})\b/g, "***"),
+  );
 }

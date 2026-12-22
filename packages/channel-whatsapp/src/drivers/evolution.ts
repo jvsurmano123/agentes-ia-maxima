@@ -1,6 +1,8 @@
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import {
   InboundChannelMessageSchema,
+  exigirUrlDeMidiaPublica,
+  mascararTexto,
   type InboundChannelMessage,
   type OutboundChannelMessage,
   type SessionRiskProfile,
@@ -30,6 +32,7 @@ import {
   type WhatsAppPresence,
   type WhatsAppSessionsConfig,
 } from "../types.js";
+import { exigirImagemPublica, mascararErro } from "../protecao.js";
 import { verifyHmacSignature, type FetchLike } from "./waha-gows.js";
 
 export interface EvolutionApiDriverOptions {
@@ -59,11 +62,12 @@ export class EvolutionApiError extends Error {
   readonly body: string;
 
   constructor(message: string, status: number, url: string, body: string) {
-    super(message);
+    // Rota, corpo e mensagem do provedor trazem telefone e conversa.
+    super(mascararTexto(message));
     this.name = "EvolutionApiError";
     this.status = status;
-    this.url = url;
-    this.body = body;
+    this.url = mascararTexto(url);
+    this.body = mascararTexto(body);
   }
 }
 
@@ -460,7 +464,11 @@ export class EvolutionApiDriver implements ChannelDriver {
   private async request(path: string, init: RequestInit, timeoutMs = 15_000): Promise<Response> {
     const url = `${this.baseUrl}${path}`;
     const signal = init.signal ?? AbortSignal.timeout(timeoutMs);
-    return this.fetchImpl(url, { ...init, signal });
+    try {
+      return await this.fetchImpl(url, { ...init, signal });
+    } catch (error) {
+      throw mascararErro(error, null);
+    }
   }
 
   private async readErrorBody(response: Response): Promise<string> {
@@ -1181,6 +1189,7 @@ export class EvolutionApiDriver implements ChannelDriver {
     ];
 
     if (isMedia && message.mediaUrl) {
+      exigirUrlDeMidiaPublica(message.mediaUrl);
       const info = inferEvolutionMediaType(message.mediaUrl);
       const path = `/message/sendMedia/${encodeURIComponent(message.sessionId)}`;
       const body: Record<string, unknown> = {
@@ -1356,7 +1365,7 @@ export class EvolutionApiDriver implements ChannelDriver {
   async updateGroupPicture(sessionId: string, groupId: string, image: string): Promise<void> {
     await this.callJson(
       this.groupPath("updateGroupPicture", sessionId, groupId),
-      { method: "POST", body: { groupJid: groupId, image } },
+      { method: "POST", body: { groupJid: groupId, image: exigirImagemPublica(image) } },
       45_000,
     );
   }
@@ -1378,7 +1387,7 @@ export class EvolutionApiDriver implements ChannelDriver {
   async updateProfilePicture(sessionId: string, picture: string): Promise<void> {
     await this.callJson(
       `/chat/updateProfilePicture/${encodeURIComponent(sessionId)}`,
-      { method: "POST", body: { picture } },
+      { method: "POST", body: { picture: exigirImagemPublica(picture) } },
       45_000,
     );
   }
@@ -1479,7 +1488,7 @@ export class EvolutionApiDriver implements ChannelDriver {
     } catch (error) {
       return {
         ok: false,
-        detail: `Evolution API inacessível: ${error instanceof Error ? error.message : String(error)}`,
+        detail: `Evolution API inacessível: ${mascararTexto(error instanceof Error ? error.message : String(error))}`,
       };
     }
   }

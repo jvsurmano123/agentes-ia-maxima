@@ -10,6 +10,7 @@
 import { z } from "zod";
 import { SessaoWahaStatusSchema, WhatsappDriverKindSchema } from "./admin.js";
 import { OrganizacaoTipoSchema } from "./domain.js";
+import { UrlDeMidiaPublicaSchema } from "./midia-publica.js";
 
 const Uuid = z.string().uuid();
 const IsoDate = z.string();
@@ -187,7 +188,7 @@ export type GrupoAreaDetalhe = z.infer<typeof GrupoAreaDetalheSchema>;
 export const PerfilNumeroRequestSchema = z
   .object({
     nome: z.string().trim().min(2).max(25),
-    fotoUrl: z.string().trim().url().max(500).optional(),
+    fotoUrl: z.string().trim().max(500).pipe(UrlDeMidiaPublicaSchema).optional(),
   })
   .strict();
 export type PerfilNumeroRequest = z.input<typeof PerfilNumeroRequestSchema>;

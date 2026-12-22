@@ -1,5 +1,7 @@
 import {
   InboundChannelMessageSchema,
+  exigirUrlDeMidiaPublica,
+  mascararContato,
   type InboundChannelMessage,
   type InboundMedia,
   type OutboundChannelMessage,
@@ -416,6 +418,7 @@ export class InMemoryChannelDriver implements ChannelDriver {
       this.nextSendError = null;
       throw error;
     }
+    if (message.mediaUrl) exigirUrlDeMidiaPublica(message.mediaUrl);
     const now = this.now();
     const result: ChannelSendResult = {
       providerMessageId: `inmem_${++this.sequence}`,
@@ -568,7 +571,7 @@ export class InMemoryChannelDriver implements ChannelDriver {
 
   private requireGroup(sessionId: string, groupId: string): WhatsAppGroupMetadata {
     const group = this.groupMeta.get(sessionId)?.get(groupId);
-    if (!group) throw new Error(`Grupo ${groupId} não encontrado na sessão ${sessionId}.`);
+    if (!group) throw new Error(`Grupo ${mascararContato(groupId)} não encontrado na sessão ${sessionId}.`);
     return group;
   }
 
