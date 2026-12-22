@@ -157,6 +157,7 @@ describe.skipIf(!PG_URL)("prova do validador — Postgres", { timeout: 90_000 },
     expect(criada.modoEnvio).toBe("bloqueada");
     expect((await antigo.listAgendamentos(org)).length).toBe(2);
     await antigo.updateAgendamento(org, criada.id, { cronExpr: "0 9 * * *" });
+    await antigo.alterarModoEnvioAgendamento(org, criada.id, "real", null);
     expect(await antigo.reivindicarExecucaoAgendamento(org, criada.id, at)).toBe(true);
     await antigo.deleteAgendamento(org, criada.id);
     // Liberada na nova, grupo trocado pela antiga: a nova não envia.
