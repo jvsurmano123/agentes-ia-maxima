@@ -11,6 +11,7 @@ import { randomBytes, randomInt, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { mascararContato } from "@maxima/shared-types";
 import { GovernanceError } from "../rules.js";
 import { InMemoryGovernanceStore, PostgresGovernanceStore, type GovernanceStore } from "../repository.js";
 import { runMigrations } from "../migrate.js";
@@ -562,7 +563,7 @@ function contratoCrudCompleto(nome: string, obterStore: () => GovernanceStore) {
       expect(await store.findGrupoByWahaGroupId(m.grupoA.wahaGroupId)).toEqual(g);
       expect((await ultimoAudit(store, m.fazA.id, "grupo_whatsapp.atualizado"))?.payload).toEqual({
         grupoId: m.grupoA.id,
-        wahaGroupId: m.grupoA.wahaGroupId,
+        wahaGroupId: mascararContato(m.grupoA.wahaGroupId),
         campos: ["ativo", "nome", "sessionId", "unidadeId"],
       });
       const semUnidade = await store.updateGrupoWhatsapp(m.fazA.id, m.grupoA.id, { unidadeId: null });
