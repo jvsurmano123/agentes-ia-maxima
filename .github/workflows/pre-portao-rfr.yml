@@ -2,7 +2,8 @@ name: Pré-portão RfR
 
 # SAA-221: pull_request_target roda o workflow e o script da main; o PR entra só como dado
 # (git fetch + git diff/show), nada do PR é instalado nem executado.
-# pull_request fica só na transição: sem ele este PR não teria o check; o PR seguinte o remove.
+# O GitHub bloqueia pull_request_target em repositório público sem uma política que o libere.
+# Até lá quem gera o check é pull_request, também com o script da main (ref: main).
 on:
   pull_request_target:
     branches: [main]
@@ -29,6 +30,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          ref: main # o script vem da main, nunca do PR
           fetch-depth: 0
           persist-credentials: false
       - name: Buscar o head do PR só como dado
