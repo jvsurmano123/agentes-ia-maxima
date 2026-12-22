@@ -135,6 +135,7 @@ import {
   auditDaPerda,
   cliquePulaOcorrencia,
   destinoDependeDaArea,
+  ehCobrancaDePlanos,
   envioAindaVale,
   liberacaoVigente,
   motivoParaNaoReservar,
@@ -4261,6 +4262,11 @@ export class InMemoryGovernanceStore implements GovernanceStore {
     return total;
   }
 
+  private outraCobrancaEmCurso(bucket: TenantBucket, rotina: AgendamentoOrgRecord): boolean {
+    if (!ehCobrancaDePlanos(rotina.payload)) return false;
+    return [...bucket.execucoes.values()].some((e) => e.status === "reservada" && ehCobrancaDePlanos(bucket.agendamentos.get(e.agendamentoId)?.payload));
+  }
+
   async reservarExecucaoRotina(
     organizationId: string,
     agendamentoId: string,
@@ -4270,13 +4276,14 @@ export class InMemoryGovernanceStore implements GovernanceStore {
     const bucket = this.escrever(organizationId);
     const rotina = bucket.agendamentos.get(agendamentoId);
     if (!rotina) return { ok: false, motivo: "inexistente" };
-    this.interromperVencidas(organizationId, input.agora, agendamentoId);
+    // Cobranças esperam umas pelas outras: a vencida de outra rotina também precisa sair do caminho.
+    this.interromperVencidas(organizationId, input.agora, ehCobrancaDePlanos(rotina.payload) ? undefined : agendamentoId);
     const daRotina = [...bucket.execucoes.values()].filter((e) => e.agendamentoId === agendamentoId);
     const encerradas = daRotina.filter((e) => e.envios > 0 && (e.status === "concluida" || e.status === "falhou")).map((e) => e.finalizadaEm!);
     const estado = this.estadoDestino(bucket);
     const motivo = motivoParaNaoReservar(
       rotina,
-      { emCurso: daRotina.some((e) => e.status === "reservada"), ultimoEnvioEncerradoEm: encerradas.sort().at(-1) ?? null },
+      { emCurso: daRotina.some((e) => e.status === "reservada") || this.outraCobrancaEmCurso(bucket, rotina), ultimoEnvioEncerradoEm: encerradas.sort().at(-1) ?? null },
       input,
       estado,
     );
@@ -7465,9 +7472,16 @@ export class PostgresGovernanceStore implements GovernanceStore {
       await this.travarRotinas(tx, organizationId);
       const rotina = await this.travarAgendamento(tx, organizationId, agendamentoId);
       if (!rotina) return { ok: false, motivo: "inexistente" };
-      await this.interromperVencidas(tx, organizationId, input.agora, agendamentoId);
+      // Cobranças esperam umas pelas outras: a vencida de outra rotina também precisa sair do caminho.
+      const cobranca = ehCobrancaDePlanos(rotina.payload);
+      await this.interromperVencidas(tx, organizationId, input.agora, cobranca ? undefined : agendamentoId);
       const daRotina = and(eq(execucoesRotina.organizationId, organizationId), eq(execucoesRotina.agendamentoId, agendamentoId));
-      const emCurso = (await contar(tx, execucoesRotina, and(daRotina, eq(execucoesRotina.status, "reservada")))) > 0;
+      const emCursoNaOrg = await tx
+        .select({ agendamentoId: execucoesRotina.agendamentoId, payload: agendamentosOrg.payload })
+        .from(execucoesRotina)
+        .innerJoin(agendamentosOrg, eq(agendamentosOrg.id, execucoesRotina.agendamentoId))
+        .where(and(eq(execucoesRotina.organizationId, organizationId), eq(execucoesRotina.status, "reservada")));
+      const emCurso = emCursoNaOrg.some((e) => e.agendamentoId === agendamentoId || (cobranca && ehCobrancaDePlanos(e.payload)));
       const [ultima] = await tx
         .select({ em: execucoesRotina.finalizadaEm })
         .from(execucoesRotina)

@@ -67,7 +67,7 @@ As leituras `GET …/whatsapp/grupos/:grupoId/convite` e `GET …/whatsapp/kit/s
 | `POST …/telas-vermelhas/:id/decidir`; `POST …/agentes-dinamicos/:id/ativar` | `E4` |
 | `POST …/arquiteto/propor`; `PUT …/pedidos-agente/:pedidoId`; `POST …/pedidos-agente/:pedidoId/avisar` | `C4` |
 
-`POST …/agentes/:agentId/impacto` e `POST …/skills/:skillName/impacto` são prévias e não gravam; são as duas isenções declaradas no teste e ficam fora da matriz de escrita. As rotas de leitura e as de `/api/chat/*` e webhooks públicos também ficam fora de `/api/admin/*`.
+`POST …/agentes/:agentId/impacto` e `POST …/skills/:skillName/impacto` são prévias e não gravam; são as duas isenções declaradas no teste e ficam fora da matriz de escrita. As rotas de leitura e as de `/api/chat/*` e webhooks públicos também ficam fora de `/api/admin/*`; cada escrita dessas está declarada com o motivo no mesmo teste. O Playground nunca entrega pelo WhatsApp.
 
 ## Consequências e limites
 

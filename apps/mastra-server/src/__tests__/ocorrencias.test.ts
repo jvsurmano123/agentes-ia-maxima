@@ -17,6 +17,13 @@ const rotina = (dados: Partial<AgendamentoOrgRecord> = {}) =>
     ...dados,
   }) as AgendamentoOrgRecord;
 
+it("fuso adiantado: só libera horário que algum ciclo do relógio alcança", () => {
+  const noronha = "America/Noronha";
+  const fora = (cron: string) => horarioForaDaFaixaLiberavel(cron, noronha, noronha, em("12:00"));
+  expect(["0 7 * * *", "14 7 * * *", "15 7 * * *", "15 18 * * *"].map(fora)).toEqual([true, true, false, false]);
+  expect(horarioForaDaFaixaLiberavel("15 18 * * *", "America/Rio_Branco", "America/Rio_Branco", em("12:00"))).toBe(false);
+});
+
 describe("ocorrenciasEntre", () => {
   it("exclui o começo, inclui o fim e respeita dia da semana", () => {
     expect(ocorrenciasEntre("0 9 * * *", SP, em("09:00"), em("09:00", 18))).toEqual([em("09:00", 18)]);

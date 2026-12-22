@@ -112,6 +112,8 @@ export interface CobrancaResultado {
   enviadas: CobrancaEnvio[];
   /** Pessoas que ficaram para a próxima execução, pelo limite de pessoas ou de tempo. */
   adiadas: number;
+  /** Pessoas que saíram da lista durante a execução: ação concluída, repassada ou já cobrada, contato alterado. */
+  dispensadas: number;
   semContato: Array<{ planoId: string; acaoId: string; responsavel: string }>;
   /** `incerta`: o provedor não confirmou; a mensagem pode ter chegado e não se repete hoje. */
   falhas: Array<{ planoId: string; acaoId: string; erro: string; incerta?: true }>;
@@ -132,7 +134,9 @@ function normalizar(s: string | undefined | null): string {
 
 function digitos(s: string | undefined | null): string | undefined {
   const d = (s ?? "").replace(/\D/g, "");
-  return /^\d{10,15}$/.test(d) ? d : undefined;
+  // Sem o 55 na frente (DDD + número), o mesmo telefone pareceria de outra pessoa.
+  const comPais = /^[1-9]\d{9,10}$/.test(d) ? `55${d}` : d;
+  return /^\d{12,15}$/.test(comPais) ? comPais : undefined;
 }
 
 export interface Destinatario {
@@ -143,7 +147,10 @@ export interface Destinatario {
 function telefoneDe(pessoa: { nome: string; usuarioId?: string; telefone?: string } | undefined, usuarios: readonly UsuarioRecord[]): string | undefined {
   if (!pessoa) return undefined;
   const doNome = usuarios.filter((x) => normalizar(x.nome) === normalizar(pessoa.nome));
-  const u = usuarios.find((x) => x.id === pessoa.usuarioId) ?? doNome.find((x) => x.ativo) ?? doNome[0];
+  const ativos = doNome.filter((x) => x.ativo);
+  const u = usuarios.find((x) => x.id === pessoa.usuarioId) ?? ativos[0] ?? doNome[0];
+  // Duas pessoas com o mesmo nome e nada que diga qual é: melhor não enviar do que errar.
+  if (!pessoa.usuarioId && !pessoa.telefone && ativos.length > 1) return undefined;
   const telefone = digitos(pessoa.telefone) ?? digitos(u?.telefoneWhatsapp);
   // Quem foi desativado no cadastro não recebe, nem pelo telefone anotado na ficha ou na ação.
   const desativada = u?.ativo === false || usuarios.some((x) => !x.ativo && digitos(x.telefoneWhatsapp) === telefone);
@@ -262,6 +269,29 @@ interface Pessoa {
 const ultimaCobrancaDaAcao = (item: AcaoParaCobrar): string => item.acao.cobrancas.filter((c) => c.resultado !== "falhou").at(-1)?.em ?? "";
 const porTempoSemCobranca = (a: AcaoParaCobrar, b: AcaoParaCobrar) => ultimaCobrancaDaAcao(a).localeCompare(ultimaCobrancaDaAcao(b));
 
+/** Uma entrada por telefone: quem é responsável por umas ações e superior em outras recebe uma mensagem só. */
+function agruparPorPessoa(pendentes: readonly AcaoParaCobrar[], ficha: FichaOrganizacao | null, usuarios: readonly UsuarioRecord[]) {
+  const pessoas = new Map<string, Pessoa>();
+  const semContato: CobrancaResultado["semContato"] = [];
+  const pessoaDe = (dest: Destinatario): Pessoa => {
+    let p = pessoas.get(dest.telefone);
+    if (!p) pessoas.set(dest.telefone, (p = { dest, proprias: [], daEquipe: [] }));
+    return p;
+  };
+  for (const item of pendentes) {
+    const { responsavel, superior, responsavelFalaComIa } = resolverDestinatarios(item, ficha, usuarios);
+    const cobraResponsavel = responsavelFalaComIa && responsavel !== null;
+    const avisaSuperior = (!cobraResponsavel || item.escalar) && superior !== null && superior.telefone !== responsavel?.telefone;
+    if (!cobraResponsavel && !avisaSuperior) {
+      semContato.push({ planoId: item.plano.id, acaoId: item.acao.id, responsavel: item.acao.quem.nome });
+      continue;
+    }
+    if (cobraResponsavel) pessoaDe(responsavel).proprias.push(item);
+    if (avisaSuperior) pessoaDe(superior).daEquipe.push({ item, motivo: cobraResponsavel ? "escalada" : "nao_fala_com_ia" });
+  }
+  return { pessoas, semContato };
+}
+
 /** O que cabe na mensagem: até 5, com lugar garantido para a equipe quando há os dois tipos. */
 function escolherAcoes(p: Pessoa): Pick<Pessoa, "proprias" | "daEquipe"> {
   const proprias = [...p.proprias].sort(porTempoSemCobranca);
@@ -277,7 +307,7 @@ export async function executarCobrancaPlanos(deps: CobrancaDeps, input: Cobranca
   const { org, ficha } = await carregarFicha(store, orgId);
   const timeZone = input.timezone ?? fusoDaOrganizacao(org?.parametrosMetodologia);
   const hoje = hojeNoFuso(input.agora, timeZone);
-  const resultado: CobrancaResultado = { hoje, pendentes: 0, mensagens: 0, enviadas: [], adiadas: 0, semContato: [], falhas: [], semSessao: false };
+  const resultado: CobrancaResultado = { hoje, pendentes: 0, mensagens: 0, enviadas: [], adiadas: 0, dispensadas: 0, semContato: [], falhas: [], semSessao: false };
   if (!org) return resultado;
   const planos = await listarPlanos(store, orgId);
   const pendentes = acoesParaCobrar(planos, hoje, { timeZone });
@@ -290,34 +320,11 @@ export async function executarCobrancaPlanos(deps: CobrancaDeps, input: Cobranca
     resultado.semSessao = true;
     return resultado;
   }
-  const usuarios = await store.listUsuarios(orgId);
-  /** O contato lido agora, logo antes do envio, ainda é o mesmo? */
-  const contatoMudou = async (item: AcaoParaCobrar, escalada: boolean, telefone: string): Promise<boolean> => {
-    const { ficha: fichaAtual } = await carregarFicha(store, orgId);
-    const atual = resolverDestinatarios(item, fichaAtual, await store.listUsuarios(orgId));
-    return (escalada ? atual.superior : atual.responsavel)?.telefone !== telefone;
-  };
   const autor: AutorEvento = { correlationId: input.correlationId, userId: input.userId, agentId: input.agentId, nome: "Cobrança automática" };
   const chatPrivado = deps.chatPrivado ?? ((telefone: string) => `${telefone}@c.us`);
 
-  // Uma entrada por telefone: quem é responsável por umas ações e superior em outras recebe uma mensagem só.
-  const pessoas = new Map<string, Pessoa>();
-  const pessoaDe = (dest: Destinatario): Pessoa => {
-    let p = pessoas.get(dest.telefone);
-    if (!p) pessoas.set(dest.telefone, (p = { dest, proprias: [], daEquipe: [] }));
-    return p;
-  };
-  for (const item of pendentes) {
-    const { responsavel, superior, responsavelFalaComIa } = resolverDestinatarios(item, ficha, usuarios);
-    const cobraResponsavel = responsavelFalaComIa && responsavel !== null;
-    const avisaSuperior = (!cobraResponsavel || item.escalar) && superior !== null && superior.telefone !== responsavel?.telefone;
-    if (!cobraResponsavel && !avisaSuperior) {
-      resultado.semContato.push({ planoId: item.plano.id, acaoId: item.acao.id, responsavel: item.acao.quem.nome });
-      continue;
-    }
-    if (cobraResponsavel) pessoaDe(responsavel).proprias.push(item);
-    if (avisaSuperior) pessoaDe(superior).daEquipe.push({ item, motivo: cobraResponsavel ? "escalada" : "nao_fala_com_ia" });
-  }
+  const { pessoas, semContato } = agruparPorPessoa(pendentes, ficha, await store.listUsuarios(orgId));
+  resultado.semContato = semContato;
 
   // Quem está há mais tempo sem ser cobrado vem primeiro; quem nunca foi, antes de todos. Tentativa que
   // falhou também conta aqui: um número com defeito não segura a vez dos outros.
@@ -353,16 +360,38 @@ export async function executarCobrancaPlanos(deps: CobrancaDeps, input: Cobranca
     return participacoes.some((x) => x.grupoId === grupo.id) ? grupo : null;
   };
 
-  for (const [indice, p] of daVez.entries()) {
+  /**
+   * A lista desta pessoa como está agora: o ciclo leva minutos, e nesse tempo a ação pode ser concluída,
+   * repassada ou cobrada por outra rotina. As cobranças desta mesma execução não contam, senão a do
+   * responsável tiraria a ação da mensagem do superior.
+   */
+  const relerPessoa = async (p: Pessoa): Promise<Pessoa | undefined> => {
+    if (input.simular) return p;
+    const desta = input.agora.toISOString();
+    const [atual, planosAgora, usuarios] = await Promise.all([carregarFicha(store, orgId), listarPlanos(store, orgId), store.listUsuarios(orgId)]);
+    const semEsta = planosAgora.map((plano) => ({
+      ...plano,
+      acoes: plano.acoes.map((a) => ({ ...a, cobrancas: a.cobrancas.filter((c) => c.em !== desta) })),
+    }));
+    return agruparPorPessoa(acoesParaCobrar(semEsta, hoje, { timeZone }), atual.ficha, usuarios).pessoas.get(p.dest.telefone);
+  };
+
+  for (const [indice, daLista] of daVez.entries()) {
     if (deps.haTempo?.() === false) {
       resultado.adiadas += daVez.length - indice;
       break;
     }
+    const p = await relerPessoa(daLista);
+    if (!p) {
+      resultado.dispensadas += 1;
+      continue;
+    }
     const { dest } = p;
     const { proprias, daEquipe } = escolherAcoes(p);
     const total = p.proprias.length + p.daEquipe.length;
-    const listadas = [...proprias.map((item) => ({ item, escalada: false })), ...daEquipe.map(({ item }) => ({ item, escalada: true }))];
-    const itens = listadas.map(({ item, escalada }) => ({ planoId: item.plano.id, acaoId: item.acao.id, escalada }));
+    const itens = [...proprias.map((item) => ({ item, escalada: false })), ...daEquipe.map(({ item }) => ({ item, escalada: true }))].map(
+      ({ item, escalada }) => ({ planoId: item.plano.id, acaoId: item.acao.id, escalada }),
+    );
     let registrada = false;
     const registrar = async (situacao: ResultadoCobranca) => {
       if (input.simular) return;
@@ -370,9 +399,6 @@ export async function executarCobrancaPlanos(deps: CobrancaDeps, input: Cobranca
       registrada = true;
     };
     try {
-      if (!input.simular && (await contatoMudou(listadas[0]!.item, listadas[0]!.escalada, dest.telefone))) {
-        throw new Error("O contato mudou durante a execução.");
-      }
       const grupo = await grupoDaMensagem(dest.telefone, proprias, daEquipe);
       const mensagem = {
         ...(grupo
@@ -411,6 +437,7 @@ export function resumoCobranca(r: CobrancaResultado): string {
   const emGrupo = r.enviadas.filter((e) => e.grupo).length;
   if (emGrupo > 0) partes.push(`${emGrupo} no grupo da área`);
   if (r.adiadas > 0) partes.push(`${r.adiadas} pessoa(s) ficam para a próxima execução`);
+  if (r.dispensadas > 0) partes.push(`${r.dispensadas} pessoa(s) saíram da lista durante a execução`);
   if (r.semContato.length > 0) partes.push(`sem contato: ${r.semContato.map((s) => s.responsavel).join(", ")}`);
   const incertas = r.falhas.filter((f) => f.incerta).length;
   if (incertas > 0) partes.push(`${incertas} sem confirmação do WhatsApp (podem ter chegado; não se repetem hoje)`);

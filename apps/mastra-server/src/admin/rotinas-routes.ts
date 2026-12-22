@@ -25,7 +25,7 @@ import type { BodyReader } from "./product-routes.js";
 import { requireNivel } from "./require-nivel.js";
 
 const RECUSA_DO_CLIQUE: Record<string, string> = {
-  em_execucao: "Esta rotina já está em execução. Espere terminar antes de executar de novo.",
+  em_execucao: "Esta rotina, ou outra cobrança desta Organização, já está em execução. Espere terminar antes de executar de novo.",
   ja_executada: "Esta rotina acabou de ser executada. Confira o resultado antes de executar de novo.",
 };
 
@@ -176,7 +176,7 @@ export function registerRotinasRoutes(
       if (modoEnvio !== "bloqueada") {
         const org = await requireOrg(orgId);
         if (horarioForaDaFaixaLiberavel(rotina.cronExpr, rotina.timezone, fusoDaOrganizacao(org.parametrosMetodologia), now())) {
-          throw new GovernanceError("ENTRADA_INVALIDA", "Só dá para liberar rotina com horário entre 7h00 e 18h15 no fuso da Organização.");
+          throw new GovernanceError("ENTRADA_INVALIDA", "Só dá para liberar rotina com horário entre 7h00 e 18h15 no fuso da Organização e a partir de 6h15 no horário de Brasília.");
         }
       }
       const ag = await store.alterarModoEnvioAgendamento(orgId, rotina.id, modoEnvio, autorDaMudanca(c), {

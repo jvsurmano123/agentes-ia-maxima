@@ -12,6 +12,7 @@ import { getAgentDefinition } from "../hierarchy/catalog.js";
 import { defaultTrainingConfigFor } from "../hierarchy/default-training.js";
 import {
   acoesParaCobrar,
+  atualizarAcao,
   createMetodologiaTools,
   EnvioNaoAutorizadoError,
   executarCobrancaPlanos,
@@ -21,6 +22,7 @@ import {
   renderContextoOrganizacao,
   renderIdentidade,
   renderQuemFala,
+  resolverDestinatarios,
   resumoCobranca,
 } from "../metodologia/index.js";
 
@@ -588,6 +590,47 @@ describe("Cobrança ativa", () => {
         expect(new Set(chats).size).toBe(2);
       });
 
+      it("ação concluída ou repassada durante a execução sai da mensagem", async () => {
+        for (const [n, fone] of [["Bia", "5565900000182"], ["Ana", "5565900000183"], ["Caio", "5565900000184"]] as const) await pessoa(n, fone, { reportaA: undefined });
+        await plano("Plano A", [...acoes("Ana", 1), ...acoes("Bia", 3)]);
+        const [p] = await listarPlanos(fx.store, fx.org);
+        const daBia = p!.acoes.filter((a) => a.quem.nome === "Bia").map((a) => a.id);
+        const autor = { correlationId: "c", userId: null, agentId: null, nome: "Teste" };
+        const enviados: Enviada[] = [];
+        await executar(D(18), async (m, antesDeSair) => {
+          await antesDeSair();
+          enviados.push(m);
+          if (enviados.length > 1) return;
+          await atualizarAcao(fx.store, fx.org, p!.id, daBia[0]!, { status: "concluida" }, autor, D(18));
+          await atualizarAcao(fx.store, fx.org, p!.id, daBia[1]!, { quem: { nome: "Caio" } }, autor, D(18));
+        });
+        expect(enviados.map((m) => m.chatId)).toEqual(["5565900000183@c.us", "5565900000182@c.us"]);
+        expect(enviados[1]!.text).toContain("Ação 3 de Bia");
+        expect(enviados[1]!.text).not.toMatch(/Ação [12] de Bia/);
+      });
+
+      it("o mesmo telefone com e sem o 55 é uma pessoa; dois ativos com o mesmo nome não recebem no palpite", async () => {
+        await pessoa("Bia", "5565900000182", { reportaA: undefined });
+        await exec(
+          "registrar_plano_acao",
+          {
+            titulo: "Plano A",
+            problema: "Meta não atingida",
+            acoes: ["5565900000182", "65900000182"].map((telefone, i) => ({ oQue: `Ação ${i + 1} de Bia`, quem: { nome: "Bia", telefone }, quando: "2026-12-18", prioridade: "media" })),
+            confirmado: true,
+          },
+          gerente(),
+        );
+        expect((await cobrar(D(18))).enviados.map((e) => e.chatId)).toEqual(["5565900000182@c.us"]);
+        for (const telefoneWhatsapp of ["5565900000191", "5565900000192"]) await fx.store.createUsuario(fx.org, { nome: "João Silva", telefoneWhatsapp });
+        const [homonimo] = acoesParaCobrar(await listarPlanos(fx.store, fx.org), "2026-12-19");
+        const item = { ...homonimo!, acao: { ...homonimo!.acao, quem: { nome: "João Silva" } } };
+        const usuarios = await fx.store.listUsuarios(fx.org);
+        expect(resolverDestinatarios(item, null, usuarios).responsavel).toBeNull();
+        const comId = { ...item, acao: { ...item.acao, quem: { nome: "João Silva", usuarioId: usuarios.find((u) => u.telefoneWhatsapp.endsWith("192"))!.id } } };
+        expect(resolverDestinatarios(comId, null, usuarios).responsavel?.telefone).toBe("5565900000192");
+      });
+
       it("quem foi desativado não recebe, nem se isso acontecer durante a execução", async () => {
         const [bia, ana] = await Promise.all(
           [["Bia", "5565900000182"], ["Ana", "5565900000183"]].map(([nome, telefoneWhatsapp]) => fx.store.createUsuario(fx.org, { nome: nome!, telefoneWhatsapp: telefoneWhatsapp! })),
@@ -600,7 +643,7 @@ describe("Cobrança ativa", () => {
           await fx.store.updateUsuario(fx.org, (m.chatId.startsWith("5565900000182") ? ana : bia)!.id, { ativo: false });
         });
         expect(chats).toHaveLength(1);
-        expect(r.falhas).toMatchObject([{ erro: "O contato mudou durante a execução." }]);
+        expect(r).toMatchObject({ dispensadas: 1, falhas: [] });
         const seguinte = await executar(D(19), async (m) => void chats.push(m.chatId));
         expect(seguinte.semContato).toHaveLength(1);
         expect(new Set(chats).size).toBe(1);

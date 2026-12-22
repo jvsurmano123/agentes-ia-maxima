@@ -927,7 +927,7 @@ describe("@maxima/mastra-server", () => {
 
     it("POST /api/chat/simulate exige Bearer e não envia pelo WhatsApp", async () => {
       const app = createApp(h.runtime);
-      const body = JSON.stringify({ senderPhone: PHONES.bruno, text: "Qual a posição de caixa e o saldo hoje?", sessionId: "maxima-interno" });
+      const body = JSON.stringify({ senderPhone: PHONES.bruno, text: "Qual a posição de caixa e o saldo hoje?", sessionId: "maxima-interno", deliver: true });
       expect((await app.request("/api/chat/simulate", { method: "POST", body })).status).toBe(401);
       const res = await app.request("/api/chat/simulate", { method: "POST", headers: { ...ADMIN, "content-type": "application/json" }, body });
       expect(res.status).toBe(200);

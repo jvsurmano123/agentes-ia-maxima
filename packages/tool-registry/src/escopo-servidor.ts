@@ -30,10 +30,15 @@ const FAMILIAS: Readonly<Record<string, Familia>> = {
   organisation: "organizacao", organisations: "organizacao", org: "organizacao", orgs: "organizacao",
   tenant: "organizacao", tenants: "organizacao",
 };
+/** Podem ser outra coisa (a propriedade de um filtro, a empresa citada num texto): só contam junto de um id ou código. */
+const COM_ID: Readonly<Record<string, Familia>> = {
+  propriedade: "fazenda", propriedades: "fazenda", filial: "fazenda", filiais: "fazenda",
+  empresa: "organizacao", empresas: "organizacao", company: "organizacao", companies: "organizacao", produtor: "organizacao", produtores: "organizacao",
+};
 const NOMES = Object.keys(FAMILIAS).sort((a, b) => b.length - a.length).join("|");
 const IDENTIFICADOR = new Set(["id", "ids", "uuid", "uuids"]);
 const ROTULO = new Set(["nome", "name", "slug", "codigo", "cod", "code", "key"]);
-const NEUTRO = new Set(["p", "x", "in", "target", "current"]);
+const NEUTRO = new Set(["p", "x", "in", "target", "current", "origem", "destino", "source", "destination", "from", "to"]);
 /** Tudo junto, sem separador: `fazendaid`, `pfazendaid`, `idfazenda`. */
 const JUNTO = new RegExp(`^(?:p|x)?(id|cod|codigo|nome)?(${NOMES})(ids?|uuids?|slug|nome|name|codigo|code)?$`);
 
@@ -58,6 +63,13 @@ function lerNome(nome: string): NomeDeTenant | null {
     const vizinhoId = [partes[posicao - 1], partes[posicao + 1]].some((p) => p !== undefined && IDENTIFICADOR.has(p));
     if (vizinhoId || resto.every((p) => IDENTIFICADOR.has(p) || ROTULO.has(p) || NEUTRO.has(p))) {
       return { familia: FAMILIAS[partes[posicao]!]!, identificador: vizinhoId || !resto.some((p) => ROTULO.has(p)) };
+    }
+  }
+  const comId = partes.findIndex((p) => Object.hasOwn(COM_ID, p));
+  if (comId >= 0) {
+    const resto = partes.filter((_, i) => i !== comId);
+    if (resto.some((p) => IDENTIFICADOR.has(p) || /^cod(?:igo|e)?$/.test(p)) && resto.every((p) => IDENTIFICADOR.has(p) || ROTULO.has(p) || NEUTRO.has(p))) {
+      return { familia: COM_ID[partes[comId]!]!, identificador: resto.some((p) => IDENTIFICADOR.has(p)) };
     }
   }
   for (const candidato of [plano(nome), ...partes]) {
@@ -96,10 +108,14 @@ export function idGenericoEhTenant(recurso: string, campos: readonly string[]): 
 // Texto que carrega um filtro de tenant (query, SQL, PostgREST, JSON serializado)
 // ---------------------------------------------------------------------------
 /** Campo que leva uma consulta ou filtro escrito pelo modelo: nele, qualquer menção a tenant é recusada. */
-const CAMPO_DE_CONSULTA = /sql|quer(?:y|ies)|consulta|filt(?:er|ro)|where|condic|condition|criteri|expres|statement|comando|graphql|^(?:q|gql|cql|jql|select|order|orderby|search|busca|and|or|on)$/;
+const CAMPO_DE_CONSULTA = /sql|quer(?:y|ies)|consulta|filt(?:er|ro)|where|^condic(?:ao|oes)$|condition|criteri|expres|statement|comando|graphql|^(?:q|gql|cql|jql|select|order|orderby|and|or|on)$/;
 const MENCAO_EM_CONSULTA = /fazenda|tenant|organi[sz]a(?:cao|coes|tion)|(?:^|[^a-z])(?:farms?|orgs?)(?:$|[^a-z]|ids?(?:$|[^a-z])|uuids?(?:$|[^a-z]))/;
 /** Texto escrito como consulta, em qualquer campo. */
-const PARECE_CONSULTA = /\b(?:select|where|having|join|union)\b|[=<>{}]|\.(?:eq|neq|in|not|is|like|ilike|gte?|lte?)\./;
+const PARECE_CONSULTA = /\b(?:select|where|having|join|union)\b|[{}]|\.(?:eq|neq|in|not|is|like|ilike|gte?|lte?)\./;
+/** `fazenda=22`, `fazenda:"x"`: filtro colado. "Meta da fazenda = 1,2" e "peso da fazenda > 480" são texto. */
+const FILTRO_COLADO = /(?:^|[^a-z0-9])(?:fazendas?|farms?|tenants?|orgs?|organi[sz]a(?:cao|coes|tions?))(?:[=:]|[<>!]=?)[^\s=]/;
+/** Endereço que aponta para uma fazenda: `/fazendas/22/animais`. */
+const CAMINHO_DE_TENANT = /^(?:https?:\/\/[^/]+)?\/(?:.*\/)?(?:fazendas?|farms?|tenants?|orgs?|organi[sz]a(?:cao|coes|tions?))\/[^/?\s]+/;
 /** Instrução SQL ou GraphQL inteira. */
 const INSTRUCAO_LIVRE = /^[\s(;]*(?:select|with|insert|update|delete|merge|call|exec(?:ute)?|explain|truncate|drop|alter|create)\b[\s\S]*\b(?:from|into|set|select|table|function|procedure)\b|^[\s(;]*(?:query|mutation)\b[^{]*\{/;
 
@@ -130,6 +146,7 @@ function textoEscolheTenant(texto: string, consulta: boolean): boolean {
   }
   const normal = semAcento(lido).toLowerCase();
   if ((consulta || PARECE_CONSULTA.test(normal)) && MENCAO_EM_CONSULTA.test(normal)) return true;
+  if (FILTRO_COLADO.test(normal) || CAMINHO_DE_TENANT.test(normal.trim())) return true;
   // Em texto comum, "fazenda" passa; o nome de um campo (`fazenda_id`, `organizationId`) não.
   return (semAcento(lido).match(/[\p{L}\p{N}_-]+/gu) ?? []).some((palavra) => !Object.hasOwn(FAMILIAS, plano(palavra)) && ehArgumentoDeTenant(palavra));
 }

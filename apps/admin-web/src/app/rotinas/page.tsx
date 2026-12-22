@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   CalendarClock,
   ChevronDown,
@@ -123,9 +123,13 @@ export default function RotinasPage() {
   const [bloqueando, setBloqueando] = useState<Set<string>>(() => new Set());
   const [simulacao, setSimulacao] = useState<{ agendamento: AgendamentoResponse; data: SimularAgendamentoResponse } | null>(null);
 
+  const ultimoPedido = useRef(0);
   const carregar = useCallback(async () => {
+    const pedido = ++ultimoPedido.current;
     setCarregando(true);
     const resposta = await api.listAgendamentos(orgId);
+    // Trocou de Organização ou pediu de novo: a resposta antiga não vale mais.
+    if (pedido !== ultimoPedido.current) return;
     if (resposta.ok) {
       setAgendamentos(resposta.data);
       setErroLista(null);
@@ -139,6 +143,7 @@ export default function RotinasPage() {
     // Trocar de Organização fecha o que estava aberto sobre uma Rotina da anterior.
     setPreviaId(null);
     setConfirmandoExecucao(null);
+    setAgendamentos(null);
     void carregar();
   }, [carregar]);
 
@@ -265,8 +270,8 @@ export default function RotinasPage() {
       return;
     }
     substituir(atualizada);
-    if (modo === "real") toast.success("Envio liberado", "Só sai sozinha se a trava geral do servidor estiver ligada para envio.");
-    else toast.success("Rotina em simulação", "No horário, roda sem enviar.");
+    if (modo === "real") toast.success("Envio liberado", "Só sai sozinha com a trava geral do servidor e a proteção de envio da Organização ligadas.");
+    else toast.success("Rotina em simulação", "No horário, roda sem enviar, se a trava geral permitir.");
   }
 
   async function simular(agendamento: AgendamentoResponse) {
@@ -302,7 +307,7 @@ export default function RotinasPage() {
 
   const destinoDe = (agendamento: AgendamentoResponse) => resumoDestino(agendamento.payload, { grupos: gruposArea, pessoas });
   const emPrevia = previaId ? agendamentos?.find((item) => item.id === previaId) : undefined;
-  const algumaLiberada = (agendamentos ?? []).some((item) => item.modoEnvio === "real");
+  const algumaLiberada = (agendamentos ?? []).some((item) => item.modoEnvio !== "bloqueada");
 
   const linha = (agendamento: AgendamentoResponse) => {
     const rodando = executando.has(agendamento.id);

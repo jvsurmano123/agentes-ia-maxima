@@ -232,6 +232,25 @@ function contrato(nome: string, obter: () => GovernanceStore) {
         expect(rs.filter((r) => !r.ok).every((r) => !r.ok && r.motivo === "em_execucao")).toBe(true);
       });
 
+      it("cobranças da mesma Organização não rodam juntas; a que esperou continua valendo", async () => {
+        const cobranca = { rotina: "cobranca_plano_acao" };
+        const [a, b, comum] = [await criar(cobranca), await criar(cobranca), await criar()];
+        const vizinha = await criar(cobranca, "real", outraOrg);
+        const rs = await Promise.all([automatica(a.id), automatica(b.id)]);
+        expect(rs.filter((r) => r.ok)).toHaveLength(1);
+        expect(rs.find((r) => !r.ok)).toEqual({ ok: false, motivo: "em_execucao" });
+        expect((await automatica(comum.id)).ok).toBe(true);
+        expect((await store.reservarExecucaoRotina(outraOrg, vizinha.id, { origem: "manual", modo: "real", previstaEm: null, correlationId: "v", agora: min(1) })).ok).toBe(true);
+        const primeira = rs.find((r) => r.ok) as Extract<Awaited<ReturnType<typeof automatica>>, { ok: true }>;
+        const outra = primeira.rotina.id === a.id ? b.id : a.id;
+        await store.finalizarExecucaoRotina(org, primeira.execucao.id, "concluida", min(2));
+        const segunda = await reservada(automatica(outra, { agora: min(3) }));
+        // Se a segunda cair, a primeira não fica presa a ela.
+        const venceu = new Date(min(3).getTime() + RESERVA_ROTINA_MS);
+        expect((await manual(primeira.rotina.id, { agora: venceu, pedidoEm: venceu, previstaEm: null })).ok).toBe(true);
+        expect(await store.autorizarEnvioRotina(org, segunda.execucao.id, venceu)).toBe(false);
+      });
+
       it("ocorrência encerrada não volta, nem para um clique que chegou antes do fim", async () => {
         const ag = await criar();
         const r = await reservada(automatica(ag.id));

@@ -421,16 +421,17 @@ export function createApp(runtime: MaximaRuntime, options: CreateAppOptions = {}
     await next();
   });
 
+  // O Playground é conversa de teste: nada sai pelo WhatsApp, peça o que pedir o corpo.
   // Playground Multi-Persona: resposta completa com Raio-X (PlaygroundSimulateResponse).
   app.post("/api/chat/simulate", async (c) => {
-    const input = await body(c, SimulateChatSchema);
+    const input = { ...(await body(c, SimulateChatSchema)), deliver: false };
     return c.json(await runtime.simulateChat(input));
   });
 
   // Playground ao vivo: NDJSON (um `PlaygroundStreamEvent` por linha) terminando em `final`.
   // Auth e validação do corpo acontecem ANTES do stream (erros 4xx continuam JSON).
   app.post("/api/chat/simulate/stream", async (c) => {
-    const input = await body(c, SimulateChatSchema);
+    const input = { ...(await body(c, SimulateChatSchema)), deliver: false };
     const gravador = gravadorDeTurno(store, input, operadorDe(c));
     c.header("content-type", `${PLAYGROUND_STREAM_CONTENT_TYPE}; charset=utf-8`);
     c.header("cache-control", "no-store");

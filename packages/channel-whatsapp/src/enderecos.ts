@@ -20,6 +20,9 @@ export function isBlockedAddress(address: string): boolean {
   let ip = address.trim().toLowerCase().replace(/^\[|\]$/g, "");
   const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(ip);
   if (mapped) ip = mapped[1]!;
+  // O mesmo endereço em hexadecimal, como o leitor de URL o escreve.
+  const hex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(ip);
+  if (hex) ip = [hex[1]!, hex[2]!].flatMap((p) => [Number.parseInt(p, 16) >> 8, Number.parseInt(p, 16) & 255]).join(".");
   if (isIP(ip) === 4) {
     const n = ipv4ToInt(ip);
     if (n === null) return true;

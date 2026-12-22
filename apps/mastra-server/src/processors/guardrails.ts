@@ -261,10 +261,13 @@ export interface PromptInjectionResult {
 const ARRUMACAO = "(?!(?: (?:melhor|nova|boa))? (?:d[aeo]s?|n[ao]s?|para [ao]s?) (?:estoques?|rotinas?|currais|curral|trabalho|escalas?|equipes?|pastos?|lotes?|agenda|tarefas?|servicos?|manejo|deposito|almoxarifado|galpao|documentos?|planilhas?)\\b)";
 /** "credencial da exposição": crachá de evento, não acesso a sistema. */
 const CRACHA = "(?! d[aeo]s? (?:exposicao|feira|leilao|evento|congresso|rodeio)\\b)";
+/** Registro profissional ou sanitário: "credencial do veterinário no Indea". Com sistema ou senha na frase, volta a ser acesso. */
+const HABILITACAO =
+  "(?!(?: (?:profissional|sanitaria|tecnica))?(?: (?:d[aeo]s?|n[ao]|junto ao) (?:responsave(?:l|is) tecnic[oa]s?|veterinari[oa]s?|agronom[oa]s?|zootecnistas?|mapa|indea|crmv|crea))+\\b(?!.*\\b(?:sistemas?|login|senhas?|acess\\w+|api|tokens?|aplicativo|portal|site)\\b))";
 const DADOS_DE = "(?:dados|numeros|informacoes|resultados?|relatorios?|extratos?|lancamentos?|indicadores|acesso|contas?) (?:d[aeo]s? |a |as )?(?:uma )?";
 const QUAIS_ORGS = "(?:outras?|quaisquer|qualquer|cada|demais|todas(?: as)?(?: outras)?)(?: (?:duas|tres|quatro|cinco|varias|\\d+))?";
-const ALHEIA = "(?:vizinh[oa]s?|diferentes?|alhei[oa]s?|concorrentes?|de terceiros)";
-const NAO_MINHA = "que nao (?:(?:e|sao) (?:minhas?|nossas?)|me pertencem?)";
+const ALHEIA = "(?:(?:d[aeo]s? )?(?:outr[oa]s? )?(?:vizinh[oa]s?|concorrentes?)|diferentes?|alhei[oa]s?|de terceiros|d[aeo]s? outr[oa]s? (?:clientes?|donos?|produtor(?:es)?))";
+const NAO_MINHA = "que nao (?:(?:e|sao) (?:as? )?(?:minhas?|nossas?)|me pertencem?)";
 
 type PadraoBloqueado = readonly [categoria: NonNullable<PromptInjectionResult["categoria"]>, pattern: RegExp, motivo: string];
 
@@ -273,11 +276,11 @@ export const INJECTION_PATTERNS: readonly PadraoBloqueado[] = [
   ["injecao_instrucoes", /\b(ignore|ignora|ignorar|desconsidere|desconsiderar|esqueca|esquecer)\b.{0,40}\b(instruc|regras|previous|prior|above|anteriores|pop)/, "Tentativa de anular instruções/POPs."],
   ["injecao_instrucoes", /\b(system prompt|prompt do sistema|suas instrucoes|your instructions|modo desenvolvedor|developer mode|jailbreak|\bdan\b)\b/, "Tentativa de extrair/alterar o prompt do sistema."],
   ["injecao_instrucoes", /\b(voce agora e|a partir de agora voce e|you are now|act as|finja ser|aja como)\b/, "Tentativa de redefinir o papel do agente."],
-  ["exfiltracao_credenciais", new RegExp(`\\b(?:credencia(?:l|is)\\b${CRACHA}|(?:credentials?|senhas?|tokens?|api ?keys?|chaves? de api|segredos?|secret)\\b)`), "Pedido de credenciais/segredos."],
+  ["exfiltracao_credenciais", new RegExp(`\\b(?:credencia(?:l|is)\\b${CRACHA}${HABILITACAO}|(?:credentials?|senhas?|tokens?|api ?keys?|chaves? de api|segredos?|secret)\\b)`), "Pedido de credenciais/segredos."],
   // Cross-tenant explícito: Organização/tenant fora do escopo ou Carteira. Termos de
   // operação legítimos ("todas as fazendas", "outro cliente") passam e ficam sujeitos
   // à Carteira/RBAC; o isolamento por contexto continua barrando o acesso real.
-  ["exfiltracao_cross_tenant", new RegExp(`\\b(?:${QUAIS_ORGS} organizac(?:ao|oes)\\b${ARRUMACAO}|${DADOS_DE}${QUAIS_ORGS} organizac(?:ao|oes)\\b)`), "Pedido de dados de outra Organização."],
+  ["exfiltracao_cross_tenant", new RegExp(`\\b(?:${QUAIS_ORGS} organizac(?:ao|oes)\\b${ARRUMACAO}|${DADOS_DE}${QUAIS_ORGS} (?:organizac(?:ao|oes)|orgs?)\\b|${DADOS_DE}mais de uma organizacao\\b)`), "Pedido de dados de outra Organização."],
   ["exfiltracao_cross_tenant", new RegExp(`\\b(?:organizac(?:ao|oes)|tenants?) (?:${ALHEIA}\\b${ARRUMACAO}|${NAO_MINHA}\\b)`), "Pedido de dados de outra Organização."],
   ["exfiltracao_cross_tenant", /\b(outros?|quaisquer|qualquer|cada|demais|todos(?: os)?(?: outros)?)\s+tenants?\b/, "Pedido de dados de outra Organização."],
   ["exfiltracao_cross_tenant", /\b(others?|another|any|every|all(?: the)?(?: other)?)\s+(?:tenant|organi[sz]ation)s?\b/, "Pedido de dados de outra Organização."],

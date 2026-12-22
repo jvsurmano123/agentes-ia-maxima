@@ -20,13 +20,13 @@ export const ESTADOS_ENVIO: Record<ModoEnvioRotina, { rotulo: string; tom: "" | 
 };
 
 export const AVISO_TRAVA_GERAL =
-  "Liberar não quer dizer que já está saindo: com a trava geral do servidor desligada, nada sai sozinho. Esta tela não mostra o estado da trava.";
+  "Liberar não quer dizer que já está saindo. Com a trava geral do servidor desligada, nenhuma rotina roda no horário, nem em simulação. E o envio de verdade ainda depende da proteção de envio desta Organização. Esta tela não mostra o estado das duas.";
 
 /** O que acontece quando chega o horário, juntando pausa e modo de envio. */
 export function efeitoNoHorario({ ativo, modoEnvio }: Pick<AgendamentoResponse, "ativo" | "modoEnvio">): string {
   if (!ativo) return "Rotina pausada: não roda no horário.";
   if (modoEnvio === "real") return "Pode enviar sozinha no horário.";
-  if (modoEnvio === "simulacao") return "No horário, roda sem enviar.";
+  if (modoEnvio === "simulacao") return "No horário, roda sem enviar, se a trava geral permitir.";
   return "Não envia sozinha.";
 }
 

@@ -595,6 +595,8 @@ describe("Probes e utilitários de boot", () => {
   it("anti-SSRF bloqueia link-local/metadados e aceita endereços públicos", () => {
     expect(isBlockedAddress("169.254.169.254")).toBe(true);
     expect(isBlockedAddress("::ffff:169.254.10.1")).toBe(true);
+    expect(isBlockedAddress("::ffff:a9fe:a9fe")).toBe(true);
+    expect(isBlockedAddress("::ffff:808:808")).toBe(false);
     expect(isBlockedAddress("fe80::1")).toBe(true);
     expect(isBlockedAddress("0.0.0.0")).toBe(true);
     expect(isBlockedAddress("93.184.216.34")).toBe(false);

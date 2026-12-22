@@ -235,7 +235,7 @@ export function PreviaRotinaDialog({
             {previa.mensagens.length > 0 ? (
               <>
                 <p className="text-sm text-2">
-                  {contarMensagens(previa.mensagens.length)} com os dados de agora. Nada foi enviado e este texto some ao fechar.
+                  {contarMensagens(previa.mensagens.length)} com os dados de agora. Nada foi enviado e este texto some ao fechar. Telefones e números muito longos aparecem escondidos só aqui.
                 </p>
                 <ol className="previa-lista">
                   {previa.mensagens.map((mensagem, indice) => (

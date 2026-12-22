@@ -103,9 +103,10 @@ describe("nomes que escolhem o tenant", () => {
   it.each([
     "fazenda_id", "p_fazenda_id", "fazendaId", "FAZENDA_ID", "FazendaID", "fazendaid", "idFazenda", "fazenda_ids", "filtro_fazenda_id", "fazenda_id_eq", "filter[fazenda_id]", "acao.fazendaId", "fazenda", "farmId",
     "organizationId", "organization_id", "ORGANIZATION-ID", "organisationId", "organizacao_id", "organização_id", "orgId", "org", "tenant", "tenantId", "X-Tenant-Id", "tenant_slug", "p_tenant_id", "targetOrganizationId",
+    "propriedade_id", "empresaId", "codigo_empresa", "filial_id", "produtor_id", "company_id", "fazendaOrigem", "fazenda_destino_id",
   ])("%s", (nome) => expect(ehArgumentoDeTenant(nome)).toBe(true));
 
-  it.each(["id", "produtoId", "organizar", "orgao", "total_fazendas", "area_da_fazenda", "fazenda.area", "p_ano", "clienteId", "morganId", "tenantry"])("não: %s", (nome) =>
+  it.each(["id", "produtoId", "organizar", "orgao", "total_fazendas", "area_da_fazenda", "fazenda.area", "p_ano", "clienteId", "morganId", "tenantry", "propriedade", "empresa", "empresa_transportadora", "nome_empresa"])("não: %s", (nome) =>
     expect(ehArgumentoDeTenant(nome)).toBe(false));
 });
 
@@ -273,6 +274,21 @@ describe("schema mostrado ao modelo", () => {
     expect(await chamar(tool, entrada)).toEqual({ ok: true });
     expect(enviados).toEqual([entrada]);
     expect(JSON.parse(schemaDe(tool))).toMatchObject(schema);
+  });
+
+  it.each([
+    [{ observacao: "Peso médio da fazenda > 480 kg" }, true],
+    [{ observacao: "Meta da fazenda = 1,2 @/mês" }, true],
+    [{ busca: "manejo de pasto em fazenda de cria" }, true],
+    [{ condicao_corporal: "boa na fazenda toda" }, true],
+    [{ observacao: "fazenda=outra" }, false],
+    [{ busca: "fazenda_id = 22" }, false],
+    [{ caminho: "/fazendas/22/animais" }, false],
+    [{ condicao: "fazenda igual a outra" }, false],
+  ])("%j: passa? %s", async (livre, passa) => {
+    const { tool, enviados } = await mcp({ escopo: { fazenda_id: FAZENDA } });
+    await chamar(tool, { ano: 2026, livre });
+    expect(enviados).toHaveLength(passa ? 1 : 0);
   });
 
   it("texto comum que fala de fazenda passa", async () => {

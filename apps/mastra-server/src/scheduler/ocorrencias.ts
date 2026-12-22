@@ -12,6 +12,8 @@ export const JANELA_ATRASO_MS = 45 * MINUTO;
 export const FAIXA_ENVIO = { inicio: 7 * 60, fim: 19 * 60 } as const;
 /** Horários que podem ser liberados: 7h00 às 18h15 (18h15 + 45 min de atraso = 19h). */
 export const FAIXA_LIBERAVEL = { inicio: 7 * 60, fim: 18 * 60 + 15 } as const;
+/** O relógio externo acorda das 7h às 20h45 de Brasília (`vercel.json`). */
+export const RELOGIO = { fuso: "America/Sao_Paulo", inicio: 7 * 60, fim: 20 * 60 + 45 } as const;
 /** Até onde olhar para trás ao contar ocorrências perdidas. */
 const RETROSPECTO_MS = 7 * 24 * 60 * MINUTO;
 
@@ -88,16 +90,19 @@ export function ocorrenciaDoClique(rotina: AgendamentoOrgRecord, agora: Date): D
   return proxima && zonedParts(proxima, rotina.timezone).day === hoje ? proxima : null;
 }
 
-/** Algum horário da rotina cai fora de 7h00–18h15 no fuso da Organização? */
+/** Algum horário da rotina cai fora de 7h00–18h15 no fuso da Organização, ou sem nenhum ciclo do relógio na janela de atraso? */
 export function horarioForaDaFaixaLiberavel(expr: string, fuso: string, fusoDaOrg: string, agora: Date): boolean {
   const cron = parseCron(expr);
   // Horário de verão muda a diferença entre fusos: confere agora e daqui a seis meses.
   return [agora, new Date(agora.getTime() + 182 * 24 * 60 * MINUTO)].some((ref) => {
     const diferenca = minutoDoDia(ref, fusoDaOrg) - minutoDoDia(ref, fuso);
+    const doRelogio = minutoDoDia(ref, RELOGIO.fuso) - minutoDoDia(ref, fuso);
     for (const hora of cron.hours) {
       for (const minuto of cron.minutes) {
         const local = (hora * 60 + minuto + diferenca + 2 * 1440) % 1440;
         if (local < FAIXA_LIBERAVEL.inicio || local > FAIXA_LIBERAVEL.fim) return true;
+        const brasilia = (hora * 60 + minuto + doRelogio + 2 * 1440) % 1440;
+        if (brasilia < RELOGIO.inicio - JANELA_ATRASO_MS / MINUTO || brasilia > RELOGIO.fim) return true;
       }
     }
     return false;

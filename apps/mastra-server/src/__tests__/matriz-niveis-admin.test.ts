@@ -140,6 +140,17 @@ const ISENTAS: Readonly<Record<string, string>> = {
   [`POST ${O}/skills/:skillName/impacto`]: "prévia de impacto no Modelo Fazenda: só lê",
 };
 
+/** Escritas fora de `/api/admin`: cada uma com o motivo de não ter nível. Rota nova falha até ser declarada. */
+const FORA_DO_ADMIN: Readonly<Record<string, string>> = {
+  "POST /api/chat/simulate": "Playground: conversa de teste, nunca entrega pelo WhatsApp",
+  "POST /api/chat/simulate/stream": "Playground: conversa de teste, nunca entrega pelo WhatsApp",
+  "PATCH /api/chat/conversas/:id": "Playground: cada operador só alcança as próprias conversas de teste",
+  "DELETE /api/chat/conversas/:id": "Playground: cada operador só alcança as próprias conversas de teste",
+  "POST /webhooks/whatsapp": "provedor de WhatsApp: segredo próprio, sem operador",
+  "POST /webhooks/evolution": "provedor de WhatsApp: segredo próprio, sem operador",
+  "POST /webhooks/waha": "provedor de WhatsApp: segredo próprio, sem operador",
+};
+
 const PREFIXO = "/api/admin";
 const VERBOS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 /** `GET` que provoca efeito fora do Admin: entra na matriz como as escritas. */
@@ -158,6 +169,12 @@ function caminho(l: Linha, ids: Ids): { metodo: string; url: string } {
   const url = rota.replace(/:(\w+)/g, (_, p: string) => encodeURIComponent(p === "id" ? ids[l.id!] : ids[p as keyof Ids]));
   return { metodo, url: `${PREFIXO}${url}` };
 }
+
+it("toda escrita fora de /api/admin está declarada com o motivo", async () => {
+  const { app } = await criarInstancia(novoStore());
+  const fora = app.routes.filter((r) => VERBOS.has(r.method) && !r.path.startsWith(PREFIXO)).map((r) => `${r.method} ${r.path}`);
+  expect([...new Set(fora)].sort()).toEqual(Object.keys(FORA_DO_ADMIN).sort());
+});
 
 describe("Matriz de níveis das escritas do Admin (ADR-0023)", () => {
   let store: InMemoryGovernanceStore;

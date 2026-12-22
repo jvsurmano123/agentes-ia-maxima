@@ -314,6 +314,28 @@ function contrato(nome: string, criarStores: () => Promise<[GovernanceStore, Gov
       expect(JSON.stringify(await eventos("cron.execucao"))).not.toContain(chat.slice(0, 10));
     });
 
+    it("queda depois que a mensagem saiu: ninguém envia de novo e a auditoria conta o envio", async () => {
+      const rotina = await criar();
+      await liberar(rotina.id, rotina.versao);
+      relogio = as("09:00");
+      const original = a.driver.sendMessage.bind(a.driver);
+      const saiu = new Promise<void>((avisar) => {
+        vi.spyOn(a.driver, "sendMessage").mockImplementation(async (m) => {
+          await original(m);
+          avisar();
+          return new Promise<never>(() => {});
+        });
+      });
+      void a.tick();
+      await saiu;
+      relogio = as("09:15");
+      expect((await b.tick()).corpo).toMatchObject({ devidas: 0 });
+      relogio = as("09:30");
+      expect((await b.tick()).corpo).toMatchObject({ devidas: 0 });
+      expect(enviadas()).toHaveLength(1);
+      expect(await eventos("rotina.interrompida")).toMatchObject([{ agendamentoId: rotina.id, envios: 1 }]);
+    });
+
     it("erro em uma rotina não segura a outra", async () => {
       const semDestino = { destino: { tipo: "grupo", grupoId: randomUUID() } };
       const [ruim, boa] = [await criar("0 9 * * *", semDestino), await criar("5 9 * * *")];

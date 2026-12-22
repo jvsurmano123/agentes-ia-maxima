@@ -15,6 +15,7 @@ O Max roda em funções sem estado: não existe um processo ligado o tempo todo 
 ### 1. Relógio: agendamento da Vercel a cada 15 minutos
 
 - `vercel.json` chama `GET /internal/agendador/tick` em `*/15 7-20 * * *`, no fuso `America/Sao_Paulo`: 56 chamadas por dia, 1.736 em 31 dias.
+- O recurso está em Beta na Vercel. Se mudar, a rota continua igual e só o relógio troca.
 - Cabe no plano atual: intervalo mínimo de 15 minutos e 5.000 execuções por mês ([limites](https://vercel.com/docs/schedules/limits)). Função de até 300 s ([duração](https://vercel.com/docs/functions/configuring-functions/duration)).
 - A rota exige `Authorization: Bearer <CRON_SECRET>`, que a Vercel envia sozinha. Segredo ausente ou com menos de 16 caracteres responde 503; errado, 401. A comparação é em tempo constante.
 - Antes de subir o Max, a rota lê só o banco. Sem rotina para agora, responde e termina. Registra contagens, duração e se a instância era nova.
@@ -46,13 +47,13 @@ O acompanhamento (follow-up) usa a mesma trava. **"Executar agora" fica fora das
 - `execucoes_rotina` guarda uma linha por execução. Índices únicos impedem duas execuções em curso da mesma rotina e duas automáticas da mesma ocorrência.
 - A reserva vale 6 minutos, mais que o limite da função. Vencida, vira `rotina.interrompida`: não repete, e a rotina fica livre.
 - O envio vai direto ao provedor, uma tentativa, com a resposta aguardada. A fila comum repete o envio que falhou, e uma resposta perdida viraria mensagem repetida.
-- Clique manual usa a mesma reserva. Junto com o automático, ou com outro clique, só um sai; o outro recebe 409. Clique antes da hora marca a ocorrência como `rotina.pulada`, no momento em que a primeira mensagem é autorizada. Clique depois da janela registra antes o que se perdeu.
+- Clique manual usa a mesma reserva. Junto com o automático, ou com outro clique, só um sai; o outro recebe 409. Clique antes da hora marca a ocorrência como `rotina.pulada`, no momento em que a primeira mensagem é autorizada. Vale para a ocorrência do mesmo dia: clicar na quinta não pula a de sexta. Clique depois da janela registra antes o que se perdeu.
 
 ### 5. Horário
 
 - Só valem ocorrências posteriores à liberação e à última vez em que a rotina foi religada.
 - Atraso de até 45 minutos sai. Acima disso, `rotina.perdida`, uma vez. Depois de uma parada, sai só a ocorrência mais recente.
-- Mensagem automática sai das 7h às 19h no fuso da Organização. Por isso só dá para liberar horário entre 7h00 e 18h15.
+- Mensagem automática sai das 7h às 19h no fuso da Organização. Por isso só dá para liberar horário entre 7h00 e 18h15. O relógio acorda das 7h às 20h45 de Brasília; em fuso adiantado, como o de Fernando de Noronha, o primeiro horário liberável é 7h15.
 - Preferir minutos 00, 15, 30 ou 45: o atraso normal cai para até 15 minutos.
 
 ### 6. Ver antes de enviar
@@ -69,7 +70,8 @@ O acompanhamento (follow-up) usa a mesma trava. **"Executar agora" fica fora das
 - Só a ação listada na mensagem conta como cobrada.
 - A cobrança é gravada colada ao envio, antes dele. Sem conseguir gravar, não envia. Se o provedor não confirma, a cobrança fica como `incerta`: não se repete no mesmo dia e não conta para escalar. Se o provedor recusou, fica como `falhou` e pode sair de novo.
 - Quem falhou vai para o fim da fila: um número com defeito não segura a vez dos outros.
-- O contato é relido antes de cada envio. Pessoa desativada no cadastro não recebe, nem pelo telefone anotado na ficha.
+- Só uma cobrança roda por vez em cada Organização, seja qual for a rotina. A outra espera o próximo ciclo.
+- A lista é relida antes de cada envio: ação concluída, repassada ou já cobrada sai da mensagem. Pessoa desativada no cadastro não recebe, nem pelo telefone anotado na ficha. Dois ativos com o mesmo nome, sem telefone nem cadastro ligado à ação: ninguém recebe, e a ação aparece como sem contato.
 - "Executar agora" não tem limite de pessoas, só de tempo.
 - O corte do Porteiro entra antes do limite de pessoas; o ponto de ligação é `porteiroDasRotinas`, no runtime.
 

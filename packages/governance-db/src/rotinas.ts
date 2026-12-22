@@ -137,7 +137,10 @@ export function destinoDependeDaArea(payload: Record<string, unknown> | null | u
 
 const depois = (a: string, b: string) => Date.parse(a) > Date.parse(b);
 
-/** Decisão única da reserva, sob a trava da rotina. `null` = pode reservar. */
+/**
+ * Decisão única da reserva, sob a trava da Organização. `null` = pode reservar. `emCurso` conta esta
+ * rotina e, na cobrança, qualquer outra cobrança da Organização: duas juntas cobrariam a mesma pessoa.
+ */
 export function motivoParaNaoReservar(
   rotina: AgendamentoOrgRecord,
   execucoes: { emCurso: boolean; ultimoEnvioEncerradoEm: string | null },
