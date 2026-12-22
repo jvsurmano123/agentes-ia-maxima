@@ -80,16 +80,16 @@ export function criarFerramentaDeAviso({ store, now = () => new Date() }: { stor
           },
           agora,
         );
-        return { status: "AGUARDANDO_CONFIRMACAO" as const, previa: previaDoAviso(interacao)! };
+        return { status: "AGUARDANDO_CONFIRMACAO" as const, previa: previaDoAviso(interacao) };
       },
     }),
   };
 }
 
-/** Texto fixo da prévia. `null` = não é um aviso. */
-export function previaDoAviso(interacao: InteracaoPendente): string | null {
+/** Texto fixo da prévia; vazio se não é um aviso. */
+export function previaDoAviso(interacao: InteracaoPendente): string {
   const aviso = interacao.tipo === "aviso" ? lerAviso(interacao) : null;
-  return aviso && TEXTOS_DE_ACAO.previa_do_aviso(aviso);
+  return aviso ? TEXTOS_DE_ACAO.previa_do_aviso(aviso) : "";
 }
 
 const responder = (texto: string): RespostaDaConversa => ({ textos: [texto], sigilosa: false });

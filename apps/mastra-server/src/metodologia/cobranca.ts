@@ -14,7 +14,7 @@
  * mensagem no mesmo dia. Só conta como cobrada a ação listada numa mensagem que o canal aceitou.
  */
 import { createHash } from "node:crypto";
-import { acaoAberta, donoDaAcao, type EnvioRecord, type GovernanceStore, type SessaoWahaRecord, type UsuarioRecord } from "@maxima/governance-db";
+import { acaoAberta, donoDaAcao, type EnvioRecord, type GovernanceStore, type PessoaRef, type SessaoWahaRecord, type UsuarioRecord } from "@maxima/governance-db";
 import {
   codigoDaAcao,
   escaladaSuspensa,
@@ -405,6 +405,13 @@ class Execucao {
     return resultado;
   }
 
+  /** Quem seria procurado se todos pudessem receber. */
+  async destinatarios(): Promise<string[]> {
+    const quadro = await this.ler();
+    for (const u of quadro.usuarios) this.impedimentos.set(u.id, null);
+    return [...(await this.agrupar(quadro)).keys()];
+  }
+
   /** Adiada que saiu, foi bloqueada ou ainda espera; falha que o provedor avisou depois. */
   private async conferirAnteriores(cobrancas: readonly CobrancaAcao[]): Promise<void> {
     const desde = this.input.agora.getTime() - DIAS_DE_CONFERENCIA * DIA_MS;
@@ -649,6 +656,18 @@ export async function executarCobrancaPlanos(deps: CobrancaDeps, input: Cobranca
   const fuso = input.timezone ?? fusoDaOrganizacao(org?.parametrosMetodologia);
   const execucao = new Execucao(deps, input, fuso, hojeNoFuso(input.agora, fuso));
   return org ? execucao.rodar(org.tipo) : execucao.resultado;
+}
+
+/** Quem a cobrança procuraria agora, inclusive quem pediu para parar (`EnviosRoutesDeps.destinatariosDaCobranca`). Só leitura. */
+export async function destinatariosDaCobranca(
+  deps: Pick<CobrancaDeps, "store" | "porteiro">,
+  { organizationId, agentId, timezone, agora }: Pick<CobrancaInput, "organizationId" | "agentId" | "timezone" | "agora">,
+): Promise<PessoaRef[]> {
+  const input = { organizationId, agentId, agora, correlationId: "destinatarios", userId: "", origem: "", simular: true };
+  const org = await deps.store.getOrganizacao(organizationId);
+  const fuso = timezone ?? fusoDaOrganizacao(org?.parametrosMetodologia);
+  const ids = org ? await new Execucao(deps, input, fuso, hojeNoFuso(agora, fuso)).destinatarios() : [];
+  return ids.map((id) => ({ id, organizationId }));
 }
 
 /**

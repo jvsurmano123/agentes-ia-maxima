@@ -39,7 +39,9 @@ async function montar() {
   const store = novoStore();
   const { id: org } = await store.createOrganizacao({ slug: "fazenda-cobranca", nome: "Fazenda Cobrança", tipo: "cliente" });
   await store.registrarSessaoWaha(org, { sessionName: SESSAO, riskProfile: "farm" });
-  for (const { nome, telefone } of pessoas) await store.createUsuario(org, { nome, telefoneWhatsapp: telefone });
+  const usuarios: string[] = [];
+  for (const { nome, telefone } of pessoas) usuarios.push((await store.createUsuario(org, { nome, telefoneWhatsapp: telefone })).id);
+  await store.envios.definirConfiguracaoEnvio(org, { modo: "aplicar" }, usuarios[0]!);
   await criarPlano(
     store,
     org,
@@ -49,7 +51,7 @@ async function montar() {
       acoes: pessoas.flatMap(({ nome }, i) =>
         Array.from({ length: i === 0 ? ACOES_DA_PRIMEIRA : 1 }, (_, n) => ({
           oQue: `Tarefa ${doisDigitos(i + 1)}-${n + 1}, dúvidas no ${TELEFONE_NO_TEXTO}`,
-          quem: { nome },
+          quem: { nome, usuarioId: usuarios[i]! },
           quando: "2099-12-17",
           prioridade: "media" as const,
         })),
@@ -173,29 +175,22 @@ describe("rotina de cobrança pelo Admin e pelo agendador", () => {
     expect(await t.cobradas()).toEqual(listadas);
   });
 
-  it("grupo com número que não atende a Organização: só quem seria cobrado nele fica sem, na prévia e no envio", async () => {
+  it("pessoa em grupo da Organização, mesmo de número que não a atende: recebe no privado, na prévia e no envio", async () => {
     const outra = await t.store.createOrganizacao({ slug: "outra", nome: "Outra", tipo: "cliente" });
     await t.store.registrarSessaoWaha(outra.id, { sessionName: "numero-b", riskProfile: "farm" });
     const grupo = await t.store.registrarGrupoWhatsapp(t.org, { wahaGroupId: "1203630001@g.us", nome: "Grupo do Retiro", sessionId: "numero-b", todasAreas: true });
-    const [semNumero, ...outras] = pessoas;
-    await t.store.substituirParticipantesGrupo(t.org, grupo.id, [
-      { participante: `${semNumero!.telefone}@s.whatsapp.net`, telefone: semNumero!.telefone, nome: semNumero!.nome },
-    ]);
-    const aviso = expect.stringMatching(/Pessoa01.*Grupo do Retiro/);
+    const primeira = pessoas[0]!;
+    await t.store.substituirParticipantesGrupo(t.org, grupo.id, [{ participante: `${primeira.telefone}@s.whatsapp.net`, telefone: primeira.telefone, nome: primeira.nome }]);
 
     const previa = PreviaAgendamentoResponseSchema.parse(JSON.parse((await t.ensaiar("previa")).texto));
-    expect(previa).toMatchObject({ ok: true, avisos: [aviso] });
-    expect(previa.mensagens.length).toBeGreaterThan(0);
-    expect(previa.mensagens.some((m) => m.texto.includes("Tarefa 01-"))).toBe(false);
+    expect(previa.mensagens.some((m) => m.texto.includes("Tarefa 01-"))).toBe(true);
+    expect(previa.mensagens.every((m) => m.canal === "privado")).toBe(true);
     await nadaAconteceu();
 
     const r = await t.ensaiar("executar", previa.versao);
     expect(r.status).toBe(200);
-    expect(r.texto).toContain("Grupo do Retiro");
-    expect(r.texto).not.toContain("numero-b");
-    expect(t.enviadas().map((m) => m.chatId.split("@")[0]).sort()).toEqual(outras.map((p) => p.telefone).sort());
-    const dela = (await listarPlanos(t.store, t.org)).flatMap((p) => p.acoes).filter((a) => a.quem.nome === semNumero!.nome).flatMap((a) => a.cobrancas);
-    expect(new Set(dela.map((c) => c.resultado))).toEqual(new Set(["falhou"]));
+    expect(r.texto).not.toContain("Grupo do Retiro");
+    expect(t.enviadas().map((m) => m.chatId.split("@")[0]).sort()).toEqual(pessoas.map((p) => p.telefone).sort());
   });
 
   it("controle: o limite é da execução automática; o clique em executar cobra todos", async () => {

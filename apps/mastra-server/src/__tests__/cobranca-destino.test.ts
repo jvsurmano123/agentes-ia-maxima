@@ -1,14 +1,14 @@
 /** Para quem vai a cobrança (SAA-257, item 24): só usuário ativo cadastrado; senão sobe uma vez, com exceção. */
 import { beforeEach, describe, expect, it } from "vitest";
 import { ExcecaoCobrancaSchema } from "@maxima/shared-types";
-import { atualizarAcao, cobrancaAindaVale, EnvioNaoAutorizadoError, listarExcecoes, listarPlanos, resumoCobranca } from "../metodologia/index.js";
+import { atualizarAcao, cobrancaAindaVale, destinatariosDaCobranca, EnvioNaoAutorizadoError, listarExcecoes, listarPlanos, resumoCobranca } from "../metodologia/index.js";
 import { autor, cenario, dia, type Cenario } from "./cobranca-cenario.js";
 
 let c: Cenario;
 beforeEach(async () => {
   c = await cenario();
 });
-const para = () => c.enviadas.map((m) => m.usuarioId);
+const para = () => c.paraQuem();
 const excecoes = () => listarExcecoes({ store: c.store }, c.org);
 
 describe("destino da cobrança", () => {
@@ -16,12 +16,12 @@ describe("destino da cobrança", () => {
     await c.criar([{ oQue: "Lavar o cocho", quem: { ...c.doBento, telefone: "5500099999999" } }]);
     await c.cobrar();
     expect(para()).toEqual([c.bento]);
-    const [pedido] = c.falso.pedidos;
+    const [pedido] = c.porta.pedidos;
     expect(pedido).toMatchObject({ classe: "cobranca", destino: { tipo: "pessoa", usuarioId: c.bento }, sensivel: true });
     expect(pedido!.chaveIdempotencia).toMatch(new RegExp(`^cobranca:${c.bento}:2026-12-18:[0-9a-f]{16}$`));
     const [cobranca] = await c.cobrancas();
     expect(pedido!.referencia).toEqual({ cobrancas: [cobranca!.id], acoes: [{ planoId: cobranca!.planoId, acaoId: "A1", escalada: false }] });
-    expect(JSON.stringify(c.falso.pedidos)).not.toContain("55000");
+    expect(JSON.stringify(c.porta.pedidos)).not.toContain("55000");
     expect(cobranca).toMatchObject({ resultado: "aceita", destinatarioId: c.bento });
     expect(cobranca!.envioId).not.toBeNull();
     expect(await excecoes()).toEqual([]);
@@ -94,14 +94,14 @@ describe("destino da cobrança", () => {
     await c.store.substituirParticipantesGrupo(c.org, g.id, [{ participante: "5500000000003@s.whatsapp.net", telefone: "5500000000003", nome: "Bento Vaqueiro" }]);
     await c.criar([{ oQue: "Lavar o cocho", quem: c.doBento }]);
     await c.cobrar();
-    expect(c.falso.pedidos.map((p) => p.destino.tipo)).toEqual(["pessoa"]);
+    expect(c.porta.pedidos.map((p) => p.destino.tipo)).toEqual(["pessoa"]);
   });
 
   it("pede para parar no meio da execução: a ação sobe na mesma execução, uma vez", async () => {
     const ana = await c.usuario("Ana");
     await c.criar([{ oQue: "Antes", quem: { nome: "Ana", usuarioId: ana } }, { oQue: "Lavar o cocho", quem: c.doBento }]);
     c.noCanal((m) => {
-      if (m.usuarioId === ana) return c.store.envios.aplicarPreferencia(c.org, c.bento, "parar", c.agora()).then(() => undefined);
+      if (c.paraQuem().length === 0) return c.store.envios.aplicarPreferencia(c.org, c.bento, "parar", c.agora()).then(() => undefined);
     });
     await c.cobrar();
     expect(para()).toEqual([ana, c.carla]);
@@ -154,7 +154,7 @@ describe("execução", () => {
     const vistas: string[] = [];
     const r = await c.cobrar({ simular: true, mostrar: async (m) => void vistas.push(m.text) });
     expect(r.mensagens).toBe(1);
-    expect([c.falso.pedidos, await c.cobrancas(), await eventos()]).toEqual([[], [], antes]);
+    expect([c.porta.pedidos, await c.cobrancas(), await eventos()]).toEqual([[], [], antes]);
     await c.cobrar();
     expect(c.enviadas.map((m) => m.text)).toEqual(vistas);
   });
@@ -166,7 +166,17 @@ describe("execução", () => {
     await c.store.envios.aplicarPreferencia(c.org, c.bento, "parar", dia(17));
     c.as(dia(18, 23));
     await c.cobrar({ credencial: c.credencial, origem: "admin:executar" });
-    expect(c.enviadas.map((m) => [m.usuarioId, m.classe, m.origem])).toEqual([[ana, "operador_manual", "admin:executar"], [c.carla, "operador_manual", "admin:executar"]]);
+    expect(c.paraQuem()).toEqual([ana, c.carla]);
+    expect(c.porta.pedidos.map((p) => [p.classe, p.origem])).toEqual([["operador_manual", "admin:executar"], ["operador_manual", "admin:executar"]]);
+  });
+
+  it("quem a rotina procuraria inclui quem parou, segue a escalada e não grava nada", async () => {
+    await c.criar([{ oQue: "Tarefa A", quem: c.doBento }, { oQue: "Tarefa B", quem: { nome: "Sem Cadastro" } }]);
+    await c.store.envios.aplicarPreferencia(c.org, c.bento, "parar", dia(17));
+    const antes = (await c.store.listAuditLogs(c.org, {})).length;
+    const quem = async (d: number) => (await destinatariosDaCobranca({ store: c.store, porteiro: c.porta.porteiro }, { organizationId: c.org, agentId: "a", agora: dia(d) })).map((p) => p.id);
+    expect([await quem(17), await quem(18)]).toEqual([[], [c.bento]]);
+    expect((await c.store.listAuditLogs(c.org, {})).length).toBe(antes);
   });
 
   it("rotina vetada no último instante: nada sai, a reserva cai e a execução para", async () => {

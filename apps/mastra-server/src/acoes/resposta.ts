@@ -4,10 +4,11 @@
  * aqui conclui ação.
  */
 import { acaoAberta, donoDaAcao, type EnvioRecord, type GovernanceStore } from "@maxima/governance-db";
-import type { AcaoRef, CobrancaAcao, InteracaoPendente } from "@maxima/shared-types";
+import type { AcaoRef, CobrancaAcao, InboundChannelMessage, InteracaoPendente } from "@maxima/shared-types";
 import type { EntradaDaConversa, RespostaDaConversa } from "../conversa/contrato.js";
 import { limparCampo } from "../conversa/texto.js";
-import { codigoDaAcao } from "./comandos.js";
+import { codigoDaAcao, lerComandoDeAcao } from "./comandos.js";
+import { lerContexto } from "./pendencias.js";
 import { conferirCobrancas, enviosJuntados, gravarConferidas } from "./recibos.js";
 import { TEXTOS_DE_ACAO } from "./textos.js";
 
@@ -16,12 +17,13 @@ export interface AcaoRespondida extends AcaoRef {
   descricao: string;
 }
 
+type ComoAchou = "codigo" | "citacao" | "interacao" | "unica";
 export type RespostaACobranca =
   | {
       tipo: "acao";
       acao: AcaoRespondida;
       /** `unica` = a pessoa não disse qual; foi a única que cabia. */
-      como: "codigo" | "citacao" | "interacao" | "unica";
+      como: ComoAchou;
       /** Quando a pessoa só respondeu "qual ação?": a mensagem de antes, que é a resposta de verdade. */
       original: { texto: string; mensagemId: string } | null;
     }
@@ -37,6 +39,7 @@ const DIA_MS = 86_400_000;
 const JANELA_MS = 7 * DIA_MS;
 const VALIDADE_DA_PERGUNTA_MS = 2 * 60 * 60_000;
 const CODIGO = /(?<![\p{L}\d])a([1-9]\d{0,6})(?![\p{L}\d])/giu;
+const CODIGO_SOLTO = new RegExp(CODIGO.source, "iu");
 const NENHUMA: RespostaACobranca = { tipo: "nenhuma" };
 
 const mesma = (a: AcaoRef) => (b: AcaoRef) => a.planoId === b.planoId && a.acaoId === b.acaoId;
@@ -62,107 +65,114 @@ async function acoesDaPessoa(store: Store, org: string, usuarioId: string, agora
   return { todas, cobradas: todas.filter((a) => a.cobrancas.length > 0) };
 }
 
-async function envioCitado(store: Store, org: string, usuarioId: string, sessao: string, mensagemId: string, agora: Date): Promise<EnvioRecord | null> {
+/** Os envios desta pessoa que a mensagem cita: o próprio e as adiadas que ele juntou. */
+async function enviosCitados(store: Pick<Store, "envios">, org: string, usuarioId: string, msg: InboundChannelMessage, agora: Date): Promise<string[]> {
+  if (!msg.quoted) return [];
   const enviados = await store.envios.listarEnvios(org, { pessoaId: usuarioId, entregas: ["aceita"], desde: new Date(agora.getTime() - JANELA_MS - DIA_MS), limite: 200 });
-  return enviados.find((e) => e.sessao === sessao && e.providerMessageId === mensagemId) ?? null;
+  const envio = enviados.find((e) => e.sessao === msg.sessionId && e.providerMessageId === msg.quoted?.messageId);
+  return envio ? [envio.id, ...enviosJuntados(envio)] : [];
+}
+const citadasEm = (cobradas: readonly Cobrada[], envios: readonly string[]) => cobradas.filter((a) => a.cobrancas.some((c) => c.envioId !== null && envios.includes(c.envioId)));
+
+/** Ações da cobrança que a mensagem cita (`DepsDaConversaDeAcoes.acoesDaCitacao`). */
+export async function acoesDaCitacao({ store, now }: { store: Store; now(): Date }, org: string, usuarioId: string, msg: InboundChannelMessage): Promise<AcaoRef[]> {
+  const envios = await enviosCitados(store, org, usuarioId, msg, now());
+  if (envios.length === 0) return [];
+  const { cobradas } = await acoesDaPessoa(store, org, usuarioId, now());
+  return citadasEm(cobradas, envios).map(({ planoId, acaoId }) => ({ planoId, acaoId }));
 }
 
-const acaoDaInteracao = (i: InteracaoPendente): AcaoRef | null => {
-  const { planoId, acaoId } = i.contexto;
-  return typeof planoId === "string" && typeof acaoId === "string" ? { planoId, acaoId } : null;
-};
+type Achado = { tipo: "uma"; acao: Cobrada; como: ComoAchou } | { tipo: "varias"; acoes: Cobrada[] } | null;
+interface Leitura {
+  achado: Achado;
+  interacoes: InteracaoPendente[];
+}
 
-/**
- * Chame antes do agente, depois da liberação, da preferência de envio e dos comandos escritos por inteiro
- * (`feito A17`). Só vale no privado e para usuário da própria Organização.
- */
-export async function lerRespostaDeCobranca(store: Store, { msg, pessoa, organizationId: org, agora }: EntradaDaConversa): Promise<RespostaACobranca> {
-  if (msg.isGroup || !pessoa || !org || pessoa.organizationId !== org) return NENHUMA;
-  const { usuarioId } = pessoa;
-  const { cobradas, todas } = await acoesDaPessoa(store, org, usuarioId, agora);
-  if (todas.length === 0) return NENHUMA;
-  const interacoes = await store.acoes.interacoesAbertas(org, usuarioId, agora);
-  const pergunta = interacoes.find((i) => i.tipo === "escolher_acao");
-
-  const responder = async (a: Cobrada, como: "codigo" | "citacao" | "interacao" | "unica"): Promise<RespostaACobranca> => {
-    await marcar(store, org, a.cobrancas, msg.messageId, agora);
-    let original: { texto: string; mensagemId: string } | null = null;
-    if (pergunta && como === "codigo") {
-      const fechada = await store.acoes.fecharInteracao(org, pergunta.id, { usuarioId, desfecho: "confirmada" }, agora);
-      const { texto, mensagemId } = fechada?.contexto ?? {};
-      if (typeof texto === "string" && typeof mensagemId === "string") original = { texto, mensagemId };
-    }
-    const { cobrancas: _cobrancas, ...acao } = a;
-    return { tipo: "acao", acao, como, original };
-  };
-  const perguntar = async (opcoes: readonly Cobrada[]): Promise<RespostaACobranca> => {
-    await store.acoes.abrirInteracao(
-      org,
-      {
-        usuarioId,
-        sessao: msg.sessionId,
-        tipo: "escolher_acao",
-        contexto: { acoes: opcoes.map(({ planoId, acaoId, codigo }) => ({ planoId, acaoId, codigo })), texto: msg.text.slice(0, 1_000), mensagemId: msg.messageId },
-        expiraEm: new Date(agora.getTime() + VALIDADE_DA_PERGUNTA_MS),
-        mensagemOrigem: msg.messageId,
-      },
-      agora,
-    );
-    return { tipo: "perguntar", resposta: { textos: [TEXTOS_DE_ACAO.qual_acao({ acoes: opcoes })], sigilosa: false } };
-  };
+/** Só lê (e confere as cobranças que saíram). Vale no privado e para usuário da própria Organização. */
+async function identificar(store: Store, { msg, pessoa, organizationId: org, agora }: EntradaDaConversa): Promise<Leitura | null> {
+  if (msg.isGroup || !pessoa || !org || pessoa.organizationId !== org) return null;
+  const { cobradas, todas } = await acoesDaPessoa(store, org, pessoa.usuarioId, agora);
+  if (todas.length === 0) return null;
+  const interacoes = await store.acoes.interacoesAbertas(org, pessoa.usuarioId, agora);
+  const de = (acoes: readonly Cobrada[], como: ComoAchou): Leitura => ({
+    interacoes,
+    achado: acoes.length > 1 ? { tipo: "varias", acoes: [...acoes] } : acoes[0] ? { tipo: "uma", acao: acoes[0], como } : null,
+  });
 
   const codigos = [...new Set([...msg.text.matchAll(CODIGO)].map((m) => Number(m[1])))];
   if (codigos.length > 0) {
     const ditas = todas.filter((a) => codigos.includes(a.codigo));
-    if (ditas.length > 1) return perguntar(ditas);
     // Código que não é dela, ou só parte deles: nunca cai em outra ação no palpite.
-    return ditas[0] && codigos.length === 1 ? responder(ditas[0], "codigo") : NENHUMA;
+    return de(ditas.length === 1 && codigos.length > 1 ? [] : ditas, "codigo");
+  }
+  if (msg.quoted) return de(citadasEm(cobradas, await enviosCitados(store, org, pessoa.usuarioId, msg, agora)), "citacao");
+  const emAberto = interacoes.flatMap((i) => lerContexto(i).acao ?? []);
+  if (emAberto.length > 0) return de(emAberto.length === 1 ? todas.filter(mesma(emAberto[0]!)) : [], "interacao");
+  return de(cobradas, "unica");
+}
+
+/** Texto livre que `atenderAcoes` não tratou. Chame antes do agente. */
+export async function lerRespostaDeCobranca(store: Store, entrada: EntradaDaConversa): Promise<RespostaACobranca> {
+  const { msg, pessoa, organizationId: org, agora } = entrada;
+  const lido = await identificar(store, entrada);
+  if (!lido?.achado || !pessoa || !org) return NENHUMA;
+  const { achado, interacoes } = lido;
+  const { usuarioId } = pessoa;
+  const pergunta = interacoes.find((i) => i.tipo === "escolher_acao" && lerContexto(i).acoes);
+
+  if (achado.tipo === "uma") {
+    const { cobrancas, ...acao } = achado.acao;
+    await marcar(store, org, cobrancas, msg.messageId, agora);
+    let original: { texto: string; mensagemId: string } | null = null;
+    if (pergunta && achado.como === "codigo") {
+      const fechada = await store.acoes.fecharInteracao(org, pergunta.id, { usuarioId, desfecho: "confirmada" }, agora);
+      const { texto, mensagemId } = fechada?.contexto ?? {};
+      if (typeof texto === "string" && typeof mensagemId === "string") original = { texto, mensagemId };
+    }
+    return { tipo: "acao", acao, como: achado.como, original };
   }
 
-  if (msg.quoted) {
-    const envio = await envioCitado(store, org, usuarioId, msg.sessionId, msg.quoted.messageId, agora);
-    if (!envio) return NENHUMA;
-    const levados = [envio.id, ...enviosJuntados(envio)];
-    const citadas = cobradas.filter((a) => a.cobrancas.some((c) => c.envioId !== null && levados.includes(c.envioId)));
-    if (citadas.length > 1) return perguntar(citadas);
-    return citadas[0] ? responder(citadas[0], "citacao") : NENHUMA;
+  const { acoes } = achado;
+  if (!msg.quoted && !CODIGO_SOLTO.test(msg.text)) {
+    const semResposta = acoes.some((a) => a.cobrancas.every((c) => c.respondidaEm === null));
+    // Já perguntou e a pessoa mudou de assunto, ou é ela quem pergunta: assunto para o agente.
+    if (pergunta || !semResposta || msg.text.trim().endsWith("?")) return NENHUMA;
   }
-
-  const emAberto = interacoes.map(acaoDaInteracao).filter((r) => r !== null);
-  if (emAberto.length > 0) {
-    const daInteracao = emAberto.length === 1 && todas.find(mesma(emAberto[0]!));
-    return daInteracao ? responder(daInteracao, "interacao") : NENHUMA;
+  const nova = await store.acoes.abrirInteracao(
+    org,
+    {
+      usuarioId,
+      sessao: msg.sessionId,
+      tipo: "escolher_acao",
+      // Sem `mensagem`: texto livre não vira prova quando a pessoa escolher.
+      contexto: { acoes: acoes.map((a) => a.codigo), texto: msg.text.slice(0, 1_000), mensagemId: msg.messageId },
+      expiraEm: new Date(agora.getTime() + VALIDADE_DA_PERGUNTA_MS),
+      mensagemOrigem: msg.messageId,
+    },
+    agora,
+  );
+  // Uma pergunta por vez, para "1" ter um dono só.
+  for (const i of nova.status === "aberta" ? interacoes : []) {
+    if (i.id !== nova.id && i.tipo !== "aviso") await store.acoes.fecharInteracao(org, i.id, { usuarioId, desfecho: "descartada" }, agora);
   }
-  // Já perguntou e a pessoa mudou de assunto: não insiste.
-  if (pergunta) return NENHUMA;
+  return { tipo: "perguntar", resposta: { textos: [TEXTOS_DE_ACAO.qual_acao({ acoes })], sigilosa: false } };
+}
 
-  if (cobradas.length === 1) return responder(cobradas[0]!, "unica");
-  const semResposta = cobradas.some((a) => a.cobrancas.every((c) => c.respondidaEm === null));
-  // Pergunta da pessoa é assunto para o agente, não retorno da cobrança.
-  if (!semResposta || cobradas.length === 0 || msg.text.trim().endsWith("?")) return NENHUMA;
-  return perguntar(cobradas);
+/**
+ * Liga à cobrança a resposta que `atenderAcoes` vai tratar (`feito A17`, foto citando a cobrança). Chame antes dele, que
+ * pode concluir a ação. Sem indicação clara de qual ação é, não marca.
+ */
+export async function marcarRespondida(store: Store, entrada: EntradaDaConversa): Promise<void> {
+  const comando = lerComandoDeAcao(entrada.msg.text);
+  if (comando && !["codigo", "feito", "prazo", "passar"].includes(comando.tipo)) return;
+  const lido = await identificar(store, entrada);
+  if (lido?.achado?.tipo !== "uma" || (lido.achado.como === "unica" && comando?.tipo !== "feito")) return;
+  await marcar(store, entrada.organizationId!, lido.achado.acao.cobrancas, entrada.msg.messageId, entrada.agora);
 }
 
 async function marcar(store: Store, org: string, cobrancas: readonly CobrancaAcao[], mensagemId: string, agora: Date): Promise<void> {
   const ids = cobrancas.filter((c) => c.respondidaEm === null).map((c) => c.id);
   if (ids.length > 0) await store.acoes.responderCobrancas(org, ids, mensagemId, agora);
-}
-
-/** Para o comando que já diz a ação (`feito A17`): liga a resposta às cobranças dela. */
-export async function marcarRespondida(
-  store: Store,
-  r: AcaoRef & { organizationId: string; usuarioId: string; mensagemId: string; agora: Date },
-): Promise<void> {
-  const cobrancas = await store.acoes.listarCobrancas(r.organizationId, { planoId: r.planoId, destinatarioId: r.usuarioId });
-  const sairam = cobrancas.filter((c) => c.acaoId === r.acaoId && (c.resultado === "aceita" || c.resultado === "incerta"));
-  await marcar(store, r.organizationId, sairam, r.mensagemId, r.agora);
-}
-
-/** Código da ação escolhida pelo número da lista (`arbitrar` devolve o número). `null` = fora da lista. */
-export function codigoDaEscolha(pergunta: InteracaoPendente, numero: number): string | null {
-  const { acoes } = pergunta.contexto;
-  const codigo = Array.isArray(acoes) ? (acoes[numero - 1] as { codigo?: unknown } | undefined)?.codigo : undefined;
-  return typeof codigo === "number" ? codigoDaAcao(codigo) : null;
 }
 
 /** Uma linha para o agente saber de que ação se trata. */

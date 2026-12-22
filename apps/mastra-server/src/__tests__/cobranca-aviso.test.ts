@@ -22,7 +22,7 @@ const propor = async (para: string, texto: string, extra: Partial<RequestContext
 const aberto = async () => (await c.store.acoes.interacoesAbertas(c.org, c.carla, c.agora()))[0];
 const responder = (interacaoId: string, resposta: "confirmar" | "corrigir" | "descartar" | "invalida" = "confirmar", usuarioId = c.carla) =>
   responderAviso(
-    { store: c.store, porteiro: c.falso.porteiro },
+    { store: c.store, porteiro: c.porta.porteiro },
     { organizationId: c.org, pessoa: { usuarioId, organizationId: c.org, nome: "Carla Gerente", telefone: "5500000000002", nivel: 1 }, interacaoId, resposta, correlationId: "c", agora: c.agora() },
   ).then((r) => r.textos.join("\n"));
 
@@ -30,11 +30,11 @@ describe("avisa o Fulano", () => {
   it("propor não envia; confirmado, sai pelo porteiro, com quem pediu e o texto mostrado", async () => {
     const r = await propor("Bento", "o caminhão chega às 14h");
     expect(r).toMatchObject({ status: "AGUARDANDO_CONFIRMACAO", previa: expect.stringContaining("Bento Vaqueiro") });
-    expect(c.falso.pedidos).toEqual([]);
+    expect(c.porta.pedidos).toEqual([]);
     const i = (await aberto())!;
     expect(previaDoAviso(i)).toBe(r.previa);
     expect(await responder(i.id)).toBe("Pronto, avisei Bento Vaqueiro.");
-    expect(c.falso.pedidos).toEqual([
+    expect(c.porta.pedidos).toEqual([
       expect.objectContaining({
         classe: "aviso_sistema", destino: { tipo: "pessoa", usuarioId: c.bento }, sensivel: true, chaveIdempotencia: `aviso:${i.id}`, referencia: { interacaoId: i.id, deUsuarioId: c.carla },
       }),
@@ -73,7 +73,7 @@ describe("avisa o Fulano", () => {
     const outro = (await aberto())!;
     c.as(new Date(dia(18).getTime() + 31 * 60_000));
     expect(await responder(outro.id)).toContain("não está mais esperando");
-    expect(c.falso.pedidos).toEqual([]);
+    expect(c.porta.pedidos).toEqual([]);
   });
 
   it("proposta nova toma o lugar da anterior: confirmar a antiga não envia", async () => {
@@ -97,7 +97,7 @@ describe("avisa o Fulano", () => {
     const r = await propor("Bento tratorista", "vem cá");
     expect(r.previa).toContain("(Tratorista)");
     await responder((await aberto())!.id);
-    expect(c.enviadas[0]!.usuarioId).toBe(outro);
+    expect(c.paraQuem()[0]).toBe(outro);
   });
 
   it("homônimos sem nada que os diferencie: não prepara nada", async () => {

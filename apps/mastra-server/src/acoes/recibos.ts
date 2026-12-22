@@ -5,14 +5,12 @@
 import type { MessageReceiptEvent } from "@maxima/channel-whatsapp";
 import type { AcoesStore, AutorAcoes, EnvioRecord, EnviosStore, ReciboDeEnvio } from "@maxima/governance-db";
 import type { CobrancaAcao, ResultadoCobrancaAcao } from "@maxima/shared-types";
+import { MAX_ASSUNTOS } from "../porteiro/adiadas.js";
 
 export interface StoreDeCobrancas {
   acoes: AcoesStore;
   envios: EnviosStore;
 }
-
-/** Adiadas que saem juntas: só as primeiras entram com assunto na mensagem (o mesmo `MAX_ASSUNTOS` do porteiro). */
-const ASSUNTOS_NA_MENSAGEM_CONJUNTA = 3;
 
 const autorDoEnvio = (envio: EnvioRecord): AutorAcoes => ({
   correlationId: envio.correlationId,
@@ -34,8 +32,10 @@ export function resultadoDaCobranca(envio: EnvioRecord): ResultadoCobrancaAcao {
   switch (envio.entrega) {
     case "aceita":
     case "incerta":
-    case "falhou":
       return envio.entrega;
+    case "falhou":
+      // A mensagem conjunta recusada volta sozinha.
+      return envio.proximaTentativaEm ? "aguardando" : "falhou";
     case "cancelada":
       return "falhou";
     default:
@@ -73,7 +73,7 @@ export async function conferirCobrancas(
     const encerrada = cobranca.resultado === "falhou" || cobranca.resultado === "bloqueada";
     const proprio = cobranca.envioId ? await ler(cobranca.envioId) : await procurar(cobranca);
     const envio = proprio?.agrupadaEm ? await ler(proprio.agrupadaEm) : proprio;
-    const ficouDeFora = proprio?.agrupadaEm && envio && enviosJuntados(envio).indexOf(proprio.id) >= ASSUNTOS_NA_MENSAGEM_CONJUNTA;
+    const ficouDeFora = proprio?.agrupadaEm && envio && enviosJuntados(envio).indexOf(proprio.id) >= MAX_ASSUNTOS;
     const resultado = encerrada || !envio ? cobranca.resultado : ficouDeFora ? "falhou" : resultadoDaCobranca(envio);
     saida.push({ cobranca, envio, resultado });
   }

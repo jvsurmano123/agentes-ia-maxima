@@ -3,14 +3,14 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { situacaoDasCobrancas, tratarRecibo } from "../acoes/recibos.js";
 import { cobrancasDoCiclo, listarPlanos, resumoCobranca } from "../metodologia/index.js";
 import { autor, cenario, dia, type Cenario } from "./cobranca-cenario.js";
-import { RecusaDoCanal, SESSAO_FALSA } from "./cobranca-porteiro-falso.js";
+import { RecusaDoCanal, SESSAO } from "./cobranca-porta.js";
 
 let c: Cenario;
 beforeEach(async () => {
   c = await cenario();
 });
 const recibo = (estado: "entregue" | "lida" | "falhou", providerMessageId = "msg-1", em = c.agora()) =>
-  tratarRecibo({ store: c.store, receber: c.receber, now: c.agora }, { sessionId: SESSAO_FALSA, providerMessageId, estado, em: em.toISOString() });
+  tratarRecibo({ store: c.store, receber: c.receber, now: c.agora }, { sessionId: SESSAO, providerMessageId, estado, em: em.toISOString() });
 const situacoes = async () => (await situacaoDasCobrancas(c.store, c.org, {})).map(({ estado, leitura }) => [estado, leitura]);
 const doCiclo = async () => (await listarPlanos(c.store, c.org)).flatMap((p) => p.acoes.flatMap(cobrancasDoCiclo)).length;
 const umaAcao = () => c.criar([{ oQue: "Lavar o cocho", quem: c.doBento }]);
@@ -55,7 +55,7 @@ describe("estado da cobrança", () => {
     expect(await doCiclo()).toBe(1);
     c.as(dia(20));
     await c.cobrar();
-    expect(c.enviadas.map((m) => m.usuarioId)).toEqual([c.bento, c.bento, c.bento]);
+    expect(c.paraQuem()).toEqual([c.bento, c.bento, c.bento]);
   });
 
   it("recibo de mensagem que não é cobrança não muda nada", async () => {
@@ -77,7 +77,7 @@ describe("estado da cobrança", () => {
     c.as(dia(18, 14));
     await c.cobrar();
     expect(c.enviadas).toHaveLength(1);
-    expect(new Set(c.falso.pedidos.map((p) => p.chaveIdempotencia)).size).toBe(1);
+    expect(new Set(c.porta.pedidos.map((p) => p.chaveIdempotencia)).size).toBe(1);
     expect((await situacoes()).map(([e]) => e)).toEqual(["falhou", "aceita"]);
   });
 
@@ -90,7 +90,7 @@ describe("estado da cobrança", () => {
     c.noCanal(undefined);
     c.as(dia(18, 14));
     await c.cobrar();
-    expect(c.falso.pedidos).toHaveLength(1);
+    expect(c.porta.pedidos).toHaveLength(1);
     expect(await situacoes()).toEqual([["incerta", "sem confirmação"]]);
     c.as(dia(19));
     await c.cobrar();
@@ -132,7 +132,7 @@ describe("mensagem que esperou o horário", () => {
     c.as(dia(19, 9));
     expect((await c.cobrar()).mensagens).toBe(0); // ainda na fila: não manda outra por cima
     c.as(dia(19, 10));
-    await c.falso.soltarAdiadas(c.org, c.bento);
+    await c.porta.sairAdiadas(c.org);
     c.as(dia(19));
     await c.cobrar();
     expect(c.enviadas).toHaveLength(1);
@@ -149,7 +149,7 @@ describe("mensagem que esperou o horário", () => {
     await c.store.envios.aplicarPreferencia(c.org, c.bento, "parar", dia(19, 1));
     c.as(dia(19));
     await c.cobrar();
-    expect(c.enviadas.map((m) => m.usuarioId)).toEqual([c.carla]);
+    expect(c.paraQuem()).toEqual([c.carla]);
     expect((await situacoes()).map(([e]) => e)).toEqual(["bloqueada", "aceita"]);
   });
 
@@ -159,7 +159,7 @@ describe("mensagem que esperou o horário", () => {
     await c.cobrar();
     const avisos = async (n: number) => {
       for (let i = 0; i < n; i += 1) {
-        await c.falso.porteiro.enviar({
+        await c.porta.porteiro.enviar({
           organizationId: c.org, classe: "aviso_sistema", destino: { tipo: "pessoa", usuarioId: c.bento }, conteudo: { texto: `Aviso ${i}`, assunto: `Aviso ${i}` },
           sensivel: true, nivelMinimo: 0, chaveIdempotencia: `aviso:${i}`, origem: "aviso:t", correlationId: "c",
         });
@@ -167,11 +167,34 @@ describe("mensagem que esperou o horário", () => {
     };
     await avisos(2);
     c.as(dia(19, 10));
-    await c.falso.soltarAdiadas(c.org, c.bento);
+    await c.porta.sairAdiadas(c.org);
     expect(c.enviadas[0]!.text).toContain("Ação A1");
     await recibo("lida");
     expect(await situacoes()).toEqual([["lida", "lida"]]);
     expect(await doCiclo()).toBe(1);
+  });
+
+  it("mensagem conjunta recusada volta sozinha: até lá segue aguardando, e depois conta uma vez", async () => {
+    await umaAcao();
+    NOITE();
+    await c.cobrar();
+    await c.porta.porteiro.enviar({
+      organizationId: c.org, classe: "aviso_sistema", destino: { tipo: "pessoa", usuarioId: c.bento }, conteudo: { texto: "Aviso", assunto: "Aviso" },
+      sensivel: true, nivelMinimo: 0, chaveIdempotencia: "aviso:x", origem: "aviso:t", correlationId: "c",
+    });
+    c.as(dia(19, 10));
+    c.noCanal(() => {
+      throw new RecusaDoCanal("fora do ar");
+    });
+    await c.porta.sairAdiadas(c.org);
+    expect([c.enviadas.length, await situacoes()]).toEqual([0, [["aguardando", null]]]);
+    c.noCanal(undefined);
+    c.as(dia(19, 11));
+    await c.porta.repetirRecusadas(c.org);
+    c.as(dia(19));
+    await c.cobrar();
+    expect(c.enviadas).toHaveLength(1);
+    expect([await situacoes(), await doCiclo()]).toEqual([[["aceita", "sem confirmação"]], 1]);
   });
 
   it("junta com três na frente: ficou em 'e mais N', não foi cobrada e pode sair no mesmo dia", async () => {
@@ -179,13 +202,13 @@ describe("mensagem que esperou o horário", () => {
     NOITE();
     await c.cobrar();
     for (let i = 0; i < 3; i += 1) {
-      await c.falso.porteiro.enviar({
+      await c.porta.porteiro.enviar({
         organizationId: c.org, classe: "aviso_sistema", destino: { tipo: "pessoa", usuarioId: c.bento }, conteudo: { texto: `Aviso ${i}`, assunto: `Aviso ${i}` },
         sensivel: true, nivelMinimo: 0, chaveIdempotencia: `aviso:${i}`, origem: "aviso:t", correlationId: "c",
       });
     }
     c.as(dia(19, 10));
-    await c.falso.soltarAdiadas(c.org, c.bento);
+    await c.porta.sairAdiadas(c.org);
     expect(c.enviadas[0]!.text).not.toContain("A1");
     expect(await situacoes()).toEqual([["falhou", null]]);
     c.as(dia(19));
@@ -210,11 +233,11 @@ describe("pedido em análise", () => {
     await pedirPrazo(plano.id, dia(20, 11)); // domingo: vale até segunda, 8h em São Paulo
     c.as(dia(20));
     const r = await c.cobrar();
-    expect(c.enviadas.map((m) => m.usuarioId)).toEqual([c.bento, c.bento, c.bento]);
+    expect(c.paraQuem()).toEqual([c.bento, c.bento, c.bento]);
     expect(resumoCobranca(r)).toContain("1 ação(ões) sem escalar, com pedido em análise");
     c.as(dia(21));
     await c.cobrar();
-    expect(c.enviadas.slice(3).map((m) => m.usuarioId)).toEqual([c.bento, c.carla]);
+    expect(c.paraQuem().slice(3)).toEqual([c.bento, c.carla]);
     expect(c.enviadas[4]!.text).toContain("segue aberta");
   });
 
@@ -230,6 +253,6 @@ describe("pedido em análise", () => {
     );
     c.as(dia(20));
     await c.cobrar();
-    expect(c.enviadas.slice(2).map((m) => m.usuarioId)).toEqual([c.bento, c.carla]);
+    expect(c.paraQuem().slice(2)).toEqual([c.bento, c.carla]);
   });
 });

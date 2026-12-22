@@ -2,11 +2,12 @@
 import type { InboundChannelMessage } from "@maxima/shared-types";
 import { beforeEach, describe, expect, it } from "vitest";
 import { situacaoDasCobrancas } from "../acoes/recibos.js";
-import { codigoDaEscolha, contextoDaResposta, lerRespostaDeCobranca, marcarRespondida } from "../acoes/resposta.js";
+import { acoesDaCitacao, contextoDaResposta, lerRespostaDeCobranca, marcarRespondida } from "../acoes/resposta.js";
+import { lerContexto } from "../acoes/pendencias.js";
 import type { EntradaDaConversa } from "../conversa/contrato.js";
 import { atualizarAcao, listarPlanos } from "../metodologia/index.js";
 import { autor, cenario, dia, type Cenario } from "./cobranca-cenario.js";
-import { SESSAO_FALSA } from "./cobranca-porteiro-falso.js";
+import { SESSAO } from "./cobranca-porta.js";
 
 let c: Cenario;
 let sequencia = 0;
@@ -18,7 +19,7 @@ const entrada = (text: string, extra: Partial<InboundChannelMessage> & { de?: st
   const { de = c.bento, citando, ...msg } = extra;
   return {
     msg: {
-      messageId: `in-${++sequencia}`, sessionId: SESSAO_FALSA, riskProfile: "internal", chatId: "x@c.us", isGroup: false, senderPhone: "5500000000003", text, mentionsBot: false,
+      messageId: `in-${++sequencia}`, sessionId: SESSAO, riskProfile: "internal", chatId: "x@c.us", isGroup: false, senderPhone: "5500000000003", text, mentionsBot: false,
       isReplyToBot: false, timestamp: c.agora().toISOString(), ...(citando ? { quoted: { messageId: citando, kind: "text" as const } } : {}), ...msg,
     },
     pessoa: { usuarioId: de, organizationId: c.org, nome: "Bento Vaqueiro", telefone: "5500000000003", nivel: 1 },
@@ -71,8 +72,9 @@ describe("de qual ação é a resposta", () => {
     expect(r).toMatchObject({ tipo: "perguntar", resposta: { sigilosa: false, textos: [expect.stringContaining("A3 · Tarefa 3")] } });
     expect(await respondidas()).toEqual([]);
     const [pergunta] = await abertas();
+    // Mesma forma que `atender.ts` lê; sem `mensagem`, o texto livre não vira prova da escolhida.
     expect(pergunta).toMatchObject({ tipo: "escolher_acao" });
-    expect([codigoDaEscolha(pergunta!, 2), codigoDaEscolha(pergunta!, 4), codigoDaEscolha(pergunta!, 0)]).toEqual(["A2", null, null]);
+    expect(lerContexto(pergunta!)).toEqual({ acoes: [1, 2, 3] });
     const escolha = await ler("a2");
     expect(escolha).toMatchObject({ tipo: "acao", como: "codigo", acao: { codigo: 2 }, original: { texto: "já fiz" } });
     if (escolha.tipo === "acao") expect(contextoDaResposta(escolha)).toMatch(/A2 .*segue aberta.*já fiz/);
@@ -111,7 +113,7 @@ describe("de qual ação é a resposta", () => {
     await c.cobrar();
     await c.store.acoes.abrirInteracao(
       c.org,
-      { usuarioId: c.bento, sessao: SESSAO_FALSA, tipo: "aguardar_prova", contexto: { planoId: plano.id, acaoId: "A2" }, expiraEm: dia(18, 14) },
+      { usuarioId: c.bento, sessao: SESSAO, tipo: "aguardar_prova", contexto: { acao: { planoId: plano.id, acaoId: "A2", codigo: 2 } }, expiraEm: dia(18, 14) },
       c.agora(),
     );
     expect(await ler("segue a foto")).toMatchObject({ tipo: "acao", como: "interacao", acao: { acaoId: "A2" } });
@@ -130,7 +132,7 @@ describe("de qual ação é a resposta", () => {
     c.as(dia(18, 23));
     await c.cobrar();
     c.as(dia(19, 10));
-    await c.falso.soltarAdiadas(c.org, c.bento);
+    await c.porta.sairAdiadas(c.org);
     expect(await ler("feito", { citando: "msg-1" })).toMatchObject({ tipo: "acao", como: "citacao" });
     expect(await respondidas()).toEqual(["A1"]);
   });
@@ -147,12 +149,31 @@ describe("de qual ação é a resposta", () => {
     expect(await respondidas()).toEqual([]);
   });
 
-  it("comando com o código liga a resposta às cobranças da pessoa; vale a primeira resposta", async () => {
+  it("citação para quem trata a prova: só as ações daquela mensagem e daquela pessoa", async () => {
     const plano = await criar(2);
     await c.cobrar();
-    const r = { organizationId: c.org, usuarioId: c.bento, planoId: plano.id, acaoId: "A1", agora: c.agora() };
-    await marcarRespondida(c.store, { ...r, mensagemId: "in-a" });
-    await marcarRespondida(c.store, { ...r, mensagemId: "in-b" });
-    expect((await c.cobrancas()).map((x) => x.respostaMessageId)).toEqual(["in-a", null]);
+    const citar = (usuarioId: string, citando?: string) => acoesDaCitacao({ store: c.store, now: c.agora }, c.org, usuarioId, entrada("", { citando }).msg);
+    expect(await citar(c.bento, "msg-1")).toEqual([{ planoId: plano.id, acaoId: "A1" }, { planoId: plano.id, acaoId: "A2" }]);
+    for (const nada of [await citar(c.bento), await citar(c.bento, "outra"), await citar(c.carla, "msg-1")]) expect(nada).toEqual([]);
+  });
+
+  it("comando que o servidor trata também marca a resposta, sem palpite; vale a primeira", async () => {
+    await criar(2);
+    await c.cobrar();
+    for (const texto of ["pendências", "feito", "feito A9", "bom dia"]) await marcarRespondida(c.store, entrada(texto));
+    expect(await respondidas()).toEqual([]);
+    const primeira = entrada("feito A1");
+    await marcarRespondida(c.store, primeira);
+    await marcarRespondida(c.store, entrada("prazo A1 25/12"));
+    expect((await c.cobrancas()).map((x) => x.respostaMessageId)).toEqual([primeira.msg.messageId, null]);
+  });
+
+  it("'feito' sozinho marca quando só uma foi cobrada; 'pendências' nunca marca", async () => {
+    await criar(1);
+    await c.cobrar();
+    await marcarRespondida(c.store, entrada("pendências"));
+    expect(await respondidas()).toEqual([]);
+    await marcarRespondida(c.store, entrada("feito"));
+    expect(await respondidas()).toEqual(["A1"]);
   });
 });
