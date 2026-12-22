@@ -218,12 +218,16 @@ export function normalizarPrevia(raw: unknown): PreviaAgendamentoResponse | null
     // O servidor já manda mascarado; aqui é a segunda barreira antes da tela.
     mensagens.push({ para: mascararTexto(para), titulo: strOuNull(item.titulo), canal: item.canal, texto: item.texto });
   }
+  // Quem fica para o próximo horário faz parte do que a pessoa revisa: contagem ilegível também invalida.
+  const adiadas = raw.adiadas ?? 0;
+  if (typeof adiadas !== "number" || !Number.isSafeInteger(adiadas) || adiadas < 0) return null;
   const erro = str(raw.erro);
   return {
     ok: raw.ok,
     versao: str(raw.versao) ?? "",
     correlationId: str(raw.correlationId) ?? "",
     mensagens,
+    ...(typeof raw.adiadas === "number" ? { adiadas } : {}),
     resumo: strOuNull(raw.resumo),
     ...(erro ? { erro } : {}),
   };
