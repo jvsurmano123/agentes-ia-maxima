@@ -171,7 +171,7 @@ describe("de qual ação é a resposta", () => {
   it("'feito' sozinho marca quando só uma foi cobrada; 'pendências' nunca marca", async () => {
     await criar(1);
     await c.cobrar();
-    await marcarRespondida(c.store, entrada("pendências"));
+    for (const texto of ["pendências", "bom dia"]) await marcarRespondida(c.store, entrada(texto));
     expect(await respondidas()).toEqual([]);
     await marcarRespondida(c.store, entrada("feito"));
     expect(await respondidas()).toEqual(["A1"]);

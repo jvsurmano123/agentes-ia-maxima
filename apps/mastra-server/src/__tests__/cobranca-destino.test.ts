@@ -97,6 +97,16 @@ describe("destino da cobrança", () => {
     expect(c.porta.pedidos.map((p) => p.destino.tipo)).toEqual(["pessoa"]);
   });
 
+  it("homônimo do responsável não recebe como superior enquanto ninguém confirmou de quem é a ação", async () => {
+    const [peao, chefe] = [await c.usuario("Rui Lima"), await c.usuario("Rui Lima")];
+    await c.noOrganograma({ cargo: "Chefe", nome: "Rui Lima", usuarioId: chefe });
+    await c.noOrganograma({ cargo: "Peão", nome: "Rui Lima", usuarioId: peao, reportaA: "Chefe" });
+    await c.criar([{ oQue: "Lavar o cocho", quem: { nome: "Rui Lima", usuarioId: peao } }]);
+    await c.cobrar();
+    expect(para()).toEqual([]);
+    expect(await excecoes()).toMatchObject([{ motivo: "sem_superior", subiuPara: null }]);
+  });
+
   it("pede para parar no meio da execução: a ação sobe na mesma execução, uma vez", async () => {
     const ana = await c.usuario("Ana");
     await c.criar([{ oQue: "Antes", quem: { nome: "Ana", usuarioId: ana } }, { oQue: "Lavar o cocho", quem: c.doBento }]);
