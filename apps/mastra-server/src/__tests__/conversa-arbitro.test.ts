@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { arbitrar, textoDaPergunta } from "../conversa/arbitro.js";
 import type { EsperasAbertas, InteracaoAberta } from "../conversa/arbitro.js";
@@ -86,4 +87,13 @@ describe("dono da resposta curta", () => {
 
   it.each(["pode sim", "bom dia", "S\u0406M", "sim\u200b", "libera", "12 cabeças"])("não é resposta curta: %j", (t) =>
     expect(arbitrar(t, abertas({ liberacoes: ["K7Q2"], interacoes: [PROVA] }))).toBeNull());
+});
+
+it.each([
+  "conversa/texto", "conversa/arbitro", "acoes/comandos", "acoes/textos", "liberacao/gramatica", "liberacao/valor", "liberacao/codigo", "liberacao/textos",
+])("%s não importa banco, canal, modelo nem rede, e não lê o relógio", (modulo) => {
+  const codigo = readFileSync(new URL(`../${modulo}.ts`, import.meta.url), "utf8");
+  const permitido = /^(?:import type .*"@maxima\/shared-types"|import .*"(?:node:crypto|\.\.?\/(?:(?:conversa|acoes|liberacao|porteiro)\/)?(?:texto|comandos|gramatica|valor|codigo|preferencias)\.js)");$/;
+  expect(codigo.match(/^import .*$/gm)?.filter((linha) => !permitido.test(linha)) ?? []).toEqual([]);
+  expect(codigo).not.toMatch(/\bfetch\(|process\.env|Date\.now|new Date\(\)|import\(|require\(/);
 });
