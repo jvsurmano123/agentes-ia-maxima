@@ -36,6 +36,7 @@ interface Par {
 function contrato(nome: string, obter: () => Par) {
   describe(`${nome} — cadastro protegido (SAA-257)`, () => {
     let store: GovernanceStore;
+    let semente: GovernanceStore;
     let maxima: string;
     let org: string;
     let papelMaxima: string;
@@ -97,7 +98,8 @@ function contrato(nome: string, obter: () => Par) {
     beforeEach(async () => {
       relogio = INICIO;
       const par = obter();
-      store = par.semente;
+      semente = par.semente;
+      store = semente;
       maxima = await criarOrg("interna");
       org = await criarOrg("cliente");
       papelMaxima = await papel(maxima, 4);
@@ -192,6 +194,88 @@ function contrato(nome: string, obter: () => Par) {
         avancar(DIA);
         await store.liberacao.trabalhoDoRelogio(org);
         expect((await store.listPapeisDoUsuario(org, outra.usuarioId)).map((p) => p.id)).toEqual([papelDono]);
+      });
+    });
+
+    describe("login e e-mail de quem decide", () => {
+      const ident = async (p: RefPessoa) => {
+        const u = (await store.getUsuario(p.organizationId, p.usuarioId))!;
+        return [u.email, u.authUserId];
+      };
+      const mudar = (p: RefPessoa, patch: Parameters<GovernanceStore["updateUsuario"]>[2]) => store.updateUsuario(p.organizationId, p.usuarioId, patch);
+      const FIXO = { code: "CONFLITO", message: expect.stringMatching(/login e o e-mail .* não mudam por aqui.*Infra/) };
+      const conferirFixo = async (p: RefPessoa, patches: Parameters<GovernanceStore["updateUsuario"]>[2][]) => {
+        const antes = await ident(p);
+        for (const patch of patches) await expect(mudar(p, patch)).rejects.toMatchObject(FIXO);
+        expect(await ident(p)).toEqual(antes);
+      };
+      const novoEmail = () => `${randomUUID()}@exemplo.test`;
+
+      it("Papel ou Carteira de Nível 4: não troca, não limpa e não vincula por edição, nem com a pessoa inativa", async () => {
+        const consultor = await pessoa(maxima, await papel(maxima, 2));
+        await semente.createCarteira(maxima, { usuarioId: consultor.usuarioId, targetOrganizationId: org, nivelPermissao: 4 });
+        for (const p of [beto, consultor]) {
+          await semente.updateUsuario(maxima, p.usuarioId, { email: novoEmail() });
+          await conferirFixo(p, [{ email: novoEmail() }, { email: null }, { authUserId: randomUUID() }]);
+        }
+        await conferirFixo(ana, [{ authUserId: null }, { authUserId: randomUUID() }]);
+        await mudar(beto, { ativo: false });
+        await conferirFixo(beto, [{ email: novoEmail() }, { authUserId: randomUUID() }]);
+      });
+
+      it("e-mail vazio, nome e grafia: o que é fixo e o que é livre", async () => {
+        await conferirFixo(beto, [{ email: novoEmail() }]);
+        await semente.updateUsuario(maxima, beto.usuarioId, { email: "Beto@Exemplo.test" });
+        expect((await mudar(beto, { nome: "Pessoa de teste", email: "beto@exemplo.test" })).email).toBe("beto@exemplo.test");
+        expect((await mudar(ana, { email: novoEmail() })).authUserId).not.toBeNull();
+      });
+
+      it("o primeiro acesso vincula uma vez só", async () => {
+        const login = randomUUID();
+        const entrar = (id: string) => store.updateUsuario(maxima, beto.usuarioId, { authUserId: id }, { primeiroAcesso: true });
+        expect((await entrar(login)).authUserId).toBe(login);
+        await expect(entrar(randomUUID())).rejects.toMatchObject({ code: "CONFLITO" });
+        expect((await ident(beto))[1]).toBe(login);
+      });
+
+      it("pedido de Nível 4 em andamento já fixa; cancelado, solta", async () => {
+        const nova = await pessoa(maxima);
+        await mudar(nova, { email: novoEmail() });
+        const m = await propor(maxima, { tipo: "nivel4", usuarioId: nova.usuarioId, papelId: papelMaxima });
+        await conferirFixo(nova, [{ email: novoEmail() }, { authUserId: randomUUID() }]);
+        await confirmar(maxima, m.id);
+        await conferirFixo(nova, [{ email: novoEmail() }]);
+        await store.liberacao.cancelarMudanca(maxima, m.id, ref(ana));
+        await mudar(nova, { email: novoEmail() });
+      });
+
+      it("responsável de liberação: fixo na fazenda e na Máxima; os demais cadastros seguem livres", async () => {
+        const gerente = await pessoa(org, await papel(org, 2));
+        const consultor = await pessoa(maxima, await papel(maxima, 2));
+        for (const p of [gerente, consultor]) await mudar(p, { email: novoEmail() });
+        await confirmar(org, (await propor(org, { tipo: "configuracao", configuracao: { responsaveis: { gerente: [ref(gerente)], equipe_maxima: [ref(consultor)] } } })).id);
+        for (const p of [gerente, consultor]) await conferirFixo(p, [{ email: novoEmail() }, { email: null }]);
+        const comum = await pessoa(org, await papel(org, 1));
+        for (const email of [novoEmail(), novoEmail(), null]) expect((await mudar(comum, { email })).email).toBe(email);
+      });
+
+      it("corrigir passa pelos dois operadores: sem o Nível 4 a edição é livre, e ele só volta com confirmação", async () => {
+        await store.revogarPapel(maxima, beto.usuarioId, papelMaxima);
+        await mudar(beto, { email: novoEmail() });
+        await expect(store.atribuirPapel(maxima, beto.usuarioId, papelMaxima)).rejects.toMatchObject({ code: "CONFLITO", message: expect.stringMatching(FLUXO) });
+      });
+
+      it("confirmação com e-mail repetido é recusada", async () => {
+        for (const [p, email] of [[ana, "Dupla@exemplo.test"], [beto, "dupla@exemplo.test "]] as const) await semente.updateUsuario(maxima, p.usuarioId, { email });
+        const m = await propor(org, { tipo: "telefone", usuarioId: dono.usuarioId, telefoneNovo: novoTelefone() });
+        await expect(confirmar(org, m.id)).rejects.toMatchObject({ code: "APROVADOR_DUPLICADO" });
+      });
+
+      it("Nível 4 só por Carteira também mantém o cadastro protegido", async () => {
+        await semente.createCarteira(maxima, { usuarioId: ana.usuarioId, targetOrganizationId: org, nivelPermissao: 4 });
+        await store.revogarPapel(maxima, ana.usuarioId, papelMaxima);
+        await expect(store.atribuirPapel(maxima, ana.usuarioId, papelMaxima)).rejects.toMatchObject({ code: "CONFLITO" });
+        await expect(mudar(dono, { telefoneWhatsapp: novoTelefone() })).rejects.toMatchObject({ code: "CONFLITO", message: expect.stringMatching(FLUXO) });
       });
     });
 

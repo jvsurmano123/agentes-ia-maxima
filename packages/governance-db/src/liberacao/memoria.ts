@@ -77,6 +77,7 @@ export function motorMemoria(ctx: ContextoMemoria): Motor {
       nivel: ctx.organizacao(alvo)?.ativa ? vinculo : null,
       nivelProprio,
       telefone: u.telefoneWhatsapp,
+      email: u.email,
       telefoneVerificado: u.telefoneVerificado ?? null,
       elegivelEm: u.elegivelEm ? new Date(u.elegivelEm) : null,
     };

@@ -37,7 +37,7 @@ export async function montar() {
   const carteira = async (p: Pessoa) => (await store.createCarteira(maxima, { usuarioId: p.usuarioId, targetOrganizationId: fazenda, nivelPermissao: 4 })).id;
   const carteiras = { ana: await carteira(ana), beto: await carteira(beto) };
   // O login vem por último: a partir dele o cadastro é protegido.
-  for (const p of [ana, beto]) await store.updateUsuario(maxima, p.usuarioId, { authUserId: p.login });
+  for (const p of [ana, beto]) await store.updateUsuario(maxima, p.usuarioId, { authUserId: p.login }, { primeiroAcesso: true });
   const instancia = await criarInstancia(store, { now: () => relogio.agora });
   await store.registrarSessaoWaha(maxima, { sessionName: "maxima", riskProfile: "internal", driver: "evolution" });
   instancia.runtime.registerWhatsappSession("maxima", "internal");

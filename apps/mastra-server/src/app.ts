@@ -59,7 +59,7 @@ import { SkillValidationError, type OperadorStudio } from "./agents/dynamic-mana
 import { atualizarPedido, listarPedidosDaFazenda, listarPedidosDasFazendas, reenviarAviso } from "./agents/pedidos-agente.js";
 import { AGENT_CATALOG, buildHierarchyTree } from "./hierarchy/catalog.js";
 import type { ControlePlayground, MaximaRuntime } from "./runtime.js";
-import { SimulateChatSchema, type SimulateChatInput } from "./runtime.js";
+import { SimulateChatSchema, type ResumeCriticalResult, type SimulateChatInput } from "./runtime.js";
 import { ArchitectProposalSchema } from "./workflows/architect-sandbox.js";
 
 declare module "hono" {
@@ -817,6 +817,17 @@ export function createApp(runtime: MaximaRuntime, options: CreateAppOptions = {}
     if (!tela) throw new GovernanceError("NAO_ENCONTRADO", "Tela Vermelha não encontrada.");
     return c.json(telaSemConteudo(tela));
   });
+  /** Pedido anterior ao Pedido de Liberação: a decisão fica registrada e nada roda. A resposta diz isso. */
+  const comAvisoDoAntigo = (out: ResumeCriticalResult) =>
+    out.status !== "sem_workflow"
+      ? out
+      : {
+          ...out,
+          mensagem:
+            out.tela.status === "aprovada" && out.tela.motivo === "aprovacao_agente_sandbox"
+              ? "Decisão registrada. Este pedido é antigo e não ativa o agente: ele segue em Sandbox. Para ativar, mude o Status dele no Agent Studio."
+              : "Decisão registrada. Este pedido é antigo e não executa nada.",
+        };
   admin.post("/organizacoes/:orgId/telas-vermelhas/:id/decidir", exigirEfetivo("Decidir Tela Vermelha"), async (c) => {
     const input = await body(c, DecisaoSchema);
     const orgId = c.req.param("orgId");
@@ -842,7 +853,7 @@ export function createApp(runtime: MaximaRuntime, options: CreateAppOptions = {}
       decisao: input.decisao,
       ...(input.justificativa ? { justificativa: input.justificativa } : {}),
     });
-    return c.json(out);
+    return c.json(comAvisoDoAntigo(out));
   });
 
   // Agentes dinâmicos + arquiteto
@@ -883,7 +894,7 @@ export function createApp(runtime: MaximaRuntime, options: CreateAppOptions = {}
       aprovador,
       ...(input.justificativa ? { justificativa: input.justificativa } : {}),
     });
-    return c.json(out);
+    return c.json(comAvisoDoAntigo(out));
   });
 
   // -------------------------------------------------------------------------

@@ -58,12 +58,14 @@ export function registerMudancasRoutes(
     const nomes = async (refs: RefPessoa[]) => (await Promise.all(refs.map(pessoas.resumo))).map((p) => p.nome).join(", ") || "ninguém";
 
     async function oQueMuda(m: MudancaCadastro, nome: string): Promise<string> {
+      const email = m.tipo === "nivel4" && m.usuarioId ? (await pessoas.usuario({ organizationId: orgId, usuarioId: m.usuarioId }))?.email : null;
       if (m.tipo === "telefone") return `Número de WhatsApp de ${nome}: passa a ser ${m.telefoneNovo}.`;
       if (m.tipo === "nivel4") {
         const onde = m.carteiraDe
           ? `na Carteira de ${organizacoes.find((o) => o.id === m.carteiraDe)?.nome ?? "Organização excluída"}`
           : `pelo Papel ${papeis.find((p) => p.id === m.papelId)?.nome ?? "excluído"}`;
-        return `Nível 4 para ${nome} ${onde}.`;
+        // Quem confirma confere de quem é o login que ganha o acesso.
+        return `Nível 4 para ${nome} ${onde}. ${email ? `E-mail de login: ${email}.` : "Sem e-mail no cadastro."}`;
       }
       const { responsaveis, limiteCentavos, prazos } = m.configuracao ?? {};
       const partes: string[] = [];

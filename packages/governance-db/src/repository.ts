@@ -19,18 +19,24 @@ import {
   EVENTOS_DE_RETIRADA,
   ehNivel4Pleno,
   ehPrimeiroNivel4,
+  ehResponsavel,
   erroDecisaoDePedido,
+  erroLoginJaVinculado,
   erroNivel4,
   erroReativarNivel4,
   erroTelefoneEmUso,
+  erroTrocaDeLogin,
   erroTrocaDeNumero,
+  identidadeLiberada,
+  mudaIdentidade,
   viraNivel4,
 } from "./cadastro.js";
 import { donosDoTelefone } from "./liberacao/postgres.js";
 import { telefoneCanonico } from "./liberacao/regras.js";
 import { preservarChavesReservadas, type ContextoMemoria, type ContextoPostgres, type GovernanceDb, type GovernanceTx } from "./contexto.js";
 import { criarEnviosMemoria, criarEnviosPostgres, type EnviosStore } from "./envios/index.js";
-import { criarLiberacaoMemoria, criarLiberacaoPostgres, type LiberacaoStore } from "./liberacao/index.js";
+import { criarLiberacaoMemoria, criarLiberacaoPostgres, type LiberacaoStore, type RefPessoa } from "./liberacao/index.js";
+import { mudancasCadastro } from "./liberacao/schema.js";
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { and, asc, desc, eq, gt, gte, ilike, inArray, isNotNull, isNull, lt, lte, ne, or, sql, type SQL } from "drizzle-orm";
@@ -526,7 +532,8 @@ export interface GovernanceStore {
   listAllOrganizacoes(): Promise<OrganizacaoRecord[]>;
   /** Lookup cross-tenant EXATO por `auth_user_id` (Supabase Auth). Postgres: GUC `app.lookup_auth_user_id`. */
   findUsuarioByAuthUserId(authUserId: string): Promise<UsuarioRecord | null>;
-  updateUsuario(organizationId: string, usuarioId: string, patch: UpdateUsuarioPatch): Promise<UsuarioRecord>;
+  /** `primeiroAcesso`: vínculo feito pelo próprio login, com e-mail confirmado. Nunca substitui um login existente. */
+  updateUsuario(organizationId: string, usuarioId: string, patch: UpdateUsuarioPatch, opcoes?: { primeiroAcesso?: boolean }): Promise<UsuarioRecord>;
   listPapeis(organizationId: string): Promise<PapelRecord[]>;
   revogarPapel(organizationId: string, usuarioId: string, papelId: string): Promise<void>;
   deleteCarteira(organizationId: string, carteiraId: string): Promise<void>;
@@ -3057,15 +3064,28 @@ export class InMemoryGovernanceStore implements GovernanceStore {
     return [...bucket.usuarioPapeis.values()].filter((up) => up.usuarioId === usuarioId).map((up) => bucket.papeis.get(up.papelId)!);
   }
 
-  /** Há quem opere o Admin com Nível 4: ver `cadastro.ts`. */
+  /** Há quem opere o Admin com Nível 4, por Papel ou Carteira: ver `cadastro.ts`. */
   private cadastroProtegido(): boolean {
     if (this.cadastroInicial) return false;
     return [...this.orgs.values()].some(
       (o) =>
         o.tipo === "interna" &&
         o.ativa &&
-        [...this.ler(o.id).usuarios.values()].some((u) => u.ativo && u.authUserId !== null && ehNivel4Pleno(this.papeisDe(o.id, u.id))),
+        [...this.ler(o.id).usuarios.values()].some(
+          (u) =>
+            u.ativo &&
+            u.authUserId !== null &&
+            (ehNivel4Pleno(this.papeisDe(o.id, u.id)) ||
+              [...this.ler(o.id).carteiras.values()].some((c) => c.usuarioId === u.id && c.nivelPermissao === 4)),
+        ),
     );
+  }
+
+  /** O Nível 4 desta pessoa foi pedido e ainda não valeu, ou ela responde por liberações de alguma Organização. */
+  private async decideOuVaiDecidir(ref: RefPessoa): Promise<boolean> {
+    if (ehResponsavel([...this.orgs.values()].map((o) => o.parametrosMetodologia), ref)) return true;
+    const mudancas = await this.liberacao.listarMudancas(ref.organizationId);
+    return mudancas.some((m) => m.tipo === "nivel4" && m.usuarioId === ref.usuarioId && !m.encerradaEm);
   }
 
   private primeiroNivel4(organizationId: string, usuario: UsuarioRecord): boolean {
@@ -4888,9 +4908,16 @@ export class InMemoryGovernanceStore implements GovernanceStore {
     return u ? clone(u) : null;
   }
 
-  async updateUsuario(organizationId: string, usuarioId: string, patch: UpdateUsuarioPatch): Promise<UsuarioRecord> {
+  async updateUsuario(
+    organizationId: string,
+    usuarioId: string,
+    patch: UpdateUsuarioPatch,
+    { primeiroAcesso = false }: { primeiroAcesso?: boolean } = {},
+  ): Promise<UsuarioRecord> {
     assertUuid(usuarioId, "usuarioId");
     const dados = validarPatchUsuario(patch);
+    // Lido antes da linha: daqui até gravar nada espera.
+    const decide = (dados.email !== undefined || dados.authUserId !== undefined) && (await this.decideOuVaiDecidir({ organizationId, usuarioId }));
     const bucket = this.escrever(organizationId);
     const atual = bucket.usuarios.get(usuarioId);
     if (!atual) throw new GovernanceError("NAO_ENCONTRADO", "Usuário não encontrado nesta Organização.");
@@ -4902,6 +4929,16 @@ export class InMemoryGovernanceStore implements GovernanceStore {
       this.papeisDe(organizationId, usuarioId).some((p) => p.nivelPermissao === 4) ||
       [...bucket.carteiras.values()].some((c) => c.usuarioId === usuarioId && c.nivelPermissao === 4);
     if (record.ativo && !atual.ativo && temNivel4() && this.cadastroProtegido()) throw erroReativarNivel4();
+    if (primeiroAcesso && atual.authUserId !== null) throw erroLoginJaVinculado();
+    const interna = this.orgs.get(organizationId)?.tipo === "interna";
+    if (
+      mudaIdentidade(atual, record) &&
+      !identidadeLiberada(atual, record, { interna, primeiroAcesso }) &&
+      ((interna && temNivel4()) || decide) &&
+      this.cadastroProtegido()
+    ) {
+      throw erroTrocaDeLogin();
+    }
     if (record.authUserId !== null && record.authUserId !== atual.authUserId) {
       const dono = this.authUserIndex.get(record.authUserId);
       if (dono && dono.id !== usuarioId) {
@@ -6015,7 +6052,7 @@ export class PostgresGovernanceStore implements GovernanceStore {
   }
 
   // ---- Usuários & RBAC ----------------------------------------------------
-  /** Há quem opere o Admin com Nível 4: ver `cadastro.ts`. Troca a Organização do contexto e volta. */
+  /** Há quem opere o Admin com Nível 4, por Papel ou Carteira: ver `cadastro.ts`. Troca a Organização do contexto e volta. */
   private async cadastroProtegido(tx: GovernanceTx, organizationId: string): Promise<boolean> {
     if (this.cadastroInicial) return false;
     const contexto = (org: string) => tx.execute(sql`select set_config('app.current_organization_id', ${org}, true)`);
@@ -6025,16 +6062,38 @@ export class PostgresGovernanceStore implements GovernanceStore {
     let protegido = false;
     for (const { id } of internas) {
       await contexto(id);
+      const comLogin = and(eq(usuarios.organizationId, id), eq(usuarios.ativo, true), isNotNull(usuarios.authUserId));
       const linhas = await tx
         .select({ papel: papeis })
         .from(usuarioPapeis)
         .innerJoin(papeis, and(eq(papeis.id, usuarioPapeis.papelId), eq(papeis.organizationId, usuarioPapeis.organizationId)))
         .innerJoin(usuarios, and(eq(usuarios.id, usuarioPapeis.usuarioId), eq(usuarios.organizationId, usuarioPapeis.organizationId)))
-        .where(and(eq(usuarioPapeis.organizationId, id), eq(usuarios.ativo, true), isNotNull(usuarios.authUserId), eq(papeis.nivelPermissao, 4)));
-      protegido ||= linhas.some((l) => ehNivel4Pleno([toPapel(l.papel)]));
+        .where(and(comLogin, eq(papeis.nivelPermissao, 4)));
+      const daCarteira = await tx
+        .select({ id: carteiras.id })
+        .from(carteiras)
+        .innerJoin(usuarios, and(eq(usuarios.id, carteiras.usuarioId), eq(usuarios.organizationId, carteiras.organizationId)))
+        .where(and(comLogin, eq(carteiras.nivelPermissao, 4)))
+        .limit(1);
+      protegido ||= daCarteira.length > 0 || linhas.some((l) => ehNivel4Pleno([toPapel(l.papel)]));
     }
     await contexto(organizationId);
     return protegido;
+  }
+
+  /** O Nível 4 desta pessoa foi pedido e ainda não valeu, ou ela responde por liberações de alguma Organização. */
+  private async decideOuVaiDecidir(tx: GovernanceTx, ref: RefPessoa): Promise<boolean> {
+    const pendente = and(
+      eq(mudancasCadastro.organizationId, ref.organizationId),
+      eq(mudancasCadastro.usuarioId, ref.usuarioId),
+      eq(mudancasCadastro.tipo, "nivel4"),
+      isNull(mudancasCadastro.encerradaEm),
+    );
+    if ((await contar(tx, mudancasCadastro, pendente!)) > 0) return true;
+    await tx.execute(sql`select set_config('app.admin_list_orgs', 'on', true)`);
+    const fichas = await tx.select({ ficha: organizacoes.parametrosMetodologia }).from(organizacoes);
+    await tx.execute(sql`select set_config('app.admin_list_orgs', 'off', true)`);
+    return ehResponsavel(fichas.map((f) => f.ficha), ref);
   }
 
   private async primeiroNivel4(tx: GovernanceTx, organizationId: string, usuarioId: string): Promise<boolean> {
@@ -8191,7 +8250,12 @@ export class PostgresGovernanceStore implements GovernanceStore {
     });
   }
 
-  async updateUsuario(organizationId: string, usuarioId: string, patch: UpdateUsuarioPatch): Promise<UsuarioRecord> {
+  async updateUsuario(
+    organizationId: string,
+    usuarioId: string,
+    patch: UpdateUsuarioPatch,
+    { primeiroAcesso = false }: { primeiroAcesso?: boolean } = {},
+  ): Promise<UsuarioRecord> {
     assertUuid(usuarioId, "usuarioId");
     const dados = validarPatchUsuario(patch);
     const campos = camposDoPatch(dados);
@@ -8216,6 +8280,19 @@ export class PostgresGovernanceStore implements GovernanceStore {
       const reativaNivel4 = dados.ativo === true && !atual.ativo && (await temNivel4());
       if ((trocaNumero || reativaNivel4) && (await this.cadastroProtegido(tx, organizationId))) {
         throw trocaNumero ? erroTrocaDeNumero() : erroReativarNivel4();
+      }
+      if (primeiroAcesso && atual.authUserId !== null) throw erroLoginJaVinculado();
+      const depois = { ...atual, ...dados };
+      if (mudaIdentidade(atual, depois)) {
+        const [org] = await tx.select({ tipo: organizacoes.tipo }).from(organizacoes).where(eq(organizacoes.id, organizationId));
+        const interna = org?.tipo === "interna";
+        if (
+          !identidadeLiberada(atual, depois, { interna, primeiroAcesso }) &&
+          ((interna && (await temNivel4())) || (await this.decideOuVaiDecidir(tx, { organizationId, usuarioId }))) &&
+          (await this.cadastroProtegido(tx, organizationId))
+        ) {
+          throw erroTrocaDeLogin();
+        }
       }
       const [row] =
         campos.length > 0
