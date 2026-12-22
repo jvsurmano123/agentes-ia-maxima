@@ -41,6 +41,8 @@ const EXCECOES: readonly { arquivo: string; texto: string; motivo: string }[] = 
   { arquivo: "apps/mastra-server/src/agents/dynamic-manager.ts", texto: "O Admin é exclusivo da equipe Máxima.", motivo: "erro do Studio, só a equipe Máxima vê" },
   { arquivo: "apps/mastra-server/src/porteiro/contrato.ts", texto: "admin:", motivo: "prefixo técnico da origem do envio" },
   { arquivo: "apps/mastra-server/src/porteiro/decidir.ts", texto: "admin:whatsapp-teste", motivo: "origem técnica do envio de teste" },
+  { arquivo: "apps/mastra-server/src/porteiro/modo.ts", texto: "admin:", motivo: "prefixo técnico da origem do envio" },
+  { arquivo: "apps/mastra-server/src/whatsapp/admin.ts", texto: "admin:whatsapp-apresentacao", motivo: "origem técnica da apresentação" },
   { arquivo: "apps/mastra-server/src/whatsapp/admin.ts", texto: "O provedor de WhatsApp configurado não gera link de convite.", motivo: "convite de grupo, só a equipe Máxima vê" },
   { arquivo: "apps/mastra-server/src/whatsapp/admin.ts", texto: "Não foi possível gerar o link de convite", motivo: "convite de grupo, só a equipe Máxima vê" },
   { arquivo: "apps/mastra-server/src/whatsapp/admin.ts", texto: "admin", motivo: "papel do participante no grupo do WhatsApp, valor técnico" },

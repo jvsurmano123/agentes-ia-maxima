@@ -26,20 +26,6 @@ export function guardaDoBanco(store: Pick<GovernanceStore, "envios" | "findSessa
   };
 }
 
-/** Vale para um processo só: use `guardaDoBanco` no servidor. */
-export function guardaEmMemoria(limite = 1_000): GuardaDeRecibos {
-  const recibos: ReciboDeEnvio[] = [];
-  return {
-    async guardar(recibo) {
-      recibos.push(recibo);
-      if (recibos.length > limite) recibos.shift();
-    },
-    async lerGuardados({ sessao, providerMessageId }) {
-      return recibos.filter((r) => r.sessao === sessao && r.providerMessageId === providerMessageId);
-    },
-  };
-}
-
 /**
  * Nenhum recibo se perde na corrida com a gravação do código: quem recebe grava e procura de novo; quem
  * envia grava o código e só então procura os guardados. Um dos dois sempre enxerga o outro.

@@ -56,7 +56,6 @@ import { AGENT_CATALOG, buildHierarchyTree } from "./hierarchy/catalog.js";
 import type { ControlePlayground, MaximaRuntime } from "./runtime.js";
 import { SimulateChatSchema, type SimulateChatInput } from "./runtime.js";
 import { ArchitectProposalSchema } from "./workflows/architect-sandbox.js";
-import { chatPrivadoDe } from "./whatsapp/grupos.js";
 
 declare module "hono" {
   interface ContextVariableMap {
@@ -872,9 +871,8 @@ export function createApp(runtime: MaximaRuntime, options: CreateAppOptions = {}
   const pedidosDeps = {
     store,
     manager,
-    send: (m: { sessionId: string; chatId: string; text: string; correlationId: string; mentions?: string[] }) =>
-      runtime.channel.sendMessage(m),
-    chatPrivado: (telefone: string) => chatPrivadoDe(runtime.driver.driverKind, telefone),
+    porteiro: runtime.operacao.porteiro,
+    ...(options.now ? { now: options.now } : {}),
   };
   admin.get("/pedidos-agente", async (c) =>
     c.json({ pedidos: await listarPedidosDasFazendas(pedidosDeps, operadorDe(c), await leituraPermitida(c, nivelDeps), filtroPedidos(c)) }),
