@@ -33,8 +33,8 @@ Os prompts, POPs e exemplos anteriores não vieram do time da Máxima e foram de
 
 ## Consequences
 
-- A leitura de planos considera os 1000 eventos `plano_acao.evento` mais recentes da Organização. Um plano cujo último evento caia fora dessa janela deixa de aparecer, o que é aceitável enquanto cada Organização tiver dezenas de planos ativos, não milhares.
-- As escritas na Ficha e nos planos são serializadas por Organização **dentro do processo**. Entre instâncias concorrentes, a última gravação vence; o audit log guarda o histórico completo para reconstrução.
+- A leitura de planos traz o retrato mais recente de cada plano, sem janela de eventos: um plano aberto antigo continua aparecendo e podendo ser alterado.
+- As escritas nos planos travam a Organização no banco e releem o estado antes de gravar, então duas instâncias juntas não perdem mudança. A Ficha continua serializada **dentro do processo**: entre instâncias, vale a última gravação.
 - Cobrar exige sessão de WhatsApp ativa na Organização e telefone do responsável (organograma da Ficha ou cadastro de usuários). Sem isso, a rotina reporta "sem sessão" ou "sem contato" em vez de falhar em silêncio.
 - Todo especialista recebe as ferramentas da metodologia, além de `avaliarDesvioMeta`:
   - `consultar_ficha_organizacao`;
@@ -48,3 +48,16 @@ Os prompts, POPs e exemplos anteriores não vieram do time da Máxima e foram de
   - tolerância não informada vale zero, porque a Ficha não combinou folga; o erro cai para o lado de sinalizar, nunca de aceitar calado;
   - na balança, só se aplica a tolerância informada (kg e/ou %);
   - toda classificação usa o desvio arredondado que aparece para o usuário, sem ruído de ponto flutuante.
+
+## Checklist de seções
+
+- [x] Contexto e problema: no início deste ADR; o ajuste de 12/2026 troca só as consequências sobre leitura e gravação de planos.
+- [x] Decisão: a leitura usa o retrato mais recente de cada plano e a gravação trava a Organização.
+- [x] Alternativas consideradas: acima, em "Considered Options".
+- [x] Consequências e riscos: a Ficha ainda pode perder uma gravação concorrente entre instâncias.
+- [x] Dados/PII: não se aplica: o ajuste não guarda dado novo.
+- [x] Acesso e permissões: não se aplica: nenhum nível muda.
+- [x] Retenção e expurgo: não se aplica: eventos continuam só de acréscimo.
+- [x] Rollback/reversão: reverter o código; os eventos gravados seguem legíveis pela versão anterior.
+- [x] Dependências e impacto: `store.acoes`, em `packages/governance-db`.
+- [x] Plano de migração/adoção: não se aplica: planos existentes são lidos como estão.
