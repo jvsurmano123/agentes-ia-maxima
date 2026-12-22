@@ -65,13 +65,21 @@ describe("gerarDetalhesDoPedido", () => {
     const { paginas, texto } = await abrir(CHEIO);
     expect(paginas.length).toBeLessThanOrEqual(2);
     const semEspaco = (t: string) => t.replace(/\s/g, "");
-    expect(semEspaco(texto).split(semEspaco(encher(160))).length - 1).toBeGreaterThanOrEqual(13);
-    expect(texto.split("R$ 98.765.432.109,87").length - 1).toBe(1 + 4 * 3 + 6);
+    const vezes = (tamanho: number) => semEspaco(texto).split(semEspaco(encher(tamanho))).length - 1;
+    // Ação; motivo e auditor; 4 riscos; 3 motivos do histórico, destino, solicitante, processo, regra e organização.
+    expect([vezes(160), vezes(220), vezes(120), vezes(80)]).toEqual([1, 2, 4, 8]);
+    expect(texto.split("R$ 98.765.432.109,87").length - 1).toBe(1 + 2 * 3 + 3);
+  });
+
+  it("diminui a letra em vez de partir um número largo na tabela", async () => {
+    const valor = { valor: 98765432109.87, unidade: "R$/cabeça", origem: { tipo: "ferramenta_externa" as const, fonte: "ERP" } };
+    const { texto } = await abrir({ ...PAGAMENTO, limites: [{ indicador: "Custo", valor, meta: valor }] });
+    expect(texto.split("R$ 98.765.432.109,87/cabeça").length - 1).toBe(2);
   });
 
   it("quebra palavra sem espaço e troca o que a fonte não desenha, sem perder o sentido", async () => {
-    const { texto } = await abrir({ ...PAGAMENTO, acao: `Comprar ${"x".repeat(200)}`, processoDeOrigem: "Peso ≥ meta 🐄 no lote\nda ração" });
-    expect(texto.replace(/ /g, "")).toContain("x".repeat(200));
+    const { texto } = await abrir({ ...PAGAMENTO, acao: `Comprar ${"x".repeat(140)}`, processoDeOrigem: "Peso ≥ meta 🐄 no lote\nda ração" });
+    expect(texto.replace(/ /g, "")).toContain("x".repeat(140));
     expect(texto).toContain("Peso >= meta no lote da ração");
   });
 

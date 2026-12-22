@@ -79,12 +79,17 @@ describe("função publicada na Vercel", () => {
         liberacoesNecessarias: 1, liberacoesQueFaltam: 1, prazo: "2026-12-12T22:40", historico: [],
       };
       const script = `const m = await import(${JSON.stringify(pathToFileURL(arquivo).href)});
+        const { createRequire } = await import("node:module");
+        const carregadas = () => Object.keys(createRequire(import.meta.url).cache).some((arquivo) => arquivo.includes("pdf-lib"));
+        const antes = carregadas();
         const { nomeArquivo, bytes } = await m.gerarDetalhesDoPedido(${JSON.stringify(dados)}, "2026-12-12T10:52");
-        process.stdout.write(JSON.stringify({ nomeArquivo, inicio: Buffer.from(bytes.slice(0, 5)).toString(), comFontes: bytes.length > 10_000 }));`;
+        process.stdout.write(JSON.stringify({ nomeArquivo, inicio: Buffer.from(bytes.slice(0, 5)).toString(), comFontes: bytes.length > 10_000, antes, depois: carregadas() }));`;
       const carga = node("--input-type=module", "--eval", script);
       expect(carga.status, carga.stderr).toBe(0);
       expect(JSON.parse(carga.stdout)).toEqual({
         nomeArquivo: "Max_DetalhesDoPedido_FazendaExemploSaoJoao_20261212_v1.pdf", inicio: "%PDF-", comFontes: true,
+        // As bibliotecas só entram na memória quando alguém pede o documento.
+        antes: false, depois: true,
       });
     } finally {
       rmSync(arquivo, { force: true });

@@ -1,5 +1,4 @@
-import fontkit from "@pdf-lib/fontkit";
-import { type PDFDocument, type PDFFont, type PDFPage, rgb } from "pdf-lib";
+import type { PDFDocument, PDFFont, PDFPage, RGB } from "pdf-lib";
 import { INTER_REGULAR, INTER_SEMINEGRITO, NEWSREADER_SEMINEGRITO } from "./marca/fontes.js";
 import { ALTURA_DO_LOGO, FORMAS_DO_LOGO, LARGURA_DO_LOGO } from "./marca/logo.js";
 
@@ -19,10 +18,6 @@ export const CORES = {
 export type Estilo = { fonte: "regular" | "negrito" | "titulo"; tamanho: number; cor?: string };
 export type Linha = { texto: string; estilo: Estilo };
 
-const cor = (hex: string) => {
-  const canal = (inicio: number) => Number.parseInt(hex.slice(inicio, inicio + 2), 16) / 255;
-  return rgb(canal(1), canal(3), canal(5));
-};
 const entrelinha = (estilo: Estilo) => estilo.tamanho * (estilo.fonte === "titulo" ? 1.15 : 1.4);
 export const alturaDas = (linhas: Linha[]) => linhas.reduce((total, l) => total + entrelinha(l.estilo), 0);
 
@@ -36,7 +31,8 @@ export class Folha {
   private readonly caracteres: Record<Estilo["fonte"], Set<number>>;
 
   private constructor(
-    private readonly documento: PDFDocument,
+    readonly documento: PDFDocument,
+    private readonly rgb: (vermelho: number, verde: number, azul: number) => RGB,
     private readonly fontes: Record<Estilo["fonte"], PDFFont>,
   ) {
     this.pagina = documento.addPage([A4.largura, A4.altura]);
@@ -44,12 +40,16 @@ export class Folha {
     this.caracteres = { regular: conjunto(fontes.regular), negrito: conjunto(fontes.negrito), titulo: conjunto(fontes.titulo) };
   }
 
-  static async abrir(documento: PDFDocument): Promise<Folha> {
+  static async abrir(): Promise<Folha> {
+    // Carregadas só aqui: são pesadas, e a função publicada que as contém também atende mensagens sem PDF.
+    const [{ PDFDocument, rgb }, { default: fontkit }] = await Promise.all([import("pdf-lib"), import("@pdf-lib/fontkit")]);
+    // Sem a hora do computador nos metadados: a mesma entrada dá os mesmos bytes.
+    const documento = await PDFDocument.create({ updateMetadata: false });
     documento.registerFontkit(fontkit);
     // Algarismos da mesma largura; sem as trocas automáticas que mudariam o texto copiado (1x2, ->).
     const embutir = (base64: string, customName: string) =>
       documento.embedFont(Buffer.from(base64, "base64"), { subset: true, customName, features: { tnum: true, calt: false, liga: false } });
-    return new Folha(documento, {
+    return new Folha(documento, rgb, {
       regular: await embutir(INTER_REGULAR, "MAXIMA+Inter-Regular"),
       negrito: await embutir(INTER_SEMINEGRITO, "MAXIMA+Inter-SemiBold"),
       titulo: await embutir(NEWSREADER_SEMINEGRITO, "MAXIMA+Newsreader-SemiBold"),
@@ -103,27 +103,32 @@ export class Folha {
         y: y + (altura - estilo.tamanho) / 2 + estilo.tamanho * 0.22,
         size: estilo.tamanho,
         font: this.fontes[estilo.fonte],
-        color: cor(estilo.cor ?? CORES.tinta),
+        color: this.cor(estilo.cor ?? CORES.tinta),
       });
     }
     return y;
   }
 
   retangulo(x: number, topo: number, largura: number, altura: number, preenchimento: string): void {
-    this.pagina.drawRectangle({ x, y: topo - altura, width: largura, height: altura, color: cor(preenchimento) });
+    this.pagina.drawRectangle({ x, y: topo - altura, width: largura, height: altura, color: this.cor(preenchimento) });
   }
 
   traco(y: number, hex: string = CORES.borda, espessura = 0.5): void {
-    this.pagina.drawLine({ start: { x: MARGEM, y }, end: { x: A4.largura - MARGEM, y }, thickness: espessura, color: cor(hex) });
+    this.pagina.drawLine({ start: { x: MARGEM, y }, end: { x: A4.largura - MARGEM, y }, thickness: espessura, color: this.cor(hex) });
   }
 
   /** Devolve a altura ocupada pelo logo. */
   logo(topo: number, largura: number): number {
     const escala = largura / LARGURA_DO_LOGO;
     for (const forma of FORMAS_DO_LOGO) {
-      this.pagina.drawSvgPath(forma.caminho, { x: MARGEM, y: topo, scale: escala, color: cor(forma.cor) });
+      this.pagina.drawSvgPath(forma.caminho, { x: MARGEM, y: topo, scale: escala, color: this.cor(forma.cor) });
     }
     return ALTURA_DO_LOGO * escala;
+  }
+
+  private cor(hex: string): RGB {
+    const canal = (inicio: number) => Number.parseInt(hex.slice(inicio, inicio + 2), 16) / 255;
+    return this.rgb(canal(1), canal(3), canal(5));
   }
 
   private medir(texto: string, estilo: Estilo): number {

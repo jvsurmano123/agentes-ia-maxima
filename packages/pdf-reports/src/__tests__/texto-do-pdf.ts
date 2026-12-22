@@ -8,7 +8,7 @@ function mapasDasFontes(pagina: PDFPage): Map<string, Map<string, string>> {
   return new Map((fontes?.entries() ?? []).map(([nome, ref]) => {
     const cmap = pagina.doc.context.lookup(ref, PDFDict).lookup(PDFName.of("ToUnicode")) as PDFRawStream;
     const blocos = [...conteudo(cmap).matchAll(/beginbfchar([\s\S]*?)endbfchar/g)].map(([, bloco]) => bloco).join("\n");
-    return [nome.decodeText(), new Map([...blocos.matchAll(/<(\w+)>\s*<(\w+)>/g)].map(([, de, para]) => [de!.toUpperCase(), unicode(para!)]))];
+    return [nome.decodeText(), new Map([...blocos.matchAll(/<(\w+)>\s*<(\w+)>/g)].map(([, de = "", para = ""]) => [de.toUpperCase(), unicode(para)]))];
   }));
 }
 

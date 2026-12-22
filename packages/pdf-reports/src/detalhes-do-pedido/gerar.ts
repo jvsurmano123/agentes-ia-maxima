@@ -1,4 +1,4 @@
-import { PDFDocument } from "pdf-lib";
+import type { PDFDocument } from "pdf-lib";
 import type { NumeroComOrigem } from "../esquemas.js";
 import { rotuloDaVersao } from "../esquemas.js";
 import { A4, CORES, type Estilo, Folha, LARGURA_UTIL, type Linha, MARGEM, alturaDas } from "../folha.js";
@@ -60,11 +60,11 @@ async function montar(dados: DetalhesDoPedido, agora: string, escala: number): P
   const ANTES = 14 * escala;
   const versao = rotuloDaVersao(dados.versao);
 
-  const documento = await PDFDocument.create({ updateMetadata: false });
+  const folha = await Folha.abrir();
+  const { documento } = folha;
   documento.setTitle(`Detalhes do pedido · ${dados.assunto} · ${dados.organizacao}`, { showInWindowTitleBar: true });
   documento.setLanguage("pt-BR");
   documento.setAuthor("Máxima Agronegócios");
-  const folha = await Folha.abrir(documento);
 
   const comOrigem = ({ texto, origem }: Afirmacao, base = CORPO): Celula =>
     origem ? [[texto, base], [formatarOrigem(origem), NOTA]] : [[texto, base]];
