@@ -59,6 +59,9 @@ describe("quem decide", () => {
       expect(await m.escrever(m.dono, comando, lid)).toEqual([T.M20({ codigo: p.codigo })]);
       expect(await m.escrever(m.dono, comando, { ...lid, remetenteResolvido: undefined })).toEqual([T.M20({ codigo: p.codigo })]);
     }
+    // Na auditoria, a tentativa não é atribuída à pessoa cadastrada.
+    const recusas = (await m.auditoria()).filter((e) => e.eventType === "liberacao.comando_recusado");
+    expect(recusas.map((e) => [e.userId, e.payload])).toEqual(Array(4).fill([null, { motivo: "remetente_nao_resolvido" }]));
     await m.escrever(m.dono, `LIBERA ${p.codigo}`);
     expect(await m.escrever(m.dono, "SIM", lid)).toBeNull();
     expect(await m.status(p)).toBe("aberta");

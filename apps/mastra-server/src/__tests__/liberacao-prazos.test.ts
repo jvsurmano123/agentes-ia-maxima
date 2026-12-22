@@ -125,7 +125,8 @@ describe("uma vez só, com queda ou duas instâncias", () => {
 
   it("resposta incerta do canal conta como enviada: não repete", async () => {
     m.porteiro.canal.push("incerta");
-    await m.abrir();
+    const p = await m.abrir();
+    expect(p.resposta).toBe(T.M03({ codigo: p.codigo, aprovador: "João Dono" }));
     await m.ciclo();
     expect(m.saiu()).toHaveLength(1);
   });
@@ -205,6 +206,32 @@ describe("subida", () => {
     m.avancar(15 * MIN);
     await m.ciclo();
     expect(m.saiu().map(([nome]) => nome)).toEqual(["João Dono", "Rui Gerente"]);
+  });
+
+  it("o porteiro recusou o superior: o primeiro recebe só um lembrete, sem dizer que alguém foi chamado", async () => {
+    await comSuperior();
+    m.saiu();
+    const { enviar } = m.porteiro;
+    m.porteiro.enviar = async (pedido, ganchos) =>
+      pedido.destino.tipo === "pessoa" && pedido.destino.usuarioId === m.dono.usuarioId
+        ? { tipo: "bloqueado", envioId: null, motivo: "destino_invalido" }
+        : enviar(pedido, ganchos);
+    m.avancar(3 * HORA);
+    await m.ciclo();
+    expect(m.saiu().map(([nome, t]) => [nome, t.split(" ")[0]])).toEqual([["Rui Gerente", "Lembrete:"]]);
+  });
+
+  it("antes da subida o superior não recebe nada, nem em reenvio nem em troca do pedido", async () => {
+    const p = await comSuperior();
+    await m.avisos.reenviar(m.org, p.id, m.operador.usuarioId);
+    await m.chave(false);
+    const r = await m.chave(true);
+    if (!r.ok) throw new Error("recusada");
+    await m.avisos.caidos(m.org, r.caidos);
+    await m.ciclo();
+    const nomes = m.saiu().map(([nome]) => nome);
+    expect(nomes.length).toBeGreaterThanOrEqual(3);
+    expect(new Set(nomes)).toEqual(new Set(["Rui Gerente"]));
   });
 
   it("caso:E13 o pedido não escolhe o superior: só a lista do cadastro recebe, com motivo fixo", async () => {
