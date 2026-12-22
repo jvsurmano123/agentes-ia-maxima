@@ -27,6 +27,7 @@ import {
   ConcessaoTipoSchema,
   CreateAgentRequestSchema,
   EscopoRegistroSchema,
+  NIVEL_MINIMO_STUDIO,
   NivelPermissaoSchema,
   PedidoAgenteStatusSchema,
   PLAYGROUND_STREAM_CONTENT_TYPE,
@@ -44,6 +45,7 @@ import {
 } from "@maxima/shared-types";
 import { z, ZodError } from "zod";
 import { registerCentralIaRoutes } from "./admin/central-ia-routes.js";
+import { requireNivel } from "./admin/require-nivel.js";
 import { registerWhatsappRoutes, type WhatsappRoutesOptions } from "./admin/whatsapp-routes.js";
 import { registerProductAdminRoutes, type ProductAdminOptions } from "./admin/product-routes.js";
 import { SkillValidationError, type OperadorStudio } from "./agents/dynamic-manager.js";
@@ -512,6 +514,15 @@ export function createApp(runtime: MaximaRuntime, options: CreateAppOptions = {}
 
   const admin = new Hono();
   const manager = runtime.agentManager;
+  const orgDaRota = (c: Context) => c.req.param("orgId")!;
+  /** `C4`: Nível do Studio na Organização da rota. Publicar `ativo` exige também o `E4`, conferido no manager. */
+  const exigirStudio = (acao: string) =>
+    requireNivel(NIVEL_MINIMO_STUDIO, { store, manager }, {
+      acao: (c) => (c.req.query("escopo") === "modelo_fazenda" ? `${acao} no Modelo Fazenda` : acao),
+      organizationId: orgDaRota,
+    });
+  /** `E4`: Nível 4 efetivo na Organização da rota; o Nível 4 interno sem Carteira não passa em cliente. */
+  const exigirEfetivo = (acao: string) => requireNivel(4, { store, manager }, { acao, organizationId: orgDaRota, regra: "efetivo" });
 
   admin.get("/hierarchy", async (c) => {
     const orgId = c.req.query("organizationId");
@@ -548,14 +559,14 @@ export function createApp(runtime: MaximaRuntime, options: CreateAppOptions = {}
   // -------------------------------------------------------------------------
   // Camada por `?escopo=`: a própria Organização (padrão) ou o Modelo Fazenda (só na interna).
   admin.get("/organizacoes/:orgId/agentes", async (c) => c.json(await manager.listEffectiveAgents(c.req.param("orgId"), camadaDe(c))));
-  admin.post("/organizacoes/:orgId/agentes", async (c) => {
+  admin.post("/organizacoes/:orgId/agentes", exigirStudio("Criar agente"), async (c) => {
     const input = await body(c, CreateAgentRequestSchema);
     return c.json(await manager.createAgent(c.req.param("orgId"), input, escritaDe(c)), 201);
   });
   admin.get("/organizacoes/:orgId/agentes/:agentId", async (c) =>
     c.json(await manager.getEffectiveAgent(c.req.param("orgId"), c.req.param("agentId"), camadaDe(c))),
   );
-  admin.put("/organizacoes/:orgId/agentes/:agentId", async (c) => {
+  admin.put("/organizacoes/:orgId/agentes/:agentId", exigirStudio("Editar agente"), async (c) => {
     const raw = await rawBody(c);
     const input = UpdateAgentRequestSchema.parse(raw);
     // `irreversibleActions` não é editável pelo schema (ADR-0017): se vier no corpo tentando
@@ -569,24 +580,24 @@ export function createApp(runtime: MaximaRuntime, options: CreateAppOptions = {}
     const input = await body(c, UpdateAgentRequestSchema);
     return c.json(await manager.impactoAgente(c.req.param("orgId"), c.req.param("agentId"), input));
   });
-  admin.post("/organizacoes/:orgId/agentes/:agentId/clonar", async (c) => {
+  admin.post("/organizacoes/:orgId/agentes/:agentId/clonar", exigirStudio("Clonar agente"), async (c) => {
     const input = await body(c, CloneAgentRequestSchema);
     return c.json(await manager.cloneAgent(c.req.param("orgId"), c.req.param("agentId"), input, escritaDe(c)), 201);
   });
-  admin.delete("/organizacoes/:orgId/agentes/:agentId", async (c) => {
+  admin.delete("/organizacoes/:orgId/agentes/:agentId", exigirStudio("Excluir agente"), async (c) => {
     const input = await optionalBody(c, z.object({ ator: AtorRefSchema.optional() }));
     return c.json(await manager.deleteAgent(c.req.param("orgId"), c.req.param("agentId"), input?.ator, escritaDe(c)));
   });
-  admin.post("/organizacoes/:orgId/agentes/:agentId/restaurar", async (c) => {
+  admin.post("/organizacoes/:orgId/agentes/:agentId/restaurar", exigirStudio("Restaurar agente"), async (c) => {
     const input = await optionalBody(c, RestaurarAgenteRequestSchema);
     return c.json(await manager.restaurarAgent(c.req.param("orgId"), c.req.param("agentId"), input?.ator, escritaDe(c)));
   });
-  admin.post("/organizacoes/:orgId/agentes/:agentId/voltar-ao-padrao", async (c) => {
+  admin.post("/organizacoes/:orgId/agentes/:agentId/voltar-ao-padrao", exigirStudio("Voltar agente ao padrão"), async (c) => {
     const input = await body(c, VoltarAoPadraoRequestSchema);
     return c.json(await manager.voltarAoPadrao(c.req.param("orgId"), c.req.param("agentId"), input, escritaDe(c)));
   });
   // Agente exclusivo de uma fazenda → Modelo Fazenda (vale para todas as fazendas).
-  admin.post("/organizacoes/:orgId/agentes/:agentId/promover", async (c) => {
+  admin.post("/organizacoes/:orgId/agentes/:agentId/promover", exigirStudio("Promover agente ao Modelo Fazenda"), async (c) => {
     const input = await optionalBody(c, PromoverAgenteRequestSchema);
     return c.json(await manager.promoverAgente(c.req.param("orgId"), c.req.param("agentId"), input?.ator, escritaDe(c)));
   });
@@ -595,18 +606,18 @@ export function createApp(runtime: MaximaRuntime, options: CreateAppOptions = {}
   // Máxima Agent Studio — POPs / Skills (SKILL.md) com versões (mesma `?escopo=`)
   // -------------------------------------------------------------------------
   admin.get("/organizacoes/:orgId/skills", async (c) => c.json(await manager.listSkills(c.req.param("orgId"), camadaDe(c))));
-  admin.post("/organizacoes/:orgId/skills", async (c) => {
+  admin.post("/organizacoes/:orgId/skills", exigirStudio("Criar POP"), async (c) => {
     const input = await body(c, UpsertSkillRequestSchema);
     return c.json(await manager.createSkill(c.req.param("orgId"), input, escritaDe(c)), 201);
   });
-  admin.put("/organizacoes/:orgId/skills/:skillName", async (c) => {
+  admin.put("/organizacoes/:orgId/skills/:skillName", exigirStudio("Editar POP"), async (c) => {
     const input = await body(c, UpsertSkillRequestSchema);
     return c.json(await manager.updateSkill(c.req.param("orgId"), c.req.param("skillName"), input, escritaDe(c)));
   });
   admin.post("/organizacoes/:orgId/skills/:skillName/impacto", async (c) =>
     c.json(await manager.impactoSkill(c.req.param("orgId"), c.req.param("skillName"))),
   );
-  admin.delete("/organizacoes/:orgId/skills/:skillName", async (c) => {
+  admin.delete("/organizacoes/:orgId/skills/:skillName", exigirStudio("Excluir POP"), async (c) => {
     const input = await optionalBody(c, z.object({ ator: AtorRefSchema.optional() }));
     return c.json(await manager.deleteSkill(c.req.param("orgId"), c.req.param("skillName"), input?.ator, escritaDe(c)));
   });
@@ -622,7 +633,7 @@ export function createApp(runtime: MaximaRuntime, options: CreateAppOptions = {}
     const agentId = c.req.query("agentId");
     return c.json({ concessoes: await store.listConcessoes(c.req.param("orgId"), agentId ? { agentId } : {}) });
   });
-  admin.post("/organizacoes/:orgId/concessoes", async (c) => {
+  admin.post("/organizacoes/:orgId/concessoes", requireNivel(4, { store, manager }, { acao: "Criar concessão" }), async (c) => {
     const input = await body(
       c,
       z.object({
@@ -654,7 +665,7 @@ export function createApp(runtime: MaximaRuntime, options: CreateAppOptions = {}
     if (!tela) throw new GovernanceError("NAO_ENCONTRADO", "Tela Vermelha não encontrada.");
     return c.json(tela);
   });
-  admin.post("/organizacoes/:orgId/telas-vermelhas/:id/decidir", async (c) => {
+  admin.post("/organizacoes/:orgId/telas-vermelhas/:id/decidir", exigirEfetivo("Decidir Tela Vermelha"), async (c) => {
     const input = await body(c, DecisaoSchema);
     const orgId = c.req.param("orgId");
     // Com login, quem decide é o operador (o Nível dele é conferido no store); sem login (dev), o informado ou o automático.
@@ -682,7 +693,7 @@ export function createApp(runtime: MaximaRuntime, options: CreateAppOptions = {}
     c.json({ agentes: await store.listAgentesDinamicos(c.req.param("orgId"), camadaDe(c)) }),
   );
   // Proposta do Arquiteto na camada atual do Studio (`?escopo=`): Máxima, Modelo Fazenda ou fazenda.
-  admin.post("/organizacoes/:orgId/arquiteto/propor", async (c) => {
+  admin.post("/organizacoes/:orgId/arquiteto/propor", exigirStudio("Propor agentes pelo Arquiteto"), async (c) => {
     const input = await body(
       c,
       ArchitectProposalSchema.omit({ organizationId: true, correlationId: true, escopo: true }).extend({ correlationId: z.string().optional() }),
@@ -701,7 +712,7 @@ export function createApp(runtime: MaximaRuntime, options: CreateAppOptions = {}
     });
     return c.json(out, 201);
   });
-  admin.post("/organizacoes/:orgId/agentes-dinamicos/:id/ativar", async (c) => {
+  admin.post("/organizacoes/:orgId/agentes-dinamicos/:id/ativar", exigirEfetivo("Ativar agente dinâmico"), async (c) => {
     const input = await body(c, z.object({ aprovador: AprovadorSchema.optional(), justificativa: z.string().optional() }));
     const orgId = c.req.param("orgId");
     // Com login, quem aprova é o operador; sem login (dev), o informado ou o automático.
@@ -733,11 +744,11 @@ export function createApp(runtime: MaximaRuntime, options: CreateAppOptions = {}
   admin.get("/organizacoes/:orgId/pedidos-agente", async (c) =>
     c.json({ pedidos: await listarPedidosDaFazenda(pedidosDeps, c.req.param("orgId"), filtroPedidos(c)) }),
   );
-  admin.put("/organizacoes/:orgId/pedidos-agente/:pedidoId", async (c) => {
+  admin.put("/organizacoes/:orgId/pedidos-agente/:pedidoId", exigirStudio("Atender Pedido de Agente"), async (c) => {
     const input = await body(c, AtualizarPedidoAgenteRequestSchema);
     return c.json(await atualizarPedido(pedidosDeps, c.req.param("orgId"), c.req.param("pedidoId"), input, operadorDe(c)));
   });
-  admin.post("/organizacoes/:orgId/pedidos-agente/:pedidoId/avisar", async (c) =>
+  admin.post("/organizacoes/:orgId/pedidos-agente/:pedidoId/avisar", exigirStudio("Reenviar aviso de Pedido de Agente"), async (c) =>
     c.json(await reenviarAviso(pedidosDeps, c.req.param("orgId"), c.req.param("pedidoId"), operadorDe(c))),
   );
 

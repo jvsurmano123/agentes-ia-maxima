@@ -380,8 +380,8 @@ export function registerCentralIaRoutes(admin: Hono, runtime: MaximaRuntime, bod
     return parsed.data;
   };
 
-  admin.put("/ia/funcoes/:funcao", async (c) => {
-    const ator = await exigirNivel4(c);
+  admin.put("/ia/funcoes/:funcao", requireNivel(4, { store, manager: runtime.agentManager }, { acao: "Editar função de IA" }), async (c) => {
+    const ator = await atorAtual(c);
     const funcao = parseFuncao(c.req.param("funcao"));
     const input = await body(c, UpdateIaFuncaoRequestSchema);
     if (IA_FUNCOES_DESLIGADAS.includes(funcao)) {
@@ -424,8 +424,7 @@ export function registerCentralIaRoutes(admin: Hono, runtime: MaximaRuntime, bod
     return c.json(estado);
   });
 
-  admin.post("/ia/funcoes/:funcao/testar", async (c) => {
-    await exigirNivel4(c);
+  admin.post("/ia/funcoes/:funcao/testar", requireNivel(4, { store, manager: runtime.agentManager }, { acao: "Testar função de IA" }), async (c) => {
     const funcao = parseFuncao(c.req.param("funcao"));
     const { s } = await estadoAtual();
     const testadoEm = now().toISOString();

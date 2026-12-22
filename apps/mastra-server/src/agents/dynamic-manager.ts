@@ -97,6 +97,7 @@ import {
 } from "@maxima/shared-types";
 import { parseSkillMarkdown, serializeSkillMarkdown, SkillParseError, validateSkillPopDocument, type ValidationIssue } from "@maxima/sop-engine";
 import type { z } from "zod";
+import { auditarDecisaoNivel } from "../admin/require-nivel.js";
 import { DEFAULT_EXECUTOR_MODEL, type MaximaServerConfig } from "../config.js";
 import { getAgentDefinition, type MaximaAgentDefinition } from "../hierarchy/catalog.js";
 import { defaultTrainingConfigFor } from "../hierarchy/default-training.js";
@@ -911,7 +912,16 @@ export class DynamicAgentManager {
     const operador = await this.resolverOperador(opts.operador);
     if (operador.tipo === "dev") return this.atorFor(camada.organizationId, explicit, statusGravado ?? "inativo");
     const nivel = await this.nivelDoOperador(operador, camada.organizationId);
+    const auditar = (nivelEfetivo: number, permitido: boolean, acaoAuditada: string) =>
+      auditarDecisaoNivel(this.deps.store, operador, {
+        organizationId: camada.organizationId,
+        nivelExigido: 4,
+        nivelEfetivo,
+        permitido,
+        acao: acaoAuditada,
+      });
     if (nivel < NIVEL_MINIMO_STUDIO) {
+      await auditar(nivel, false, acao);
       const onde =
         camada.equipe === "modelo_fazenda" ? "no Modelo Fazenda" : camada.equipe === "maxima" ? "na equipe da Máxima" : "nesta fazenda";
       throw new GovernanceError(
@@ -921,7 +931,9 @@ export class DynamicAgentManager {
     }
     if (statusGravado === "ativo") {
       const efetivo = await this.deps.store.resolverNivelEfetivo(operador.ref, camada.organizationId);
-      if (efetivo === null || efetivo < 4) {
+      const permitido = efetivo !== null && efetivo >= 4;
+      await auditar(efetivo ?? 0, permitido, "Publicar como 'ativo'");
+      if (!permitido) {
         throw new GovernanceError(
           "NIVEL_INSUFICIENTE",
           "Publicar como 'ativo' nesta fazenda exige Nível 4 nela (Carteira Nível 4). Para todas as fazendas, ative no Modelo Fazenda.",
