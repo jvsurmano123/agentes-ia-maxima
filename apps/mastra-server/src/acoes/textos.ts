@@ -13,13 +13,16 @@ export interface PendenciasDaPessoa {
 }
 
 const LARGURA = 40;
+/** Usada quando a lista cheia passaria do limite da mensagem. */
+const LARGURA_APERTADA = 32;
+const LIMITE_DO_TEXTO = 600;
 const MINIMO_DA_DESCRICAO = 10;
 const MAXIMO: Readonly<Record<FiltroDePendencias, number>> = { liberar: 3, confirmar: 2, fazer: 3 };
 /** Com filtro cabe mais, ainda abaixo de 600 caracteres. */
 const MAXIMO_FILTRADO = 8;
 
-const linha = (inicio: string, descricao: string, fim: string): string =>
-  `${inicio}${cortar(limparCampo(descricao, LARGURA), Math.max(MINIMO_DA_DESCRICAO, LARGURA - inicio.length - fim.length))}${fim}`;
+const linha = (inicio: string, descricao: string, fim: string, largura = LARGURA): string =>
+  `${inicio}${cortar(limparCampo(descricao, LARGURA), Math.max(MINIMO_DA_DESCRICAO, largura - inicio.length - fim.length))}${fim}`;
 
 function bloco(titulo: string, itens: string[], filtro: FiltroDePendencias, ajuda: string, filtrado: boolean): string {
   const mostra = itens.slice(0, filtrado ? MAXIMO_FILTRADO : MAXIMO[filtro]);
@@ -39,37 +42,44 @@ function pedidoEmPalavras(m: Mudanca): string {
   return m.tipo === "passar" ? `passar para ${nome(m.para)}` : "conferir a prova";
 }
 
+type ListaDePendencias = PendenciasDaPessoa & { filtro: FiltroDePendencias | null; agora: Date; fuso: string };
+
+function listar(d: ListaDePendencias, largura: number): string {
+  const hoje = relogioDeParede(d.agora, d.fuso).dia;
+  const quer = (f: FiltroDePendencias) => d.filtro === null || d.filtro === f;
+  const liberacoes = quer("liberar") ? [...d.liberacoes].sort((a, b) => a.expiraEm.getTime() - b.expiraEm.getTime()) : [];
+  const confirmacoes = quer("confirmar") ? d.confirmacoes : [];
+  const acoes = quer("fazer") ? [...d.acoes].sort((a, b) => a.prazo.localeCompare(b.prazo)) : [];
+  const total = liberacoes.length + confirmacoes.length + acoes.length;
+  if (total === 0) return "Nada pendente com você agora.";
+
+  const filtrado = d.filtro !== null;
+  const blocos = [`*Esperando você* (${total})`];
+  const primeira = liberacoes[0];
+  if (primeira) {
+    const itens = liberacoes.map((p) => {
+      const vence = relogioDeParede(p.expiraEm, d.fuso);
+      const quanto = p.valor.situacao === "legivel" ? ` ${formatarReais(p.valor.centavos)}` : "";
+      return linha(`${p.codigo} · `, p.acao, `${quanto}, até ${vence.dia === hoje ? "" : `${dia(vence.dia)} `}${vence.hora}`, largura);
+    });
+    blocos.push(bloco("Liberar", itens, "liberar", `Responda *LIBERA ${primeira.codigo}* ou *DETALHES ${primeira.codigo}*`, filtrado));
+  }
+  if (confirmacoes.length) {
+    blocos.push(bloco("Confirmar", confirmacoes.map((c) => linha("", c.resumo, "", largura)), "confirmar", "Responda *mostrar*", filtrado));
+  }
+  const atrasada = acoes[0];
+  if (atrasada) {
+    const itens = acoes.map((a) => linha(`${codigoDaAcao(a.codigo)} · `, a.descricao, `, ${a.prazo < hoje ? "venceu" : "até"} ${dia(a.prazo)}`, largura));
+    blocos.push(bloco("Fazer", itens, "fazer", `Responda *feito ${codigoDaAcao(atrasada.codigo)}* quando terminar`, filtrado));
+  }
+  return blocos.join("\n\n");
+}
+
 export const TEXTOS_DE_ACAO = {
   /** P01 e P02. Liberação que vence primeiro e ação mais atrasada aparecem antes. */
-  pendencias: (d: PendenciasDaPessoa & { filtro: FiltroDePendencias | null; agora: Date; fuso: string }): string => {
-    const hoje = relogioDeParede(d.agora, d.fuso).dia;
-    const quer = (f: FiltroDePendencias) => d.filtro === null || d.filtro === f;
-    const liberacoes = quer("liberar") ? [...d.liberacoes].sort((a, b) => a.expiraEm.getTime() - b.expiraEm.getTime()) : [];
-    const confirmacoes = quer("confirmar") ? d.confirmacoes : [];
-    const acoes = quer("fazer") ? [...d.acoes].sort((a, b) => a.prazo.localeCompare(b.prazo)) : [];
-    const total = liberacoes.length + confirmacoes.length + acoes.length;
-    if (total === 0) return "Nada pendente com você agora.";
-
-    const filtrado = d.filtro !== null;
-    const blocos = [`*Esperando você* (${total})`];
-    const primeira = liberacoes[0];
-    if (primeira) {
-      const itens = liberacoes.map((p) => {
-        const vence = relogioDeParede(p.expiraEm, d.fuso);
-        const quanto = p.valor.situacao === "legivel" ? ` ${formatarReais(p.valor.centavos)}` : "";
-        return linha(`${p.codigo} · `, p.acao, `${quanto}, até ${vence.dia === hoje ? "" : `${dia(vence.dia)} `}${vence.hora}`);
-      });
-      blocos.push(bloco("Liberar", itens, "liberar", `Responda *LIBERA ${primeira.codigo}* ou *DETALHES ${primeira.codigo}*`, filtrado));
-    }
-    if (confirmacoes.length) {
-      blocos.push(bloco("Confirmar", confirmacoes.map((c) => linha("", c.resumo, "")), "confirmar", "Responda *mostrar*", filtrado));
-    }
-    const atrasada = acoes[0];
-    if (atrasada) {
-      const itens = acoes.map((a) => linha(`${codigoDaAcao(a.codigo)} · `, a.descricao, `, ${a.prazo < hoje ? "venceu" : "até"} ${dia(a.prazo)}`));
-      blocos.push(bloco("Fazer", itens, "fazer", `Responda *feito ${codigoDaAcao(atrasada.codigo)}* quando terminar`, filtrado));
-    }
-    return blocos.join("\n\n");
+  pendencias: (d: ListaDePendencias): string => {
+    const lista = listar(d, LARGURA);
+    return lista.length <= LIMITE_DO_TEXTO ? lista : listar(d, LARGURA_APERTADA);
   },
   /** P03: pedido feito em grupo. */
   pendencias_no_grupo: () => "Te mandei suas pendências no privado.",
