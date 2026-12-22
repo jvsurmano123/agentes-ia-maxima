@@ -1,0 +1,47 @@
+name: Prova de telas (SAA-257)
+
+on:
+  push:
+    branches: [prova/SAA-257-telas]
+
+concurrency:
+  group: prova-telas
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  telas:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      ADMIN_WEB_AUTH_DISABLED: "true"
+      NEXT_TELEMETRY_DISABLED: "1"
+      # Porta sem servidor: só as respostas interceptadas no navegador existem.
+      MASTRA_SERVER_INTERNAL_URL: http://127.0.0.1:9
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @maxima/admin-web build
+      - name: Playwright fora do repositório
+        run: |
+          mkdir -p "$RUNNER_TEMP/prova" && cp apps/admin-web/prova/*.mjs "$RUNNER_TEMP/prova/"
+          cd "$RUNNER_TEMP/prova" && npm init -y >/dev/null && npm i --no-save --ignore-scripts @playwright/test@1.66.1
+          npx playwright install --with-deps chromium
+      - name: Capturas e asserções
+        run: |
+          (cd apps/admin-web && npx next start -H 127.0.0.1 -p 3001 > "$RUNNER_TEMP/next.log" 2>&1 &)
+          for i in $(seq 60); do curl -sf http://127.0.0.1:3001/liberacoes >/dev/null && break; sleep 1; done
+          cd "$RUNNER_TEMP/prova" && npx playwright test
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: telas-saa-257
+          path: ${{ runner.temp }}/prova/capturas
+          retention-days: 7
