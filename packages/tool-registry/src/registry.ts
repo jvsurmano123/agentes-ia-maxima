@@ -622,7 +622,7 @@ export class ToolRegistry {
             { toolId, toolKey: grant.toolKey, acaoIrreversivel: acao, descricaoAcao: `${grant.nome}: ${rawName}` },
             hitl,
           );
-      result.tools[toolId] = comEscopoDoServidor(finalTool, { grant, escopo: config, recurso: rawName });
+      result.tools[toolId] = comEscopoDoServidor(finalTool, { grant, escopo: config, recurso: rawName, nomesFixos: [...Object.keys(config.headersFromSecrets), ...Object.keys(config.envFromSecrets)] });
       result.meta[toolId] = {
         toolId,
         grantId: grant.id,

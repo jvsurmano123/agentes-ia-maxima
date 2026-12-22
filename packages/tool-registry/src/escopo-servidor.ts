@@ -10,6 +10,10 @@
  *   pela família (`p_fazenda_id` usa o de `fazenda_id`).
  * - `pareceCampoDeEscopo`: tem palavra de escopo em qualquer posição. Só recebe valor se a concessão
  *   declarar o nome exato em `escopoServidor`; só vem do modelo se estiver em `camposDoModelo`.
+ *
+ * Nenhuma lista cobre todos os nomes. Por isso, na chamada em que nenhum campo recebe valor do servidor,
+ * qualquer identificador escrito pelo modelo (`lote_id`, `codigo`, `cnpj`) precisa estar em `camposDoModelo`.
+ * `credencialRestrita` dispensa essa declaração: a credencial já limita o que a integração responde.
  */
 import { standardSchemaToJSONSchema, toStandardSchema } from "@mastra/core/schema";
 import type { ConcessaoFerramenta } from "@maxima/shared-types";
@@ -24,9 +28,12 @@ export const EscopoDaConcessaoSchema = z.object({
   usarIdDaOrganizacao: z.boolean().default(false),
   /** A credencial só enxerga esta fazenda. Sem isso, ferramenta de SQL ou GraphQL livre não roda. */
   credencialRestrita: z.boolean().default(false),
-  /** Nomes exatos que parecem de escopo e não são (`area_da_fazenda`): o modelo pode preencher. */
+  /**
+   * O que o modelo pode preencher por decisão do administrador: nomes que parecem de escopo e não são
+   * (`area_da_fazenda`) e identificadores de outra coisa (`lote_id`). `consultar_lote.id` libera só nessa ferramenta.
+   */
   camposDoModelo: z
-    .array(z.string().min(1).refine((nome) => !escolheTenantSempre(nome), "Este campo escolhe a fazenda ou a Organização: defina o valor em escopoServidor."))
+    .array(z.string().min(1).refine((nome) => !escolheTenantSempre(nome.slice(nome.lastIndexOf(".") + 1)), "Este campo escolhe a fazenda ou a Organização: defina o valor em escopoServidor."))
     .default([]),
 });
 export type EscopoDaConcessao = z.infer<typeof EscopoDaConcessaoSchema>;
@@ -140,10 +147,46 @@ function ehNomeVago(nome: string): boolean {
   return partes.some(vaga) && partes.every((p) => vaga(p) || MARCA_DE_ID.test(p) || ROTULO.has(p) || NEUTRO.has(p) || LIGACAO.has(p));
 }
 
+/** Palavra de escopo que, sozinha, já nomeia uma fazenda ou Organização. No singular: em `fazendaselecionada`, o `s` é da outra palavra. */
+const PALAVRA_DE_TENANT = new RegExp(`${NOMES.split("|").filter((nome) => !nome.endsWith("s")).join("|")}|organizacoes|hacienda`, "g");
+const PALAVRA_DE_ESCOPO = new RegExp(`${PALAVRA_DE_TENANT.source}|${PALAVRA_LONGA.source}|produtora?|sitio|rancho|ranch|finca|granja|chacara|haras`, "g");
+/** O que não muda de quem o campo fala: id, rótulo, prefixo neutro e qualificador (`atual`, `selecionada`). */
+const SO_QUALIFICA =
+  /^(?:s|es|ids?|uuids?|guid|cod(?:igos?|es?)?|cd|cnpj|cpf|ref|key|chave|numero|nomes?|names?|slug|sigla|[pxv]|in|my|minhas?|meu|nossa|sua|esta|essa|d[aeo]s?|of|the|atual|ativ[ao]|active|current|selecionad[ao]|selected|escolhid[ao]|chosen|padrao|default|principal|alvo|target|origem|destino|source|destination|from|to|usuari[ao]|user)+$/;
+
+/** Tirada a palavra de escopo, só sobra id, rótulo ou qualificador: `fazenda_selecionada`, `minhafazendaatual`. */
+function soNomeia(nome: string, palavra: RegExp): boolean {
+  const limpo = plano(textoAberto(nome)).replace(/\d/g, "");
+  if (limpo.length > 80) return false;
+  const resto = limpo.replace(palavra, " ").trim();
+  return resto !== limpo && resto.split(" ").every((parte) => parte === "" || SO_QUALIFICA.test(parte));
+}
+
 /** Escolhe a fazenda ou a Organização sem outra leitura possível: nem o administrador entrega ao modelo. */
 function escolheTenantSempre(nome: string): boolean {
-  return ehArgumentoDeTenant(nome) || (temMarcaDeId(nome) && (citaTenant(nome) || /filia(?:l|is)/.test(plano(nome))));
+  return ehArgumentoDeTenant(nome) || soNomeia(nome, PALAVRA_DE_TENANT) || (temMarcaDeId(nome) && (citaTenant(nome) || soNomeia(nome, PALAVRA_DE_ESCOPO)));
 }
+
+/** O valor é o próprio nome de um escopo: `fazendas`, `empresa`, `codfilial`. "Fazenda Boa Vista" não é. */
+const ehNomeDeEscopo = (valor: unknown): valor is string => typeof valor === "string" && /^\s*[^\s]+\s*$/.test(valor) && valor.length <= 80 && soNomeia(valor, PALAVRA_DE_ESCOPO);
+
+// ---------------------------------------------------------------------------
+// Identificador: diz "qual", sem dizer de quê
+// ---------------------------------------------------------------------------
+const PEDACO_DE_ID = /^(?:ids?|uuids?|guids?|cod(?:igos?|es?)?|cd|cnpjs?|cpfs?|cpfcnpj|cnpjcpf|inscr(?:icao|icoes)?|identificador(?:es)?|identifiers?|pk|fk)$/;
+/** Colado: `loteid`, `idlote`, `codlote`. As exceções são palavras comuns. */
+const ID_NO_NOME = /^(?:id(?!ade|eal|eia|ioma|os[oa]|entif|le$)|cod(?!orn|ec|inome)|cnpj|cpf|inscr|uuid)[a-z]+$|^[a-z]{2,}(?:ids?|uuids?|guid|cod|codigo|cnpj|cpf)$/;
+const NAO_E_ID = /(?:covid|gr[ai]ds?|valid|paids?|bids?|hybrid|android|solid|fluid|raid|avoid|acid|humid|rapid|liquid|kids?)$/;
+
+function ehIdentificador(nome: string): boolean {
+  return pedacos(nome).some((p) => PEDACO_DE_ID.test(p) || (ID_NO_NOME.test(p) && !NAO_E_ID.test(p)));
+}
+
+/** `unidade: "kg"` é medida; `unidade: "U1"` pode ser a unidade produtiva. */
+const EH_UNIDADE = /^(?:unidades?|units?)$/;
+const MEDIDA =
+  /^(?:kg|g|mg|t|ton|toneladas?|@|arrobas?|sc|sacas?|sacos?|l|lt|litros?|ml|ha|hectares?|m[²³23]?|metros?|cm|mm|km|cab|cabecas?|un|und|unid|unidades?|pc|pcs|pecas?|cx|caixas?|doses?|fardos?|rolos?|h|horas?|dias?|%|°?[cf]|celsius|fahrenheit|metric|imperial)\.?$/;
+const ehMedida = (nome: string, valor: unknown) => EH_UNIDADE.test(plano(nome)) && typeof valor === "string" && MEDIDA.test(semAcento(valor).trim().toLowerCase());
 
 const palavras = (texto: string) => semAcento(texto).replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
 
@@ -152,6 +195,9 @@ const citaTenant = (nome: string) => palavras(nome).some((p) => Object.hasOwn(FA
 
 /** Família do recurso: `consultar_fazenda`, `/filiais`. */
 const palavraDoRecurso = (recurso: string) => palavras(recurso).find((p) => Object.hasOwn(FAMILIAS, p)) ?? palavras(recurso).find((p) => Object.hasOwn(COM_ID, p));
+
+/** A ferramenta existe para achar ou abrir fazendas ou Organizações: nela, até um termo de busca escolhe. */
+const recursoDeTenant = (recurso: string) => citaTenant(recurso) || COM_ID[palavraDoRecurso(recurso) ?? ""] === "fazenda";
 
 /** Nomes que só dizem de quem é o id pelo contexto: `id` dentro de uma ferramenta de fazenda. */
 const GENERICO_ID = new Set(["id", "ids", "uuid", "uuids", "slug", "codigo", "cod", "code"]);
@@ -175,8 +221,16 @@ export function idGenericoEhTenant(recurso: string, campos: readonly string[]): 
 // ---------------------------------------------------------------------------
 // Texto que carrega um filtro de tenant (query, SQL, PostgREST, JSON serializado)
 // ---------------------------------------------------------------------------
-/** Campo que leva uma consulta ou filtro escrito pelo modelo: nele, qualquer menção a tenant é recusada. */
-const CAMPO_DE_CONSULTA = /sql|quer(?:y|ies)|consulta|filt(?:er|ro)|where|^condic(?:ao|oes)$|condition|criteri|expres|statement|comando|graphql|^(?:q|gql|cql|jql|select|order|orderby|and|or|on)$/;
+/**
+ * Quanto o campo se parece com uma consulta: `FILTRO` leva um filtro escrito pelo modelo, e qualquer menção a
+ * tenant é recusada; `BUSCA` também recebe pergunta em português, e a menção só conta com operador ou cara de consulta.
+ */
+const TEXTO = 0;
+const BUSCA = 1;
+const FILTRO = 2;
+type Consulta = typeof TEXTO | typeof BUSCA | typeof FILTRO;
+const CAMPO_DE_FILTRO = /sql|filt(?:er|ro)|where|^condic(?:ao|oes)$|condition|statement|graphql|^(?:gql|cql|jql|select|order|orderby|and|or|on)$/;
+const CAMPO_DE_BUSCA = /quer(?:y|ies)|consulta|busca|search|pesquisa|^q$/;
 const MENCAO_EM_CONSULTA = /fazenda|tenant|organi[sz]a(?:cao|coes|tion)|(?:^|[^a-z])(?:farms?|orgs?)(?:$|[^a-z]|ids?(?:$|[^a-z])|uuids?(?:$|[^a-z]))/;
 /** Texto escrito como consulta, em qualquer campo. */
 const PARECE_CONSULTA = /\b(?:select|where|having|join|union)\b|[{}]|\.(?:eq|neq|in|not|is|like|ilike|gte?|lte?)\./;
@@ -184,8 +238,35 @@ const PARECE_CONSULTA = /\b(?:select|where|having|join|union)\b|[{}]|\.(?:eq|neq
 const FILTRO_COLADO = /(?:^|[^a-z0-9])(?:fazendas?|farms?|tenants?|orgs?|organi[sz]a(?:cao|coes|tions?))(?:[=:]|[<>!]=?)[^\s=]/;
 /** Endereço que aponta para uma fazenda: `/fazendas/22/animais`. */
 const CAMINHO_DE_TENANT = /^(?:https?:\/\/[^/]+)?\/(?:.*\/)?(?:fazendas?|farms?|tenants?|orgs?|organi[sz]a(?:cao|coes|tions?))\/[^/?\s]+/;
-/** Instrução SQL ou GraphQL inteira. */
-const INSTRUCAO_LIVRE = /^[\s(;]*(?:select|with|insert|update|delete|merge|call|exec(?:ute)?|explain|truncate|drop|alter|create)\b[\s\S]*\b(?:from|into|set|select|table|function|procedure)\b|^[\s(;]*(?:query|mutation)\b[^{]*\{/;
+/** Instrução SQL ou GraphQL inteira, e as formas curtas (`table lotes`, `{ lotes { id } }`). */
+const INSTRUCAO_LIVRE = new RegExp(
+  [
+    "^(?:select|insert|update|delete|merge|call|exec(?:ute)?|explain|truncate|drop|alter|create)\\b[\\s\\S]*\\b(?:from|into|set|select|table|function|procedure)\\b",
+    "^with\\s+(?:recursive\\s+)?[\\w\"]+\\s*(?:\\([^)]*\\)\\s*)?as\\s*(?:(?:not\\s+)?materialized\\s*)?\\(",
+    "^(?:query|mutation|subscription)\\b[^{]*\\{",
+    "^\\{\\s*\\w+\\s*(?:\\([^)]*\\)\\s*)?\\{",
+    "^table\\s+[\\w.\"]+$",
+    "^show\\s+(?:tables|databases|schemas|columns|all)\\b",
+    "^select\\s+(?:\\d+$|\\*|[\\w.\"]+\\s*\\()",
+    "^values\\s*\\(",
+    "^set\\s+(?:(?:local|session)\\s+)?(?:role\\b|[\\w.\"]+\\s*(?:=|to\\b))",
+    "^(?:call|exec)\\s+[\\w.\"]+\\s*(?:\\(|$)",
+    "^do\\s+\\$",
+    "^copy\\s+[\\s\\S]*\\b(?:to|from)\\s",
+  ].join("|"),
+);
+const COMENTARIO_NO_INICIO = /^(?:[\s(;]|--[^\n]*(?:\n|$)|#[^\n]*(?:\n|$))+/;
+/** Cada instrução é lida sem os comentários e parênteses que vierem antes dela. */
+const ehInstrucaoLivre = (texto: string) =>
+  textoAberto(texto).toLowerCase().split(/;/).some((parte) => INSTRUCAO_LIVRE.test(parte.replace(COMENTARIO_NO_INICIO, "").trimEnd()));
+
+/** Texto lido por chamada. Acima disso a conferência ficaria cara, e a chamada é recusada. */
+const LIMITE_DO_TEXTO = 120_000;
+function tamanhoDoTexto(valor: unknown): number {
+  if (typeof valor === "string") return valor.length;
+  if (Array.isArray(valor)) return valor.reduce<number>((total, item) => total + 1 + tamanhoDoTexto(item), 0);
+  return ehObjeto(valor) ? Object.entries(valor).reduce((total, [nome, v]) => total + nome.length + 1 + tamanhoDoTexto(v), 0) : 0;
+}
 
 /** Desfaz as codificações que esconderiam o nome do campo do leitor daqui, e não do destino. */
 function textoAberto(texto: string): string {
@@ -213,7 +294,10 @@ const NOME_COM_VALOR = /(?<![\p{L}\p{N}_.-])([\p{L}\p{N}_.-]+)["'`\])]*(?:[=:]|[
 /** Escrito como nome de campo, e não como palavra de uma frase. */
 const ehNomeTecnico = (palavra: string) => palavra.includes("_") || temMarcaDeId(palavra);
 
-/** `/empresas/22/lotes`, `filiais/3`. Endereço completo só conta com nome técnico: `https://site.com/company/x` é uma página. */
+const PARECE_VALOR_DE_ID = /\d|^[^\s]+[-_][^\s]+$/;
+const ARQUIVO = /^[^\d]*\.(?:pdf|xlsx?|csv|docx?|txt|png|jpe?g)$/i;
+
+/** `/empresas/22/lotes`, `filiais/3`, `fazendas/boa-vista/animais`. Endereço completo só conta com nome técnico: `https://site.com/company/x` é uma página. */
 function caminhoDeEscopo(texto: string, ehEscopo: EhEscopo): boolean {
   const caminho = texto.trim();
   if (/\s/.test(caminho) || !caminho.includes("/")) return false;
@@ -221,13 +305,16 @@ function caminhoDeEscopo(texto: string, ehEscopo: EhEscopo): boolean {
   const partes = caminho.replace(/^[a-z]+:\/\/[^/]*/i, "").split(/[/?#]/);
   return partes.some((parte, i) => {
     const seguinte = partes[i + 1];
-    return Boolean(seguinte) && ehEscopo(parte) && (completo ? ehNomeTecnico(parte) : caminho.startsWith("/") || /\d/.test(seguinte!));
+    return Boolean(seguinte) && ehEscopo(parte) && (completo ? ehNomeTecnico(parte) : (caminho.startsWith("/") && !ARQUIVO.test(seguinte!)) || PARECE_VALOR_DE_ID.test(seguinte!));
   });
 }
 
-function textoCitaEscopo(lido: string, consulta: boolean, ehEscopo: EhEscopo): boolean {
+/** "Produtor:João", "fazenda:Boa Vista": rótulo e nome próprio, sem o espaço. */
+const ROTULO_COM_NOME = /(?<![\p{L}\p{N}_.-])(\p{L}+):(?=\p{Lu}\p{Ll})/gu;
+
+function textoCitaEscopo(lido: string, consulta: Consulta, ehEscopo: EhEscopo): boolean {
   const normal = semAcento(lido).toLowerCase();
-  const filtra = PARECE_CONSULTA.test(normal) || (consulta && TEM_OPERADOR.test(normal));
+  const filtra = PARECE_CONSULTA.test(normal) || (consulta !== TEXTO && TEM_OPERADOR.test(normal));
   const nomes = lido.match(/[\p{L}\p{M}\p{N}_-]+/gu) ?? [];
   return (
     nomes.some((nome) => !Object.hasOwn(FAMILIAS, plano(nome)) && (filtra || ehNomeTecnico(nome)) && ehEscopo(nome)) ||
@@ -236,8 +323,9 @@ function textoCitaEscopo(lido: string, consulta: boolean, ehEscopo: EhEscopo): b
   );
 }
 
-function textoEscolheTenant(texto: string, consulta: boolean, ehEscopo: EhEscopo): boolean {
-  const lido = textoAberto(texto);
+function textoEscolheTenant(texto: string, consulta: Consulta, ehEscopo: EhEscopo): boolean {
+  const aberto = textoAberto(texto);
+  const lido = consulta === TEXTO ? aberto.replace(ROTULO_COM_NOME, "$1: ") : aberto;
   const inicio = lido.trimStart()[0];
   if (inicio === "{" || inicio === "[") {
     try {
@@ -247,12 +335,16 @@ function textoEscolheTenant(texto: string, consulta: boolean, ehEscopo: EhEscopo
     }
   }
   const normal = semAcento(lido).toLowerCase();
-  if ((consulta || PARECE_CONSULTA.test(normal)) && MENCAO_EM_CONSULTA.test(normal)) return true;
-  if (FILTRO_COLADO.test(normal) || CAMINHO_DE_TENANT.test(normal.trim())) return true;
+  const filtra = consulta === FILTRO || PARECE_CONSULTA.test(normal) || (consulta === BUSCA && (TEM_OPERADOR.test(normal) || /\bfrom\s+\S/.test(normal)));
+  if (filtra && MENCAO_EM_CONSULTA.test(normal)) return true;
+  if (FILTRO_COLADO.test(normal) || (CAMINHO_DE_TENANT.test(normal.trim()) && !ARQUIVO.test(normal.trim().split("/").at(-1)!))) return true;
   if (textoCitaEscopo(lido, consulta, ehEscopo)) return true;
-  // Em texto comum, "fazenda" passa; o nome de um campo (`fazenda_id`, `organizationId`) não.
-  return (semAcento(lido).match(/[\p{L}\p{N}_-]+/gu) ?? []).some((palavra) => !Object.hasOwn(FAMILIAS, plano(palavra)) && ehArgumentoDeTenant(palavra));
+  return citaCampoDeTenant(lido);
 }
+
+/** Em texto comum, "fazenda" passa; o nome de um campo (`fazenda_id`, `organizationId`) não. */
+const citaCampoDeTenant = (texto: string) =>
+  (semAcento(texto).match(/[\p{L}\p{N}_-]+/gu) ?? []).some((palavra) => !Object.hasOwn(FAMILIAS, plano(palavra)) && ehArgumentoDeTenant(palavra));
 
 const CHAVE_DE_CAMPO = new Set(["campo", "field", "coluna", "column", "key", "chave", "name", "nome", "property", "propriedade", "path", "left", "param", "attribute", "atributo", "k", "attr", "dimension", "dimensao", "fieldname", "columnname", "propertyname", "nomedocampo", "parametro"]);
 /** Nestas, o valor pode ser o nome de uma pessoa ou lugar: só conta se estiver escrito como nome de campo. */
@@ -268,25 +360,45 @@ function filtroEscolheTenant(objeto: Json, ehEscopo: EhEscopo): boolean {
   });
 }
 
+/** Chave que diz sobre o que é o objeto, e chave que leva o "qual": `{ tipo: "fazenda", id: "22" }`. */
+const CHAVE_DE_RECURSO = /^(?:table|tabela|recurso|resource|entidade|entity|collection|colecao|endpoint|rota|route)$/;
+const CHAVE_DE_VALOR = /^(?:valor(?:es)?|values?|igual|equals?|eq|in|val|v|is|contem|contains|slug)$/;
+
+/** O objeto aponta para uma fazenda ou Organização pelo valor, em vez de pelo nome do campo. */
+function objetoApontaEscopo(objeto: Json): boolean {
+  const entradas = Object.entries(objeto);
+  return entradas.some(([chave, valor]) => {
+    if (!ehNomeDeEscopo(valor)) return false;
+    return CHAVE_DE_RECURSO.test(plano(chave)) || entradas.some(([outra, v]) => outra !== chave && v !== null && v !== "" && (CHAVE_DE_VALOR.test(plano(outra)) || ehIdentificador(outra)));
+  });
+}
+
+/** `["empresa", "22"]`. Uma lista de palavras (`["fazenda", "seca"]`) não aponta para nada. */
+const parApontaEscopo = (lista: unknown[]) =>
+  lista.length === 2 && ehNomeDeEscopo(lista[0]) && (typeof lista[1] === "number" || (typeof lista[1] === "string" && PARECE_VALOR_DE_ID.test(lista[1])));
+
 /** `["fazenda", "eq", "..."]`, `["=", "codfilial", 3]` */
 function listaEscolheTenant(lista: unknown[], ehEscopo: EhEscopo): boolean {
   if (lista.length < 2) return false;
-  if (typeof lista[0] === "string" && ehArgumentoDeTenant(lista[0])) return true;
   const filtra = lista.some((item) => typeof item === "string" && OPERADOR.test(item.trim())) || (typeof lista[0] === "string" && typeof lista[1] === "number");
   return filtra && lista.some((item) => typeof item === "string" && PALAVRA_UNICA.test(item) && ehEscopo(item));
 }
 
 const ehObjeto = (valor: unknown): valor is Json => valor !== null && typeof valor === "object" && !Array.isArray(valor);
 
-const ehCampoDeConsulta = (nome: string) => CAMPO_DE_CONSULTA.test(plano(nome));
+/** O campo herda a leitura do que o contém: dentro de `filtros`, tudo é filtro. */
+function leituraDoCampo(nome: string, herdada: Consulta): Consulta {
+  if (herdada === FILTRO || CAMPO_DE_FILTRO.test(plano(nome))) return FILTRO;
+  return CAMPO_DE_BUSCA.test(plano(nome)) ? BUSCA : herdada;
+}
 
-function contemTenant(valor: unknown, consulta: boolean, ehEscopo: EhEscopo): boolean {
+function contemTenant(valor: unknown, consulta: Consulta, ehEscopo: EhEscopo): boolean {
   if (typeof valor === "string") return textoEscolheTenant(valor, consulta, ehEscopo);
   if (Array.isArray(valor)) return listaEscolheTenant(valor, ehEscopo) || valor.some((item) => contemTenant(item, consulta, ehEscopo));
   if (!ehObjeto(valor)) return false;
   return (
     filtroEscolheTenant(valor, ehEscopo) ||
-    Object.entries(valor).some(([chave, v]) => ehEscopo(chave) || contemTenant(v, consulta || ehCampoDeConsulta(chave), ehEscopo))
+    Object.entries(valor).some(([chave, v]) => ehEscopo(chave) || contemTenant(v, leituraDoCampo(chave, consulta), ehEscopo))
   );
 }
 
@@ -370,6 +482,12 @@ export interface OpcoesDeEscopo {
   recurso?: string;
   /** Campos do topo com nome genérico que valem como tenant: `{ id: "fazenda_id" }` em `/fazendas/{id}`. */
   apelidos?: Readonly<Record<string, string>>;
+  /** Campos que viram trecho do caminho: neles, `fazendas` escolheria o recurso. */
+  camposDeCaminho?: readonly string[];
+  /** Nomes pelos quais `camposDoModelo` pode citar esta ferramenta (`consultar_lote.id`). */
+  nomes?: readonly string[];
+  /** Cabeçalhos ou variáveis que a concessão já envia (`X-Tenant-Id` do cofre): valem como valor do servidor. */
+  nomesFixos?: readonly string[];
 }
 
 class EscopoRecusado extends Error {
@@ -408,7 +526,16 @@ export function comEscopoDoServidor(tool: AnyTool, opcoes: OpcoesDeEscopo): AnyT
   const recurso = opcoes.recurso ?? "";
   const apelidos = opcoes.apelidos ?? {};
   const comEscopo = usarIdDaOrganizacao || Object.keys(escopoServidor).length > 0;
-  const liberados = new Set(opcoes.escopo.camposDoModelo.map(plano));
+  const nomesDaFerramenta = new Set([tool.id, recurso, ...(opcoes.nomes ?? [])].filter(Boolean).map(plano));
+  const liberados = new Set(
+    opcoes.escopo.camposDoModelo.flatMap((nome) => {
+      const ponto = nome.lastIndexOf(".");
+      const soAqui = ponto > 0 && nomesDaFerramenta.has(plano(nome.slice(0, ponto))) ? [plano(nome.slice(ponto + 1))] : [];
+      return escolheTenantSempre(nome) ? soAqui : [plano(nome), ...soAqui];
+    }),
+  );
+  const fixoNaConcessao = (opcoes.nomesFixos ?? []).some(ehArgumentoDeTenant);
+  const camposDeCaminho = new Set(opcoes.camposDeCaminho ?? []);
   // Palavra que só esta concessão usa para o escopo: com `loja` fixada, `cod_loja` também é do servidor.
   const palavrasDaConcessao = Object.keys(escopoServidor)
     .filter((nome) => !pareceCampoDeEscopo(nome))
@@ -426,7 +553,16 @@ export function comEscopoDoServidor(tool: AnyTool, opcoes: OpcoesDeEscopo): AnyT
     if (generico && GENERICO.has(lido)) return true;
     return pareceCampoDeEscopo(nome) || (vagoConta && ehNomeVago(nome)) || (daConcessao !== null && pedacos(nome).some((p) => daConcessao.test(p)));
   };
-  const ehEscopo: EhEscopo = (nome) => doServidor(nome, false);
+  /** Nomes já lidos nesta chamada: um texto longo repete os mesmos. */
+  const lidos = new Map<string, boolean>();
+  const ehEscopo: EhEscopo = (nome) => {
+    const lido = lidos.get(nome) ?? doServidor(nome, false);
+    lidos.set(nome, lido);
+    return lido;
+  };
+  /** `unidade` fica à vista: com uma medida (`kg`), o valor é do modelo. */
+  const podeSerMedida = (nome: string) => EH_UNIDADE.test(plano(nome)) && !fixados.has(plano(nome)) && !liberados.has(plano(nome));
+  const escondido: DoServidor = (nome, generico) => doServidor(nome, generico) && !podeSerMedida(nome);
 
   const valorDe = (nome: string): unknown => {
     const exato = fixados.get(plano(nome));
@@ -450,7 +586,7 @@ export function comEscopoDoServidor(tool: AnyTool, opcoes: OpcoesDeEscopo): AnyT
     const topo = ehObjeto(schema.properties) ? schema.properties : {};
     genericoNoTopo = idGenericoEhTenant(recurso, Object.keys(topo));
     vagoConta = comEscopo && Object.keys(apelidos).length === 0 && !schemaTemCampo(schema, doServidor, genericoNoTopo);
-    let visivel = semCamposDoServidor(schema, doServidor, genericoNoTopo) as Json;
+    let visivel = semCamposDoServidor(schema, escondido, genericoNoTopo) as Json;
     const comApelido = Object.keys(apelidos).filter((nome) => Object.hasOwn(topo, nome) && !apelidoLiberado(nome));
     if (comApelido.length > 0) {
       visivel = {
@@ -470,7 +606,7 @@ export function comEscopoDoServidor(tool: AnyTool, opcoes: OpcoesDeEscopo): AnyT
           ...padrao,
           validate: (valor: unknown) => {
             const topoLimpo = ehObjeto(valor) ? Object.fromEntries(Object.entries(valor).filter(([nome]) => !comApelido.includes(nome))) : valor;
-            const lido = padrao.validate(semChavesDoServidor(topoLimpo, doServidor, genericoNoTopo));
+            const lido = padrao.validate(semChavesDoServidor(topoLimpo, escondido, genericoNoTopo));
             // A validação de JSON Schema é síncrona; o Mastra recusa a assíncrona.
             return lido instanceof Promise || lido.issues ? lido : { value: valor };
           },
@@ -490,25 +626,75 @@ export function comEscopoDoServidor(tool: AnyTool, opcoes: OpcoesDeEscopo): AnyT
       "ESCOPO_NAO_RESOLVIDO",
       `"${nome}" parece escolher a fazenda, a empresa ou a Organização, o que só o servidor define, e a concessão ainda não tem esse valor. Nada foi enviado; avise o administrador: declare o nome exato em config.escopoServidor${escolheTenantSempre(nome) ? "" : " ou, se o campo for de outra coisa, em config.camposDoModelo"}.`,
     );
+  const semDeclaracao = (nomes: readonly string[]) =>
+    new EscopoRecusado(
+      "ESCOPO_NAO_RESOLVIDO",
+      `Esta ferramenta não recebe a fazenda nem a Organização do servidor, e ${[...new Set(nomes)].map((nome) => `"${nome}"`).join(", ")} pode escolher uma. Nada foi enviado; avise o administrador: declare o campo em config.camposDoModelo (só nesta ferramenta: "${recurso && !/\s/.test(recurso) ? recurso : tool.id}.campo") ou, se a credencial já é restrita à fazenda, em config.credencialRestrita.`,
+    );
+  /** Data, número e sim ou não não escolhem uma fazenda pelo nome. */
+  const ehTextoAberto = (valor: string) => valor.trim() !== "" && !/^\d{4}-\d{2}(?:-\d{2}(?:T[\d:.Z+-]+)?)?$/.test(valor.trim());
+  const buscaTenant = recursoDeTenant(recurso);
+
+  interface Chamada {
+    naoDeclarados: string[];
+    /** Campos do modelo que só valem se a chamada também levar um valor do servidor. */
+    aDeclarar: string[];
+    recebeuValor: boolean;
+  }
   const temCampoDoServidor = (valor: unknown): boolean =>
     Array.isArray(valor) ? valor.some(temCampoDoServidor) : ehObjeto(valor) && Object.entries(valor).some(([nome, v]) => ehEscopo(nome) || temCampoDoServidor(v));
 
-  interface Contexto { topo: boolean; consulta: boolean; generico: boolean; recurso: string }
-  /** `naoDeclarados` junta os campos fora do schema; a recusa vem depois das outras, mais específicas. */
-  const aplicar = (valor: unknown, nos: Json[], ctx: Contexto, naoDeclarados: string[]): unknown => {
-    if (typeof valor === "string") {
-      if (textoEscolheTenant(valor, ctx.consulta, ehEscopo)) throw recusa("O texto enviado");
-      if (!credencialRestrita && INSTRUCAO_LIVRE.test(textoAberto(valor).toLowerCase())) throw semCredencial();
-      return valor;
+  interface Contexto { topo: boolean; consulta: Consulta; generico: boolean; recurso: string; campo: string; caminho?: boolean }
+  const exigeDeclaracao = (nome: string) => !liberados.has(plano(nome)) && (ehIdentificador(nome) || ehNomeVago(nome));
+
+  const lerTexto = (valor: string, ctx: Contexto, chamada: Chamada): string => {
+    const liberado = ctx.campo !== "" && liberados.has(plano(ctx.campo));
+    if (liberado ? citaCampoDeTenant(textoAberto(valor)) : textoEscolheTenant(valor, ctx.consulta, ehEscopo)) throw recusa("O texto enviado");
+    if (credencialRestrita) return valor;
+    if (ehInstrucaoLivre(valor)) throw semCredencial();
+    if (ctx.caminho && ehNomeDeEscopo(textoAberto(valor).replace(/\.(?:json|xml)$/i, ""))) throw recusa("O caminho pedido");
+    if (liberado) return valor;
+    if (buscaTenant && ehTextoAberto(valor)) chamada.aDeclarar.push(ctx.campo);
+    // `imovel_id=22` num texto escolhe tanto quanto o campo. O endereço de uma página (`https://...?id=3`) não.
+    const citado = /^\s*[a-z]+:\/\//i.test(valor) ? [] : [...textoAberto(valor).matchAll(NOME_COM_VALOR)].map(([, nome = ""]) => nome);
+    const inicio = valor.trimStart()[0];
+    if (inicio === "{" || inicio === "[") {
+      try {
+        chamada.aDeclarar.push(...lerJson(JSON.parse(valor)));
+      } catch {
+        // Não é JSON: já foi lido como texto.
+      }
     }
+    chamada.aDeclarar.push(...citado.filter(exigeDeclaracao));
+    return valor;
+  };
+  /** Identificadores deste nível: nos nomes dos campos e em filtro por nome de campo (`{ campo: "imovel_id", valor }`). */
+  const identificadores = (valor: Json | unknown[]): string[] => {
+    if (Array.isArray(valor)) {
+      const filtra = valor.length > 1 && valor.some((item) => typeof item === "string" && OPERADOR.test(item.trim()));
+      return filtra ? valor.filter((item): item is string => typeof item === "string" && PALAVRA_UNICA.test(item) && exigeDeclaracao(item)) : [];
+    }
+    const entradas = Object.entries(valor).filter(([, v]) => v !== null && v !== undefined);
+    return [
+      ...entradas.filter(([nome, v]) => exigeDeclaracao(nome) && !ehMedida(nome, v)).map(([nome]) => nome),
+      ...entradas.flatMap(([nome, v]) => (entradas.length > 1 && CHAVE_DE_CAMPO.has(plano(nome)) && typeof v === "string" && PALAVRA_UNICA.test(v) && exigeDeclaracao(v) ? [v] : [])),
+    ];
+  };
+  const lerJson = (valor: unknown): string[] =>
+    Array.isArray(valor) || ehObjeto(valor) ? [...identificadores(valor), ...Object.values(valor).flatMap(lerJson)] : [];
+
+  /** `naoDeclarados` junta os campos fora do schema; a recusa vem depois das outras, mais específicas. */
+  const aplicar = (valor: unknown, nos: Json[], ctx: Contexto, chamada: Chamada): unknown => {
+    if (typeof valor === "string") return lerTexto(valor, ctx, chamada);
     const partes = (filhos: unknown[]) => filhos.flatMap((filho) => partesDoSchema(filho, schema));
     if (Array.isArray(valor)) {
-      if (listaEscolheTenant(valor, ehEscopo)) throw recusa("O filtro enviado");
+      if (listaEscolheTenant(valor, ehEscopo) || (!credencialRestrita && parApontaEscopo(valor))) throw recusa("O filtro enviado");
+      chamada.aDeclarar.push(...identificadores(valor));
       const itens = partes(nos.flatMap((no) => [no.items, ...(Array.isArray(no.prefixItems) ? no.prefixItems : [])]));
-      return valor.map((item) => aplicar(item, itens, { ...ctx, topo: false }, naoDeclarados));
+      return valor.map((item) => aplicar(item, itens, { ...ctx, topo: false }, chamada));
     }
     if (!ehObjeto(valor)) return valor;
-    if (filtroEscolheTenant(valor, ehEscopo)) throw recusa("O filtro enviado");
+    if (filtroEscolheTenant(valor, ehEscopo) || (!credencialRestrita && objetoApontaEscopo(valor))) throw recusa("O filtro enviado");
 
     /** Nome completo do campo: o `id` de `/fazendas/{id}` ou de `consultar_fazenda` vira `fazenda_id`. */
     const canonico = (nome: string) => {
@@ -517,7 +703,9 @@ export function comEscopoDoServidor(tool: AnyTool, opcoes: OpcoesDeEscopo): AnyT
       return ctx.generico && GENERICO.has(plano(nome)) ? `${palavraDoRecurso(ctx.recurso) ?? plano(ctx.recurso)}_${nome}` : nome;
     };
     const valorDoCampo = (nome: string) => fixados.get(plano(nome))?.valor ?? valorDe(canonico(nome));
-    const daqui = (nome: string) => doServidor(nome, ctx.generico) || (ctx.topo && Object.hasOwn(apelidos, nome) && !apelidoLiberado(nome));
+    const daqui = (nome: string) =>
+      (doServidor(nome, ctx.generico) && !(podeSerMedida(nome) && ehMedida(nome, valor[nome]))) || (ctx.topo && Object.hasOwn(apelidos, nome) && !apelidoLiberado(nome));
+    chamada.aDeclarar.push(...identificadores(valor).filter((nome) => !(Object.hasOwn(valor, nome) && daqui(nome))));
     const declarados = (nome: string) => nos.flatMap((no) => (ehObjeto(no.properties) && Object.hasOwn(no.properties, nome) ? [no.properties[nome]] : []));
     const saida = new Map<string, unknown>();
     for (const [nome, v] of Object.entries(valor)) {
@@ -526,15 +714,15 @@ export function comEscopoDoServidor(tool: AnyTool, opcoes: OpcoesDeEscopo): AnyT
         // Em ferramenta com escopo, o modelo só preenche o que o schema declara; no conteúdo livre, nem o nome vago.
         const estranho = comEscopo && proprios.length === 0 && !liberados.has(plano(nome));
         if (estranho && (ctx.topo || !objetoLivre(nos))) {
-          aplicar(v, [], { topo: false, consulta: ctx.consulta || ehCampoDeConsulta(nome), generico: ctx.generico, recurso: ctx.recurso }, []);
+          aplicar(v, [], { topo: false, consulta: leituraDoCampo(nome, ctx.consulta), generico: ctx.generico, recurso: ctx.recurso, campo: nome }, { naoDeclarados: [], aDeclarar: [], recebeuValor: false });
           // Só com campo do servidor dentro, o bloco inteiro fica de fora, sem recusa: o valor certo já segue no campo declarado.
-          if (!temCampoDoServidor(v)) naoDeclarados.push(nome);
+          if (!temCampoDoServidor(v)) chamada.naoDeclarados.push(nome);
           continue;
         }
-        if (estranho && ehNomeVago(nome)) throw naoResolvido(nome);
+        if (estranho && ehNomeVago(nome) && !ehMedida(nome, v)) throw naoResolvido(nome);
         const filhos = partes(proprios.length > 0 ? proprios : nos.map((no) => no.additionalProperties));
         const cita = citaTenant(nome);
-        saida.set(nome, aplicar(v, filhos, { topo: false, consulta: ctx.consulta || ehCampoDeConsulta(nome), generico: ctx.generico || cita, recurso: cita ? nome : ctx.recurso }, naoDeclarados));
+        saida.set(nome, aplicar(v, filhos, { topo: false, caminho: ctx.topo && camposDeCaminho.has(nome), consulta: leituraDoCampo(nome, ctx.consulta), generico: ctx.generico || cita, recurso: cita ? nome : ctx.recurso, campo: nome }, chamada));
       } else if (valorDoCampo(nome) === undefined) {
         throw naoResolvido(nome);
       }
@@ -548,6 +736,8 @@ export function comEscopoDoServidor(tool: AnyTool, opcoes: OpcoesDeEscopo): AnyT
       }
       const lista = Array.isArray(valor[nome]) || partes(declarados(nome)).some((no) => no.type === "array");
       saida.set(nome, lista && !Array.isArray(resolvido) ? [resolvido] : resolvido);
+      // No conteúdo livre, quem pôs o campo foi o modelo: a integração pode nem ler.
+      if (declarados(nome).length > 0) chamada.recebeuValor = true;
     }
     return Object.fromEntries(saida);
   };
@@ -560,13 +750,19 @@ export function comEscopoDoServidor(tool: AnyTool, opcoes: OpcoesDeEscopo): AnyT
       ? {
           execute: async (input: unknown, context: unknown) => {
             let entrada: unknown;
+            lidos.clear();
             try {
               if (consultaLivre && !credencialRestrita) throw semCredencial();
-              const naoDeclarados: string[] = [];
-              entrada = aplicar(input ?? {}, partesDoSchema(schema, schema), { topo: true, consulta: false, generico: genericoNoTopo, recurso }, naoDeclarados);
+              if (tamanhoDoTexto(input) > LIMITE_DO_TEXTO) {
+                throw new EscopoRecusado("TEXTO_LONGO_DEMAIS", `A chamada passa de ${LIMITE_DO_TEXTO} caracteres. Nada foi enviado; refaça em partes menores.`);
+              }
+              const chamada: Chamada = { naoDeclarados: [], aDeclarar: [], recebeuValor: fixoNaConcessao };
+              entrada = aplicar(input ?? {}, partesDoSchema(schema, schema), { topo: true, consulta: TEXTO, generico: genericoNoTopo, recurso, campo: "" }, chamada);
+              const { naoDeclarados } = chamada;
               if (naoDeclarados.length > 0) {
                 throw new EscopoRecusado("CAMPO_NAO_DECLARADO", `Esta ferramenta não tem o campo ${naoDeclarados.map((nome) => `"${nome}"`).join(", ")}. Nada foi enviado; refaça a chamada só com os campos do schema.`);
               }
+              if (!chamada.recebeuValor && !credencialRestrita && chamada.aDeclarar.length > 0) throw semDeclaracao(chamada.aDeclarar);
             } catch (error) {
               if (error instanceof EscopoRecusado) return toolError(error.code, error.message);
               throw error;
