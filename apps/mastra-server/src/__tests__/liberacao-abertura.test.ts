@@ -48,6 +48,11 @@ describe("quem decide", () => {
     }
   });
 
+  it("caso:F02 a mesma pessoa em dois papéis entra uma vez", () => {
+    expect(quem({ acaoIrreversivel: "publicacao_marketing" }, { gerente: [p("dono")], dono: [p("dono")] })).toEqual(["cliente:dono"]);
+    expect(quem({ motivo: "aprovacao_agente_sandbox", acaoIrreversivel: "ativacao_agente_sandbox" }, { equipe_maxima: [p("x")], gestor_maxima: [p("x")] })).toEqual(["cliente:x"]);
+  });
+
   it("sem indicação, decide quem é Nível 4 na Organização; a segunda pessoa sai do Nível 3", () => {
     expect(quem({ acaoIrreversivel: "pagamento_bancario", payload: {} }, {})).toEqual(["cliente:n4", "cliente:n3"]);
     expect(quem({ acaoIrreversivel: "publicacao_marketing" }, { dono: [p("dono")] })).toEqual(["cliente:dono"]);
@@ -123,12 +128,16 @@ contrato("Abertura do pedido", (obter) => {
     await expect(c.abrir([log], { contexto: c.contexto(c.consultor, { targetOrganizationId: null }) })).rejects.toThrow("outra Organização");
   });
 
-  it("Playground: pedido identificado, sem responsável para avisar, com quem testou na auditoria", async () => {
+  it("Playground: pedido identificado, sem responsável, que não executa nem se mistura com o de verdade", async () => {
     const [a] = await c.abrir([await c.chamarPeloAgente(PAGAR, TITULO)], { teste: { operadorId: c.operador.usuarioId } });
     expect(a).toMatchObject({ aptos: [], pedido: { responsaveis: [], solicitante: null } });
     expect(a!.pedido.resumo).toMatch(/^\[Teste do Playground\] /);
     const [evento] = await c.store.listAuditLogs(c.org, { eventType: "liberacao.teste" });
     expect(evento!.payload).toEqual({ pedidoId: a!.pedido.id, origem: "playground", operadorId: c.operador.usuarioId });
+    expect(a!.pedido).toMatchObject({ ferramenta: null, acaoIrreversivel: "pagamento_bancario" });
+    expect(a!.pedido.resumo).toContain(`Escrita pendente: ${PAGAR}`);
+    const [real] = await c.abrir([await c.chamarPeloAgente(PAGAR, TITULO)]);
+    expect(real).toMatchObject({ reutilizado: false, aptos: [ref(c.dono)] });
   });
 
   it("conversa comum e rotina: só a escrita travada abre pedido", async () => {

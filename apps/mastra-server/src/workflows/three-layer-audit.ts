@@ -22,7 +22,6 @@ import {
   type RequestContextData,
   type SkillPopDocument,
 } from "@maxima/shared-types";
-import type { HitlApproval } from "@maxima/tool-registry";
 import { z } from "zod";
 import { runAgent } from "../agents/execution.js";
 import { AUDITOR_OUTPUT_CONTRACT } from "../agents/factory.js";
@@ -203,15 +202,6 @@ export interface ThreeLayerAuditDeps {
   memory?: MaximaMemory | null;
   /** Cada pedido aberto, em memória: `codigo` só existe aqui e não pode ir para o snapshot do run. */
   aoAbrir?: (correlationId: string, organizationId: string, abertura: AberturaPedido) => void;
-  /** @deprecated Ignorada: quem executa é `liberacao/execucao.ts`. Sai junto com a ligação no runtime. */
-  executeApprovedTool?: (args: {
-    contexto: RequestContextData;
-    specialistId: string;
-    toolId: string;
-    payload: unknown;
-    approval: HitlApproval;
-  }) => Promise<{ executado: boolean; resultado: unknown }>;
-  now?: () => Date;
 }
 
 async function describeModel(deps: ThreeLayerAuditDeps, agentId: string, contexto: RequestContextData): Promise<ModelDescription> {

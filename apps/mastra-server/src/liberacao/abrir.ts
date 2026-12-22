@@ -8,7 +8,7 @@ import { escritasTravadas, type DeterministicValidationResult, type HitlRequest 
 import { responsaveisDoPedido } from "./responsaveis.js";
 import { NOME_DA_ACAO } from "./textos.js";
 
-/** Teste do Playground: abre o pedido, mas não chama nenhum responsável. */
+/** Teste do Playground: abre o pedido, mas não chama nenhum responsável e nunca executa. */
 export interface TesteDoPlayground {
   operadorId: string | null;
 }
@@ -36,8 +36,9 @@ export async function abrirPedidosDoTurno(store: GovernanceStore, turno: TurnoTr
   const organizationId = effectiveOrganizationId(turno.contexto);
   const { hitlRequests } = turno.validacao;
   if (hitlRequests.some((h) => h.organizationId !== organizationId)) throw new Error("Ação travada em outra Organização: nada foi aberto.");
+  // Com ferramenta, o pedido de teste seria reaproveitado pelo de verdade, que ficaria sem ninguém para decidir.
   const novos =
-    hitlRequests.length > 0
+    hitlRequests.length > 0 && !turno.teste
       ? await Promise.all(hitlRequests.map((h) => pedidoDaEscrita(store, organizationId, turno, h)))
       : [pedidoSemFerramenta(turno)];
   const aberturas: AberturaPedido[] = [];
@@ -123,7 +124,7 @@ function comum(turno: TurnoTravado, agentId: string, acao: AcaoIrreversivelTipo 
     ...validacao.violations.map((v) => `[${v.code}] ${v.detalhe}`),
     ...auditoria.divergencias.map((d) => `[AUDITOR] ${d}`),
     ...(acao ? [`[HITL] Ação Irreversível: ${acao}`] : []),
-    ...(ferramenta ? [`[HITL] Escrita pendente: ${ferramenta}`] : []),
+    ...(ferramenta ? [ferramenta] : validacao.hitlRequests.map((h) => h.toolId)).map((id) => `[HITL] Escrita pendente: ${id}`),
   ];
   const resumo = `${turno.teste ? "[Teste do Playground] " : ""}Pedido de liberação (${motivo}) — ${agentId}: ${partes.join(" | ") || "revisão humana obrigatória"}`;
   return {
