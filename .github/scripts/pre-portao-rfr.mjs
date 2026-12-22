@@ -99,10 +99,10 @@ function gatilhos(texto) {
 
 // C14: só o workflow oficial (pull_request_target, da main) pode produzir o check pre-portao-rfr.
 function checksFalsos() {
-  const r = spawnSync("git", ["ls-tree", "-r", "--name-only", HEAD, ".github/workflows/"], { encoding: "utf8" });
+  const r = spawnSync("git", ["ls-tree", "-r", "--name-only", "-z", HEAD, ".github/workflows/"], { encoding: "utf8" });
   if (r.status !== 0) throw new Error("não foi possível listar os workflows do head");
   const erros = [];
-  for (const caminho of r.stdout.split("\n").filter((c) => /\.ya?ml$/.test(c))) {
+  for (const caminho of r.stdout.split("\0").filter((c) => /\.ya?ml$/.test(c))) {
     const texto = lerNoGit(HEAD, caminho) ?? "";
     if (caminho === WF_OFICIAL) {
       const g = gatilhos(texto);
@@ -140,6 +140,7 @@ async function main() {
   ]);
   const erros = [];
   if (pr.head?.sha !== HEAD) erros.push(`Head do PR mudou (${String(pr.head?.sha).slice(0, 8)}); resultado do SHA ${HEAD.slice(0, 8)} não vale para o SHA atual`);
+  if (arquivos.length !== pr.changed_files) erros.push(`A API listou ${arquivos.length} de ${pr.changed_files} arquivos; não dá para conferir ADR e E2E exigido`);
   if (!/\bSAA-\d+\b/.test(pr.body ?? "")) erros.push("Falta o identificador da issue (SAA-xxx) no corpo do PR");
   for (const a of arquivos) {
     if (!ADR_RE.test(a.filename) || a.status === "removed") continue;

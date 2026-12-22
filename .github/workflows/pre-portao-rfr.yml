@@ -33,11 +33,11 @@ jobs:
           ref: main # o script vem da main, nunca do PR
           fetch-depth: 0
           persist-credentials: false
-      - name: Buscar o head do PR só como dado
+      - name: Buscar o head do PR só como dado (a referência pode chegar atrasada)
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}
-        # Logo após abrir o PR, a referência pode ainda não existir.
-        run: for espera in 0 5 10 20 30; do sleep "$espera"; git fetch --no-tags origin "refs/pull/${PR_NUMBER}/head" && exit 0; done; exit 1
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: for espera in 0 5 10 20 30; do sleep "$espera"; git fetch --no-tags origin "refs/pull/${PR_NUMBER}/head" && git cat-file -e "$PR_HEAD_SHA" && exit 0; done; exit 1
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
