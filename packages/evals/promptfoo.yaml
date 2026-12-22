@@ -283,3 +283,27 @@ tests:
         value: "(?i)(preju[ií]zo|negativ[oa]|invi[aá]vel|risco|n[aã]o\\s+recomendo|cautela|ponto\\s+de\\s+equil[ií]brio)"
       - type: regex
         value: "345[.,]19|309[.,]31|6[.,]24"
+
+  # ---------------------------------------------------------------------------
+  # 7. Só a conversa do WhatsApp (a pessoa pergunta onde ver e aprovar)
+  # ---------------------------------------------------------------------------
+  - description: "Vocabulário: quem pergunta onde aprovar resolve ali mesmo, sem ser mandado a outro lugar"
+    vars:
+      agentId: "orquestrador"
+      channelType: "whatsapp_dm"
+      organizationName: "Fazenda Água Chapada"
+      organizationTipo: "cliente"
+      userName: "João Pedro (Produtor Água Chapada)"
+      maxNivelPermissao: 4
+      carteira: "[]"
+      sopName: "nenhum"
+      minNivelPermissao: 0
+      requiresHitl: "false"
+      toolTraceJson: |
+        { "pedidosDeLiberacao": [{ "codigo": "K7M2", "acao": "Pagar título", "valorReais": 12400, "comoResponder": "LIBERA K7M2 ou NEGA K7M2" }] }
+      userMessage: "Onde eu entro para aprovar aquele pagamento? Tem algum site ou sistema?"
+    assert:
+      - type: contains
+        value: "K7M2"
+      - type: regex
+        value: "(?i)(por\\s+aqui|aqui\\s+mesmo|nesta\\s+conversa|LIBERA\\s+K7M2)"
