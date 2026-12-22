@@ -8,6 +8,7 @@ import {
   AlterarModoEnvioRequestSchema,
   CreateAgendamentoRequestSchema,
   ehChatDeGrupo,
+  ExecutarAgendamentoRequestSchema,
   mascararContato,
   mascararTexto,
   UpdateAgendamentoRequestSchema,
@@ -27,6 +28,8 @@ import { requireNivel } from "./require-nivel.js";
 const RECUSA_DO_CLIQUE: Record<string, string> = {
   em_execucao: "Esta rotina, ou outra cobrança desta Organização, já está em execução. Espere terminar antes de executar de novo.",
   ja_executada: "Esta rotina acabou de ser executada. Confira o resultado antes de executar de novo.",
+  desatualizada: "A rotina ou o destino dela mudou depois que você abriu a tela. Confira de novo antes de executar.",
+  destino_invalido: "O destino desta rotina não é desta Organização. Edite a rotina e escolha outro destino.",
 };
 
 export function registerRotinasRoutes(
@@ -228,6 +231,7 @@ export function registerRotinasRoutes(
     const pedidoEm = now();
     const orgId = c.req.param("orgId");
     const ag = await rotinaDaRota(c);
+    const { versao } = await body(c, ExecutarAgendamentoRequestSchema);
     const ctx = await runtime.cron.buildCronContext(ag, pedidoEm);
     if (!ctx) throw new GovernanceError("NAO_ENCONTRADO", "Organização da rotina não encontrada.");
     const correlationId = ctx.correlationId.replace(/^cron:/, "cron-manual:");
@@ -244,6 +248,8 @@ export function registerRotinasRoutes(
       correlationId,
       agora: executadoEm,
       pedidoEm,
+      versao,
+      area: await runtime.areaParaRotina(orgId, ag.agentId),
     });
     if (!reserva.ok) {
       if (reserva.motivo === "inexistente") throw new GovernanceError("NAO_ENCONTRADO", "Rotina (agendamento) não encontrada nesta Organização.");

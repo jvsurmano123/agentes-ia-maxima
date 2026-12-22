@@ -125,6 +125,7 @@ import type {
   CreatePapelRequest,
   CreateSessaoWahaRequest,
   CreateUsuarioRequest,
+  ExecutarAgendamentoRequest,
   ExecutarAgendamentoResponse,
   McpOAuthStartRequest,
   McpOAuthStartResponse,
@@ -2555,7 +2556,8 @@ export class AdminApiClient {
     agendamento: AgendamentoResponse,
   ): Promise<StudioResult<ExecutarAgendamentoResponse>> {
     const agoraIso = this.now().toISOString();
-    return this.rodarRotina(orgId, agendamento.id, "executar", (data) => normalizarExecucao(data, agendamento, agoraIso));
+    const pedido: ExecutarAgendamentoRequest = { versao: agendamento.versao };
+    return this.rodarRotina(orgId, agendamento.id, "executar", (data) => normalizarExecucao(data, agendamento, agoraIso), pedido);
   }
 
   private rodarRotina<T>(
@@ -2563,9 +2565,10 @@ export class AdminApiClient {
     agendamentoId: string,
     acao: "previa" | "simular" | "executar",
     parse: (data: unknown) => T | null,
+    pedido?: ExecutarAgendamentoRequest,
   ): Promise<StudioResult<T>> {
     const path = `${this.orgPath(orgId)}/agendamentos/${encodeURIComponent(agendamentoId)}/${acao}`;
-    return this.escrita(path, "POST", undefined, parse, this.timeoutRotinaMs);
+    return this.escrita(path, "POST", pedido, parse, this.timeoutRotinaMs);
   }
 
   // Auditoria ----------------------------------------------------------------------

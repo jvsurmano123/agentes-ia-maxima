@@ -37,6 +37,7 @@ import {
   GovernanceError,
   destinoDependeDaArea,
   donoDoChat,
+  enderecoEscrito,
   InMemoryGovernanceStore,
   nivelMaximoDosPapeis,
   PostgresGovernanceStore,
@@ -2228,6 +2229,8 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     );
   }
 
+  const SESSAO_NAO_ATENDE = "O número de WhatsApp desta rotina não atende esta Organização. Nada foi enviado.";
+
   type EntregarRotina = (m: MensagemDaRotina, antesDeSair?: () => Promise<void>) => Promise<void>;
 
   async function runScheduledJob(job: CronJobContext): Promise<CronJobOutput> {
@@ -2246,6 +2249,8 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
       job.tempoRestanteMs ?? (() => (options.limiteEnvioRotinasMs === undefined ? Infinity : options.limiteEnvioRotinasMs - (Date.now() - comecou)));
     /** Única saída de mensagem da rotina: simula, ou confere a reserva e envia. */
     const entregar: EntregarRotina = async (m, antesDeSair) => {
+      // Vale para qualquer destino e também na prévia: rotina de uma Organização só fala por número que a atende.
+      if (!(await store.sessaoAtendeOrganizacao(agendamento.organizationId, m.sessionId))) throw new EnvioNaoAutorizadoError(SESSAO_NAO_ATENDE);
       if (simulacao) job.aoSimular?.(m);
       else {
         const { titulo: _titulo, ...mensagem } = m;
@@ -2408,15 +2413,18 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
   async function destinoDaRotina(job: CronJobContext, def: MaximaAgentDefinition): Promise<DestinoResolvido | { erro: string }> {
     const orgId = job.agendamento.organizationId;
     const payload = (job.agendamento.payload ?? {}) as Record<string, unknown>;
-    if (payload.destino === undefined && typeof payload.sessionId === "string" && typeof payload.chatId === "string") {
-      const chatId = payload.chatId;
+    const endereco = enderecoEscrito(payload);
+    if (endereco) {
+      const { sessionId, chatId } = endereco;
       const { grupo, pessoa } = donoDoChat(chatId, {
         grupos: job.grupos ?? (await store.listGruposWhatsapp(orgId)),
         usuarios: await store.listUsuarios(orgId),
       });
       if (grupo && (!grupo.ativo || grupo.configuradoEm === null)) return { erro: "O grupo desta rotina está pausado ou não foi configurado." };
       if (pessoa && !pessoa.ativo) return { erro: "A pessoa que recebe esta rotina está desativada nesta Organização." };
-      return { sessionId: payload.sessionId, chatId, canal: chatId.endsWith("@g.us") ? "whatsapp_group" : "whatsapp_dm", grupoId: null, titulo: null };
+      if (!grupo && !pessoa) return { erro: "O destino desta rotina não é um grupo nem uma pessoa cadastrada nesta Organização." };
+      if (!(await store.sessaoAtendeOrganizacao(orgId, sessionId))) return { erro: SESSAO_NAO_ATENDE };
+      return { sessionId, chatId, canal: chatId.endsWith("@g.us") ? "whatsapp_group" : "whatsapp_dm", grupoId: null, titulo: null };
     }
     const parsed = DestinoRotinaSchema.safeParse(payload.destino ?? { tipo: "grupo_da_area" });
     if (!parsed.success) return { erro: "O destino da rotina é inválido: escolha o grupo da área, um grupo ou o privado de uma pessoa." };

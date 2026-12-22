@@ -381,13 +381,13 @@ describe("Cobrança ativa", () => {
     const FONE = { gerente: "5565900000101" };
     const pessoa = (nome: string, telefone: string, extra: Record<string, unknown> = {}) =>
       exec("registrar_na_ficha", { tipo: "pessoa", pessoa: { cargo: nome, nome, telefone, reportaA: "Gerente", falaComIa: true, ...extra }, confirmado: true }, gerente());
-    const plano = (titulo: string, acoes: Array<{ oQue: string; quem: string }>, agentId?: string) =>
+    const plano = (titulo: string, acoes: Array<{ oQue: string; quem: string; telefone?: string }>, agentId?: string) =>
       exec(
         "registrar_plano_acao",
         {
           titulo,
           problema: "Meta não atingida",
-          acoes: acoes.map(({ oQue, quem }) => ({ oQue, quem: { nome: quem }, quando: "2026-12-18", prioridade: "media", evidenciaEsperada: "foto" })),
+          acoes: acoes.map(({ oQue, quem, telefone }) => ({ oQue, quem: { nome: quem, ...(telefone ? { telefone } : {}) }, quando: "2026-12-18", prioridade: "media", evidenciaEsperada: "foto" })),
           confirmado: true,
           ...(agentId ? { agentId } : {}),
         },
@@ -519,6 +519,22 @@ describe("Cobrança ativa", () => {
       ).rejects.toThrow(EnvioNaoAutorizadoError);
     });
 
+    it("o mesmo celular com e sem o 9º dígito é uma pessoa só: uma mensagem com tudo", async () => {
+      await plano("Plano A", acoes("Beto", 1, "A").map((a) => ({ ...a, telefone: "5562999990000" })));
+      await plano("Plano B", acoes("Beto", 1, "B").map((a) => ({ ...a, telefone: "556299990000" })));
+      const { r, enviados } = await cobrar(D(18));
+      expect(enviados).toHaveLength(1);
+      expect(r.enviadas).toHaveLength(2);
+      expect((await cobrar(D(18))).enviados).toEqual([]);
+    });
+
+    it("quem foi desativado não recebe, mesmo anotado sem o 9º dígito", async () => {
+      const u = await fx.store.createUsuario(fx.org, { nome: "Outro Nome", telefoneWhatsapp: "5562999990001" });
+      await fx.store.updateUsuario(fx.org, u.id, { ativo: false });
+      await plano("Plano A", acoes("Beto", 1).map((a) => ({ ...a, telefone: "556299990001" })));
+      expect((await cobrar(D(18))).enviados).toEqual([]);
+    });
+
     describe("cobrança nunca se repete no mesmo dia", () => {
       type Envio = (m: Enviada, antesDeSair: () => Promise<void>) => Promise<void>;
       const executar = (agora: Date, send: Envio, extra: { haTempo?: () => boolean; maxPessoas?: number } = {}) => {
@@ -571,19 +587,20 @@ describe("Cobrança ativa", () => {
       it("resposta perdida fica como incerta: não repete hoje, volta amanhã e não conta para escalar", async () => {
         await pessoa("Dudu", "5565900000102");
         await plano("Plano A", acoes("Dudu", 1));
-        for (const [dia, erro] of [[18, new Error("tempo esgotado")], [19, erroHttp(502)], [20, erroHttp(408)]] as const) {
+        for (const [dia, erro] of [[18, new Error("tempo esgotado")], [19, erroHttp(502)], [20, erroHttp(408)], [21, erroHttp(400)]] as const) {
           const r = await executar(D(dia), falhar(erro));
           expect(r.falhas).toMatchObject([{ incerta: true }]);
           expect(resumoCobranca(r)).toContain("sem confirmação");
           expect((await executar(D(dia), naoEnviar)).pendentes).toBe(0);
         }
-        expect((await cobrancas()).map((c) => c.resultado)).toEqual(["incerta", "incerta", "incerta"]);
-        const d4 = await cobrar(D(21));
-        expect(d4.r.enviadas).toMatchObject([{ para: "Dudu", escalada: false }]);
+        expect((await cobrancas()).map((c) => c.resultado)).toEqual(["incerta", "incerta", "incerta", "incerta"]);
+        const d5 = await cobrar(D(22));
+        expect(d5.r.enviadas).toMatchObject([{ para: "Dudu", escalada: false }]);
       });
 
       it.each([
-        ["recusa do provedor", erroHttp(400)],
+        ["chave recusada pelo provedor", erroHttp(401)],
+        ["instância inexistente", erroHttp(404)],
         ["provedor fora do ar", new TypeError("fetch failed", { cause: Object.assign(new Error("recusada"), { code: "ECONNREFUSED" }) })],
       ])("%s: certamente não saiu, então dá para tentar de novo no mesmo dia", async (_caso, erro) => {
         await pessoa("Dudu", "5565900000102");

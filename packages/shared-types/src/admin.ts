@@ -750,6 +750,10 @@ export const AgendamentoResponseSchema = z.object({
 });
 export type AgendamentoResponse = z.infer<typeof AgendamentoResponseSchema>;
 
+/** "Executar agora" vale para a versão que a pessoa tinha na tela; se mudou, o servidor responde 409. */
+export const ExecutarAgendamentoRequestSchema = z.strictObject({ versao: z.string().min(1) });
+export type ExecutarAgendamentoRequest = z.input<typeof ExecutarAgendamentoRequestSchema>;
+
 export const ExecutarAgendamentoResponseSchema = z.object({
   ok: z.boolean(),
   agendamento: AgendamentoResponseSchema,

@@ -49,16 +49,26 @@ export function criarTickHandler(deps: TickDeps): (request: Request) => Promise<
       if (segredo.length < TAMANHO_MINIMO_DO_SEGREDO) return responder(503, { erro: "Agendador não configurado." });
       if (!autorizado(request, segredo)) return responder(401, { erro: "Não autorizado." });
       const config = deps.config();
-      if (config.rotinasModo === "desligado") {
-        registrar({ modo: "desligado", devidas: 0 });
-        return responder(200, { ok: true, modo: "desligado", devidas: 0, executadas: 0, falhas: 0 });
-      }
-      const store = deps.store(config);
       let erros = 0;
       const onError: CronDispatcherOptions["onError"] = (error, onde) => {
         erros += 1;
         log(`[agendador] ${JSON.stringify({ ...onde, erro: erroSeguro(error) })}`);
       };
+      if (config.rotinasModo === "desligado") {
+        // Nada sai, mas "Executar agora" continua valendo: a execução que caiu no meio precisa aparecer.
+        // Desligado responde 200 mesmo sem banco: não há mensagem esperando por ele.
+        try {
+          const store = deps.store(config);
+          for (const { id } of await store.listAllOrganizacoes()) {
+            await store.interromperExecucoesVencidas(id, now()).catch((e: unknown) => onError(e, { organizationId: id }));
+          }
+        } catch (error) {
+          onError(error, {});
+        }
+        registrar({ modo: "desligado", devidas: 0, falhas: erros });
+        return responder(200, { ok: erros === 0, modo: "desligado", devidas: 0, executadas: 0, falhas: erros });
+      }
+      const store = deps.store(config);
       const organizacoes = await store.listAllOrganizacoes();
       const devidas = await levantarDevidas(
         // Sem porteiro aqui: basta saber se há algo a fazer. Quem decide o modo de cada envio é o runtime.

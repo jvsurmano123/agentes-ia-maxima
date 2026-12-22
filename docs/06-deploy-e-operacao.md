@@ -44,7 +44,7 @@ Chaves, endpoints e modelos de IA são configurados no Admin, em **Ferramentas &
 4. Se algum id de agente mudou ou saiu do catálogo, confira as rotinas e os POPs das Organizações que apontam para ele.
 5. Ajustes de agente gravados no formato antigo (cópia completa, antes da `0008` e do ADR-0012) precisam ser reduzidos ao que difere da camada de cima. Rode a prévia `pnpm --filter @maxima/mastra-server normalizar-overrides` com o `DATABASE_URL` de produção; conferida a prévia, rode de novo com `--aplicar`. O script audita cada registro (`agente.ajuste_normalizado`) e, rodado de novo, não muda nada.
 6. **Integrações externas:** levante as concessões ativas (REST e MCP) que usam fazenda, Organização ou tenant e preencha o escopo de cada uma, como em [Escopo das integrações](#escopo-das-integrações). Sem ele, a ferramenta responde `ESCOPO_NAO_RESOLVIDO` e nada é enviado.
-7. **Quem atende conversas** tem Papel interno irrestrito (Toda a Organização) de Nível 2 ou mais, ou Carteira de Nível 2 ou mais na Organização atendida ([ADR-0023](adr/0023-autorizacao-por-nivel-no-admin.md)).
+7. **Quem atende conversas** de um cliente tem Carteira de Nível 2 ou mais naquela Organização, ou Papel interno irrestrito (Toda a Organização) de Nível 4. Papel interno de Nível 2 ou 3, sozinho, só atende as conversas da própria Máxima. A mesma regra vale para ler as conversas no Admin. Confira as Carteiras antes de publicar, para ninguém perder o atendimento ([ADR-0023](adr/0023-autorizacao-por-nivel-no-admin.md)).
 8. **Quem tem Nível 4** na Máxima e nas Carteiras: confira a lista e tire o que não for mais necessário.
 
 ### Escopo das integrações

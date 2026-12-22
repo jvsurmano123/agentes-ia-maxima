@@ -55,11 +55,21 @@ describe("tick do agendador", () => {
     expect(t.store).not.toHaveBeenCalled();
   });
 
-  it("trava geral desligada: 200, sem banco e sem runtime, mesmo com rotina na hora", async () => {
+  it("trava geral desligada: 200, sem runtime, mesmo com rotina na hora", async () => {
     const t = montar({ modo: "desligado" });
     await rotinaDevida(t.base);
     expect(await t.chamar(`Bearer ${SEGREDO}`)).toMatchObject({ status: 200, corpo: { modo: "desligado", devidas: 0 } });
-    expect(t.store).not.toHaveBeenCalled();
+    expect(t.runtime).not.toHaveBeenCalled();
+  });
+
+  it("trava geral desligada: o clique que caiu no meio vira interrompido no ciclo seguinte", async () => {
+    const t = montar({ modo: "desligado" });
+    const org = await rotinaDevida(t.base);
+    const [ag] = await t.base.listAgendamentos(org);
+    const agora = new Date("2099-12-17T11:50:00Z");
+    await t.base.reservarExecucaoRotina(org, ag!.id, { origem: "manual", modo: "real", previstaEm: null, correlationId: "clique", agora, pedidoEm: agora });
+    await t.chamar(`Bearer ${SEGREDO}`);
+    expect(await t.base.listAuditLogs(org, { eventType: "rotina.interrompida" })).toMatchObject([{ payload: { agendamentoId: ag!.id, origem: "manual" } }]);
     expect(t.runtime).not.toHaveBeenCalled();
   });
 
