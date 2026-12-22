@@ -1,18 +1,13 @@
 /**
  * SAA-199 · Nível de Permissão nas escritas de Carteira (matriz do ADR-0023, linha `I4`).
  *
- * Contrato HTTP com InMemoryGovernanceStore e o seed de desenvolvimento, sem rede.
+ * Contrato HTTP com o seed de desenvolvimento, sem rede, em memória e no Postgres.
  */
 import { randomBytes, randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { InMemoryChannelDriver, InMemoryMessageQueue } from "@maxima/channel-whatsapp";
-import { InMemoryGovernanceStore } from "@maxima/governance-db";
+import type { GovernanceStore } from "@maxima/governance-db";
 import type { NivelPermissao } from "@maxima/shared-types";
-import { ToolRegistry } from "@maxima/tool-registry";
-import { createApp } from "../app.js";
-import { createTestConfig } from "../config.js";
-import { bootstrapOrganizations } from "../dev-seed.js";
-import { createMaximaRuntime, type MaximaRuntime } from "../runtime.js";
+import { criarInstancia, emCadaStore, semearOrganizacoes, type Instancia } from "./autorizacao-harness.js";
 
 type Escopo = { unidadeIds?: string[]; centroCustoIds?: string[] };
 
@@ -22,37 +17,23 @@ const ESCRITAS = [
   { metodo: "DELETE", acao: "Excluir Carteira", ok: 200 },
 ] as const;
 
-describe("SAA-199 · Carteiras: nível mínimo nas escritas", () => {
-  let store: InMemoryGovernanceStore;
-  let runtime: MaximaRuntime;
-  let app: ReturnType<typeof createApp>;
+emCadaStore("SAA-199 · Carteiras: nível mínimo nas escritas", (novoAmbiente) => {
+  let store: GovernanceStore;
+  let instancia: Instancia;
   let orgs: { maxima: string; agua: string; luzia: string };
   /** Usuário sem Carteira (alvo do POST) e Carteira existente (alvo do PUT e do DELETE). */
   let alvo: { usuarioId: string; carteiraId: string };
 
   beforeEach(async () => {
-    store = new InMemoryGovernanceStore({ vaultKey: randomBytes(32).toString("hex") });
-    const config = createTestConfig({ cronTickMs: 0 });
-    runtime = await createMaximaRuntime({
-      config,
-      store,
-      toolRegistry: new ToolRegistry(),
-      channel: { driver: new InMemoryChannelDriver({ sessions: config.waha.sessions }), queue: new InMemoryMessageQueue() },
-      enableMemory: false,
-      enableObservability: false,
-      env: {},
-    });
-    await bootstrapOrganizations(runtime);
-    app = createApp(runtime);
-    const todas = await store.listAllOrganizacoes();
-    const id = (slug: string) => todas.find((o) => o.slug === slug)!.id;
-    orgs = { maxima: id("maxima-agronegocios"), agua: id("fazenda-agua-chapada"), luzia: id("fazenda-santa-luzia") };
+    store = (await novoAmbiente()).stores[0];
+    instancia = await criarInstancia(store);
+    orgs = await semearOrganizacoes(instancia, store);
     const usuario = await criarUsuario(orgs.maxima, null);
     const carteira = (await store.listCarteirasDaOrg(orgs.maxima)).find((c) => c.nivelPermissao === 2)!;
     alvo = { usuarioId: usuario.id, carteiraId: carteira.id };
-  });
+  }, 60_000);
   afterEach(async () => {
-    await runtime?.stop();
+    await instancia?.runtime.stop();
   });
 
   async function criarUsuario(organizationId: string, nivelPermissao: NivelPermissao | null, escopo: Escopo = {}) {
@@ -74,7 +55,7 @@ describe("SAA-199 · Carteiras: nível mínimo nas escritas", () => {
         : metodo === "PUT"
           ? { nivelPermissao: 4 }
           : undefined;
-    const res = await app.request(`/api/admin/organizacoes/${orgId}/carteiras${metodo === "POST" ? "" : `/${carteiraId}`}`, {
+    const res = await instancia.app.request(`/api/admin/organizacoes/${orgId}/carteiras${metodo === "POST" ? "" : `/${carteiraId}`}`, {
       method: metodo,
       headers: { authorization: "Bearer test-admin-token", "x-operator-id": login, "content-type": "application/json" },
       ...(corpo ? { body: JSON.stringify(corpo) } : {}),
