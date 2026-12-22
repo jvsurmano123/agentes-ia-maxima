@@ -32,8 +32,6 @@ const PERMITIDOS: Excecao[] = [
 
 /** TEMPORÁRIO: envios de antes da porta. Cada linha sai quando o envio passar por ela. Não acrescente. */
 const A_LIGAR_NA_PORTA: Excecao[] = [
-  { arquivo: "app.ts", trecho: "const pedidosDeps =", vezes: 1 },
-  { arquivo: "whatsapp/admin.ts", trecho: "async function apresentarNoGrupo(", vezes: 1 },
 ];
 
 // ---------------------------------------------------------------------------

@@ -5,7 +5,7 @@ import { segredoDeTesteDe } from "../porteiro/contexto.js";
 import type { PedidoDeEnvio } from "../porteiro/contrato.js";
 import { credencialDoOperador } from "../porteiro/credencial.js";
 import { criarPorteiro } from "../porteiro/porteiro.js";
-import { criarRecibos, guardaEmMemoria } from "../porteiro/recibos.js";
+import { criarRecibos, guardaDoBanco } from "../porteiro/recibos.js";
 
 export interface EnviadaNoTeste {
   chatId: string;
@@ -24,7 +24,7 @@ export async function portaDeTeste(store: GovernanceStore, { agora, canal }: { a
   const operador = await store.createUsuario(interna.id, { nome: "Operadora", telefoneWhatsapp: "5500099990000" });
   const enviadas: EnviadaNoTeste[] = [];
   const pedidos: PedidoDeEnvio[] = [];
-  const recibos = criarRecibos(store, guardaEmMemoria());
+  const recibos = criarRecibos(store, guardaDoBanco(store, agora));
   let sequencia = 0;
   const real = criarPorteiro({
     store,

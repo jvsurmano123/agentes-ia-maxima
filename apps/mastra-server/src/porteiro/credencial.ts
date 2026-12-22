@@ -9,7 +9,7 @@ const emitidas = new WeakMap<CredencialOperador, string>();
 export function credencialDoOperador(c: { get(chave: "operadorResolvido"): ContextVariableMap["operadorResolvido"] }): CredencialOperador {
   const operador = c.get("operadorResolvido");
   if (operador?.tipo !== "equipe") {
-    throw new GovernanceError("NAO_AUTORIZADO", "Enviar mensagem pelo Admin exige um operador identificado. Entre com o seu login. Nada foi enviado.");
+    throw new GovernanceError("NAO_AUTORIZADO", "Enviar mensagem exige um operador identificado. Entre com o seu login. Nada foi enviado.");
   }
   const credencial = Object.freeze({}) as CredencialOperador;
   emitidas.set(credencial, operador.ref.userId);

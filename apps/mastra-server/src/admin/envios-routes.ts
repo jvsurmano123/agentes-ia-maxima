@@ -23,6 +23,7 @@ import {
 import type { Hono } from "hono";
 import { lerFuso } from "../porteiro/contexto.js";
 import { HORARIO_PADRAO, type ClasseDeEnvio } from "../porteiro/contrato.js";
+import { MOTIVO_DO_ENVIO } from "../porteiro/motivos.js";
 import type { MaximaRuntime } from "../runtime.js";
 import type { BodyReader } from "./product-routes.js";
 import { requireLeitura, requireNivel } from "./require-nivel.js";
@@ -35,28 +36,6 @@ const CLASSE: Record<ClasseDeEnvio, string> = {
   cobranca: "Cobrança",
   follow_up: "Retorno combinado",
   rotina: "Rotina",
-};
-
-const MOTIVO: Record<string, string> = {
-  destino_invalido: "Destino fora do cadastro, sem número ou por um número de WhatsApp que não atende esta Organização",
-  destino_inativo: "Pessoa ou grupo desativado",
-  destino_mudou: "O número ou o grupo mudou antes do envio",
-  sem_permissao: "A pessoa não tem nível para ver este conteúdo",
-  sensivel_em_grupo: "Conteúdo restrito não vai a grupo",
-  pessoa_pediu_parar: "A pessoa pediu para parar",
-  pessoa_pausou: "A pessoa pausou as mensagens",
-  preferencia_pessoa: "A pessoa só recebe à tarde",
-  fora_do_horario: "Fora do horário permitido",
-  freio_anti_defeito: "Mensagens demais da mesma origem em uma hora",
-  conteudo_invalido: "Conteúdo inválido",
-  origem_invalida: "Origem desconhecida",
-  fuso_invalido: "O fuso horário da Organização está errado no cadastro",
-  expirado: "Esperou demais e perdeu a validade",
-  sem_prazo: "O prazo acabou antes de conseguir enviar",
-  interrompida: "O servidor parou no meio do envio",
-  envio_desligado: "O envio automático está desligado",
-  nao_autorizado: "A rotina mudou ou saiu do horário antes do envio",
-  deixou_de_valer: "A rotina ou a ação mudou enquanto a mensagem esperava",
 };
 
 /** Entrega em andamento não tem situação: dura segundos e termina em uma das outras. */
@@ -141,7 +120,7 @@ export function registerEnviosRoutes(
         tipo: CLASSE[envio.classe],
         destinatario,
         situacao,
-        motivo: avisouFalha ? "O WhatsApp avisou que a mensagem não chegou" : entregue.motivo ? (MOTIVO[entregue.motivo] ?? "Motivo não informado") : null,
+        motivo: avisouFalha ? "O WhatsApp avisou que a mensagem não chegou" : entregue.motivo ? (MOTIVO_DO_ENVIO[entregue.motivo] ?? "Motivo não informado") : null,
         confirmacao: situacao === "enviado" ? "sem confirmação" : null,
         em: (entregue.enviadoEm ?? entregue.decididoEm).toISOString(),
         adiadoAte: situacao === "adiado" ? (envio.adiadoAte?.toISOString() ?? null) : null,

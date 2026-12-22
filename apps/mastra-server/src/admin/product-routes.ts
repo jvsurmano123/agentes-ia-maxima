@@ -78,9 +78,9 @@ import { avisandoCaidos, registerLiberacaoRoutes, type OperacaoDoAdmin } from ".
 import { registerMudancasRoutes } from "./mudancas-routes.js";
 import { cuidaDoNumero, leituraPermitida, requireLeitura, requireNivel } from "./require-nivel.js";
 import { probeConcessao, type FetchLike, type LookupLike } from "./probes.js";
-import { temDadoSensivel } from "../porteiro/sensivel.js";
 import type { PedidoDeEnvio } from "../porteiro/contrato.js";
 import type { ResultadoDoPorteiro } from "../porteiro/porta.js";
+import { temDadoSensivel } from "../porteiro/sensivel.js";
 import { dadosDoNumeroInformados } from "../whatsapp/grupos.js";
 
 export interface ProductAdminOptions {

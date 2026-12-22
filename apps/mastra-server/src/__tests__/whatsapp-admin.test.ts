@@ -6,7 +6,7 @@
  */
 import { describe, expect, it, vi } from "vitest";
 import { InMemoryChannelDriver, InMemoryMessageQueue } from "@maxima/channel-whatsapp";
-import { InMemoryGovernanceStore, type SessaoWahaStatus } from "@maxima/governance-db";
+import { InMemoryGovernanceStore, PREFIXO_CORRELACAO_APRESENTACAO, type SessaoWahaStatus } from "@maxima/governance-db";
 import { mascararContato } from "@maxima/shared-types";
 import type {
   AreaGrupo,
@@ -15,6 +15,7 @@ import type {
   GrupoAreaResumo,
   GrupoDaPessoa,
   GruposWhatsappVisaoGeral,
+  InboundChannelMessage,
   KitItem,
   KitWhatsapp,
   NivelPermissao,
@@ -26,7 +27,7 @@ import { createApp } from "../app.js";
 import { createTestConfig } from "../config.js";
 import { createMaximaRuntime } from "../runtime.js";
 import { rotuloDaArea, textoApresentacao } from "../whatsapp/admin.js";
-import { dadosDoNumeroInformados, numeroDaMaxima } from "../whatsapp/grupos.js";
+import { dadosDoNumeroInformados, numeroDaMaxima, respondeMensagemDoNumero } from "../whatsapp/grupos.js";
 
 // ---------------------------------------------------------------------------
 // Fixture
@@ -328,7 +329,12 @@ describe("Admin do WhatsApp — visão geral e configuração", () => {
     expect(enviadas[0]!.text).toContain(`respondo sobre ${area1!.nome}.`);
     const guardadas = await h.store.listMensagensRecentesWhatsapp(h.fx.agua, "maxima", GRUPO_PEC);
     expect(guardadas).toHaveLength(1);
-    expect(guardadas[0]).toMatchObject({ direcao: "outbound_agente", statusEntrega: "enviada" });
+    expect(guardadas[0]).toMatchObject({ direcao: "outbound_operador", statusEntrega: "enviada", correlationId: `${PREFIXO_CORRELACAO_APRESENTACAO}${r.body.id}` });
+    expect(await h.store.envios.listarEnvios(h.fx.agua)).toMatchObject([
+      { classe: "operador_manual", origem: "admin:whatsapp-apresentacao", entrega: "aceita", referencia: { operadorId: h.fx.users.renan } },
+    ]);
+    const resposta = { sessionId: "maxima", chatId: GRUPO_PEC, isGroup: true, quoted: { messageId: guardadas[0]!.providerMessageId } } as unknown as InboundChannelMessage;
+    expect(await respondeMensagemDoNumero({ store: h.store, driver: h.driver }, resposta)).toBe(true);
     expect(guardadas[0]!.providerMessageId).toMatch(/^inmem_/);
 
     const audit = await h.store.listAuditLogs(h.fx.agua, { eventType: "whatsapp.grupo_configurado" });
@@ -350,6 +356,40 @@ describe("Admin do WhatsApp — visão geral e configuração", () => {
     expect(visao.body.grupos[0]!.chamadas7d).toBe(0);
     const daOrg = await call<{ grupos: GrupoAreaResumo[] }>(h, "GET", orgPath(h.fx.agua, "/whatsapp/grupos"));
     expect(daOrg.body.grupos.map((g) => g.id)).toEqual([r.body.id]);
+  });
+
+  it.each([
+    ["recusou", Object.assign(new Error("HTTP 422"), { status: 422 })],
+    ["não confirmou", new Error("tempo esgotado")],
+  ])("quando o canal %s a apresentação, o grupo não consta como apresentado", async (_caso, erro) => {
+    const h = await criarHarness();
+    h.driver.failNextSend(erro);
+    const r = await configurar(h, GRUPO_PEC, { organizationId: h.fx.agua, todasAreas: true }, LOGIN.renan);
+    expect(r.status).toBe(200);
+    expect((await h.store.findGrupoByWahaGroupId(GRUPO_PEC))?.apresentacaoEnviadaEm).toBeNull();
+
+    h.driver.failNextSend(erro);
+    const kit = await h.store.criarKitWhatsapp(h.fx.agua, { itens: [itemPendente("AC · Geral")] });
+    await call(h, "GET", "/whatsapp/visao-geral");
+    await h.segundoPlano();
+    const [item] = (await h.store.getKitWhatsapp(h.fx.agua, kit.id))!.itens;
+    expect(item).toMatchObject({ status: "criado", erro: expect.stringContaining("a apresentação do Max") });
+    expect((await h.store.findGrupoByWahaGroupId(item!.wahaGroupId!))?.apresentacaoEnviadaEm).toBeNull();
+  });
+
+  it("kit fora do horário permitido: a apresentação espera e sai depois, sem virar falha", async () => {
+    const h = await criarHarness();
+    const minuto = Number(new Date().toLocaleTimeString("pt-BR", { timeZone: "America/Sao_Paulo", hour: "2-digit", hour12: false }).slice(0, 2)) * 60;
+    const fechado = minuto >= 720 ? { abre: 60, fecha: 120 } : { abre: 1320, fecha: 1380 };
+    await h.store.envios.definirConfiguracaoEnvio(h.fx.agua, { modo: "aplicar", horario: fechado }, h.fx.users.marcelo);
+    const kit = await h.store.criarKitWhatsapp(h.fx.agua, { itens: [itemPendente("AC · Geral")] });
+    await call(h, "GET", "/whatsapp/visao-geral");
+    await h.segundoPlano();
+    const [item] = (await h.store.getKitWhatsapp(h.fx.agua, kit.id))!.itens;
+    expect(item).toMatchObject({ status: "criado", erro: null });
+    expect(h.driver.getSentMessages("maxima")).toEqual([]);
+    expect((await h.store.findGrupoByWahaGroupId(item!.wahaGroupId!))?.apresentacaoEnviadaEm).toBeNull();
+    expect(await h.store.envios.listarEnvios(h.fx.agua)).toMatchObject([{ decisao: "adiar", origem: "aviso:apresentacao" }]);
   });
 
   it("configurar sem apresentação; validações de grupo, Área e Organização", async () => {
@@ -631,6 +671,10 @@ describe("Admin do WhatsApp — kit sugerido", () => {
     const promocoes = ops.filter((o) => o.op === "participants" && (o.detail as { action: string }).action === "promote");
     expect(promocoes.map((o) => (o.detail as { participants: string[] }).participants)).toEqual([[jid(TEL.renan)], [jid(TEL.renan)]]);
     expect(h.driver.getSentMessages("maxima").map((m) => m.chatId)).toEqual([geral.wahaGroupId, pec.wahaGroupId]);
+
+    // Em segundo plano não há operador: a apresentação sai como aviso do sistema.
+    const envios = await h.store.envios.listarEnvios(h.fx.agua);
+    expect(envios.map((e) => [e.classe, e.origem, e.entrega])).toEqual(Array(2).fill(["aviso_sistema", "aviso:apresentacao", "aceita"]));
 
     const grupos = await call<{ grupos: GrupoAreaResumo[] }>(h, "GET", orgPath(h.fx.agua, "/whatsapp/grupos"));
     expect(grupos.body.grupos.map((g) => g.nome)).toEqual(["Fazenda Água Chapada · Geral", "Fazenda Água Chapada · Pecuária"]);
