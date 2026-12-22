@@ -770,7 +770,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
   });
 
   for (const [sessionName, lid] of lidsDasSessoes) channelParts.driver.setBotIdentities?.(sessionName, [lid]);
-  const gruposDeps: GruposDeps = { store, driver: channelParts.driver, transcritor: transcritorDoAudio, now: () => new Date() };
+  const gruposDeps: GruposDeps = { store, driver: channelParts.driver, transcritor: transcritorDoAudio, now };
   /** Área (Diretor) de um agente: o próprio Diretor, ou o Diretor do especialista. */
   const areaDoAgente = (def: MaximaAgentDefinition): string | null =>
     def.tier === 1 ? def.id : def.tier === 2 ? def.parentDirectorId : null;
@@ -1380,7 +1380,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
       // Número desconhecido no privado: resposta fixa, sem LLM, no máximo uma vez a cada 24 h.
       if (!msg.isGroup && identity.code === "USUARIO_NAO_CADASTRADO") {
         historyOrgId = (await store.findSessaoWahaByName(msg.sessionId).catch(() => null))?.organizationId ?? null;
-        const agora = new Date();
+        const agora = now();
         const recentes =
           shouldPersistHistory && historyOrgId
             ? await store
@@ -1599,7 +1599,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
         const origOptions = Array.isArray(ultimoPendente.payload?.options)
           ? (ultimoPendente.payload.options as CarteiraEntry[])
           : null;
-        if (!jaResolvido && origOptions && origOptions.length > 0 && Date.now() - pendAt < PENDING_TTL_MS) {
+        if (!jaResolvido && origOptions && origOptions.length > 0 && now().getTime() - pendAt < PENDING_TTL_MS) {
           pend = { ...(await pedidoPendente(ultimoPendente.correlationId)), anexos: [], options: origOptions, at: pendAt };
         }
       }
@@ -1607,7 +1607,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     let forcedTarget: CarteiraEntry | null = null;
     /** Pedido novo junto com a escolha: avisa o agente do arquivo que ficou no pedido anterior. */
     let avisoDeArquivo: string | null = null;
-    if (pend && Date.now() - pend.at < PENDING_TTL_MS && !msg.isGroup) {
+    if (pend && now().getTime() - pend.at < PENDING_TTL_MS && !msg.isGroup) {
       // Aceita número da lista ("1."), ordinal, nome/slug ou menção aproximada única.
       // Com arquivo reenviado, a resposta é a legenda: o conteúdo do arquivo não escolhe a fazenda.
       const reenviou = msg.media !== undefined && msg.media.kind !== "audio";
@@ -1631,7 +1631,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
           userId: ctx.userId,
           agentId: targetAgentId,
           eventType: "desambiguacao.resolvida",
-          payload: { pendingRef, targetOrganizationId: escolha.entry.targetOrganizationId, at: Date.now() },
+          payload: { pendingRef, targetOrganizationId: escolha.entry.targetOrganizationId, at: now().getTime() },
         });
         if (incompleto) {
           guard("carteiraDisambiguationGuard", targetAgentId, pend.semArquivo ? "arquivo_indisponivel" : "pedido_indisponivel");
@@ -1647,7 +1647,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
           });
         }
       } else if (escolha.status === "fora_da_lista") {
-        pend.at = Date.now();
+        pend.at = now().getTime();
         guard("carteiraDisambiguationGuard", targetAgentId, "opcao_inexistente");
         return finish({
           status: "desambiguacao",
@@ -1762,7 +1762,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     if (!grupoAtual) {
       const carteira = checkCarteiraDisambiguation({ ctx, text, routing, specialist: routedDef });
       if (carteira.status === "ambigua") {
-        const pendAt = Date.now();
+        const pendAt = now().getTime();
         // Pergunta vencida não segura arquivo na memória.
         for (const [chave, p] of pending) if (pendAt - p.at >= PENDING_TTL_MS) pending.delete(chave);
         pending.set(pendingKey, { text, anexos: mediaAttachments, semArquivo: false, options: carteira.options, at: pendAt });
@@ -2035,7 +2035,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
           : null,
         naoCadastrado: ctx.naoCadastrado === true,
       });
-      const agora = new Date();
+      const agora = now();
       const recentes = await store
         .listMensagensRecentesWhatsapp(grupoAtual.organizationId, msg.sessionId, msg.chatId, {
           limit: 40,
