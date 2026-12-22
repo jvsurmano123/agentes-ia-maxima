@@ -1,6 +1,6 @@
 /**
- * Política fechada de geração de PDF (ADR-0018 / SAA-74).
- * Sempre: RelatorioExecutivo, TelaVermelha. Só quando pedido: ParecerTecnico, PlanoAcao.
+ * Política fechada de geração de PDF (ADR-0018, alterada pela ADR-0019).
+ * Sempre: RelatorioExecutivo. Só quando pedido: TelaVermelha ("Detalhes do pedido"), ParecerTecnico, PlanoAcao.
  * Nunca: Consulta, Sondagem, PerguntaMeta (prevalece sobre §2.3 da spec).
  */
 export const TIPOS_DE_ENTREGA_PDF = [
@@ -8,16 +8,19 @@ export const TIPOS_DE_ENTREGA_PDF = [
 ] as const;
 export type TipoDeEntregaPdf = (typeof TIPOS_DE_ENTREGA_PDF)[number];
 
-/** Tipos válidos no nome canônico do arquivo (spec §9.4). `AnexoConsulta` nunca é PDF de Consulta. */
-export const TIPOS_DE_DOCUMENTO_PDF = ["RelatorioExecutivo", "ParecerTecnico", "TelaVermelha", "PlanoAcao", "AnexoConsulta"] as const;
+/**
+ * Tipos válidos no nome do arquivo, que o cliente vê (spec §9.4): a entrega interna `TelaVermelha` sai como
+ * `DetalhesDoPedido`. `AnexoConsulta` nunca é PDF de Consulta.
+ */
+export const TIPOS_DE_DOCUMENTO_PDF = ["RelatorioExecutivo", "ParecerTecnico", "DetalhesDoPedido", "PlanoAcao", "AnexoConsulta"] as const;
 export type TipoDeDocumentoPdf = (typeof TIPOS_DE_DOCUMENTO_PDF)[number];
 
 export type DecisaoGeracaoPdf =
   | { permitido: true; tipo: TipoDeEntregaPdf; modo: "sempre" | "quando_pedido"; motivo: "SEMPRE_PDF" | "SOLICITADO_EXPLICITAMENTE" }
   | { permitido: false; tipo: string; modo: "quando_pedido" | "nunca"; motivo: "NAO_SOLICITADO_EXPLICITAMENTE" | "TIPO_NUNCA_GERA_PDF" | "TIPO_DESCONHECIDO"; mensagem: string };
 
-const SEMPRE = new Set<string>(["RelatorioExecutivo", "TelaVermelha"]);
-const SOB_PEDIDO = new Set<string>(["ParecerTecnico", "PlanoAcao"]);
+const SEMPRE = new Set<string>(["RelatorioExecutivo"]);
+const SOB_PEDIDO = new Set<string>(["TelaVermelha", "ParecerTecnico", "PlanoAcao"]);
 const NUNCA = new Set<string>(["Consulta", "Sondagem", "PerguntaMeta"]);
 
 export function decidirGeracaoPdf(
