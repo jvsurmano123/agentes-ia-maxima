@@ -33,9 +33,12 @@ vi.mock("../liberacao/memoria.js", async (original) => {
 });
 
 /** Sorteio marcado e o código que sai dele. Novo a cada teste: no Postgres os pedidos ficam de um para o outro. */
+const ALFABETO = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
+const indicesDe = (codigo: string) => [...codigo].map((l) => ALFABETO.indexOf(l));
 const sorteio = () => {
-  const indices = Array.from({ length: 4 }, () => randomInt(1, 31));
-  return { indices, codigo: indices.map((i) => "23456789ABCDEFGHJKMNPQRSTUVWXYZ"[i]).join("") };
+  // Número, letra, número, letra: nunca cai na forma que o gerador recusa.
+  const indices = [randomInt(1, 8), randomInt(8, 31), randomInt(1, 8), randomInt(8, 31)];
+  return { indices, codigo: indices.map((i) => ALFABETO[i]).join("") };
 };
 
 const KEY_HEX = "0f1e2d3c4b5a69788796a5b4c3d2e1f00112233445566778899aabbccddeeff0";
@@ -249,6 +252,12 @@ function contrato(nome: string, obter: () => GovernanceStore) {
         avancar(12 * HORA);
         forcados.push(...x.indices);
         expect((await abrir()).codigo).toBe(x.codigo);
+      });
+
+      it.each(["ESSA", "3456", "A345", "P345"])("B09: %s parece palavra, número ou ação: sorteia de novo", async (confuso) => {
+        const bom = sorteio();
+        forcados.push(...indicesDe(confuso), ...bom.indices);
+        expect((await abrir()).codigo).toBe(bom.codigo);
       });
 
       it("L04: código aberto em outra Organização obriga a sortear de novo", async () => {
@@ -1018,9 +1027,9 @@ it("memória: se a operação falha, nada fica gravado", async () => {
     solicitante: null,
     origem: "rotina",
   };
-  forcados.push(...Array(4).fill(1));
+  forcados.push(...indicesDe("3B3B"));
   await store.liberacao.abrirPedido(m.org, novo);
-  forcados.push(...Array(20).fill(1));
+  forcados.push(...indicesDe("3B3B".repeat(5)));
   await expect(store.liberacao.abrirPedido(m.org, { ...novo, payload: { a: 1 } })).rejects.toMatchObject({ code: "CONFLITO" });
   expect(await store.liberacao.listarPedidos(m.org)).toHaveLength(1);
 });
