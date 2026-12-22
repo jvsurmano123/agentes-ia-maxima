@@ -106,7 +106,7 @@ interface Harness {
 async function criarHarness(opcoes: { semNumero?: boolean; status?: SessaoWahaStatus; logoUrl?: string } = {}): Promise<Harness> {
   const base = createTestConfig();
   const config = createTestConfig({ cronTickMs: 0, whatsapp: { ...base.whatsapp, logoUrl: opcoes.logoUrl ?? LOGO } });
-  const store = new InMemoryGovernanceStore({ vaultKey: config.encryptionKey });
+  const store = new InMemoryGovernanceStore({ vaultKey: config.encryptionKey, cadastroInicial: true });
   const fx = await semear(store);
   const driver = new InMemoryChannelDriver({ sessions: config.waha.sessions, botPhone: BOT });
   const runtime = await createMaximaRuntime({
