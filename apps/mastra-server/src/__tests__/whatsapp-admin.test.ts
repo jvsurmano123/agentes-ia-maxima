@@ -429,7 +429,11 @@ describe("Admin do WhatsApp — visão geral e configuração", () => {
 
     const fora = await call(h, "DELETE", orgPath(h.fx.agua, `/whatsapp/grupos/${r.body.id}`), undefined, LOGIN.paula);
     expect(fora.status).toBe(403);
-    const del = await call<{ ok: boolean }>(h, "DELETE", orgPath(h.fx.agua, `/whatsapp/grupos/${r.body.id}`), undefined, LOGIN.renan);
+    // Tirar a configuração exige Nível 4: o CLC com Carteira Nível 2 não tira.
+    const clc = await call(h, "DELETE", orgPath(h.fx.agua, `/whatsapp/grupos/${r.body.id}`), undefined, LOGIN.renan);
+    expect(clc.status).toBe(403);
+    expect(await h.store.findGrupoByWahaGroupId(GRUPO_PEC)).not.toBeNull();
+    const del = await call<{ ok: boolean }>(h, "DELETE", orgPath(h.fx.agua, `/whatsapp/grupos/${r.body.id}`), undefined, LOGIN.marcelo);
     expect(del.body).toEqual({ ok: true });
     expect(await h.store.findGrupoByWahaGroupId(GRUPO_PEC)).toBeNull();
     expect(await h.store.listAuditLogs(h.fx.agua, { eventType: "whatsapp.grupo_configuracao_removida" })).toHaveLength(1);
@@ -511,7 +515,11 @@ describe("Admin do WhatsApp — membros, convite e saída dos grupos", () => {
     const alvos = { grupos: [{ organizationId: h.fx.agua, grupoId: pec.body.id }, { organizationId: h.fx.agua, grupoId: antigo.body.id }] };
     const semCarteira = await call(h, "POST", orgPath(h.fx.agua, `/usuarios/${h.fx.users.vitor}/remover-dos-grupos`), alvos, LOGIN.paula);
     expect(semCarteira.status).toBe(403);
-    const r = await call<RemoverDosGruposResultado>(h, "POST", orgPath(h.fx.agua, `/usuarios/${h.fx.users.vitor}/remover-dos-grupos`), alvos, LOGIN.renan);
+    // Remover pessoa dos grupos exige Nível 4: o CLC com Carteira Nível 2 não remove.
+    const clc = await call(h, "POST", orgPath(h.fx.agua, `/usuarios/${h.fx.users.vitor}/remover-dos-grupos`), alvos, LOGIN.renan);
+    expect(clc.status).toBe(403);
+    expect(h.driver.getGroupOperations().filter((o) => o.op === "participants")).toHaveLength(0);
+    const r = await call<RemoverDosGruposResultado>(h, "POST", orgPath(h.fx.agua, `/usuarios/${h.fx.users.vitor}/remover-dos-grupos`), alvos, LOGIN.marcelo);
     expect(r.status).toBe(200);
     expect(r.body.removidos).toEqual([{ grupoId: pec.body.id, nome: "Água Chapada · Pecuária" }]);
     expect(r.body.falhas).toHaveLength(1);

@@ -1,0 +1,423 @@
+/**
+ * Matriz rota × Nível das escritas do Admin (ADR-0023), conferida contra as rotas registradas no app.
+ *
+ * Toda rota de escrita sob `/api/admin` precisa estar em `MATRIZ` ou em `ISENTAS`; uma rota nova sem
+ * nível declarado falha aqui. Cada linha é exercitada: um degrau abaixo recebe 403 sem gravar nem
+ * chamar provedor, e o nível exato passa pela autorização. Em ambos os casos há auditoria.
+ */
+import { randomUUID } from "node:crypto";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import type { InMemoryGovernanceStore } from "@maxima/governance-db";
+import type { NivelPermissao } from "@maxima/shared-types";
+import { criarInstancia, criarOperador, novoStore, pedir, semearOrganizacoes, type Instancia, type OperadorTeste } from "./autorizacao-harness.js";
+
+/** I = Organização interna; O/C = Organização da rota; E = efetivo pelo store. */
+type Regra = "I4" | "O2" | "O3" | "O4" | "C4" | "E4";
+interface Linha {
+  rota: string;
+  regra: Regra;
+  /** Nível quando a Organização da rota é a Máxima (padrão: 4). */
+  naInterna?: NivelPermissao;
+  corpo?: (ids: Ids) => unknown;
+  /** Recurso do parâmetro `:id`, que muda de sentido conforme a rota. */
+  id?: "tela" | "agenteRegistro" | "conexao";
+}
+type Ids = Record<
+  | "orgId" | "outraOrg" | "unidadeId" | "userId" | "usuarioId" | "papelId" | "carteiraId" | "grupoId" | "wahaGroupId" | "sessionName"
+  | "concessaoId" | "conversaId" | "agendamentoId" | "agentId" | "skillName" | "pedidoId" | "funcao" | "tela" | "agenteRegistro" | "conexao",
+  string
+>;
+
+const nome = () => ({ nome: "Nome novo" });
+const O = "/organizacoes/:orgId";
+const MATRIZ: readonly Linha[] = [
+  // product-routes.ts
+  { rota: "POST /organizacoes", regra: "I4", corpo: () => ({ slug: `org-${randomUUID()}`, nome: "Organização nova" }) },
+  { rota: `PUT ${O}`, regra: "I4", corpo: nome },
+  { rota: `DELETE ${O}`, regra: "I4" },
+  { rota: `POST ${O}/unidades`, regra: "O3", corpo: () => ({ nome: "Unidade nova", tipo: "fazenda" }) },
+  { rota: `PUT ${O}/unidades/:unidadeId`, regra: "O3", corpo: nome },
+  { rota: `DELETE ${O}/unidades/:unidadeId`, regra: "O4" },
+  { rota: `POST ${O}/usuarios`, regra: "I4", corpo: () => ({ nome: "Pessoa nova", telefoneWhatsapp: "5500099999999" }) },
+  { rota: `PUT ${O}/usuarios/:userId`, regra: "I4", corpo: nome },
+  { rota: `DELETE ${O}/usuarios/:userId`, regra: "I4" },
+  { rota: `POST ${O}/usuarios/:userId/papeis`, regra: "I4", corpo: (ids) => ({ papelId: ids.papelId }) },
+  { rota: `DELETE ${O}/usuarios/:userId/papeis/:papelId`, regra: "I4" },
+  { rota: `POST ${O}/papeis`, regra: "I4", corpo: () => ({ nome: "Papel novo", nivelPermissao: 1 }) },
+  { rota: `PUT ${O}/papeis/:papelId`, regra: "I4", corpo: nome },
+  { rota: `DELETE ${O}/papeis/:papelId`, regra: "I4" },
+  {
+    rota: `POST ${O}/carteiras`,
+    regra: "I4",
+    corpo: (ids) => ({ usuarioId: ids.userId, targetOrganizationId: ids.outraOrg, nivelPermissao: 4 }),
+  },
+  { rota: `PUT ${O}/carteiras/:carteiraId`, regra: "I4", corpo: () => ({ nivelPermissao: 1 }) },
+  { rota: `DELETE ${O}/carteiras/:carteiraId`, regra: "I4" },
+  { rota: `POST ${O}/grupos`, regra: "O4", corpo: () => ({ wahaGroupId: "120363000000000901@g.us", nome: "Grupo novo", sessionId: "maxima" }) },
+  { rota: `PUT ${O}/grupos/:grupoId`, regra: "O4", corpo: () => ({ ativo: false }) },
+  { rota: `DELETE ${O}/grupos/:grupoId`, regra: "O4" },
+  { rota: `POST ${O}/sessoes-waha`, regra: "I4", corpo: () => ({ sessionName: "sessao-nova", riskProfile: "farm" }) },
+  { rota: `PUT ${O}/sessoes-waha/:sessionName`, regra: "I4", corpo: () => ({ riskProfile: "farm" }) },
+  { rota: `DELETE ${O}/sessoes-waha/:sessionName`, regra: "I4" },
+  { rota: `POST ${O}/sessoes-waha/:sessionName/qr`, regra: "I4" },
+  { rota: `POST ${O}/sessoes-waha/:sessionName/pairing-code`, regra: "I4", corpo: () => ({ phoneNumber: "5500099999999" }) },
+  { rota: `POST ${O}/sessoes-waha/:sessionName/desconectar`, regra: "I4" },
+  { rota: `POST ${O}/sessoes-waha/:sessionName/reiniciar`, regra: "I4" },
+  { rota: `POST ${O}/sessoes-waha/:sessionName/testar-envio`, regra: "I4", corpo: () => ({ destino: "5500099999999", texto: "Teste" }) },
+  // Quem atende conversa é o Nível 2, também na Máxima (Consultor e CLC).
+  { rota: `PATCH ${O}/whatsapp-conversas/:conversaId`, regra: "O2", naInterna: 2, corpo: () => ({ agentePausado: true }) },
+  { rota: `POST ${O}/whatsapp-conversas/:conversaId/responder`, regra: "O2", naInterna: 2, corpo: () => ({ texto: "Resposta" }) },
+  { rota: `PUT ${O}/concessoes/:concessaoId`, regra: "I4", corpo: nome },
+  { rota: `DELETE ${O}/concessoes/:concessaoId`, regra: "I4" },
+  { rota: `POST ${O}/concessoes/:concessaoId/testar`, regra: "I4" },
+  { rota: `POST ${O}/concessoes/:concessaoId/oauth/start`, regra: "I4", corpo: () => ({ redirectUri: "https://admin.example.com/retorno" }) },
+  { rota: `POST ${O}/concessoes/:concessaoId/oauth/disconnect`, regra: "I4" },
+  { rota: "POST /oauth/mcp/callback", regra: "I4", corpo: () => ({ state: "estado-invalido", code: "codigo" }) },
+  {
+    rota: `POST ${O}/agendamentos`,
+    regra: "O4",
+    corpo: (ids) => ({ agentId: ids.agentId, cronExpr: "0 8 * * *", timezone: "America/Sao_Paulo" }),
+  },
+  { rota: `PUT ${O}/agendamentos/:agendamentoId`, regra: "O4", corpo: () => ({ ativo: false }) },
+  { rota: `PUT ${O}/agendamentos/:agendamentoId/modo-envio`, regra: "O4", corpo: () => ({ modoEnvio: "bloqueada" }) },
+  { rota: `DELETE ${O}/agendamentos/:agendamentoId`, regra: "O4" },
+  { rota: `POST ${O}/agendamentos/:agendamentoId/executar`, regra: "O4" },
+  // central-ia-routes.ts
+  { rota: "POST /ia/conexoes", regra: "I4", corpo: () => ({ provider: "groq", nome: "Conexão nova", apiKey: "chave-de-teste-123456" }) },
+  { rota: "PUT /ia/conexoes/:id", regra: "I4", id: "conexao", corpo: nome },
+  { rota: "DELETE /ia/conexoes/:id", regra: "I4", id: "conexao" },
+  { rota: "POST /ia/conexoes/:id/testar", regra: "I4", id: "conexao" },
+  { rota: "PUT /ia/funcoes/:funcao", regra: "I4", corpo: () => ({ principal: null }) },
+  { rota: "POST /ia/funcoes/:funcao/testar", regra: "I4" },
+  // whatsapp-routes.ts
+  { rota: "PUT /whatsapp/numero/perfil", regra: "I4", corpo: nome },
+  { rota: "POST /whatsapp/numero/registrar", regra: "I4" },
+  { rota: "PUT /whatsapp/grupos/:wahaGroupId", regra: "O2", corpo: (ids) => ({ organizationId: ids.orgId, todasAreas: true }) },
+  { rota: `POST ${O}/whatsapp/grupos/:grupoId/sincronizar`, regra: "O2" },
+  { rota: `PATCH ${O}/whatsapp/grupos/:grupoId`, regra: "O2", corpo: () => ({ ativo: false }) },
+  { rota: `DELETE ${O}/whatsapp/grupos/:grupoId`, regra: "O4" },
+  { rota: `POST ${O}/whatsapp/grupos/:grupoId/membros`, regra: "O2", corpo: () => ({ adicionar: ["5500099999999"] }) },
+  { rota: `POST ${O}/whatsapp/kits`, regra: "O2", corpo: () => ({ grupos: [{ nome: "Geral", todasAreas: true, membros: ["5500099999999"] }] }) },
+  {
+    rota: `POST ${O}/usuarios/:usuarioId/remover-dos-grupos`,
+    regra: "O4",
+    corpo: (ids) => ({ grupos: [{ organizationId: ids.orgId, grupoId: ids.grupoId }] }),
+  },
+  // app.ts
+  {
+    rota: `POST ${O}/agentes`,
+    regra: "C4",
+    corpo: () => ({ id: "agente-novo", nome: "Agente novo", descricao: "Agente criado no teste da matriz.", tier: 1, front: "cliente" }),
+  },
+  { rota: `PUT ${O}/agentes/:agentId`, regra: "C4", corpo: nome },
+  { rota: `POST ${O}/agentes/:agentId/clonar`, regra: "C4", corpo: () => ({ novoAgentId: "agente-clonado", novoNome: "Agente clonado" }) },
+  { rota: `DELETE ${O}/agentes/:agentId`, regra: "C4" },
+  { rota: `POST ${O}/agentes/:agentId/restaurar`, regra: "C4" },
+  { rota: `POST ${O}/agentes/:agentId/voltar-ao-padrao`, regra: "C4", corpo: () => ({ tudo: true }) },
+  { rota: `POST ${O}/agentes/:agentId/promover`, regra: "C4" },
+  { rota: `POST ${O}/skills`, regra: "C4", corpo: () => ({ skillMarkdown: "conteúdo que não é um SKILL.md" }) },
+  { rota: `PUT ${O}/skills/:skillName`, regra: "C4", corpo: () => ({ instructions: "Instruções novas do procedimento." }) },
+  { rota: `DELETE ${O}/skills/:skillName`, regra: "C4" },
+  { rota: `POST ${O}/concessoes`, regra: "I4", corpo: () => ({ toolKey: "erp_teste", nome: "ERP de teste", tipo: "http_rest", modo: "leitura" }) },
+  { rota: `POST ${O}/telas-vermelhas/:id/decidir`, regra: "E4", id: "tela", corpo: () => ({ decisao: "rejeitada", justificativa: "Teste" }) },
+  {
+    rota: `POST ${O}/arquiteto/propor`,
+    regra: "C4",
+    corpo: () => ({}),
+  },
+  { rota: `POST ${O}/agentes-dinamicos/:id/ativar`, regra: "E4", id: "agenteRegistro", corpo: () => ({}) },
+  { rota: `PUT ${O}/pedidos-agente/:pedidoId`, regra: "C4", corpo: () => ({ status: "em_analise" }) },
+  { rota: `POST ${O}/pedidos-agente/:pedidoId/avisar`, regra: "C4" },
+];
+
+/** POST que não grava nem chama provedor: não tem nível de escrita (ADR-0023). */
+const ISENTAS: Readonly<Record<string, string>> = {
+  [`POST ${O}/agentes/:agentId/impacto`]: "prévia de impacto no Modelo Fazenda: só lê",
+  [`POST ${O}/skills/:skillName/impacto`]: "prévia de impacto no Modelo Fazenda: só lê",
+};
+
+const PREFIXO = "/api/admin";
+const VERBOS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+const rotasDeEscrita = (app: Instancia["app"]): string[] =>
+  [...new Set(app.routes.filter((r) => VERBOS.has(r.method) && r.path.startsWith(PREFIXO)).map((r) => `${r.method} ${r.path.slice(PREFIXO.length)}`))].sort();
+const declaradas = [...MATRIZ.map((l) => l.rota), ...Object.keys(ISENTAS)].sort();
+const semNivel = (app: Instancia["app"]) => rotasDeEscrita(app).filter((r) => !declaradas.includes(r));
+
+const nivelDa = (l: Linha) => Number(l.regra[1]) as NivelPermissao;
+const interno = (l: Linha) => l.regra === "I4";
+const noCaminho = (l: Linha) => l.rota.includes(":orgId") || l.rota.startsWith("PUT /whatsapp/grupos/");
+
+function caminho(l: Linha, ids: Ids): { metodo: string; url: string } {
+  const [metodo, rota] = l.rota.split(" ") as [string, string];
+  const url = rota.replace(/:(\w+)/g, (_, p: string) => encodeURIComponent(p === "id" ? ids[l.id!] : ids[p as keyof Ids]));
+  return { metodo, url: `${PREFIXO}${url}` };
+}
+
+describe("Matriz de níveis das escritas do Admin (ADR-0023)", () => {
+  let store: InMemoryGovernanceStore;
+  let instancia: Instancia;
+  let orgs: { maxima: string; agua: string; luzia: string };
+  let ids: Ids;
+  let chamadasAoProvedor: () => string[];
+
+  beforeAll(async () => {
+    store = novoStore();
+    instancia = await criarInstancia(store);
+    orgs = await semearOrganizacoes(instancia, store);
+    const { agua, maxima, luzia } = orgs;
+    const admin = await criarOperador(store, maxima, 4, { [agua]: 4 });
+
+    const conversa = async (org: string, sessionName: string) =>
+      (
+        await store.registrarMensagemWhatsapp(org, {
+          sessionName,
+          chatId: "5500099999999@s.whatsapp.net",
+          canal: "whatsapp_dm",
+          direcao: "inbound",
+          texto: "Mensagem de teste",
+        })
+      ).conversa.id;
+    const criado = await pedir(instancia.app, admin.login, "POST", `${PREFIXO}/organizacoes/${agua}/agentes`, {
+      id: "agente-exclusivo",
+      nome: "Agente exclusivo",
+      descricao: "Agente que só existe nesta fazenda.",
+      tier: 1,
+      front: "cliente",
+    });
+    expect(criado.status, JSON.stringify(criado.body)).toBe(201);
+    const pop = await pedir(instancia.app, admin.login, "POST", `${PREFIXO}/organizacoes/${agua}/skills`, {
+      frontmatter: {
+        name: "procedimento-exclusivo",
+        description: "Procedimento que só existe nesta fazenda, criado no teste da matriz.",
+        agentId: "agente-exclusivo",
+        directorId: "agente-exclusivo",
+        front: "cliente",
+        minNivelPermissao: 1,
+        triggers: ["exclusivo"],
+        requiredDeterministicTools: ["calcularGMD"],
+        requiredExternalCapabilities: [],
+      },
+      instructions: [
+        "## Gatilho", "Pedido exclusivo.",
+        "## Perguntas Obrigatórias", "Qual lote?",
+        "## Ferramentas", "Use calcularGMD.",
+        "## Validações", "Compare os valores.",
+        "## Aprovação Humana", "Nenhuma ação irreversível.",
+      ].join("\n"),
+    });
+    expect(pop.status, JSON.stringify(pop.body)).toBe(201);
+    const [sessao] = await store.listSessoesWaha(agua);
+    const [grupo] = await store.listGruposWhatsapp(agua);
+    const [usuario] = await store.listUsuarios(agua);
+    ids = {
+      orgId: agua,
+      outraOrg: luzia,
+      unidadeId: (await store.listUnidades(agua))[0]!.id,
+      userId: usuario!.id,
+      usuarioId: usuario!.id,
+      papelId: (await store.listPapeisDoUsuario(agua, usuario!.id))[0]!.id,
+      carteiraId: (await store.listCarteirasDaOrg(maxima))[0]!.id,
+      grupoId: grupo!.id,
+      wahaGroupId: grupo!.wahaGroupId,
+      sessionName: sessao!.sessionName,
+      concessaoId: (await store.listConcessoes(agua))[0]!.id,
+      conversaId: await conversa(agua, sessao!.sessionName),
+      agendamentoId: (await store.listAgendamentos(agua))[0]!.id,
+      agentId: "agente-exclusivo",
+      skillName: "procedimento-exclusivo",
+      pedidoId: (await store.criarPedidoAgente(agua, { descricao: "Agente para escala de vaqueiros", canal: "whatsapp_dm" })).id,
+      funcao: "executor",
+      tela: (await store.listTelasVermelhas(agua))[0]!.id,
+      agenteRegistro: (await store.getAgente(agua, "agente-exclusivo"))!.id,
+      conexao: (await store.createConexaoIa(maxima, { provider: "groq", nome: "Conexão", apiKey: "chave-de-teste-123456" })).id,
+    };
+
+    const espioes = new Map<string, { mock: { calls: unknown[][] } }>();
+    const { driver } = instancia;
+    for (let p = Object.getPrototypeOf(driver); p && p !== Object.prototype; p = Object.getPrototypeOf(p)) {
+      for (const [metodo, d] of Object.entries(Object.getOwnPropertyDescriptors(p))) {
+        if (metodo === "constructor" || typeof d.value !== "function" || espioes.has(metodo)) continue;
+        espioes.set(metodo, vi.spyOn(driver, metodo as "sendMessage"));
+      }
+    }
+    chamadasAoProvedor = () => [
+      ...[...espioes].flatMap(([metodo, e]) => e.mock.calls.map(() => metodo)),
+      ...instancia.fetch.mock.calls.map(() => "fetch"),
+    ];
+  });
+  afterAll(async () => {
+    await instancia?.runtime.stop();
+  });
+
+  /** Tudo o que o store guarda, menos a auditoria (append-only, conferida à parte). */
+  const estado = () => {
+    const { orgs: organizacoes, buckets } = store as unknown as { orgs: Map<string, unknown>; buckets: Map<string, Record<string, unknown>> };
+    const semAuditoria = [...buckets].map(([org, { audit: _audit, ...resto }]) => [org, resto]);
+    return JSON.stringify([organizacoes, semAuditoria], (_, v: unknown) => (v instanceof Map ? [...v] : v));
+  };
+  const auditoria = async () => {
+    const logs = await Promise.all(Object.values(orgs).map((o) => store.listAuditLogs(o, { limit: 1000 })));
+    return logs.flat();
+  };
+
+  /** Faz o pedido e devolve só o que ele acrescentou à auditoria e ao provedor. */
+  async function observar(login: string, l: Linha, com: Ids) {
+    const { metodo, url } = caminho(l, com);
+    const jaAuditado = new Set((await auditoria()).map((a) => a.id));
+    const jaChamado = chamadasAoProvedor().length;
+    const antes = estado();
+    const r = await pedir(instancia.app, login, metodo, url, l.corpo?.(com));
+    return {
+      ...r,
+      gravou: estado() !== antes,
+      provedor: chamadasAoProvedor().slice(jaChamado),
+      auditoria: (await auditoria()).filter((a) => !jaAuditado.has(a.id)),
+    };
+  }
+
+  it("toda rota de escrita registrada tem nível declarado ou isenção com motivo, e nenhuma linha sobra", () => {
+    expect(rotasDeEscrita(instancia.app)).toEqual(declaradas);
+    expect(new Set(declaradas).size).toBe(declaradas.length);
+    // `app.all`/`app.use` não informam o verbo: só os middlewares globais conhecidos podem existir.
+    expect(instancia.app.routes.filter((r) => r.method === "ALL").map((r) => r.path)).toEqual(["/*", "/api/*", "/api/*"]);
+  });
+
+  it("uma rota nova sem nível declarado é apontada", async () => {
+    const outra = await criarInstancia(novoStore());
+    outra.app.post(`${PREFIXO}/organizacoes/:orgId/rota-nova`, (c) => c.json({ ok: true }));
+    expect(semNivel(outra.app)).toEqual([`POST ${O}/rota-nova`]);
+    await outra.runtime.stop();
+  });
+
+  describe.each(MATRIZ.map((l) => [l.rota, l] as const))("%s", (_rota, l) => {
+    const n = nivelDa(l);
+
+    async function esperarNegado(operador: OperadorTeste, com: Ids, orgAuditada: string, nivelExigido: number, nivelEfetivo: number) {
+      const r = await observar(operador.login, l, com);
+      expect(r).toMatchObject({ status: 403, body: { error: "NIVEL_INSUFICIENTE" }, gravou: false, provedor: [] });
+      expect(r.auditoria).toEqual([
+        expect.objectContaining({
+          eventType: "admin.autorizacao_nivel",
+          organizationId: orgAuditada,
+          userId: operador.id,
+          payload: expect.objectContaining({ decisao: "negado", nivelExigido, nivelEfetivo }),
+        }),
+      ]);
+    }
+
+    it("um degrau abaixo recebe 403, nada é gravado, o provedor não é chamado e há auditoria", async () => {
+      if (interno(l)) {
+        // Nível 4 só pela Carteira não vale como Nível 4 da Máxima.
+        const operador = await criarOperador(store, orgs.maxima, 3, { [orgs.agua]: 4 });
+        await esperarNegado(operador, ids, orgs.maxima, 4, 3);
+        return;
+      }
+      const degrau = (n - 1) as NivelPermissao;
+      await esperarNegado(await criarOperador(store, orgs.maxima, 3, { [orgs.agua]: degrau }), ids, orgs.agua, n, degrau);
+      await esperarNegado(await criarOperador(store, orgs.maxima, 3), ids, orgs.agua, n, 0);
+      if (l.regra === "E4") await esperarNegado(await criarOperador(store, orgs.maxima, 4), ids, orgs.agua, n, 0);
+      const naInterna = l.naInterna ?? 4;
+      const abaixo = (naInterna - 1) as NivelPermissao;
+      await esperarNegado(await criarOperador(store, orgs.maxima, abaixo), { ...ids, orgId: orgs.maxima }, orgs.maxima, naInterna, abaixo);
+    });
+
+    it("o nível exato passa pela autorização e a decisão é auditada", async () => {
+      const uuid = randomUUID();
+      const livres: Ids = {
+        ...(Object.fromEntries(Object.keys(ids).map((k) => [k, uuid])) as Ids),
+        outraOrg: orgs.luzia,
+        // Nas rotas internas a Organização não entra na decisão: uma inexistente evita apagar o cenário.
+        orgId: interno(l) ? uuid : orgs.agua,
+        sessionName: "sessao-inexistente",
+        agentId: "agente-inexistente",
+        skillName: "procedimento-inexistente",
+        funcao: "inexistente",
+        wahaGroupId: "120363000000000902@g.us",
+      };
+      const passa = async (operador: OperadorTeste, com: Ids, orgAuditada: string, nivel: number) => {
+        const r = await observar(operador.login, l, com);
+        expect([401, 403, 500], JSON.stringify(r.body)).not.toContain(r.status);
+        expect(r.auditoria.filter((a) => a.eventType === "admin.autorizacao_nivel")).toEqual([
+          expect.objectContaining({
+            organizationId: orgAuditada,
+            userId: operador.id,
+            payload: expect.objectContaining({ decisao: "permitido", nivelExigido: nivel, nivelEfetivo: nivel }),
+          }),
+        ]);
+      };
+      if (interno(l)) {
+        await passa(await criarOperador(store, orgs.maxima, 4), livres, orgs.maxima, 4);
+        return;
+      }
+      await passa(await criarOperador(store, orgs.maxima, 0, { [orgs.agua]: n }), livres, orgs.agua, n);
+      const naInterna = l.naInterna ?? 4;
+      await passa(await criarOperador(store, orgs.maxima, naInterna), { ...livres, orgId: orgs.maxima }, orgs.maxima, naInterna);
+    });
+
+    if (!interno(l) && noCaminho(l)) {
+      it("Organização inexistente responde 404 sem gravar, com a decisão na trilha da Máxima", async () => {
+        const operador = await criarOperador(store, orgs.maxima, 4);
+        const r = await observar(operador.login, l, { ...ids, orgId: randomUUID() });
+        expect(r).toMatchObject({ status: 404, body: { error: "NAO_ENCONTRADO" }, gravou: false, provedor: [] });
+        expect(r.auditoria).toEqual([
+          expect.objectContaining({
+            organizationId: orgs.maxima,
+            payload: expect.objectContaining({ decisao: "negado", motivo: "organizacao_inexistente" }),
+          }),
+        ]);
+      });
+    }
+
+    if (/:orgId\/.*:/.test(l.rota)) {
+      it("recurso de outra Organização responde 404 sem gravar nem chamar o provedor", async () => {
+        const operador = await criarOperador(store, orgs.maxima, 4, { [orgs.luzia]: 4 });
+        const r = await observar(operador.login, l, { ...ids, orgId: orgs.luzia });
+        expect(r, JSON.stringify(r.body)).toMatchObject({ status: 404, gravou: false, provedor: [] });
+        expect(r.auditoria).toEqual([expect.objectContaining({ eventType: "admin.autorizacao_nivel" })]);
+      });
+    }
+  });
+
+  it.each(["POST", "PUT"])("%s de grupo com Unidade de outra Organização responde 404 sem gravar", async (metodo) => {
+    const operador = await criarOperador(store, orgs.maxima, 0, { [orgs.agua]: 4 });
+    const alheia = (await store.createUnidade(orgs.luzia, { nome: "Unidade alheia", tipo: "fazenda" })).id;
+    const antes = estado();
+    const base = `${PREFIXO}/organizacoes/${orgs.agua}/grupos`;
+    const r =
+      metodo === "POST"
+        ? await pedir(instancia.app, operador.login, "POST", base, {
+            wahaGroupId: "120363000000000903@g.us",
+            nome: "Grupo",
+            sessionId: "maxima",
+            unidadeId: alheia,
+          })
+        : await pedir(instancia.app, operador.login, "PUT", `${base}/${ids.grupoId}`, { unidadeId: alheia });
+    expect(r.status).toBe(404);
+    expect(estado()).toBe(antes);
+  });
+
+  it("remover pessoa dos grupos exige Nível 4 também na Organização de cada grupo", async () => {
+    const l = MATRIZ.find((x) => x.rota.endsWith("/remover-dos-grupos"))!;
+    const operador = await criarOperador(store, orgs.maxima, 0, { [orgs.agua]: 4, [orgs.luzia]: 3 });
+    const corpo = () => ({ grupos: [{ organizationId: orgs.agua, grupoId: ids.grupoId }, { organizationId: orgs.luzia, grupoId: randomUUID() }] });
+    const r = await observar(operador.login, { ...l, corpo }, ids);
+    expect(r).toMatchObject({ status: 403, gravou: false, provedor: [] });
+    expect(r.auditoria.map((a) => [a.organizationId, a.payload.decisao]).sort()).toEqual(
+      [
+        [orgs.agua, "permitido"],
+        [orgs.luzia, "negado"],
+      ].sort(),
+    );
+  });
+
+  it("publicar `ativo` audita também a decisão do Nível efetivo na fazenda", async () => {
+    const l: Linha = { rota: `PUT ${O}/agentes/:agentId`, regra: "C4", corpo: () => ({ status: "ativo" }) };
+    const semCarteira = await criarOperador(store, orgs.maxima, 4);
+    const r = await observar(semCarteira.login, l, ids);
+    expect(r).toMatchObject({ status: 403, gravou: false });
+    expect(r.auditoria.map((a) => [a.payload.acao, a.payload.decisao]).sort()).toEqual([
+      ["Editar agente", "permitido"],
+      ["Publicar como 'ativo'", "negado"],
+    ]);
+  });
+});

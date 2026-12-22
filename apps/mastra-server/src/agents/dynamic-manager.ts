@@ -97,6 +97,7 @@ import {
 } from "@maxima/shared-types";
 import { parseSkillMarkdown, serializeSkillMarkdown, SkillParseError, validateSkillPopDocument, type ValidationIssue } from "@maxima/sop-engine";
 import type { z } from "zod";
+import { auditarDecisaoNivel } from "../admin/require-nivel.js";
 import { DEFAULT_EXECUTOR_MODEL, type MaximaServerConfig } from "../config.js";
 import { getAgentDefinition, type MaximaAgentDefinition } from "../hierarchy/catalog.js";
 import { defaultTrainingConfigFor } from "../hierarchy/default-training.js";
@@ -431,8 +432,6 @@ interface CacheEntry {
 
 /** Revalida a Organização dona do Modelo a cada minuto (Organizações são criadas raramente). */
 const TTL_DONO_MODELO_MS = 60_000;
-/** Operador do Admin resolvido (usuário, Organização e Nível) vale por 30 s. */
-const TTL_OPERADOR_MS = 30_000;
 
 export class DynamicAgentManager {
   private readonly cache = new Map<string, CacheEntry>();
@@ -440,7 +439,6 @@ export class DynamicAgentManager {
   /** `tipo` é imutável: cache por processo. */
   private readonly tipos = new Map<string, OrganizacaoTipo>();
   private donoModelo: { id: string; em: number } | null = null;
-  private readonly operadores = new Map<string, { operador: OperadorStudio; em: number }>();
 
   constructor(private readonly deps: DynamicAgentManagerDeps) {
     this.toolIds = new Set(Object.keys(deps.factoryDeps.deterministicTools ?? ALL_DETERMINISTIC_TOOLS));
@@ -454,7 +452,6 @@ export class DynamicAgentManager {
     if (!organizationId) {
       this.cache.clear();
       this.donoModelo = null;
-      this.operadores.clear();
       return;
     }
     for (const key of [...this.cache.keys()]) if (key.startsWith(`${organizationId}:`)) this.cache.delete(key);
@@ -858,6 +855,9 @@ export class DynamicAgentManager {
   /**
    * Quem opera o Studio (ADR-0012): o usuário da equipe Máxima vinculado ao login do Admin.
    * Sem login (`local`/ausente) só fora de produção — aí vale o ator automático de desenvolvimento.
+   *
+   * Lê sempre o banco, sem cache: há várias instâncias em produção e uma mudança de usuário, papel
+   * ou Carteira feita em qualquer uma vale na requisição seguinte em todas (ADR-0023).
    */
   async resolverOperador(operador: string | null | undefined): Promise<OperadorStudio> {
     const valor = operador?.trim() ?? "";
@@ -868,11 +868,7 @@ export class DynamicAgentManager {
       }
       return { tipo: "dev" };
     }
-    const emCache = this.operadores.get(valor);
-    if (emCache && Date.now() - emCache.em < TTL_OPERADOR_MS) return emCache.operador;
-    const resolvido = await this.resolverOperadorDaEquipe(valor);
-    this.operadores.set(valor, { operador: resolvido, em: Date.now() });
-    return resolvido;
+    return this.resolverOperadorDaEquipe(valor);
   }
 
   private async resolverOperadorDaEquipe(valor: string): Promise<OperadorStudio> {
@@ -911,7 +907,16 @@ export class DynamicAgentManager {
     const operador = await this.resolverOperador(opts.operador);
     if (operador.tipo === "dev") return this.atorFor(camada.organizationId, explicit, statusGravado ?? "inativo");
     const nivel = await this.nivelDoOperador(operador, camada.organizationId);
+    const auditar = (nivelEfetivo: number, permitido: boolean, acaoAuditada: string) =>
+      auditarDecisaoNivel(this.deps.store, operador, {
+        organizationId: camada.organizationId,
+        nivelExigido: 4,
+        nivelEfetivo,
+        permitido,
+        acao: acaoAuditada,
+      });
     if (nivel < NIVEL_MINIMO_STUDIO) {
+      await auditar(nivel, false, acao);
       const onde =
         camada.equipe === "modelo_fazenda" ? "no Modelo Fazenda" : camada.equipe === "maxima" ? "na equipe da Máxima" : "nesta fazenda";
       throw new GovernanceError(
@@ -921,7 +926,9 @@ export class DynamicAgentManager {
     }
     if (statusGravado === "ativo") {
       const efetivo = await this.deps.store.resolverNivelEfetivo(operador.ref, camada.organizationId);
-      if (efetivo === null || efetivo < 4) {
+      const permitido = efetivo !== null && efetivo >= 4;
+      await auditar(efetivo ?? 0, permitido, "Publicar como 'ativo'");
+      if (!permitido) {
         throw new GovernanceError(
           "NIVEL_INSUFICIENTE",
           "Publicar como 'ativo' nesta fazenda exige Nível 4 nela (Carteira Nível 4). Para todas as fazendas, ative no Modelo Fazenda.",
