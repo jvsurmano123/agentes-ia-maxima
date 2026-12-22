@@ -2,7 +2,7 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 import { Loader2 } from "lucide-react";
-import type { NovaMudancaEntrada, PapelResponse } from "@maxima/shared-types";
+import { mascararContato, type NovaMudancaEntrada, type PapelResponse } from "@maxima/shared-types";
 import { ErrorAlert } from "@/components/ErrorAlert";
 import { Modal } from "@/components/Modal";
 import { api } from "@/lib/api";
@@ -110,7 +110,7 @@ export function PedirMudancaModal({
         {pedido?.tipo === "telefone" ? (
           <>
             <p className="text-2">
-              Número atual: <span className="mono">{pedido.telefoneAtual}</span>
+              Número atual: <span className="mono">{mascararContato(pedido.telefoneAtual)}</span>
             </p>
             <div className="field">
               <label className="field-label" htmlFor="mudanca-alvo">

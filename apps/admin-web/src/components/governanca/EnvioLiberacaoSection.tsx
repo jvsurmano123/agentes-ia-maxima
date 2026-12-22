@@ -32,6 +32,8 @@ export function EnvioLiberacaoSection({ orgId, orgNome }: { orgId: string; orgNo
   const envio = useLeitura(useCallback(() => api.getConfiguracaoEnvio(orgId), [orgId]));
   const liberacao = useLeitura(useCallback(() => api.getConfiguracaoLiberacao(orgId), [orgId]));
   const [janela, setJanela] = useState<"modo" | "horario" | "chave" | "regras" | null>(null);
+  /** O que a pessoa pediu ao abrir a janela; a releitura não pode inverter o botão debaixo dela. */
+  const [ligar, setLigar] = useState(true);
   const [versaoMudancas, setVersaoMudancas] = useState(0);
 
   // Veio pelo atalho dos pedidos: a seção só existe depois que a página monta.
@@ -42,12 +44,14 @@ export function EnvioLiberacaoSection({ orgId, orgNome }: { orgId: string; orgNo
   const bloqueioEnvio = motivoDoBloqueio(nivel4Interno, envio.erro);
   const bloqueioLiberacao = motivoDoBloqueio(nivel4Interno, liberacao.erro);
   const novoModo = envio.dados?.modo === "aplicar" ? "registrar" : "aplicar";
-  const ligar = !liberacao.dados?.ligada;
+  const jaEsta = liberacao.dados?.ligada === ligar;
 
   function abrir(qual: NonNullable<typeof janela>) {
     setJanela(qual);
     // Quantos pedidos abertos e quais impedimentos: relidos na hora de decidir.
-    if (qual === "chave") void liberacao.recarregar();
+    if (qual !== "chave") return;
+    setLigar(!liberacao.dados?.ligada);
+    void liberacao.recarregar();
   }
 
   /** Fechar também relê: depois de uma falha sem resposta, a mudança pode ter valido. */
@@ -110,7 +114,7 @@ export function EnvioLiberacaoSection({ orgId, orgNome }: { orgId: string; orgNo
         rotuloConfirmar={ligar ? "Ligar" : "Desligar"}
         icone={<Power size={14} aria-hidden="true" />}
         focoInicial="cancelar"
-        bloqueado={liberacao.carregando || liberacao.erro !== null || (ligar && (liberacao.dados?.impedimentos.length ?? 0) > 0)}
+        bloqueado={liberacao.carregando || liberacao.erro !== null || jaEsta || (ligar && (liberacao.dados?.impedimentos.length ?? 0) > 0)}
         motivoBloqueio={liberacao.carregando ? "Conferindo os pedidos abertos." : "Não dá para mudar agora."}
         onClose={fechar}
         onConfirmar={() => comErroHonesto(api.mudarChaveLiberacao(orgId, ligar))}
@@ -124,6 +128,7 @@ export function EnvioLiberacaoSection({ orgId, orgNome }: { orgId: string; orgNo
         {ligar && liberacao.dados && liberacao.dados.impedimentos.length > 0 ? (
           <ListaImpedimentos impedimentos={liberacao.dados.impedimentos} />
         ) : null}
+        {jaEsta && janela === "chave" ? <p>Outra pessoa já {ligar ? "ligou" : "desligou"}. Nada a fazer.</p> : null}
         <ul className="gov-efeitos">
           {efeitoDaChave(ligar, liberacao.dados?.abertos ?? 0).map((efeito) => (
             <li key={efeito}>{efeito}</li>

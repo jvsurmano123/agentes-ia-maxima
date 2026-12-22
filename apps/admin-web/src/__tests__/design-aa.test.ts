@@ -162,6 +162,32 @@ describe("Admin do Max · contraste WCAG AA e alvos de toque (SAA-32a)", () => {
     expect([vencedor([".view-bar"], "flex", 390, true), vencedor([".modal-header .icon-btn"], "flex-shrink", 390, true)]).toEqual(["0 0 auto", "0"]);
     expect([vencedor([".crumb.is-link"], "min-height", 390, true), vencedor([".crumb.is-link"], "min-width", 390, true)]).toEqual(["44px", "44px"]);
   });
+  it("SAA-257: numa coluna o detalhe substitui a lista, o toque tem 44 px e nada rola para o lado", () => {
+    const fonte = pagina("liberacoes");
+    for (const largura of [320, 390, 820, 1100]) {
+      expect(vencedor([".split-main", ".lib-split.tem-detalhe > .split-main"], "display", largura, true)).toBe("none");
+      expect(vencedor([".split-aside", ".lib-split:not(.tem-detalhe) > .split-aside"], "display", largura, true)).toBe("none");
+      expect(vencedor([".btn", ".btn-sm", ".btn.lib-voltar"], "display", largura, true)).toBe("inline-flex");
+      expect(vencedor([".split", ".split.lib-split"], "grid-template-columns", largura, true)).toBe("minmax(0, 1fr)");
+    }
+    expect(vencedor([".btn", ".btn-sm", ".btn.lib-voltar"], "display", 1280, false)).toBe("none");
+    expect(() => vencedor([".lib-split.tem-detalhe > .split-main"], "display", 1280, false)).toThrow();
+    for (const alvo of [".lib-item", ".op-link", ".lib-rodape a"]) expect(vencedor([alvo], "min-height", 390, true), alvo).toBe("44px");
+    expect(vencedor([".chip-select .chip", ".gov-fieldset .chip"], "min-height", 390, true)).toBe("44px");
+    for (const alvo of [".lib-item", ".lib-detalhe", ".op-item", ".gov-chave", ".gov-codigo"]) expect(vencedor([alvo], "overflow-wrap", 320, true), alvo).toBe("anywhere");
+    expect(vencedor([".badge", ".badge.op-selo"], "white-space", 320, true)).toBe("normal");
+    expect(vencedor([".gov .card-row"], "flex-wrap", 320, true)).toBe("wrap");
+    expect(vencedor([".lib-item:focus-visible"], "outline", 390, true)).toBe("2px solid var(--accent-text)");
+    expect(fonte, "sem cor fora dos tokens").not.toMatch(/#[0-9a-f]{3,8}\b|rgba?\(/i);
+  });
+  it("SAA-257: todo texto do CSS novo tem >= 4,5:1 e a borda do código e do item escolhido >= 3:1", () => {
+    const usados = [...pagina("liberacoes").matchAll(/[\s;{]color:\s*var\((--[a-z0-9-]+)\)/g)].map((m) => m[1]!);
+    expect(usados.length).toBeGreaterThan(0);
+    for (const [tema, vars] of Object.entries(TEMAS)) {
+      for (const cor of new Set(usados)) for (const sup of ["--bg-canvas", "--bg-subtle", "--bg-muted"]) expect(contraste(vars[cor]!, vars[sup]!), `${tema} ${cor} sobre ${sup}`).toBeGreaterThanOrEqual(4.5);
+      for (const borda of ["--border-control", "--accent-text"]) expect(contraste(vars[borda]!, vars["--bg-canvas"]!), `${tema} ${borda}`).toBeGreaterThanOrEqual(3);
+    }
+  });
   it("mini DESIGN.md registra a decisão de marca, seções 1.1 a 1.8 e promessas alinhadas", () => {
     expect(design).toContain("Decisão ratificada pelo dono");
     for (const secao of ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "1.7", "1.8"]) expect(design).toContain(`## ${secao}`);

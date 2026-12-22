@@ -135,8 +135,7 @@
   background: var(--bg-muted);
 }
 .lib-item:focus-visible,
-.lib-titulo:focus-visible,
-.gov [data-usuario-id]:focus {
+.lib-titulo:focus-visible {
   outline: 2px solid var(--accent-text);
   outline-offset: 2px;
 }
@@ -236,6 +235,12 @@
 .lib-tempo time {
   color: var(--text-2);
   font-size: 12.5px;
+}
+
+/* Pessoa que veio do atalho "Abrir cadastro" */
+.gov .is-procurado {
+  outline: 2px solid var(--accent-text);
+  outline-offset: -2px;
 }
 
 /* Governança: uma chave por cartão */

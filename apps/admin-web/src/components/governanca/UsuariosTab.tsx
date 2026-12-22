@@ -253,7 +253,7 @@ export function UsuariosTab() {
             ordenados.map((usuario) => (
               <div
                 key={usuario.id}
-                className="card-row is-compact"
+                className={`card-row is-compact${procurado === usuario.id ? " is-procurado" : ""}`}
                 data-usuario-id={usuario.id}
                 tabIndex={-1}
                 style={usuario.ativo ? undefined : { opacity: 0.6 }}
@@ -422,7 +422,7 @@ export function UsuariosTab() {
         podePedir={nivel4Interno}
         onPedirTroca={(usuario) => {
           setUsuarioModal(null);
-          setPedido({ tipo: "telefone", pessoa: usuario, telefoneAtual: mascararContato(usuario.telefoneWhatsapp) });
+          setPedido({ tipo: "telefone", pessoa: usuario, telefoneAtual: usuario.telefoneWhatsapp });
         }}
         onPedirNivel4={(usuario) => pedirNivel4(usuario)}
         onClose={() => setUsuarioModal(null)}
