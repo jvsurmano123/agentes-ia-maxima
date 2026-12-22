@@ -34,4 +34,6 @@ pnpm docs:catalogo     # regenera os docs gerados do catálogo de agentes
 pnpm db:migrate        # migrations do governance-db
 ```
 
+WhatsApp local (WAHA): defina no `.env` as suas próprias `WAHA_API_KEY` e `WHATSAPP_WEBHOOK_SECRET` (`openssl rand -hex 32` gera cada uma) e rode `docker compose up`. Sem elas, o ambiente não sobe.
+
 Variáveis de ambiente: veja `.env.example`. Push não publica; o deploy está em [docs/06-deploy-e-operacao.md](docs/06-deploy-e-operacao.md).
