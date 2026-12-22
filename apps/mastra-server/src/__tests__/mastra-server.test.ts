@@ -367,7 +367,7 @@ describe("@maxima/mastra-server", () => {
       expect(h.auditorCalls[0]!.lastUserText).not.toContain("Como está o consumo");
     });
 
-    it("Ponte B2B: pré-pedido de núcleo abre Tela Vermelha com dupla aprovação e só executa após 2 aprovações", async () => {
+    it("Ponte B2B: pré-pedido de núcleo abre pedido de liberação dos dois lados; com a chave desligada, ninguém decide pelo Admin", async () => {
       const r = await h.runtime.handleInboundMessage(dm(PHONES.carlos, "Quero repor o núcleo: confirmar o pré-pedido de 10 toneladas"));
       expect(r.routing).toMatchObject({ directorId: "dir-ponte-comercial", specialistId: "ponte-reposicao-pedido" });
       expect(r.trail).toEqual(["orquestrador", "dir-ponte-comercial", "ponte-reposicao-pedido"]);
@@ -378,30 +378,12 @@ describe("@maxima/mastra-server", () => {
       const tela = await h.store.getTelaVermelha(h.fx.boaVista, r.telaVermelhaId!);
       expect(tela).toMatchObject({ motivo: "dupla_aprovacao_b2b", requiredApprovers: 2, acaoIrreversivel: "confirmacao_pedido_b2b", status: "aberta" });
 
-      const primeira = await h.runtime.resumeCriticalWorkflow({
-        organizationId: h.fx.boaVista,
-        telaVermelhaId: tela!.id,
-        aprovador: { userId: h.fx.users.carlos, organizationId: h.fx.boaVista },
-        decisao: "aprovada",
-      });
-      expect(primeira.status).toBe("aguardando_aprovacoes");
+      const decidir = (aprovador: { userId: string; organizationId: string }) =>
+        h.runtime.resumeCriticalWorkflow({ organizationId: h.fx.boaVista, telaVermelhaId: tela!.id, aprovador, decisao: "aprovada" });
+      await expect(decidir({ userId: h.fx.users.carlos, organizationId: h.fx.boaVista })).rejects.toMatchObject({ code: "NIVEL_INSUFICIENTE" });
+      await expect(decidir({ userId: h.fx.users.ana, organizationId: h.fx.maxima })).rejects.toMatchObject({ code: "CONFLITO" });
+      expect((await h.store.getTelaVermelha(h.fx.boaVista, tela!.id))!.status).toBe("aberta");
       expect(h.fetchCalls.filter((c) => c.method === "POST")).toHaveLength(0);
-
-      const segunda = await h.runtime.resumeCriticalWorkflow({
-        organizationId: h.fx.boaVista,
-        telaVermelhaId: tela!.id,
-        aprovador: { userId: h.fx.users.ana, organizationId: h.fx.maxima },
-        decisao: "aprovada",
-      });
-      expect(segunda.status).toBe("retomado");
-      expect(segunda.workflowStatus).toBe("success");
-      const out = segunda.workflowResult as CriticalWorkflowOutput;
-      expect(out.status).toBe("aprovado_humano");
-      expect(out.liberacoes).toHaveLength(1);
-      expect(out.liberacoes[0]).toMatchObject({ toolId: "erp_maxima_pedidos_b2b", executado: true });
-      expect(h.fetchCalls.filter((c) => c.method === "POST")).toEqual([
-        { url: "https://erp-maxima.test/api/pedidos", method: "POST", body: { toneladas: 10, produto: "nucleo-confinamento" } },
-      ]);
     });
   });
 
@@ -531,19 +513,19 @@ describe("@maxima/mastra-server", () => {
 
   // -------------------------------------------------------------------------
   describe("workflow de auditoria em 3 camadas + trava HITL", () => {
-    it("divergência do auditor → suspend + Tela Vermelha; aprovador não autorizado é rejeitado; Nível 4 retoma", async () => {
+    it("divergência do auditor → pedido de liberação; só operador Nível 4 da Máxima decide pelo Admin", async () => {
       h.script.auditor = () => DIVERGENTE;
       const r = await h.runtime.handleInboundMessage(dm(PHONES.carlos, "Como está o consumo do trato no confinamento do curral 3?"));
       expect(r.status).toBe("aguardando_aprovacao");
-      expect(r.resposta).toContain("Pedido de liberação");
+      expect(r.resposta).toContain("precisa de liberação");
       expect(r.resposta).not.toContain("1200");
 
       const tela = await h.store.getTelaVermelha(h.fx.boaVista, r.telaVermelhaId!);
-      expect(tela).toMatchObject({ motivo: "divergencia_cross_model", status: "aberta", minNivelAprovador: 4, workflowRunId: r.workflowRunId });
+      expect(tela).toMatchObject({ motivo: "divergencia_cross_model", status: "aberta", workflowRunId: r.workflowRunId });
       expect(tela!.parecerAuditor).toContain("Divergência");
 
       const run = await h.runtime.mastra.getWorkflow("maxima-three-layer-audit").getWorkflowRunById(r.workflowRunId!);
-      expect(run?.status).toBe("suspended");
+      expect(run?.status).toBe("success");
 
       // Nível 0 da própria Organização: insuficiente.
       await expect(
@@ -565,41 +547,71 @@ describe("@maxima/mastra-server", () => {
       ).rejects.toBeInstanceOf(GovernanceError);
       expect((await h.store.getTelaVermelha(h.fx.boaVista, tela!.id))!.status).toBe("aberta");
 
-      // Nível 4 aprova → workflow retomado.
+      // Não há ação automática por trás: liberar registra a decisão e nada executa.
       const ok = await h.runtime.resumeCriticalWorkflow({
         organizationId: h.fx.boaVista,
         telaVermelhaId: tela!.id,
-        aprovador: { userId: h.fx.users.carlos, organizationId: h.fx.boaVista },
+        aprovador: { userId: h.fx.users.ana, organizationId: h.fx.maxima },
         decisao: "aprovada",
         justificativa: "Conferido com a balança.",
       });
-      expect(ok.status).toBe("retomado");
-      expect(ok.workflowStatus).toBe("success");
-      expect((ok.workflowResult as CriticalWorkflowOutput).status).toBe("aprovado_humano");
-      expect((ok.workflowResult as CriticalWorkflowOutput).auditoria).toMatchObject({
-        veredito: "DIVERGENTE",
-        familiasDistintas: true,
-        historicoExecutorCompartilhado: false,
-      });
-
+      expect(ok).toMatchObject({ status: "retomado", workflowStatus: "sem_acao", tela: { status: "aprovada" } });
       const eventos = (await h.store.listAuditLogs(h.fx.boaVista)).map((l) => l.eventType);
-      expect(eventos).toContain("tela_vermelha.decisao");
-      expect(eventos).toContain("workflow.retomado");
+      expect(eventos).toEqual(expect.arrayContaining(["liberacao.aberta", "liberacao.liberada", "liberacao.execucao"]));
     });
 
-    it("resume direto do workflow sem decisão registrada no GovernanceStore é recusado", async () => {
+    it("liberado por completo, a ferramenta da Organização executa uma vez com o conteúdo do pedido", async () => {
+      const payload = { toneladas: 10, produto: "nucleo-confinamento" };
+      const { pedido } = await h.store.liberacao.abrirPedido(h.fx.boaVista, {
+        workflowRunId: "run-1",
+        agentId: "ponte-reposicao-pedido",
+        motivo: "violacao_regra_deterministica",
+        resumo: "Escrita de teste",
+        ferramenta: "erp_maxima_pedidos_b2b",
+        payload,
+        campoValor: "toneladas", // sem valor legível seriam duas pessoas
+        auditorDivergiu: false,
+        responsaveis: [],
+        apresentacao: { acao: "Teste" },
+        solicitante: { organizationId: h.fx.boaVista, usuarioId: h.fx.users.carlos },
+        origem: "privado",
+      });
+      const decidir = () =>
+        h.runtime.resumeCriticalWorkflow({
+          organizationId: h.fx.boaVista,
+          telaVermelhaId: pedido.id,
+          aprovador: { userId: h.fx.users.ana, organizationId: h.fx.maxima },
+          decisao: "aprovada",
+        });
+      expect(await decidir()).toMatchObject({ status: "retomado", workflowStatus: "concluido" });
+      await expect(decidir()).rejects.toMatchObject({ code: "TELA_VERMELHA_JA_DECIDIDA" });
+      expect(h.fetchCalls.filter((c) => c.method === "POST")).toEqual([{ url: "https://erp-maxima.test/api/pedidos", method: "POST", body: payload }]);
+    });
+
+    it("trava antiga, sem conteúdo conferível: a decisão fica registrada e nada executa", async () => {
+      const tela = await h.store.abrirTelaVermelha(h.fx.boaVista, {
+        workflowRunId: "run-antiga",
+        agentId: "ponte-reposicao-pedido",
+        motivo: "violacao_regra_deterministica",
+        resumo: "Trava antiga",
+        payloadExecutor: { workflowId: "maxima-three-layer-audit", hitlRequests: [{ toolId: "erp_maxima_pedidos_b2b", payload: { toneladas: 10 } }] },
+      });
+      const r = await h.runtime.resumeCriticalWorkflow({
+        organizationId: h.fx.boaVista,
+        telaVermelhaId: tela.id,
+        aprovador: { userId: h.fx.users.carlos, organizationId: h.fx.boaVista },
+        decisao: "aprovada",
+      });
+      expect(r).toMatchObject({ status: "sem_workflow", tela: { status: "aprovada" } });
+      expect(h.fetchCalls.filter((c) => c.method === "POST")).toHaveLength(0);
+    });
+
+    it("o run termina ao abrir o pedido: retomar direto não decide nem executa", async () => {
       h.script.auditor = () => DIVERGENTE;
       const r = await h.runtime.handleInboundMessage(dm(PHONES.carlos, "Como está o consumo do trato no confinamento do curral 3?"));
       const run = await h.runtime.mastra.getWorkflow("maxima-three-layer-audit").createRun({ runId: r.workflowRunId! });
-      const res = await run.resume({
-        step: "step-4-hitl-gate",
-        resumeData: {
-          telaVermelhaId: r.telaVermelhaId!,
-          decisao: "aprovada",
-          decididoPor: [{ userId: h.fx.users.davi, organizationId: h.fx.boaVista }],
-        },
-      });
-      expect(res.status).toBe("failed");
+      const resumeData = { telaVermelhaId: r.telaVermelhaId!, decisao: "aprovada", decididoPor: [{ userId: h.fx.users.davi, organizationId: h.fx.boaVista }] };
+      await expect(run.resume({ step: "step-4-hitl-gate", resumeData } as never)).rejects.toThrow();
       expect((await h.store.getTelaVermelha(h.fx.boaVista, r.telaVermelhaId!))!.status).toBe("aberta");
     });
   });
@@ -649,14 +661,14 @@ describe("@maxima/mastra-server", () => {
 
     it("valida e salva em sandbox, abre Tela Vermelha Nível 4 e só ativa com aprovador Nível 4", async () => {
       const out = await h.runtime.proposeAgent({ ...proposta(["compararPrevistoOcorrido"]), organizationId: h.fx.maxima, ...MODELO });
-      expect(out.status).toBe("suspended");
+      expect(out).toMatchObject({ status: "success", result: { status: "aguardando" } });
       expect(out.telaVermelhaId).toBeTruthy();
 
       const [agente] = await h.store.listAgentesDinamicos(h.fx.maxima, MODELO);
       expect(agente).toMatchObject({ agentId: "fazenda-reproducao-iatf", status: "sandbox", escopo: "modelo_fazenda" });
       expect(await h.store.listAgentesDinamicos(h.fx.maxima)).toHaveLength(0);
       const tela = await h.store.getTelaVermelha(h.fx.maxima, out.telaVermelhaId!);
-      expect(tela).toMatchObject({ motivo: "aprovacao_agente_sandbox", minNivelAprovador: 4, status: "aberta" });
+      expect(tela).toMatchObject({ motivo: "aprovacao_agente_sandbox", status: "aberta" });
 
       await expect(
         h.runtime.activateAgent({
@@ -673,8 +685,7 @@ describe("@maxima/mastra-server", () => {
         aprovador: { userId: h.fx.users.ana, organizationId: h.fx.maxima },
       });
       expect(ativ.status).toBe("retomado");
-      expect(ativ.workflowStatus).toBe("success");
-      expect(ativ.workflowResult).toMatchObject({ status: "ativo" });
+      expect(ativ.workflowStatus).toBe("concluido");
       expect((await h.store.listAgentesDinamicos(h.fx.maxima, MODELO))[0]).toMatchObject({ status: "ativo", aprovadoPor: h.fx.users.ana });
       const skills = await h.store.listSkillsDinamicas(h.fx.maxima, { agentId: "fazenda-reproducao-iatf", ...MODELO });
       expect(skills[0]!.status).toBe("ativo");
@@ -880,7 +891,7 @@ describe("@maxima/mastra-server", () => {
       expect(invalida.status).toBe(400);
     });
 
-    it("POST /api/admin/organizacoes/:orgId/telas-vermelhas/:id/decidir valida o aprovador e retoma o workflow", async () => {
+    it("POST /api/admin/organizacoes/:orgId/telas-vermelhas/:id/decidir valida o aprovador e registra a decisão", async () => {
       h.script.auditor = () => DIVERGENTE;
       const r = await h.runtime.handleInboundMessage(dm(PHONES.carlos, "Como está o consumo do trato no confinamento do curral 3?"));
       const app = createApp(h.runtime);
@@ -896,10 +907,14 @@ describe("@maxima/mastra-server", () => {
       expect(negado.status).toBe(403);
       expect(((await negado.json()) as { error: string }).error).toBe("NIVEL_INSUFICIENTE");
 
-      const ok = await post({ userId: h.fx.users.carlos, organizationId: h.fx.boaVista });
+      const daFazenda = await post({ userId: h.fx.users.carlos, organizationId: h.fx.boaVista });
+      expect(daFazenda.status).toBe(403);
+
+      const ok = await post({ userId: h.fx.users.ana, organizationId: h.fx.maxima });
       expect(ok.status).toBe(200);
       const body = (await ok.json()) as { status: string; workflowStatus: string; tela: { status: string } };
-      expect(body).toMatchObject({ status: "retomado", workflowStatus: "success", tela: { status: "aprovada" } });
+      expect(JSON.stringify(body)).not.toContain('"codigo"');
+      expect(body).toMatchObject({ status: "retomado", workflowStatus: "sem_acao", tela: { status: "aprovada" } });
 
       const repetido = await post({ userId: h.fx.users.ana, organizationId: h.fx.maxima });
       expect(repetido.status).toBe(409);

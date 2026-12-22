@@ -6,20 +6,18 @@
  * 2. `step-2-deterministic-validator` — validação em TypeScript puro.
  * 3. `step-3-cross-model-auditor` — `auditor-cross-model` em OUTRA família de modelo,
  *    recebendo SOMENTE regras do POP + saídas brutas + rascunho (zero histórico).
- * 4. `step-4-hitl-gate` — divergência, violação determinística ou Ação Irreversível ⇒
- *    persiste Tela Vermelha no GovernanceStore e `suspend()` (suspendSchema/resumeSchema
- *    tipados). O `resume()` só prossegue se a Tela Vermelha estiver decidida no store.
- * 5. `step-5-liberacao` — após Aprovação Humana, libera UMA execução de cada escrita
- *    guardada por HITL (token de uso único vinculado à Organização/tool/payload).
+ * 4. `step-4-hitl-gate` — divergência, violação determinística ou Ação Irreversível ⇒ abre um
+ *    Pedido de Liberação por ação travada e termina o turno em `aguardando`.
+ *
+ * O run não fica suspenso: a decisão chega depois, em outra instância, e quem executa o que foi
+ * liberado é `liberacao/execucao.ts`. Este workflow nunca dispara uma escrita guardada.
  */
-import { randomUUID } from "node:crypto";
 import type { Agent } from "@mastra/core/agent";
 import { createStep, createWorkflow } from "@mastra/core/workflows";
-import type { GovernanceStore, TelaVermelhaMotivo } from "@maxima/governance-db";
+import type { AberturaPedido, GovernanceStore } from "@maxima/governance-db";
 import {
   AcaoIrreversivelTipoSchema,
   RequestContextDataSchema,
-  type AcaoIrreversivelTipo,
   type PlaygroundStreamStage,
   type RequestContextData,
   type SkillPopDocument,
@@ -39,6 +37,7 @@ import {
   type ToolExecutionRecord,
 } from "../context.js";
 import { getAgentDefinition, requireAgentDefinition, type MaximaAgentDefinition } from "../hierarchy/catalog.js";
+import { abrirPedidosDoTurno } from "../liberacao/abrir.js";
 import type { MaximaMemory } from "../memory/memory.js";
 import type { ModelDescription, ModelResolver } from "../models/model-resolver.js";
 import { roleForAgent } from "../models/model-resolver.js";
@@ -82,6 +81,8 @@ export const CriticalWorkflowInputSchema = z.object({
   sistemaGrupo: z.string().max(4_000).optional(),
   /** Grupo de Área: conversa recente, só como contexto (fora da memória e do pedido). */
   contextoGrupo: z.array(z.string().max(20_000)).max(2).optional(),
+  /** Teste do Playground: o pedido fica identificado e não chama nenhum responsável. */
+  teste: z.object({ operadorId: z.string().nullable() }).optional(),
 });
 export type CriticalWorkflowInput = z.input<typeof CriticalWorkflowInputSchema>;
 
@@ -128,6 +129,7 @@ const ExecutorOutputSchema = CriticalWorkflowInputSchema.extend({
 
 const ViolationSchema = z.object({ code: z.string(), motivoTela: z.string(), detalhe: z.string() });
 const HitlRequestSchema = z.object({
+  agentId: z.string(),
   toolId: z.string(),
   toolKey: z.string().nullable(),
   acaoIrreversivel: AcaoIrreversivelTipoSchema.nullable(),
@@ -156,42 +158,29 @@ const AuditSchema = z.object({
 
 const AuditorOutputSchema = ValidatorOutputSchema.extend({ auditoria: AuditSchema });
 
-export const HitlSuspendSchema = z.object({
-  telaVermelhaId: z.string().uuid(),
-  organizationId: z.string().uuid(),
-  motivo: z.string(),
-  acaoIrreversivel: AcaoIrreversivelTipoSchema.nullable(),
-  resumo: z.string(),
-  requiredApprovers: z.number().int(),
-  minNivelAprovador: z.number().int(),
-});
-export type HitlSuspendPayload = z.infer<typeof HitlSuspendSchema>;
-
-export const HitlResumeSchema = z.object({
-  telaVermelhaId: z.string().uuid(),
-  decisao: z.enum(["aprovada", "rejeitada"]),
-  decididoPor: z.array(z.object({ userId: z.string().uuid(), organizationId: z.string().uuid() })).min(1),
-  justificativa: z.string().optional(),
-});
-export type HitlResumePayload = z.infer<typeof HitlResumeSchema>;
+const DecisaoSchema = z.enum(["aprovado_automatico", "aguardando", "bloqueado_guardrail"]);
 
 const GateOutputSchema = AuditorOutputSchema.extend({
-  decisao: z.enum(["aprovado_automatico", "aprovado_humano", "rejeitado_humano", "bloqueado_guardrail"]),
-  telaVermelhaId: z.string().nullable(),
-  aprovadores: z.array(z.object({ userId: z.string(), organizationId: z.string() })),
+  decisao: DecisaoSchema,
+  pedidoIds: z.array(z.string()),
 });
 
 export const CriticalWorkflowOutputSchema = z.object({
-  status: z.enum(["aprovado_automatico", "aprovado_humano", "rejeitado_humano", "bloqueado_guardrail"]),
+  /** `aguardando`: a resposta ficou retida e há Pedido de Liberação aberto em `pedidoIds`. */
+  status: DecisaoSchema,
   resposta: z.string(),
   executorText: z.string(),
+  /** Primeiro pedido aberto (Admin e registros antigos leem um só). */
   telaVermelhaId: z.string().nullable(),
+  pedidoIds: z.array(z.string()),
   trail: z.array(z.string()),
   validacao: ValidationSchema,
   auditoria: AuditSchema,
-  liberacoes: z.array(z.object({ toolId: z.string(), executado: z.boolean(), resultado: z.unknown() })),
 });
 export type CriticalWorkflowOutput = z.infer<typeof CriticalWorkflowOutputSchema>;
+
+/** Resposta de reserva: a de verdade, com o código do pedido, sai de `AvisosDeLiberacao.abertura`. */
+export const RESPOSTA_RETIDA = "Isso precisa de liberação antes de seguir. Nada foi feito ainda.";
 
 // ---------------------------------------------------------------------------
 // Dependências
@@ -212,7 +201,9 @@ export interface ThreeLayerAuditDeps {
   /** Verifica rapidamente se existe credencial configurada para o auditor (evita retries longos sem chave do 2º provedor). */
   hasAuditorCredentials?: (contexto: RequestContextData, auditorModelId: string) => Promise<boolean>;
   memory?: MaximaMemory | null;
-  /** Executa uma tool HITL liberada (re-resolve as tools do especialista com a aprovação). */
+  /** Cada pedido aberto, em memória: `codigo` só existe aqui e não pode ir para o snapshot do run. */
+  aoAbrir?: (correlationId: string, organizationId: string, abertura: AberturaPedido) => void;
+  /** @deprecated Ignorada: quem executa é `liberacao/execucao.ts`. Sai junto com a ligação no runtime. */
   executeApprovedTool?: (args: {
     contexto: RequestContextData;
     specialistId: string;
@@ -280,23 +271,6 @@ export function buildAuditorPrompt(args: {
     "## Tarefa",
     AUDITOR_OUTPUT_CONTRACT,
   ].join("\n");
-}
-
-function escolherMotivo(
-  validacao: z.infer<typeof ValidationSchema>,
-  divergente: boolean,
-  dualApproval: boolean,
-): { motivo: TelaVermelhaMotivo; acao: AcaoIrreversivelTipo | null; requiredApprovers: number } {
-  if (validacao.irreversibleAction) {
-    return dualApproval
-      ? { motivo: "dupla_aprovacao_b2b", acao: validacao.irreversibleAction, requiredApprovers: 2 }
-      : { motivo: "acao_irreversivel_hitl", acao: validacao.irreversibleAction, requiredApprovers: 1 };
-  }
-  if (validacao.violations.some((v) => v.motivoTela === "violacao_margem_minima")) {
-    return { motivo: "violacao_margem_minima", acao: null, requiredApprovers: 1 };
-  }
-  if (divergente) return { motivo: "divergencia_cross_model", acao: null, requiredApprovers: 1 };
-  return { motivo: "violacao_regra_deterministica", acao: null, requiredApprovers: 1 };
 }
 
 /**
@@ -510,150 +484,57 @@ export function createThreeLayerAuditWorkflow(deps: ThreeLayerAuditDeps) {
 
   const step4 = createStep({
     id: HITL_GATE_STEP_ID,
-    description: "Pedido de liberação + suspend() em divergência, violação ou Ação Irreversível; resume() só após decisão no store.",
+    description: "Abre um Pedido de Liberação por ação travada em divergência, violação ou Ação Irreversível.",
     inputSchema: AuditorOutputSchema,
     outputSchema: GateOutputSchema,
-    suspendSchema: HitlSuspendSchema,
-    resumeSchema: HitlResumeSchema,
-    execute: async ({ inputData, resumeData, suspendData, suspend, runId }) => {
-      if (inputData.bloqueio) {
-        return { ...inputData, decisao: "bloqueado_guardrail" as const, telaVermelhaId: null, aprovadores: [] };
-      }
+    execute: async ({ inputData, runId }) => {
+      if (inputData.bloqueio) return { ...inputData, decisao: "bloqueado_guardrail" as const, pedidoIds: [] };
       emitStage(inputData.correlationId, "aprovacao_humana", "running");
-      const divergente = inputData.auditoria.veredito === "DIVERGENTE";
-      const precisaTela =
-        divergente ||
-        !inputData.validacao.ok ||
-        inputData.validacao.irreversibleAction !== null ||
-        inputData.validacao.hitlRequests.length > 0;
-      if (!precisaTela) {
+      const { auditoria, contexto, validacao } = inputData;
+      const divergente = auditoria.veredito === "DIVERGENTE";
+      if (!divergente && validacao.ok && validacao.irreversibleAction === null && validacao.hitlRequests.length === 0) {
         emitStage(inputData.correlationId, "aprovacao_humana", "done");
-        return { ...inputData, decisao: "aprovado_automatico" as const, telaVermelhaId: null, aprovadores: [] };
+        return { ...inputData, decisao: "aprovado_automatico" as const, pedidoIds: [] };
       }
-
-      if (!resumeData) {
-        const orgId = effectiveOrganizationId(inputData.contexto);
-        const specialist = await resolveDef(deps, inputData.specialistId, inputData.contexto);
-        const { motivo, acao, requiredApprovers } = escolherMotivo(
-          inputData.validacao,
-          divergente,
-          specialist?.requiresDualApproval === true,
-        );
-        const partes = [
-          ...inputData.validacao.violations.map((v) => `[${v.code}] ${v.detalhe}`),
-          ...inputData.auditoria.divergencias.map((d) => `[AUDITOR] ${d}`),
-          ...(acao ? [`[HITL] Ação Irreversível: ${acao}`] : []),
-          ...inputData.validacao.hitlRequests.map((h) => `[HITL] Escrita pendente: ${h.toolId}`),
-        ];
-        const resumo = `Pedido de liberação (${motivo}) — ${inputData.specialistId ?? inputData.executorAgentId}: ${partes.join(" | ") || "revisão humana obrigatória"}`.slice(0, 2000);
-        const tela = await deps.store.abrirTelaVermelha(orgId, {
-          workflowRunId: runId,
-          agentId: inputData.specialistId ?? inputData.executorAgentId,
-          sopId: specialist?.skillIds[0] ?? null,
-          motivo,
-          acaoIrreversivel: acao,
-          resumo,
-          payloadExecutor: {
-            workflowId: THREE_LAYER_AUDIT_WORKFLOW_ID,
-            stepId: HITL_GATE_STEP_ID,
-            runId,
-            executorText: inputData.executorText,
-            toolLog: inputData.toolLog,
-            hitlRequests: inputData.validacao.hitlRequests,
-            solicitante: { userId: inputData.contexto.userId, organizationId: inputData.contexto.organizationId },
-          },
-          parecerAuditor: inputData.auditoria.parecer || inputData.auditoria.divergencias.join("; ") || null,
-          requiredApprovers,
-          minNivelAprovador: 4,
-          correlationId: inputData.correlationId,
-        });
-        // Suspensa: a etapa fica `running` (aguardando a Tela Vermelha) — não há `done` aqui.
-        return await suspend({
-          telaVermelhaId: tela.id,
-          organizationId: orgId,
-          motivo,
-          acaoIrreversivel: acao,
-          resumo,
-          requiredApprovers: tela.requiredApprovers,
-          minNivelAprovador: tela.minNivelAprovador,
-        });
-      }
-
-      // Resume: a decisão SEMPRE é revalidada contra o GovernanceStore (não há bypass via resume direto).
-      const orgId = suspendData?.organizationId ?? effectiveOrganizationId(inputData.contexto);
-      if (suspendData && suspendData.telaVermelhaId !== resumeData.telaVermelhaId) {
-        throw new Error("O pedido de liberação informado na retomada não corresponde à suspensão.");
-      }
-      const tela = await deps.store.getTelaVermelha(orgId, resumeData.telaVermelhaId);
-      if (!tela) throw new Error("Pedido de liberação não encontrado no GovernanceStore.");
-      if (tela.status !== resumeData.decisao) {
-        throw new Error(`Retomada recusada: o pedido de liberação está '${tela.status}', não '${resumeData.decisao}'.`);
-      }
-      const aprovadores = tela.aprovacoes.map((a) => ({ userId: a.userId, organizationId: a.organizationId }));
-      emitStage(inputData.correlationId, "aprovacao_humana", "done");
-      return {
-        ...inputData,
-        decisao: tela.status === "aprovada" ? ("aprovado_humano" as const) : ("rejeitado_humano" as const),
-        telaVermelhaId: tela.id,
-        aprovadores,
-      };
+      const specialist = await resolveDef(deps, inputData.specialistId, contexto);
+      const aberturas = await abrirPedidosDoTurno(deps.store, {
+        contexto,
+        runId,
+        agentId: inputData.specialistId ?? inputData.executorAgentId,
+        sopId: specialist?.skillIds[0] ?? null,
+        duplaAprovacao: specialist?.requiresDualApproval === true,
+        validacao,
+        auditoria: { divergente, divergencias: auditoria.divergencias, parecer: auditoria.parecer },
+        executorText: inputData.executorText,
+        toolLog: inputData.toolLog,
+        ...(inputData.teste ? { teste: inputData.teste } : {}),
+      });
+      for (const a of aberturas) deps.aoAbrir?.(inputData.correlationId, effectiveOrganizationId(contexto), a);
+      // A etapa fica `running` para o Playground: ainda falta a pessoa decidir.
+      return { ...inputData, decisao: "aguardando" as const, pedidoIds: aberturas.map((a) => a.pedido.id) };
     },
   });
 
   const step5 = createStep({
-    id: "step-5-liberacao",
-    description: "Libera execuções HITL aprovadas (token de uso único) e consolida a resposta final.",
+    id: "step-5-resposta",
+    description: "Consolida a resposta: a do agente, ou a retida enquanto o pedido espera decisão.",
     inputSchema: GateOutputSchema,
     outputSchema: CriticalWorkflowOutputSchema,
     execute: async ({ inputData }) => {
-      emitStage(inputData.correlationId, "finalizacao", "running");
-      const liberacoes: Array<{ toolId: string; executado: boolean; resultado: unknown }> = [];
-      if (inputData.decisao === "aprovado_humano" && inputData.specialistId && deps.executeApprovedTool) {
-        const approver = inputData.aprovadores[0];
-        for (const req of inputData.validacao.hitlRequests) {
-          const approval: HitlApproval = {
-            token: randomUUID(),
-            organizationId: req.organizationId,
-            toolId: req.toolId,
-            ...(req.payloadHash ? { payloadHash: req.payloadHash } : {}),
-            approvedByUserId: approver?.userId ?? "desconhecido",
-            approvedAt: (deps.now?.() ?? new Date()).toISOString(),
-          };
-          const r = await deps.executeApprovedTool({
-            contexto: inputData.contexto,
-            specialistId: inputData.specialistId,
-            toolId: req.toolId,
-            payload: req.payload,
-            approval,
-          });
-          liberacoes.push({ toolId: req.toolId, ...r });
-        }
-      }
-      let resposta: string;
-      switch (inputData.decisao) {
-        case "aprovado_automatico":
-          resposta = inputData.executorText;
-          break;
-        case "aprovado_humano":
-          resposta = `${inputData.executorText}\n\n✅ Aprovação Humana registrada (pedido de liberação ${inputData.telaVermelhaId}).`;
-          break;
-        case "rejeitado_humano":
-          resposta = `❌ O pedido de liberação ${inputData.telaVermelhaId} foi rejeitado. Nenhuma ação foi executada.`;
-          break;
-        default:
-          resposta = inputData.executorText;
-      }
-      emitStage(inputData.correlationId, "finalizacao", "done");
-      return {
+      const aguardando = inputData.decisao === "aguardando";
+      if (!aguardando) emitStage(inputData.correlationId, "finalizacao", "running");
+      const saida = {
         status: inputData.decisao,
-        resposta,
+        resposta: aguardando ? RESPOSTA_RETIDA : inputData.executorText,
         executorText: inputData.executorText,
-        telaVermelhaId: inputData.telaVermelhaId,
+        telaVermelhaId: inputData.pedidoIds[0] ?? null,
+        pedidoIds: inputData.pedidoIds,
         trail: inputData.trail,
         validacao: inputData.validacao,
         auditoria: inputData.auditoria,
-        liberacoes,
       };
+      if (!aguardando) emitStage(inputData.correlationId, "finalizacao", "done");
+      return saida;
     },
   });
 
