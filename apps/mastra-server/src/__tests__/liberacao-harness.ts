@@ -2,7 +2,8 @@
  * Montagem comum dos testes da conversa da liberação: store em memória real, relógio injetado e falsos que
  * respeitam os contratos do porteiro e do executor. Sem rede. Telefones, nomes e valores fictícios.
  */
-import { randomBytes, randomInt, randomUUID } from "node:crypto";
+import crypto, { randomBytes, randomInt, randomUUID } from "node:crypto";
+import { syncBuiltinESMExports } from "node:module";
 import {
   type ConfiguracaoProposta,
   type GovernanceStore,
@@ -22,6 +23,19 @@ import { rodarPrazos } from "../liberacao/prazos.js";
 import { HORARIO_PADRAO, type PedidoDeEnvio, PedidoDeEnvioSchema } from "../porteiro/contrato.js";
 import { decidirEnvio } from "../porteiro/decidir.js";
 import type { Porteiro, ResultadoDoPorteiro } from "../porteiro/porta.js";
+
+/**
+ * O sorteio do código (31 símbolos) alterna número e letra. Sem isso, 1 em cada 200 códigos sai só com números,
+ * a gramática o lê como conversa e o teste falha ao acaso.
+ */
+const sortear = crypto.randomInt.bind(crypto) as (min: number, max?: number) => number;
+let par = false;
+crypto.randomInt = ((min: number, max?: number) => {
+  if (min !== 31 || max !== undefined) return max === undefined ? sortear(min) : sortear(min, max);
+  par = !par;
+  return par ? sortear(0, 8) : sortear(8, 31);
+}) as typeof crypto.randomInt;
+syncBuiltinESMExports();
 
 export const MIN = 60_000;
 export const HORA = 60 * MIN;
@@ -169,14 +183,20 @@ export async function criarMundo() {
     await store.createCarteira(maxima, { usuarioId: u.usuarioId, targetOrganizationId: org, nivelPermissao: 4 });
   }
   const operacao = { operador: p.operador.usuarioId, organizacaoDoOperador: maxima, justificativa: "preparo do teste" };
-  const provar = async (u: Pessoa) => {
-    const m = await store.liberacao.proporMudanca(u.organizationId, { tipo: "telefone", usuarioId: u.usuarioId, telefoneNovo: u.telefone, ...operacao });
+  const provar = async (u: Pessoa, telefoneNovo = u.telefone) => {
+    const m = await store.liberacao.proporMudanca(u.organizationId, { tipo: "telefone", usuarioId: u.usuarioId, telefoneNovo, ...operacao });
     const r = await store.liberacao.confirmarMudanca(u.organizationId, m.id, ref(p.consultor));
     if (!r.ok) throw new Error("confirmação recusada");
-    await store.liberacao.provarPosse({ telefone: u.telefone, codigo: r.codigoDePosse! });
+    await store.liberacao.provarPosse({ telefone: telefoneNovo, codigo: r.codigoDePosse! });
   };
   for (const u of [p.dono, p.socia, p.gerente, p.consultor, p.donoDaOutra]) await provar(u);
   relogio = INICIO;
+  /** Troca o número pelo caminho do cadastro e espera o prazo da mudança. */
+  const trocarNumero = async (u: Pessoa, telefoneNovo: string) => {
+    await provar(u, telefoneNovo);
+    relogio = new Date(relogio.getTime() + 2 * DIA);
+    await store.liberacao.trabalhoDoRelogio(u.organizationId);
+  };
   const configurar = async (configuracao: ConfiguracaoProposta, o = org) => {
     const m = await store.liberacao.proporMudanca(o, { tipo: "configuracao", configuracao, ...operacao });
     return store.liberacao.confirmarMudanca(o, m.id, ref(p.consultor));
@@ -257,7 +277,7 @@ export async function criarMundo() {
   return {
     ...p,
     maxima, org, outraOrg, papeis, store, porteiro, executor, avisos, deps,
-    agora, novoTelefone, configurar, chave, vaga, abrir, mensagem, entrada, comoPessoa, ler, escrever, liberar,
+    agora, novoTelefone, trocarNumero, configurar, chave, vaga, abrir, mensagem, entrada, comoPessoa, ler, escrever, liberar,
     avancar: (ms: number) => {
       relogio = new Date(relogio.getTime() + ms);
     },

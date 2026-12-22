@@ -113,6 +113,9 @@ export async function enviarDetalhes(deps: DepsDosDetalhes, entrada: PedidoDeDet
   const p = await reler();
   if (!aberto(p)) return [await textoDoEncerrado(store, p, agora)];
 
+  /** Montar e mandar leva tempo: a pessoa ainda é responsável e o pedido ainda está aberto? */
+  const podeVer = async () => (await store.liberacao.consultarDetalhes({ pessoa, telefone, codigo })).tipo === "detalhes";
+
   let documento: DocumentoPdf | null = null;
   try {
     if (decidirGeracaoPdf("TelaVermelha", { solicitadoExplicitamente: true }).permitido) {
@@ -140,18 +143,15 @@ export async function enviarDetalhes(deps: DepsDosDetalhes, entrada: PedidoDeDet
           origem: "liberacao",
           correlationId: workflowRunId,
         },
-        // Gerar o arquivo leva tempo: a pessoa ainda é responsável e o pedido ainda está aberto?
-        { autorizar: async () => (await store.liberacao.consultarDetalhes({ pessoa, telefone, codigo })).tipo === "detalhes" },
+        { autorizar: podeVer },
       )
       .catch((erro: unknown) => {
         registrarFalha("envio do PDF", workflowRunId, erro);
         return null;
       });
     if (!r || ["enviado", "incerto", "duplicado"].includes(r.tipo)) return [];
-    if (r.tipo === "cancelado") {
-      const atual = await reler();
-      return [aberto(atual) ? T.M20({ codigo }) : await textoDoEncerrado(store, atual, agora)];
-    }
   }
-  return [T.M23_sem_pdf(await verPedido(store, p, agora))];
+  if (await podeVer()) return [T.M23_sem_pdf(await verPedido(store, p, agora))];
+  const atual = await reler();
+  return [aberto(atual) ? T.M20({ codigo }) : await textoDoEncerrado(store, atual, agora)];
 }
