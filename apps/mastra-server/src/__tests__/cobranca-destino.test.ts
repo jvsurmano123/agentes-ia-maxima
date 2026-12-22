@@ -1,5 +1,5 @@
 /** Para quem vai a cobrança (SAA-257, item 24): só usuário ativo cadastrado; senão sobe uma vez, com exceção. */
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ExcecaoCobrancaSchema } from "@maxima/shared-types";
 import { atualizarAcao, cobrancaAindaVale, destinatariosDaCobranca, EnvioNaoAutorizadoError, listarExcecoes, listarPlanos, resumoCobranca } from "../metodologia/index.js";
 import { emCadaStore } from "./autorizacao-harness.js";
@@ -123,12 +123,14 @@ emCadaStore("destino", (novoAmbiente) => {
     it("pede para parar depois da reserva e antes do canal: não recebe, a reserva cai e a ação sobe", async () => {
       await c.criar([{ oQue: "Lavar o cocho", quem: c.doBento }]);
       const reservar = c.store.acoes.reservarCobranca.bind(c.store.acoes);
-      c.store.acoes.reservarCobranca = async (...a) => {
+      const espiao = vi.spyOn(c.store.acoes, "reservarCobranca").mockImplementation(async (...a) => {
         const r = await reservar(...a);
         if (a[1].destinatarioId === c.bento) await c.store.envios.aplicarPreferencia(c.org, c.bento, "parar", c.agora());
         return r;
-      };
+      });
       await c.cobrar();
+      // No Postgres o store é o mesmo para a suíte inteira.
+      espiao.mockRestore();
       expect(para()).toEqual([c.carla]);
       const situacoes = (await c.cobrancas()).map((x) => [x.destinatarioId, x.resultado]);
       expect(situacoes).toHaveLength(2);

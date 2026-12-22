@@ -21,6 +21,10 @@ export interface ConteudoDoEnvio {
   /** Uma linha para a lista das adiadas. */
   assunto?: string;
   mediaUrl?: string;
+  /** Mensagem conjunta: o texto de cada adiada, para tirar só a que deixar de valer. */
+  partes?: { envioId: string; texto: string }[];
+  /** Quantas ficaram para a próxima conjunta. */
+  resto?: number;
 }
 
 /** `id` do cadastro; em `teste`, o HMAC em hexadecimal de sessão e chat. Nunca telefone ou chat. */
@@ -157,10 +161,12 @@ export type ResultadoDaEntrega =
   | { tipo: "falhou" }
   | { tipo: "incerta" }
   /** Veto entre `iniciarEntrega` e o canal: nada foi enviado. */
-  | { tipo: "cancelada"; motivo: string };
+  | { tipo: "cancelada"; motivo: string }
+  /** O horário fechou entre `iniciarEntrega` e o canal: volta para a fila das adiadas. */
+  | { tipo: "adiada"; ate: Date; motivo: string; conteudo: ConteudoDoEnvio };
 
 export interface TrabalhoDeEnvio {
-  /** Adiadas na hora de sair; vazio em `registrar`. */
+  /** Adiadas na hora de sair. Em `registrar`, só as que não dependem do modo. */
   adiadas: EnvioComConteudo[];
   aRepetir: EnvioComConteudo[];
   /** Entregas paradas, repetições sem prazo e adiadas de 7 dias: pedem só banco. */
@@ -212,14 +218,17 @@ export interface EnviosStore {
   encerrarEntregasVencidas(organizationId: string, agora: Date): Promise<{ falhou: number; incerta: number }>;
   /**
    * Reavalia as adiadas do destino e devolve a próxima mensagem, já reservada. Com anexo, sai sozinha:
-   * chame de novo até vir `null`. `montar` só é chamada com 2 ou mais, do maior valor para o menor.
+   * chame de novo até vir `null`. `montar` só é chamada com 2 ou mais, do maior valor para o menor, e diz
+   * quantas couberam; as outras seguem adiadas, sem mudança.
    */
   prepararSaida(
     organizationId: string,
     pedido: { destino: DestinoDoEnvio; agora: Date; valeAte: Date },
     reavaliar: (envio: EnvioComConteudo, estado: EstadoDoEnvio) => DecisaoDeEnvio,
-    montar: (envios: EnvioComConteudo[]) => ConteudoDoEnvio,
+    montar: (envios: EnvioComConteudo[]) => { quantas: number; conteudo: ConteudoDoEnvio },
   ): Promise<SaidaDeAdiadas | null>;
+  /** Tira da mensagem conjunta as que deixaram de valer: cada uma fica bloqueada com o próprio motivo. */
+  tirarDaConjunta(organizationId: string, conjuntaId: string, filhas: { id: string; motivo: string }[], agora: Date): Promise<void>;
   expirarAdiadas(organizationId: string, agora: Date): Promise<number>;
   trabalhoDeEnvio(organizationId: string, agora: Date): Promise<TrabalhoDeEnvio>;
   /** `aplicada: false` quando já vale um comando mais novo. "Parar" também apaga o que esperava para sair. */

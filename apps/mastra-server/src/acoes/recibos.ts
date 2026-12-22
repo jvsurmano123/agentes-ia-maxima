@@ -5,7 +5,6 @@
 import type { MessageReceiptEvent } from "@maxima/channel-whatsapp";
 import type { AcoesStore, AutorAcoes, EnvioRecord, EnviosStore, ReciboDeEnvio } from "@maxima/governance-db";
 import type { CobrancaAcao, ResultadoCobrancaAcao } from "@maxima/shared-types";
-import { MAX_ASSUNTOS } from "../porteiro/adiadas.js";
 
 export interface StoreDeCobrancas {
   acoes: AcoesStore;
@@ -50,7 +49,7 @@ export interface CobrancaConferida {
   resultado: ResultadoCobrancaAcao;
 }
 
-/** Só leitura. A cobrança que entrou apenas em "e mais N" de uma mensagem conjunta não foi feita. */
+/** Só leitura. */
 export async function conferirCobrancas(
   { envios }: Pick<StoreDeCobrancas, "envios">,
   org: string,
@@ -73,8 +72,7 @@ export async function conferirCobrancas(
     const encerrada = cobranca.resultado === "falhou" || cobranca.resultado === "bloqueada";
     const proprio = cobranca.envioId ? await ler(cobranca.envioId) : await procurar(cobranca);
     const envio = proprio?.agrupadaEm ? await ler(proprio.agrupadaEm) : proprio;
-    const ficouDeFora = proprio?.agrupadaEm && envio && enviosJuntados(envio).indexOf(proprio.id) >= MAX_ASSUNTOS;
-    const resultado = encerrada || !envio ? cobranca.resultado : ficouDeFora ? "falhou" : resultadoDaCobranca(envio);
+    const resultado = encerrada || !envio ? cobranca.resultado : resultadoDaCobranca(envio);
     saida.push({ cobranca, envio, resultado });
   }
   return saida;

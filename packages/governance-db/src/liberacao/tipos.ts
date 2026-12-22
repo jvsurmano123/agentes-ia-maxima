@@ -129,6 +129,7 @@ export interface PessoaRelida extends RefPessoa {
   /** Nível dos papéis na própria Organização. */
   nivelProprio: NivelPermissao;
   telefone: string;
+  email?: string | null;
   telefoneVerificado: string | null;
   elegivelEm: Date | null;
 }

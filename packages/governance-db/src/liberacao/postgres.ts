@@ -119,6 +119,7 @@ async function relerPessoas(tx: GovernanceTx, alvo: string, alvoAtivo: boolean, 
         nivel: alvoAtivo ? vinculo : null,
         nivelProprio,
         telefone: u.telefoneWhatsapp,
+        email: u.email,
         telefoneVerificado: u.telefoneVerificado,
         elegivelEm: u.elegivelEm,
       });

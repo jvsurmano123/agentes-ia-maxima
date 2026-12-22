@@ -1,26 +1,11 @@
-import type { ConteudoDoEnvio, DecisaoDeEnvio, EnvioComConteudo, EstadoDoEnvio } from "@maxima/governance-db";
+import { saiSozinha, type DecisaoDeEnvio, type EnvioComConteudo, type EstadoDoEnvio } from "@maxima/governance-db";
+import { juntarAdiadas } from "./conjunta.js";
 import { lerFuso, resolverDestino } from "./contexto.js";
-import { HORARIO_PADRAO, LIMITE_TEXTO_CANAL } from "./contrato.js";
+import { HORARIO_PADRAO } from "./contrato.js";
 import { entregar, envioAindaVale, impedimentoAgora, pedidoDaLinha, type DepsDoPorteiro } from "./entrega.js";
 import { darParecer, dependeDoModo } from "./modo.js";
 import type { ContagemDeSaida, ResultadoDoPorteiro } from "./porta.js";
 import { valeAtePadrao } from "./prazo.js";
-
-/** Assuntos listados na mensagem conjunta; os outros viram "e mais N" e não contam como ditos. */
-export const MAX_ASSUNTOS = 3;
-
-const assuntoDe = ({ conteudo }: EnvioComConteudo): string => {
-  const linha = conteudo.assunto ?? conteudo.texto.split("\n").find((l) => /\S/.test(l)) ?? "";
-  return linha.trim().slice(0, 160);
-};
-
-/** Recebe 2 ou mais, já do maior valor para o menor. Sem números: "1" não pode parecer resposta a um pedido. */
-export function juntarAdiadas(envios: EnvioComConteudo[]): ConteudoDoEnvio {
-  const linhas = envios.slice(0, MAX_ASSUNTOS).map((e) => `• ${assuntoDe(e)}`);
-  const resto = envios.length - linhas.length;
-  const texto = [`Juntei ${envios.length} assuntos que estavam esperando o horário:`, ...linhas, ...(resto > 0 ? [`e mais ${resto}.`] : [])].join("\n");
-  return { texto: texto.slice(0, LIMITE_TEXTO_CANAL) };
-}
 
 const novaContagem = (): ContagemDeSaida => ({ enviadas: 0, falhas: 0, bloqueadas: 0, restantes: 0 });
 
@@ -30,7 +15,7 @@ function contar(total: ContagemDeSaida, { tipo }: ResultadoDoPorteiro): void {
   else if (tipo === "cancelado") total.bloqueadas += 1;
 }
 
-/** Solta as adiadas na hora. Cada uma é decidida de novo; as do mesmo destino saem juntas. */
+/** Solta as adiadas na hora. Cada uma é decidida de novo; as do mesmo destino saem juntas, um texto por ciclo. */
 export async function sairAdiadas(deps: DepsDoPorteiro, organizationId: string, haTempo: () => boolean): Promise<ContagemDeSaida> {
   const { store } = deps;
   const total = novaContagem();
@@ -52,13 +37,15 @@ export async function sairAdiadas(deps: DepsDoPorteiro, organizationId: string, 
     const destino = await resolverDestino(deps, org, pedidoDaLinha(primeira, primeira.conteudo));
     // A decisão é síncrona, dentro da transação: o que depende de leitura vem pronto.
     const valem = new Map<string, boolean>();
-    for (const adiada of doDestino) valem.set(adiada.id, await envioAindaVale(deps, adiada));
+    for (const adiada of doDestino) valem.set(adiada.id, await envioAindaVale(deps, adiada, adiada.conteudo));
 
+    let textoSaiu = false;
     const reavaliar = (envio: EnvioComConteudo, estado: EstadoDoEnvio): DecisaoDeEnvio => {
       const vale = valem.get(envio.id);
       const esperarMais = { tipo: "adiar", ate: envio.adiadoAte!, motivo: envio.motivo! } as const;
       // Entrou na fila depois da leitura, ou as rotinas estão desligadas no servidor: fica para o próximo ciclo.
       if (vale === undefined || (dependeDoModo(envio.classe) && !deps.rotinasLigadas())) return esperarMais;
+      if (textoSaiu && !saiSozinha(envio.conteudo)) return esperarMais;
       if (!vale) return { tipo: "bloquear", motivo: "deixou_de_valer" };
       return darParecer(
         pedidoDaLinha(envio, envio.conteudo),
@@ -102,6 +89,8 @@ export async function sairAdiadas(deps: DepsDoPorteiro, organizationId: string, 
         total,
         await entregar(deps, { envio: saida.envio, conteudo: saida.conteudo, pedido: pedidoDaLinha(saida.envio, saida.conteudo), destino, esperou: true }),
       );
+      if (!saida.conteudo.mediaUrl) textoSaiu = true;
+      if (textoSaiu && !doDestino.some((e) => saiSozinha(e.conteudo))) break;
     }
   }
   return total;

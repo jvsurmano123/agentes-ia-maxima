@@ -368,6 +368,13 @@ async function contar(c: Conversa, r: ResultadoComando, codigo: string | null): 
   const { store, avisos } = deps;
   switch (r.tipo) {
     case "nao_encontrado":
+      if (r.alertar) {
+        await depois(c, "alerta", async () => {
+          // Quem é da Máxima não tem equipe na própria Organização: vale a das fazendas com pedido aberto para ela.
+          const abertos = await meusAbertos(c);
+          await avisos.codigosErrados(ref, [ref.organizationId, ...abertos.map((p) => p.organizationId)]);
+        });
+      }
       return responder(T.M20({ codigo }));
     case "encerrado":
       if (r.pedido.status === "substituida" && !r.pedido.substituidaPor) {

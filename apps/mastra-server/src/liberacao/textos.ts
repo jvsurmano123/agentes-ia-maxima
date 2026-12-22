@@ -70,6 +70,14 @@ function exigencia({ b2b, pessoas, limiteCentavos = LIMITE_DA_DUPLA_CENTAVOS }: 
 const comprovante = (protocolo: string | null): string | null => protocolo && `Comprovante: ${limparTexto(protocolo, 60)}.`;
 
 /** Textos da SAA-114 (M01 a M26; o M02 é só um exemplo do M01) e dos resultados que ela não previa. */
+/** O que houve com o aviso à equipe Máxima. O texto só afirma o que aconteceu. */
+export type EquipeMaxima = "avisada" | "na_fila" | "sem_aviso";
+const SOBRE_A_EQUIPE: Readonly<Record<EquipeMaxima, string>> = {
+  avisada: "Avisei a equipe Máxima.",
+  na_fila: "Vou avisar a equipe Máxima assim que o horário de avisos permitir.",
+  sem_aviso: "Fale com a equipe Máxima, porque não consegui avisar daqui.",
+};
+
 export const TEXTOS_DE_LIBERACAO = {
   /** `solicitante: null` = veio de uma rotina. */
   M01: (d: PedidoNoTexto & Exigencia & { organizacao: string; solicitante: string | null; origem: string }) =>
@@ -108,8 +116,8 @@ export const TEXTOS_DE_LIBERACAO = {
     linhas(`*Pedido ${d.codigo} liberado e concluído*`, `${emUmaLinha(d)}.`, comprovante(d.protocolo)),
   M08_falhou: (d: ComCodigo & { erro: string }) =>
     `Liberei o pedido *${d.codigo}*, mas *não consegui concluir*: ${limparCampo(d.erro, 90)}.\nNada foi feito. Para tentar de novo, é preciso um novo pedido.`,
-  M08_incerto: (d: ComCodigo & { onde: string }) =>
-    `Liberei o pedido *${d.codigo}*, mas *não sei se concluiu*.\nNão vou repetir sozinho. Confira em ${limparCampo(d.onde, 40)} antes de pedir de novo.\nJá avisei a equipe Máxima.`,
+  M08_incerto: (d: ComCodigo & { onde: string; equipe: EquipeMaxima }) =>
+    `Liberei o pedido *${d.codigo}*, mas *não sei se concluiu*.\nNão vou repetir sozinho. Confira em ${limparCampo(d.onde, 40)} antes de pedir de novo.\n${SOBRE_A_EQUIPE[d.equipe]}`,
   /** A trava não tinha ação automática por trás. */
   sem_acao: (d: ComCodigo) =>
     `A liberação do pedido *${d.codigo}* foi registrada. Não existe ação automática ligada a ele, então *nada foi executado* por mim.\nO que falta precisa ser feito por quem pediu.`,
@@ -179,8 +187,8 @@ export const TEXTOS_DE_LIBERACAO = {
     `Não achei pedido aberto para você com ${d.codigo ? `o código ${d.codigo}` : "esse código"}. Mande *pendências* para ver os seus.`,
   M21: (d: ComCodigo & { decisao: "liberado" | "negado" | "expirado" | "substituído"; dataHora: string }) =>
     `O pedido *${d.codigo}* já foi ${d.decisao} em ${d.dataHora}. Nada mais a fazer.`,
-  M22: () =>
-    "Isso precisa de liberação, mas não achei responsável com número cadastrado. Avisei a equipe Máxima. Nada foi feito.",
+  M22: (d: { equipe: EquipeMaxima }) =>
+    `Isso precisa de liberação, mas não achei responsável com número cadastrado. ${SOBRE_A_EQUIPE[d.equipe]} Nada foi feito.`,
   M23: (d: ComCodigo) =>
     `Detalhes do pedido *${d.codigo}*. Ele continua aberto:\n*LIBERA ${d.codigo}* ou *NEGA ${d.codigo}*.`,
   M23_sem_pdf: (d: PedidoNoTexto & { origem: string }) =>
