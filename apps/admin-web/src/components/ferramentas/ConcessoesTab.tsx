@@ -553,7 +553,7 @@ export function ConcessoesTab({
                 Boolean(concessao.endpointUrl) &&
                 (authTipo === "oauth2" || (teste?.ok === true && teste.data.requiresOAuth === true));
               return (
-                <div className="card-row" key={concessao.id} data-concessao-id={concessao.id}>
+                <div className="card-row has-acoes" key={concessao.id} data-concessao-id={concessao.id}>
                   <span className="card-row-icon" aria-hidden="true">
                     <Icone size={15} />
                   </span>
