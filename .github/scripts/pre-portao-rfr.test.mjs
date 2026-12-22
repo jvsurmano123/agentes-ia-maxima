@@ -35,9 +35,9 @@ function criarHead(linhas, adr, extras = {}) {
   return { sha: git("rev-parse", "HEAD"), nomes: Object.keys(arquivos) };
 }
 
-async function rodar({ linhas = 10, adr, extras, corpo = "Issue: SAA-1", check = {}, semCheck, headAtual, mudados, falha } = {}) {
+async function rodar({ linhas = 10, adr, extras, corpo = "Issue: SAA-1", check = {}, semCheck, maisChecks = [], status = "added", antes = [], headAtual, mudados, falha } = {}) {
   const { sha, nomes } = criarHead(linhas, adr, extras);
-  const files = nomes.map((filename) => ({ filename, status: "added" }));
+  const files = [...antes, ...nomes.map((filename) => ({ filename, status }))];
   const rotas = {
     [`/pulls/${PR}`]: { head: { sha: headAtual ?? sha }, base: { sha: BASE }, body: corpo, changed_files: mudados ?? files.length },
     [`/pulls/${PR}/files`]: files,
@@ -48,7 +48,7 @@ async function rodar({ linhas = 10, adr, extras, corpo = "Issue: SAA-1", check =
         status: "completed",
         conclusion: "success",
         ...(id === 0 && check),
-      })),
+      })).concat(maisChecks),
     },
   };
   let consultas = 0;
@@ -56,7 +56,11 @@ async function rodar({ linhas = 10, adr, extras, corpo = "Issue: SAA-1", check =
     const rota = req.url.split("?")[0].replace("/repos/dono/repo", "");
     if (rota.endsWith("/check-runs")) consultas += 1;
     if (falha && rota.endsWith(falha)) return res.writeHead(500).end("{}");
-    res.writeHead(rotas[rota] ? 200 : 404).end(JSON.stringify(rotas[rota] ?? {}));
+    const pagina = Number(new URL(req.url, "http://x").searchParams.get("page") ?? 1);
+    const recorte = (lista) => lista.slice((pagina - 1) * 100, pagina * 100);
+    const dados = rotas[rota] ?? {};
+    const corpoDaResposta = Array.isArray(dados) ? recorte(dados) : dados.check_runs ? { check_runs: recorte(dados.check_runs) } : dados;
+    res.writeHead(rotas[rota] ? 200 : 404).end(JSON.stringify(corpoDaResposta));
   });
   await new Promise((ok) => api.listen(0, "127.0.0.1", ok));
   const processo = spawn(process.execPath, [SCRIPT], {
@@ -119,6 +123,43 @@ test("SAA-265 seção de ADR sem marcar bloqueia; ADR completo passa", async () 
 });
 test("SAA-265 cada check obrigatório ausente bloqueia", async () => {
   for (const nome of CHECKS) assert.match((await rodar({ semCheck: nome })).saida, /pendente\/ausente/);
+});
+test("SAA-265 check cancelado, expirado ou que falhou ao iniciar bloqueia", async () => {
+  for (const conclusion of ["cancelled", "timed_out", "startup_failure", "action_required"]) {
+    const r = await rodar({ check: { conclusion } });
+    assert.match(r.saida, new RegExp(`CI obrigatório vermelho[^\\n]*lint \\(${conclusion}\\)`));
+    assert.equal(r.exit, 1);
+  }
+});
+test("SAA-265 vale a execução mais nova do check, em qualquer ordem da lista", async () => {
+  const lint = (id, conclusion) => ({ id, name: "lint", status: "completed", conclusion });
+  for (const [velha, nova, exit] of [["success", "failure", 1], ["failure", "success", 0]]) {
+    const pares = [lint(10, velha), lint(11, nova)];
+    for (const maisChecks of [pares, [...pares].reverse()]) assert.equal((await rodar({ semCheck: "lint", maisChecks })).exit, exit);
+  }
+});
+test("SAA-265 check vermelho na 2ª página da API bloqueia", async () => {
+  const outros = Array.from({ length: 100 }, (_, i) => ({ id: 100 + i, name: `x${i}`, status: "completed", conclusion: "success" }));
+  const maisChecks = [...outros, { id: 999, name: "lint", status: "completed", conclusion: "failure" }];
+  assert.match((await rodar({ maisChecks })).saida, /CI obrigatório vermelho[^\n]*lint \(failure\)/);
+});
+test("SAA-265 ADR alterado, renomeado ou na 2ª página de arquivos é conferido; removido não", async () => {
+  for (const status of ["modified", "renamed"]) bloqueadoSemEsperar(await rodar({ adr: ADR_SEM_CHECKLIST, status }), ADR);
+  const antes = Array.from({ length: 100 }, (_, i) => ({ filename: `a${i}.ts`, status: "added" }));
+  bloqueadoSemEsperar(await rodar({ adr: ADR_SEM_CHECKLIST, antes }), ADR);
+  assert.equal((await rodar({ antes: [{ filename: "docs/adr/0009-fora.md", status: "removed" }] })).exit, 0);
+});
+test("SAA-265 seção ausente do checklist do ADR bloqueia", async () => {
+  for (const falta of SECOES) {
+    const itens = SECOES.filter((s) => s !== falta).map((s) => `- [x] ${s}`);
+    bloqueadoSemEsperar(await rodar({ adr: `# ADR\n\n## Checklist de seções\n\n${itens.join("\n")}\n` }), /falta a seção/);
+  }
+});
+test("SAA-265 o workflow mantém o nome do check, só o gatilho pull_request e só leitura", () => {
+  const wf = readFileSync(new URL("../workflows/pre-portao-rfr.yml", import.meta.url), "utf8");
+  assert.match(wf, /\n {4}name: pre-portao-rfr\n/);
+  assert.match(wf, /\non:\n {2}pull_request:\n(?: {4}[^\n]*\n)+\npermissions:/);
+  assert.doesNotMatch(wf, /: write\b|write-all/);
 });
 test("SAA-265 lista de arquivos incompleta bloqueia", async () => {
   bloqueadoSemEsperar(await rodar({ mudados: 3001 }), /A API listou 1 de 3001 arquivos/);

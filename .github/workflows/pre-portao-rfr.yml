@@ -2,11 +2,7 @@ name: Pré-portão RfR
 
 # SAA-265: o check vem de pull_request, com o script da main (ref: main); o PR entra só como dado
 # (git fetch + git diff/show), nada do PR é instalado nem executado.
-# pull_request_target fica só neste PR: a regra atual da main ainda o exige; o PR seguinte o remove.
 on:
-  pull_request_target:
-    branches: [main]
-    types: [opened, synchronize, reopened, edited]
   pull_request:
     branches: [main]
     types: [opened, synchronize, reopened, edited]
@@ -14,11 +10,10 @@ on:
 permissions:
   contents: read
   pull-requests: read
-  issues: read
   checks: read
 
 concurrency:
-  group: pre-portao-rfr-${{ github.event_name }}-${{ github.event.pull_request.number }}
+  group: pre-portao-rfr-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:

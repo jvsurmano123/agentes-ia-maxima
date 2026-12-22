@@ -78,7 +78,7 @@ function lerNoGit(rev, caminho) {
 }
 
 const WF_OFICIAL = ".github/workflows/pre-portao-rfr.yml";
-const GATILHOS = ["pull_request", "pull_request_target"]; // pull_request_target só na transição da SAA-265
+const GATILHOS = ["pull_request", "pull_request_target"]; // pull_request_target: aceito só em branch aberta antes da SAA-265; o GitHub o bloqueia
 const sem = (l) => l.replace(/\s+#.*$/, "").replace(/^\s*#.*$/, "");
 
 function gatilhos(texto) {
@@ -140,7 +140,7 @@ async function main() {
   ]);
   const erros = [];
   if (pr.head?.sha !== HEAD) erros.push(`Head do PR mudou (${String(pr.head?.sha).slice(0, 8)}); resultado do SHA ${HEAD.slice(0, 8)} não vale para o SHA atual`);
-  if (arquivos.length !== pr.changed_files) erros.push(`A API listou ${arquivos.length} de ${pr.changed_files} arquivos; não dá para conferir ADR e E2E exigido`);
+  if (arquivos.length !== pr.changed_files) erros.push(`A API listou ${arquivos.length} de ${pr.changed_files} arquivos; não dá para conferir os ADRs`);
   if (!/\bSAA-\d+\b/.test(pr.body ?? "")) erros.push("Falta o identificador da issue (SAA-xxx) no corpo do PR");
   for (const a of arquivos) {
     if (!ADR_RE.test(a.filename) || a.status === "removed") continue;
