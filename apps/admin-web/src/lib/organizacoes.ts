@@ -47,6 +47,13 @@ export const CHAVES_PARAMETROS_TIPADOS: readonly string[] = [
   "horarioBriefing",
 ];
 
+/** Mudam só na seção "Envio e liberação"; o servidor as mantém quando o resto é salvo. */
+export const CHAVES_DE_ENVIO_E_LIBERACAO: readonly string[] = ["envio", "liberacao"];
+
+export function parametrosEditaveis(parametros: Record<string, unknown> | null | undefined): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(parametros ?? {}).filter(([chave]) => !CHAVES_DE_ENVIO_E_LIBERACAO.includes(chave)));
+}
+
 export const REGEX_HORARIO_BRIEFING = /^([01]\d|2[0-3]):[0-5]\d$/;
 /** Mesmo limite do `ParametrosMetodologiaSchema` (a Ficha da Organização vive aqui: metas, organograma, fontes). */
 const LIMITE_PARAMETROS_BYTES = PARAMETROS_METODOLOGIA_MAX_BYTES;
@@ -74,7 +81,7 @@ function textoDoValor(valor: unknown): string {
 
 /** Separa os parâmetros atuais em campos estruturados + JSON das chaves extras. */
 export function formParametrosDe(parametros: Record<string, unknown> | null | undefined): FormParametros {
-  const atual = isRecord(parametros) ? parametros : {};
+  const atual = parametrosEditaveis(isRecord(parametros) ? parametros : {});
   const extras: Record<string, unknown> = {};
   for (const [chave, valor] of Object.entries(atual)) {
     if (!CHAVES_PARAMETROS_TIPADOS.includes(chave)) extras[chave] = valor;
@@ -128,6 +135,10 @@ export function montarParametrosMetodologia(form: FormParametros): ResultadoPara
           erros.push(
             `Parâmetros adicionais: ${repetidas.join(", ")} ${repetidas.length === 1 ? "tem campo próprio" : "têm campos próprios"} acima — remova do JSON.`,
           );
+        }
+        const reservadas = Object.keys(extras).filter((chave) => CHAVES_DE_ENVIO_E_LIBERACAO.includes(chave));
+        if (reservadas.length > 0) {
+          erros.push(`Parâmetros adicionais: ${reservadas.join(" e ")} só muda em "Envio e liberação". Remova do JSON.`);
         }
         Object.assign(parametros, extras);
       }
@@ -200,7 +211,7 @@ export function montarPatchOrganizacao(org: Organizacao, form: FormOrganizacaoEd
   const patch: UpdateOrganizacaoRequest = {};
   if (nome !== org.nome) patch.nome = nome;
   if (form.ativa !== org.ativa) patch.ativa = form.ativa;
-  if (jsonEstavel(parametros.parametros) !== jsonEstavel(org.parametrosMetodologia ?? {})) {
+  if (jsonEstavel(parametros.parametros) !== jsonEstavel(parametrosEditaveis(org.parametrosMetodologia))) {
     patch.parametrosMetodologia = parametros.parametros;
   }
   return { ok: true, patch: Object.keys(patch).length > 0 ? patch : null };

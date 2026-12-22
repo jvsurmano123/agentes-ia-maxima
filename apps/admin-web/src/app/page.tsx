@@ -7,28 +7,26 @@ import {
   CheckCircle2,
   ChevronRight,
   FlaskConical,
-  Lock,
   MessageCircle,
   RefreshCw,
   Wrench,
   type LucideIcon,
 } from "lucide-react";
-import type { EffectiveAgent, SkillCatalogEntry, TelaVermelha } from "@maxima/shared-types";
+import type { EffectiveAgent, LiberacoesResposta, SkillCatalogEntry } from "@maxima/shared-types";
 import { PageFrame } from "@/components/Topbar";
 import { useOrg } from "@/components/OrgContext";
+import { ErroDeLeitura, SeloSituacao } from "@/components/operacao/Estados";
 import { StatusDot } from "@/components/studio/StudioBadges";
-import { api, motivoSemAcesso } from "@/lib/api";
-import { ROTULOS_FRONT, ROTULOS_MOTIVO_TELA, formatarDataHora } from "@/lib/labels";
-import { linkTelaVermelha } from "@/lib/playground";
+import { api } from "@/lib/api";
+import { ROTULOS_FRONT, formatarDataHora } from "@/lib/labels";
+import { contarAbertas, estaAberto } from "@/lib/liberacoes";
 import { construirOrganograma, contarPorStatus } from "@/lib/studio";
-import type { HealthBlock, HealthStatus } from "@/lib/types";
+import type { HealthBlock, HealthStatus, StudioResult } from "@/lib/types";
 
-const LIMITE_TELAS = 6;
+const LIMITE_PEDIDOS = 6;
 
 interface Dados {
-  telas: TelaVermelha[];
-  /** Motivo do 403 das Telas Vermelhas (`null` quando o operador pode lê-las). */
-  telasSemAcesso: string | null;
+  liberacoes: StudioResult<LiberacoesResposta>;
   agentes: EffectiveAgent[];
   skills: SkillCatalogEntry[];
 }
@@ -104,12 +102,12 @@ export default function VisaoGeralPage() {
   const [atualizando, setAtualizando] = useState(false);
 
   const carregar = useCallback(async (orgId: string) => {
-    const [telasRes, agentesRes, skillsRes] = await Promise.all([
-      api.listTelasVermelhas(orgId),
+    const [liberacoes, agentesRes, skillsRes] = await Promise.all([
+      api.listLiberacoes(orgId),
       api.listAgentes(orgId),
       api.listSkills(orgId),
     ]);
-    return { telas: telasRes.data, telasSemAcesso: motivoSemAcesso(telasRes), agentes: agentesRes.data.agentes, skills: skillsRes.data };
+    return { liberacoes, agentes: agentesRes.data.agentes, skills: skillsRes.data };
   }, []);
 
   useEffect(() => {
@@ -129,13 +127,15 @@ export default function VisaoGeralPage() {
     setAtualizando(false);
   }
 
-  const telasAbertas = useMemo(
+  const abertos = useMemo(
     () =>
-      (dados?.telas ?? [])
-        .filter((tela) => tela.status === "aberta")
-        .sort((a, b) => b.criadoEm.localeCompare(a.criadoEm)),
+      dados?.liberacoes.ok
+        ? dados.liberacoes.data.pedidos.filter(estaAberto).sort((a, b) => a.expiraEm.localeCompare(b.expiraEm))
+        : [],
     [dados],
   );
+  // `null`: sem leitura, a página nunca diz "nenhum".
+  const totalAbertos = dados?.liberacoes.ok ? contarAbertas(dados.liberacoes.data) : null;
   const statusAgentes = useMemo(() => contarPorStatus(dados?.agentes ?? []), [dados]);
   const organograma = useMemo(() => construirOrganograma(dados?.agentes ?? []), [dados]);
   const totalSkills = dados ? dados.skills.length : (health.skills ?? null);
@@ -211,26 +211,26 @@ export default function VisaoGeralPage() {
             </span>
           </div>
 
-          <Link href="/telas-vermelhas" className="stat ov-stat-link">
+          <Link href="/liberacoes" className="stat ov-stat-link">
             <span className="stat-label">
-              Telas Vermelhas abertas
+              Pedidos de liberação abertos
               <ChevronRight size={13} className="ov-stat-chevron" aria-hidden="true" />
             </span>
             {carregando ? (
               <span className="skeleton ov-skel-value" />
             ) : (
-              <span className={`stat-value${telasAbertas.length > 0 ? " ov-is-alert" : ""}`}>
-                {dados.telasSemAcesso ? "—" : telasAbertas.length}
-              </span>
+              <span className={`stat-value${totalAbertos ? " ov-is-alert" : ""}`}>{totalAbertos ?? "—"}</span>
             )}
             <span className="stat-sub">
               {carregando
                 ? "Carregando…"
-                : dados.telasSemAcesso
-                  ? "Sem acesso nesta Organização"
-                  : telasAbertas.length > 0
-                  ? "Aguardando Aprovação Humana"
-                  : "Nenhuma pendência"}
+                : dados.liberacoes.ok
+                  ? totalAbertos
+                    ? "Esperando decisão"
+                    : "Nenhuma pendência"
+                  : dados.liberacoes.error.status === 403
+                    ? "Sem acesso nesta Organização"
+                    : "Não foi possível conferir"}
             </span>
           </Link>
         </section>
@@ -238,12 +238,12 @@ export default function VisaoGeralPage() {
         <section className="section">
           <div className="section-head">
             <div className="grow">
-              <h2 className="section-title">Telas Vermelhas abertas</h2>
-              <p className="section-desc">Execuções bloqueadas até a decisão de um aprovador Nível 4.</p>
+              <h2 className="section-title">Pedidos de liberação abertos</h2>
+              <p className="section-desc">Ações paradas até alguém decidir.</p>
             </div>
-            {telasAbertas.length > 0 ? (
-              <Link href="/telas-vermelhas" className="btn btn-ghost btn-sm">
-                Ver todas <span className="text-3">{telasAbertas.length}</span>
+            {totalAbertos ? (
+              <Link href="/liberacoes" className="btn btn-ghost btn-sm">
+                Ver todos <span className="text-3">{totalAbertos}</span>
               </Link>
             ) : null}
           </div>
@@ -251,29 +251,28 @@ export default function VisaoGeralPage() {
           <div className="card ov-list">
             {carregando ? (
               <SkeletonLinhas quantidade={3} />
-            ) : dados.telasSemAcesso ? (
-              <div className="ov-empty">
-                <Lock size={15} aria-hidden="true" />
-                <span>Sem acesso às Telas Vermelhas desta Organização: pode haver pendência aberta. {dados.telasSemAcesso}</span>
-              </div>
-            ) : telasAbertas.length === 0 ? (
+            ) : !dados.liberacoes.ok ? (
+              <ErroDeLeitura
+                erro={dados.liberacoes.error}
+                titulo="Não foi possível carregar os pedidos"
+                nivel="Nível 2 nesta Organização"
+                onTentar={() => void atualizar()}
+              />
+            ) : abertos.length === 0 ? (
               <div className="ov-empty">
                 <CheckCircle2 size={15} className="text-green" aria-hidden="true" />
-                <span>Nenhuma Tela Vermelha aberta nesta Organização.</span>
+                <span>Nenhum pedido de liberação aberto nesta Organização.</span>
               </div>
             ) : (
-              telasAbertas.slice(0, LIMITE_TELAS).map((tela) => (
-                <Link key={tela.id} href={linkTelaVermelha(tela.id)} className="list-row ov-row">
-                  <span className="dot is-red" aria-hidden="true" />
+              abertos.slice(0, LIMITE_PEDIDOS).map((pedido) => (
+                <Link key={pedido.id} href={`/liberacoes?id=${pedido.id}`} className="list-row ov-row ov-pedido">
                   <span className="row-title">
-                    {ROTULOS_MOTIVO_TELA[tela.motivo]}
-                    <span className="ov-row-resumo"> · {tela.resumo}</span>
+                    {pedido.acao}
+                    {pedido.destino ? <span className="ov-row-resumo"> · {pedido.destino}</span> : null}
                   </span>
-                  <span className="row-meta">
-                    <span className="chip is-mono">{tela.agentId}</span>
-                  </span>
-                  <span className="row-date ov-row-date" title={formatarDataHora(tela.criadoEm)}>
-                    {tempoRelativo(tela.criadoEm)}
+                  <SeloSituacao pedido={pedido} />
+                  <span className="row-date ov-row-date" title={formatarDataHora(pedido.criadoEm)}>
+                    {tempoRelativo(pedido.criadoEm)}
                   </span>
                 </Link>
               ))

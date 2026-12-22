@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 const css = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
 const design = readFileSync(new URL("../../DESIGN.md", import.meta.url), "utf8");
 const pagina = (nome: string) => readFileSync(new URL(`../styles/pages/${nome}.css`, import.meta.url), "utf8");
-const PAGINAS = ["governanca", "playground", "whatsapp", "conversas", "admin", "mapa"].map((nome) => [nome, pagina(nome)] as const);
+const PAGINAS = ["governanca", "playground", "whatsapp", "conversas", "admin", "mapa", "liberacoes"].map((nome) => [nome, pagina(nome)] as const);
 type Decl = readonly [string, string];
 type Regra = { readonly sel: string; readonly decls: ReadonlyArray<Decl>; readonly media: string; readonly ordem: number };
 function lerRegras(fonte: string, ordemInicial: number): Regra[] {
