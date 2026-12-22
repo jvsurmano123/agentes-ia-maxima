@@ -57,15 +57,15 @@ const RE_DDD_SOLTO = new RegExp(
   `(^|[^\\d])(${DDD_VALIDO}${ENTRE}(?:${NOVE_DIGITOS}|${NAO_DATA}[2-9]\\d{3}[${S}]\\d{4}|9\\d{7}))(?!\\d)`,
   "g",
 );
-/** DDD solto e celular em grupos fora do comum: `65 9999 90000`, `65 999 99 0000`. */
+/** DDD solto e celular em grupos fora do comum: `66 9876 54321`, `66 987 65 4321`. */
 const RE_DDD_AGRUPADO = new RegExp(`(^|[^\\d.,/${HIFEN}])(${DDD_VALIDO}[\\s${HIFEN}]{1,3}(?=9(?:[\\s${HIFEN}]?\\d){8}(?!\\d|[\\s${HIFEN}.,/]\\d))9\\d{1,4}(?:[\\s${HIFEN}]\\d{2,5}){1,3})(?!\\d)`, "g");
-/** Vizinhos sem o `+` (Bolívia, Paraguai, Uruguai): `595 981 123456`. */
+/** Vizinhos sem o `+` (Bolívia, Paraguai, Uruguai): `595 971 654321`. */
 const RE_VIZINHO = new RegExp(`(^|[^\\d.,/${HIFEN}])(59[158][\\s${HIFEN}]{1,3}\\d{2,3}[\\s${HIFEN}]{0,3}\\d{3}[\\s${HIFEN}]?\\d{3})(?!\\d|[\\s${HIFEN}.,/]\\d)`, "g");
 /** Celular sem DDD: `99999-0000`, `9 9999-0000`. */
 const RE_SEM_DDD = new RegExp(`(^|[^\\d])(9(?:\\d{4}|[${S}]${NAO_DATA}\\d{4})[${S}]{1,3}\\d{4})(?!\\d|[${HIFEN}]\\d|[.,]\\d{1,2}(?![\\d/]|[${S}]{1,3}\\d{4}))`, "g");
 /** Nove dígitos juntos começando com 9, soltos ou colados numa palavra (`fone999990000`); não o meio de um código. */
 const RE_CELULAR_JUNTO = /((?:^|[^\p{L}\d.,/-])\p{L}{0,20})(9\d{8})(?![\p{L}\d]|[.,/-]\d)/gu;
-/** Oito dígitos sem DDD: `3333-4444`, `9999-0000`. */
+/** Oito dígitos sem DDD: `3333-4444`, `9876-5432`. */
 const RE_FIXO_SEM_DDD = new RegExp(`(^|[^\\w.,/${HIFEN}])(${NAO_DATA}[2-9]\\d{3}[${HIFEN}]\\d{4})(?![\\w${HIFEN}]|[.,/]\\d)`, "g");
 /** Separadores de endereço e de tabela (`65_99999_0000`, `65+99999+0000`, `65%2099999%200000`) e grupos de três (`65 999 990 000`). */
 const RARO = "(?:%20|[_+|*])";
