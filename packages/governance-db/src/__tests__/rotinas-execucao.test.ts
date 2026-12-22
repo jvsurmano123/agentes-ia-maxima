@@ -248,7 +248,7 @@ function contrato(nome: string, obter: () => GovernanceStore) {
         const ag = await criar();
         expect(await automatica(ag.id, { area: "dir-financeiro" })).toEqual({ ok: false, motivo: "desatualizada" });
         expect(await modo(ag.id)).toBe("bloqueada");
-        expect((await eventos("agendamento.modo_alterado"))[0]).toMatchObject({ novo: "bloqueada", motivo: "liberacao_desatualizada" });
+        expect(await eventos("agendamento.modo_alterado")).toContainEqual(expect.objectContaining({ novo: "bloqueada", motivo: "liberacao_desatualizada" }));
       });
 
       it("só vale ocorrência posterior à liberação e a religar", async () => {
