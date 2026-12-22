@@ -160,11 +160,13 @@ Faltando uma delas, o servidor sobe e registra no log qual falta, mas não guard
 
 ## Rotinas agendadas (ADR-0024)
 
-O agendamento está em `apps/mastra-server/vercel.json` e **nasce ativo no primeiro deploy de produção que o contém**. Quem segura o envio é a trava geral: com `MAXIMA_ROTINAS_MODO` ausente, a chamada responde e não faz nada.
+O agendamento está em `apps/mastra-server/vercel.json` e **nasce ativo no primeiro deploy de produção que o contém**. É o relógio externo: a Vercel chama `GET /internal/agendador/tick` a cada 15 minutos, das 7h às 20h45 de Brasília. Cada chamada trata, nesta ordem, os prazos da liberação, os envios recusados a repetir, as mensagens adiadas e as rotinas.
+
+`MAXIMA_ROTINAS_MODO` segura só rotina, cobrança e follow-up. Prazos da liberação e avisos adiados andam com qualquer valor.
 
 | Variável (projeto da API) | Para que serve | Sem ela |
 | :--- | :--- | :--- |
-| `CRON_SECRET` | segredo aleatório de 32 caracteres ou mais, só do agendador (`openssl rand -hex 32`) | o tick responde 503 e nada dispara |
+| `CRON_SECRET` | segredo aleatório de 32 caracteres ou mais, só do agendador (`openssl rand -hex 32`) | o tick responde 503: nada dispara, e lembrete, subida e aviso de expiração não saem |
 | `MAXIMA_ROTINAS_MODO` | `desligado`, `simulacao` ou `real` | vale `desligado` |
 
 Mudar variável na Vercel só vale depois de um novo deploy.
@@ -187,11 +189,39 @@ Os passos 2 e 3 não alcançam o botão **Executar agora**, que envia de verdade
 curl -s -o /dev/null -w '%{http_code}\n' https://<api>/internal/agendador/tick   # 401 = protegido; 503 = falta o segredo
 ```
 
-Cada chamada deixa uma linha `[agendador]` no log com `devidas`, `executadas`, `falhas`, `duracaoMs` e `instanciaNova`. No Admin, em Auditoria, procure `rotina.` e `cron.execucao`.
+Cada chamada deixa uma linha `[agendador]` no log com `devidas`, `esperas`, `executadas`, `falhas`, `duracaoMs` e `instanciaNova`. No Admin, em Auditoria, procure `rotina.` e `cron.execucao`.
 
-**Consumo:** são 56 chamadas por dia, 1.736 em 31 dias, de um limite de 5.000 no plano atual. Some a CPU e a memória de todos os projetos da conta na página Usage. Com 50% do limite, avise o Boss; com 75%, use o passo 2.
+**Consumo:** são 56 chamadas por dia, 1.736 em 31 dias, de um limite de 5.000 no plano atual. Com a liberação ligada em alguma Organização, toda chamada sobe o servidor completo. Some a CPU e a memória de todos os projetos da conta na página Usage. Com 50% do limite, avise o Boss; com 75%, use o passo 2.
 
 **Voltar um deploy:** a Vercel restaura o agendamento daquele deploy. Anterior a este recurso, nada dispara sozinho. A migration `0013` pode ficar no banco.
+
+## Ligar o Max que conversa, libera e cobra
+
+Tudo nasce desligado. Ligue uma Organização por vez, nesta ordem (ADR-0019, ADR-0020 e ADR-0011):
+
+1. **Banco:** `pnpm db:migrate` aplica `0014_porteiro_envio`, `0015_liberacao` e `0016_acoes`, que só acrescentam. Rode antes de publicar a API.
+2. **Variáveis no projeto da API:** `CRON_SECRET`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` e `PROVAS_BUCKET` (bucket privado). Deixe `MAXIMA_ROTINAS_MODO` como está. Publique a API e depois o Admin.
+3. **Relógio:** confira que o tick responde 401 sem segredo e que o log `[agendador]` aparece a cada 15 minutos.
+4. **Operadores:** pelo menos dois da equipe Máxima, com login e Nível 4. Um propõe e o outro confirma as mudanças de cadastro.
+5. **Ferramentas de escrita:** preencha `config.liberacao` na concessão, com o campo do valor. Sem isso, toda escrita pede duas pessoas.
+6. **Responsáveis:** cada um precisa de número verificado. Para número novo, use **Pedir troca de número**, em Governança. Para quem mantém o número, o formulário não serve: peça por `POST /api/admin/organizacoes/:orgId/mudancas`, com `tipo: "telefone"` e o próprio número. Outro operador confirma, a pessoa manda o código ao Max, e o número vale 24 horas depois. Depois indique dono, segunda pessoa, gerente, equipe e gestor da Máxima.
+7. **Liberação:** ligue a chave da Organização. O Admin lista o que falta e recusa enquanto faltar. A partir daí o Admin não decide mais, e os pedidos abertos são trocados por outros com o mesmo prazo.
+8. **Porteiro:** confira em Envios o que seria adiado ou bloqueado e passe a Organização de `registrar` para `aplicar`.
+9. **Cobrança:** veja a prévia, libere a rotina para `simulacao` e depois para `real`, com `MAXIMA_ROTINAS_MODO=real` e novo deploy.
+
+Os passos 7 e 9 mandam mensagem a pessoas: só com OK do dono.
+
+**Desligar:**
+
+| O quê | Como | Efeito |
+| :--- | :--- | :--- |
+| Liberação pelo WhatsApp | desligar a chave da Organização | nenhum aviso sai, a equipe Máxima decide no Admin e o pedido entre fazenda e Máxima fica parado |
+| Cobrança de uma Organização | bloquear a rotina | para já no próximo envio |
+| Cobrança, rotina e follow-up de uma Organização | voltar o porteiro para `registrar` | ficam só registrados; avisos do produto continuam |
+| Rotinas de todas | `MAXIMA_ROTINAS_MODO=desligado` e novo deploy | prazos da liberação e avisos continuam |
+| Relógio inteiro | `vercel schedules disable agendador-de-rotinas` | também param lembrete, subida, avisos adiados e repetições; o prazo do pedido continua valendo na decisão |
+
+Resultado ou envio `incerto` não se repete sozinho: confira no sistema de origem ou com a pessoa.
 
 ## Gateway WhatsApp (Evolution API v2 na VPS)
 
