@@ -8,7 +8,7 @@ import { marcar } from "../porteiro/contexto.js";
 import { CLASSES_DE_ENVIO, type PedidoDeEnvio } from "../porteiro/contrato.js";
 import { credencialDoOperador } from "../porteiro/credencial.js";
 import type { CredencialOperador } from "../porteiro/porta.js";
-import { criarRecibos, guardaEmMemoria } from "../porteiro/recibos.js";
+import { criarRecibos, guardaDoBanco, type GuardaDeRecibos } from "../porteiro/recibos.js";
 
 it("a porta e o banco conhecem as mesmas classes, na mesma ordem de prioridade", () => {
   expect(CLASSES_DE_ENVIO).toEqual(CLASSES_ENVIO);
@@ -371,23 +371,70 @@ emCadaStore("porta de envio", (novoAmbiente) => {
       erro.mockRestore();
     });
 
-    it("recibo que chega antes de o código ser gravado não se perde", async () => {
-      await f.aplicar();
-      const recibos = criarRecibos(f.store, guardaEmMemoria());
-      const porta = f.abrirPorta(f.store, {
-        aposConcluir: recibos.aposConcluir,
-        canal: {
-          sendNow: async (m, o) => {
-            await o?.antesDeEnviar?.();
-            const r = await f.driver.sendMessage(m);
-            const antes = await recibos.receber({ sessao: f.sessao, providerMessageId: r.providerMessageId, estado: "lida", em: MEIO_DIA });
-            expect(antes).toBeNull();
-            return r;
+    describe("recibo na corrida com o código, em outra instância", () => {
+      const guarda = (store = f.stores[0]) => guardaDoBanco(store, () => f.relogio.agora);
+      const lida = (providerMessageId: string) => ({ sessao: f.sessao, providerMessageId, estado: "lida" as const, em: MEIO_DIA });
+      /** Porta que envia por uma instância e deixa algo acontecer com o código já no provedor e ainda fora do banco. */
+      const portaCom = (antesDeGravar: (id: string) => Promise<unknown>) =>
+        f.abrirPorta(f.stores[0], {
+          aposConcluir: criarRecibos(f.stores[0], guarda()).aposConcluir,
+          canal: {
+            sendNow: async (m, o) => {
+              await o?.antesDeEnviar?.();
+              const r = await f.driver.sendMessage(m);
+              await antesDeGravar(r.providerMessageId);
+              return r;
+            },
           },
-        },
+        });
+      const confirmada = async () => expect((await f.linhas())[0]).toMatchObject({ entrega: "aceita", entregueEm: MEIO_DIA, lidaEm: MEIO_DIA });
+
+      it("chega antes: fica guardado e é aplicado depois da entrega, uma vez ou várias", async () => {
+        await f.aplicar();
+        const recibos = criarRecibos(f.stores[1], guarda(f.stores[1]));
+        let id = "";
+        await portaCom(async (codigo) => {
+          id = codigo;
+          expect(await recibos.receber(lida(codigo))).toBeNull();
+          expect(await recibos.receber(lida(codigo))).toBeNull();
+        }).enviar(f.pedido());
+        await confirmada();
+        const antes = await f.linhas();
+        await recibos.aposConcluir({ sessao: f.sessao, providerMessageId: id });
+        await recibos.receber(lida(id));
+        expect(await f.linhas()).toEqual(antes);
       });
-      await porta.enviar(f.pedido());
-      expect((await f.linhas())[0]).toMatchObject({ entrega: "aceita", entregueEm: MEIO_DIA, lidaEm: MEIO_DIA });
+
+      it("chega no meio: o envio termina entre a primeira busca e a gravação do recibo", async () => {
+        await f.aplicar();
+        let terminar = () => {};
+        let avisar = (_codigo: string) => {};
+        const codigoSaiu = new Promise<string>((ok) => (avisar = ok));
+        const envio = portaCom(async (codigo) => {
+          const liberado = new Promise<void>((ok) => (terminar = ok));
+          avisar(codigo);
+          await liberado;
+        }).enviar(f.pedido());
+        const id = await codigoSaiu;
+        const doBanco = guarda(f.stores[1]);
+        const noMeio: GuardaDeRecibos = {
+          ...doBanco,
+          guardar: async (recibo) => {
+            // Quem envia já gravou o código e não achou recibo guardado.
+            terminar();
+            await envio;
+            expect((await f.linhas())[0]).toMatchObject({ entrega: "aceita", lidaEm: null });
+            await doBanco.guardar(recibo);
+          },
+        };
+        expect(await criarRecibos(f.stores[1], noMeio).receber(lida(id))).toMatchObject({ lidaEm: MEIO_DIA });
+        await confirmada();
+      });
+
+      it("de sessão sem cadastro não é guardado nem quebra", async () => {
+        const recibos = criarRecibos(f.stores[1], guarda(f.stores[1]));
+        expect(await recibos.receber({ ...lida("MSG-X"), sessao: "sem-cadastro" })).toBeNull();
+      });
     });
   });
 });

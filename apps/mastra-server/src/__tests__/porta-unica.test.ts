@@ -36,8 +36,6 @@ const A_LIGAR_NA_PORTA: Excecao[] = [
   { arquivo: "runtime.ts", trecho: "async function runScheduledJob(", vezes: 1 },
   { arquivo: "app.ts", trecho: "const pedidosDeps =", vezes: 1 },
   { arquivo: "whatsapp/admin.ts", trecho: "async function apresentarNoGrupo(", vezes: 1 },
-  { arquivo: "admin/product-routes.ts", trecho: 'admin.post("/organizacoes/:orgId/sessoes-waha/:sessionName/testar-envio"', vezes: 1 },
-  { arquivo: "admin/product-routes.ts", trecho: 'admin.post("/organizacoes/:orgId/whatsapp-conversas/:conversaId/responder"', vezes: 1 },
 ];
 
 // ---------------------------------------------------------------------------

@@ -8,7 +8,25 @@ export interface GuardaDeRecibos {
   lerGuardados(mensagem: Mensagem): Promise<ReciboDeEnvio[]>;
 }
 
-/** Vale para um processo só. Entre instâncias, a guarda precisa ser do banco. */
+/**
+ * Guarda entre instâncias, na Organização dona da sessão (o Número da Máxima atende várias). Sessão que não
+ * está cadastrada não envia pela porta: o recibo dela não é guardado.
+ */
+export function guardaDoBanco(store: Pick<GovernanceStore, "envios" | "findSessaoWahaByName">, now: () => Date): GuardaDeRecibos {
+  const donaDa = async (sessao: string) => (await store.findSessaoWahaByName(sessao))?.organizationId ?? null;
+  return {
+    async guardar(recibo) {
+      const dona = await donaDa(recibo.sessao);
+      if (dona) await store.envios.guardarRecibo(dona, recibo, now());
+    },
+    async lerGuardados(mensagem) {
+      const dona = await donaDa(mensagem.sessao);
+      return dona ? store.envios.lerRecibosGuardados(dona, mensagem, now()) : [];
+    },
+  };
+}
+
+/** Vale para um processo só: use `guardaDoBanco` no servidor. */
 export function guardaEmMemoria(limite = 1_000): GuardaDeRecibos {
   const recibos: ReciboDeEnvio[] = [];
   return {
