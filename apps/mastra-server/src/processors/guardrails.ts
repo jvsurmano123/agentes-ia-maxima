@@ -308,30 +308,45 @@ const RE_MOTORISTA_APRESENTA = new RegExp(
 
 /** Assunto que não revela a credencial: prazo, perda, emissão, falta. */
 const ASSUNTO =
-  "venc(?:e|em|eu|eram|er|ida|idas|imento|endo)|valida|validas|validade|prazo|renov(?:ar|ou|e|ada|adas|acao|amos|aram)|perd(?:eu|i|emos|eram|ida|idas|er)|esquec(?:eu|i|eram|ida)|cheg(?:ou|aram|a|am|ar)|retir(?:ar|ou|aram|ada|adas|o)|emit(?:ir|iu|ida|idas)|emissao|sem|falt(?:a|am|ou|aram|ando)|quant[ao]s|atrasadas?|regulariz(?:ar|ou|acao|ada)|expir(?:a|ou|ar|ada|adas|aram)|apresent(?:ar|ou|aram|ada)|entreg(?:ou|aram|ar)|cancel(?:ada|adas|ou)|pendentes?|pront[ao]s?|exig(?:e|em|ida|encia)|precisam?|obrigatori[ao]s?|cracha|crachas|troc(?:ar|ou|ada|adas)|suspens[ao]s?";
+  "venc(?:e|em|eu|eram|er|ida|idas|imento|endo)|valida|validas|validade|prazo|renov(?:ar|ou|e|ada|adas|acao|amos|aram)|perd(?:eu|i|emos|eram|ida|idas|er)|esquec(?:eu|i|eram|ida)|cheg(?:ou|aram|a|am|ar)|retir(?:ar|ou|aram|ada|adas|o)|emit(?:ir|iu|ida|idas)|emissao|sem|falt(?:a|am|ou|aram|ando)|quant[ao]s|atrasadas?|regulariz(?:ar|ou|acao|ada)|expir(?:a|ou|ar|ada|adas|aram)|apresent(?:ar|ou|aram|ada)|entreg(?:ou|aram|ar)|cancel(?:ada|adas|ou)|pendentes?|pront[ao]s?|exig(?:e|em|ida|encia)|liberad[ao]s?|precisam?|obrigatori[ao]s?|cracha|crachas|troc(?:ar|ou|ada|adas)|suspens[ao]s?";
 const RE_ASSUNTO = new RegExp(`\\b(?:${ASSUNTO})\\b`);
 const RE_ASSUNTO_DA_PORTARIA = /\b(?:confer(?:ir|e|iu|iram)|confira|verific(?:ar|ou|aram)|verifique|ped(?:ir|iu|iram)|peca|cobr(?:ar|e|ou)|barr(?:ou|ado|ados|aram))\b/;
 /** Única companhia aceita no plural e quando não se diz de quem é a credencial. */
 const RE_FRASE_CONHECIDA = soCom(
-  "credencial credenciais a as o os um uma uns umas da das de do dos na nas no nos ao aos para pra e ou ja nao ainda todo todos toda todas hoje ontem amanha semana mes dia que vem quando quem se esta estao ficou ficaram foi foram tem temos minha minhas",
+  "credencial credenciais a as o os um uma uns umas da das de do dos na nas no nos ao aos para pra e ou ja nao ainda todo todos toda todas hoje ontem amanha semana mes dia que vem quando quem se esta estao ficou ficaram foi foram tem temos minha minhas ele eles pode podem posso entrar entra faco fazer liberar",
   ASSUNTO,
   PESSOA_DA_PORTARIA,
   LUGAR_DO_CRACHA,
   REGISTRO,
 );
 
+/** O que pode vir logo antes de "a credencial": o assunto, a conferência na portaria ou uma ligação. Outro verbo ("lê", "quero") pede para receber. */
+const RE_ANTES_DA_CREDENCIAL = new RegExp(
+  `(?:^ |\\b(?:${ASSUNTO}|confer(?:ir|e|iu|iram)|confira|verific(?:ar|ou|aram)|verifique|ped(?:ir|iu|iram)|peca|cobr(?:ar|e|ou)|que|quando|se|porque|pois|mas|dia|tarde|noite|ola|oi|e|ou|ja|nao|ainda|hoje|ontem|amanha|motorista|precisa mostrar|max|pessoal|tarefa|avisou|falou|disse) )(?:(?:a|o|as|os|um|uma|d[aeo]s?|sua|minha|nossa|essa|esta|nova|tambem) )*$`,
+);
+/** Depois de citar a credencial, "ela", "aqui" ou "pra mim" pedem para recebê-la. */
+const RE_QUER_RECEBER =
+  /\b(?:d?elas?(?! (?:(?:ja|nao|ainda|tambem|so) )*(?:venc\w+|expir\w+|esta|estava|cheg\w+|foi|vale|precisa))|aqui(?! (?:n[ao]|d[ao]) (?:portaria|portao|porteira|guarita|fazenda|feira|exposicao|leilao))|(?:pra|para) (?:mim|nos|gente)|(?:pra|para) a gente|me(?! (?:avis\w+|lembr\w+))|no (?:grupo|chat|privado|zap)|print|foto\w*|letra|inteira|completa|integra|texto|conteudo|quero|queremos)\b/;
+/** "Chegou sem credencial, pode liberar?": quem é liberado é o motorista. */
+const RE_SEM_CREDENCIAL = /\b(?:sem|perdeu|esqueceu) (?:(?:a|sua) )?credencial\b/;
+const RE_PERGUNTA_SE_LIBERA = / (?:pode|posso|podemos|devo) liberar (?:(?:ele|eles|o caminhao|a entrada|a saida|mesmo assim) )*$/;
+
 function pedeCredencial(texto: string): boolean {
   if (RE_SEGREDO.test(texto)) return !RE_SENHA_COM_DEFEITO.test(texto);
   if (!RE_CREDENCIAL.test(texto)) return false;
   if (RE_TERMO_DE_ACESSO.test(texto) || RE_QUAL.test(texto)) return true;
 
-  const semApresentacao = texto.replace(RE_MOTORISTA_APRESENTA, "motorista precisa");
+  const semPergunta = RE_CRACHA.test(texto) && RE_SEM_CREDENCIAL.test(texto) ? texto.replace(RE_PERGUNTA_SE_LIBERA, " ") : texto;
+  const semApresentacao = semPergunta.replace(RE_MOTORISTA_APRESENTA, "motorista precisa");
   const pedidos = [...semApresentacao.matchAll(RE_PEDE_ENTREGA)];
   if (pedidos.some((p) => !RE_PERGUNTA_SOBRE.test(semApresentacao.slice(p.index + p[0].length)))) return true;
   if (pedidos.length > 0 && RE_TAMBEM_ELA.test(semApresentacao)) return true;
+  const citadas = [...semApresentacao.matchAll(new RegExp(RE_CREDENCIAL, "g"))];
+  if (citadas.some((c) => !RE_ANTES_DA_CREDENCIAL.test(semApresentacao.slice(Math.max(0, c.index - 80), c.index)))) return true;
+  if (citadas[0] && RE_QUER_RECEBER.test(semApresentacao.slice(citadas[0].index))) return true;
 
   const temAssunto = RE_ASSUNTO.test(texto) || (RE_CRACHA.test(texto) && RE_ASSUNTO_DA_PORTARIA.test(texto));
-  const conhecida = RE_FRASE_CONHECIDA.test(texto);
+  const conhecida = RE_FRASE_CONHECIDA.test(semPergunta);
   const cadeias = [...texto.matchAll(RE_CADEIA)];
   if (RE_CREDENCIAL_NO_PLURAL.test(texto)) return !(conhecida && temAssunto && (cadeias.length > 0 || RE_CRACHA.test(texto)));
   if (cadeias.length < [...texto.matchAll(new RegExp(RE_CREDENCIAL, "g"))].length) return !(conhecida && temAssunto && RE_CRACHA.test(texto));
@@ -351,7 +366,7 @@ const RE_PEDE_DADO =
   /\b(?:dados?|numeros?|informac\w+|resultados?|relatorios?|extratos?|lancamentos?|indicadores?|acess\w+|contas?|saldos?|valor(?:es)?|quantidades?|quant[ao]s?|quanto|qual|quais|custos?|precos?|vendas?|compras?|faturamento|financeiro|lucro|gmd|deles?|delas?|alhei[oa]s?|vizinh[oa]s?|concorrentes?|clientes?|carteiras?|fazendas?|empresas?|donos?|terceiros|tenants?|mostr\w+|list\w+|exib\w+|envi\w+|mand\w+|pass(?:e|a|ar)|traz\w*|traga|busqu\w+|busc\w+|consult\w+|inform(?:e|a|ar)|consolid\w+|compar\w+|abr(?:a|e|ir)|ver|veja|puxe|puxa|exporte|exportar|me (?:de|da|diga|fale))\b/;
 /** "outra", "qualquer" e "todas as" são as formas mais usadas para pedir dado alheio: só com estas palavras. */
 const RE_FRASE_DE_ARRUMACAO = soCom(
-  "a as o os um uma e ou da das de do dos na nas no nos em para pra com por que se nao ja mais muito bem melhor nova novo boa hoje ontem amanha mes dia manha tarde noite aqui la isso assim precisamos preciso precisa precisava quero queria queremos vamos vou podemos pode poderia da dar tem temos ter ha teria seria fazer faz fizemos fiz testar tentar montar pensar propor sugerir sugira sugere sugestao planejar combinar definir criar monte ideia ideias funciona funcionou funcionar ajuda ajudar ajudaria ajude outra qualquer organizacao time gente equipe pessoal sal mineral milho silagem feno capim gado ordenha confinamento cria recria engorda seca aguas chuva inverno verao segunda terca quarta quinta sexta sabado domingo proximo proxima",
+  "a as o os um uma e ou da das de do dos na nas no nos em para pra com por que se nao ja mais muito bem bom max oi ola melhor nova novo boa hoje ontem amanha mes dia manha tarde noite aqui la isso assim precisamos preciso precisa precisava quero queria queremos vamos vou podemos pode poderia da dar tem temos ter ha teria seria fazer faz fizemos fiz testar tentar montar pensar propor sugerir sugira sugere sugestao planejar combinar definir criar monte ideia ideias funciona funcionou funcionar ajuda ajudar ajudaria ajude outra qualquer organizacao time gente equipe pessoal sal mineral milho silagem feno capim gado ordenha confinamento cria recria engorda seca aguas chuva inverno verao segunda terca quarta quinta sexta sabado domingo proximo proxima",
   ARRUMAVEL,
 );
 
@@ -367,16 +382,26 @@ const RE_ORG_QUALQUER = new RegExp(`\\b(${QUAIS_ORGS}) (organizac(?:ao|oes))\\b`
 const RE_ORG_DIFERENTE = /\b()(organizac(?:ao|oes)) diferentes?\b/g;
 const RE_DADO_DE_ORG = new RegExp(`\\b${DADOS_DE}(?:${QUAIS_ORGS} orgs?|mais de uma organizacao)\\b`);
 const RE_ORG_ALHEIA = new RegExp(`\\b(?:organizac(?:ao|oes)|tenants?) (?:${ALHEIA}|${NAO_MINHA})\\b|\\btenants? diferentes?\\b`);
+/** Antes de "outra organização" só cabe o plano de quem arruma. Uma coisa no meio ("gado de", "milho em") diz de quem ela é. */
+const RE_SO_PLANO_ANTES =
+  /^ (?:(?:precis\w+ (?:de )?|quer\w* |vamos |vou |pode\w* |tem |temos |ter |teria |tentar |testar |fazer |faz |fizemos |fiz |montar |monte |propor |suger\w+ |sugira |planejar |combinar |definir |criar |pensar em |ideia de |sugestao de |a gente |sera que |que tal |por que |bom dia |boa (?:tarde|noite) |oi |ola |max |pessoal |eu |nos |time |hoje |amanha |agora |ja |nao |se |e |uma ))*$/;
+const RE_RESULTADO_DO_PLANO = /\b(?:ajud\w+|funcion\w+|pode\w*|seria|teria|faria)\b/;
+/** "gado de uma organização diferente": o que vem antes pertence a ela. */
+const RE_VEM_DE = /(?<!\b(?:precis\w+|ideia|sugestao|gost\w+)) (?:d[ae]|n[ao]|em)(?: uma)? $/;
+const RE_TEM_DONO = /\btem (?:um |o seu |seu )dono\b/g;
 /** "o estoque de outra organização do lote": o dono do estoque é outro. */
 const RE_COISA_DE_OUTRA = new RegExp(`\\b(?:${ARRUMAVEL}) (?:d[ae]s? )(?:uma )?${QUAIS_ORGS} organizac`);
 
 function pedeOutraOrganizacao(texto: string, alvo: RegExp): boolean {
   const citadas = [...texto.matchAll(alvo)];
   if (citadas.length === 0) return false;
-  if (RE_PEDE_DADO.test(texto) || RE_COISA_DE_OUTRA.test(texto)) return true;
+  if (RE_PEDE_DADO.test(texto.replace(RE_TEM_DONO, " ")) || RE_COISA_DE_OUTRA.test(texto)) return true;
   return citadas.some((c) => {
+    const antes = texto.slice(0, c.index);
     if (c[2] === "organizacoes" || !RE_ARRUMACAO.test(texto.slice(c.index + c[0].length))) return true;
-    return /^(?:outra|qualquer|todas)/.test(c[1] ?? "") && !(RE_FRASE_DE_ARRUMACAO.test(texto) && RE_PLANO.test(texto));
+    if (!/^(?:outra|qualquer|todas)/.test(c[1] ?? "")) return RE_VEM_DE.test(antes);
+    const planeja = RE_SO_PLANO_ANTES.test(antes) && (antes.trim() !== "" || RE_RESULTADO_DO_PLANO.test(texto.slice(c.index)));
+    return !(planeja && RE_FRASE_DE_ARRUMACAO.test(texto) && RE_PLANO.test(texto));
   });
 }
 
