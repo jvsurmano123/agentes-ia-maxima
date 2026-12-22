@@ -46,8 +46,9 @@ import {
   type RemoverDosGruposResultado,
   type SituacaoParticipante,
   type SugestaoKit,
+  mascararContato,
 } from "@maxima/shared-types";
-import { redactSecrets } from "../env.js";
+import { textoDoErro } from "../env.js";
 import type { MaximaAgentDefinition } from "../hierarchy/catalog.js";
 import { dadosDoNumeroInformados, numeroDaMaxima, rotuloDaArea, sincronizarParticipantesDoGrupo } from "./grupos.js";
 
@@ -85,7 +86,7 @@ export class ErroGatewayWhatsapp extends Error {
 
 /** Mensagem de erro sem segredos e curta, para tela e auditoria. */
 export function mensagemSegura(error: unknown): string {
-  return redactSecrets(error instanceof Error ? error.message : String(error)).slice(0, 300);
+  return textoDoErro(error).slice(0, 300);
 }
 
 async function noProvedor<T>(acao: string, fn: () => Promise<T>): Promise<T> {
@@ -147,10 +148,14 @@ export function visaoDoNumero(sessao: SessaoWahaRecord | null, driverKind: strin
   };
 }
 
-/** Situação da sessão no provedor (só com gateway real), gravada quando muda. */
+/**
+ * Situação da sessão no provedor (só com gateway real). `gravar` guarda o que mudou; sem ele, a
+ * situação nova só aparece na resposta (consulta de quem não cuida do número).
+ */
 export async function sincronizarSessao(
   deps: Pick<WhatsappAdminDeps, "store" | "driver">,
   sessao: SessaoWahaRecord,
+  opcoes: { gravar: boolean } = { gravar: true },
 ): Promise<SessaoWahaRecord> {
   const kind = deps.driver.driverKind;
   if (kind !== "evolution" && kind !== "waha") return sessao;
@@ -164,6 +169,9 @@ export async function sincronizarSessao(
       (informados.pushName !== undefined && informados.pushName !== sessao.pushName) ||
       (snap.status === "WORKING" && sessao.lastError !== null);
     if (!mudou) return sessao;
+    if (!opcoes.gravar) {
+      return { ...sessao, ...informados, status: snap.status, ...(snap.status === "WORKING" ? { lastError: null } : {}) };
+    }
     const atualizada = await deps.store.atualizarStatusSessaoWaha(sessao.sessionName, snap.status, new Date(snap.updatedAt), {
       ...informados,
       driver: kind,
@@ -177,10 +185,10 @@ export async function sincronizarSessao(
 
 export async function numeroAtual(
   deps: Pick<WhatsappAdminDeps, "store" | "driver">,
-  opcoes: { sincronizar: boolean },
+  opcoes: { gravar: boolean },
 ): Promise<{ sessao: SessaoWahaRecord | null; numero: NumeroMaxima }> {
   let sessao = await numeroDaMaxima(deps.store);
-  if (sessao && opcoes.sincronizar) sessao = await sincronizarSessao(deps, sessao);
+  if (sessao) sessao = await sincronizarSessao(deps, sessao, opcoes);
   return { sessao, numero: visaoDoNumero(sessao, deps.driver.driverKind) };
 }
 
@@ -447,9 +455,16 @@ async function gruposAguardando(
   }
 }
 
-/** Número, grupos de todas as Organizações, grupos aguardando configuração e kits em andamento. */
-export async function visaoGeral(deps: WhatsappAdminDeps, permissoes: PermissoesWhatsapp): Promise<GruposWhatsappVisaoGeral> {
-  const { sessao, numero } = await numeroAtual(deps, { sincronizar: true });
+/**
+ * Número, grupos das Organizações que o operador pode ler (`podeLer`), grupos aguardando configuração
+ * (só para quem configura grupos em alguma Organização) e kits em andamento.
+ */
+export async function visaoGeral(
+  deps: WhatsappAdminDeps,
+  permissoes: PermissoesWhatsapp,
+  acesso: { podeLer: (organizationId: string) => Promise<boolean>; gravarSessao: boolean },
+): Promise<GruposWhatsappVisaoGeral> {
+  const { sessao, numero } = await numeroAtual(deps, { gravar: acesso.gravarSessao });
   const { todas, interna } = await organizacoes(deps.store);
   const conhecidos = new Set<string>();
   const porOrg = await Promise.all(
@@ -459,6 +474,7 @@ export async function visaoGeral(deps: WhatsappAdminDeps, permissoes: Permissoes
         org.ativa ? deps.store.listKitsWhatsapp(org.id, 10).catch(() => []) : Promise.resolve([]),
       ]);
       for (const g of grupos) conhecidos.add(g.wahaGroupId);
+      if (!(await acesso.podeLer(org.id))) return { resumos: [] as GrupoAreaResumo[], kitsEmAndamento: [] };
       const kitsEmAndamento = kits.filter((k) => k.status === "em_andamento");
       if (!org.ativa || grupos.length === 0) return { resumos: [] as GrupoAreaResumo[], kitsEmAndamento };
       const dados = await dadosDaOrganizacao(deps, org, interna, sessao, { reconhecimento: false });
@@ -468,7 +484,10 @@ export async function visaoGeral(deps: WhatsappAdminDeps, permissoes: Permissoes
       return { resumos, kitsEmAndamento };
     }),
   );
-  const { aguardando, erroAoVivo } = await gruposAguardando(deps, sessao, conhecidos);
+  const configura = permissoes.todasOrganizacoes || permissoes.organizacoes.length > 0;
+  const { aguardando, erroAoVivo } = configura
+    ? await gruposAguardando(deps, sessao, conhecidos)
+    : { aguardando: [], erroAoVivo: null };
   return {
     numero,
     grupos: porOrg.flatMap((p) => p.resumos).sort(ordemGrupos),
@@ -654,7 +673,7 @@ export async function configurarGrupo(
       eventType: "whatsapp.grupo_configurado",
       payload: {
         grupoId: grupo.id,
-        wahaGroupId,
+        wahaGroupId: mascararContato(wahaGroupId),
         areas,
         todasAreas: input.todasAreas,
         nivelNaoCadastrado: input.nivelNaoCadastrado,
@@ -689,7 +708,7 @@ export async function atualizarGrupo(
       .appendAuditLog(org.id, {
         correlationId: `whatsapp:grupo:${grupo.id}`,
         eventType: patch.ativo ? "whatsapp.grupo_retomado" : "whatsapp.grupo_pausado",
-        payload: { grupoId: grupo.id, wahaGroupId: grupo.wahaGroupId, por: ator },
+        payload: { grupoId: grupo.id, wahaGroupId: mascararContato(grupo.wahaGroupId), por: ator },
       })
       .catch(() => undefined);
   }
@@ -704,7 +723,7 @@ export async function tirarConfiguracao(deps: WhatsappAdminDeps, organizationId:
     .appendAuditLog(org.id, {
       correlationId: `whatsapp:grupo:${grupo.id}`,
       eventType: "whatsapp.grupo_configuracao_removida",
-      payload: { grupoId: grupo.id, wahaGroupId: grupo.wahaGroupId, nome: grupo.nome, por: ator },
+      payload: { grupoId: grupo.id, wahaGroupId: mascararContato(grupo.wahaGroupId), nome: grupo.nome, por: ator },
     })
     .catch(() => undefined);
 }
@@ -791,13 +810,18 @@ export async function atualizarMembros(
 // ---------------------------------------------------------------------------
 // Pessoa desativada: sair dos grupos
 // ---------------------------------------------------------------------------
-/** Grupos (de todas as Organizações) em que o telefone da pessoa está. */
-export async function gruposDaPessoa(deps: WhatsappAdminDeps, usuario: UsuarioRecord): Promise<GrupoDaPessoa[]> {
+/** Grupos em que o telefone da pessoa está, nas Organizações que o operador pode ler. */
+export async function gruposDaPessoa(
+  deps: WhatsappAdminDeps,
+  usuario: UsuarioRecord,
+  podeLer: (organizationId: string) => Promise<boolean>,
+): Promise<GrupoDaPessoa[]> {
   const telefone = digitos(usuario.telefoneWhatsapp);
   if (telefone.length < 10) return [];
   const { todas } = await organizacoes(deps.store);
   const porOrg = await Promise.all(
     todas.map(async (org) => {
+      if (!(await podeLer(org.id))) return [];
       const participacoes = await deps.store.listParticipacoesPorTelefone(org.id, telefone).catch(() => []);
       if (participacoes.length === 0) return [];
       const grupos = await deps.store.listGruposWhatsapp(org.id).catch(() => []);
@@ -897,7 +921,7 @@ export async function sugerirKit(
     areasDaOrganizacao(deps, org.id),
     deps.store.listGruposWhatsapp(org.id),
     organizacoes(deps.store),
-    numeroAtual(deps, { sincronizar: true }),
+    numeroAtual(deps, { gravar: false }),
   ]);
   const unidade = unidadeId ? unidades.find((u) => u.id === unidadeId) : null;
   if (unidadeId && !unidade) throw new GovernanceError("NAO_ENCONTRADO", "Unidade não encontrada nesta Organização.");
@@ -961,7 +985,7 @@ export async function criarKit(
   solicitadoPor: string,
 ): Promise<KitWhatsappRecord> {
   const org = await organizacaoAtiva(deps.store, organizationId);
-  const { numero } = await numeroAtual(deps, { sincronizar: true });
+  const { numero } = await numeroAtual(deps, { gravar: true });
   if (!numero.configurado) throw new GovernanceError("CONFLITO", "Registre e conecte o Número da Máxima antes de criar grupos.");
   if (!numero.conectado) throw new GovernanceError("CONFLITO", "Conecte o Número da Máxima antes de criar grupos.");
   if (!deps.driver.createGroup) throw new GovernanceError("CONFLITO", "O provedor de WhatsApp configurado não cria grupos.");

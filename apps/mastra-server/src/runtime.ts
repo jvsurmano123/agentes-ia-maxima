@@ -8,7 +8,8 @@
  *   execução (orquestrador → Diretor → Especialista, ou workflow de 3 camadas) →
  *   anti-alucinação → resposta no mesmo chat (grupo ou DM) → audit log.
  */
-import { randomUUID } from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { createHmac, randomUUID } from "node:crypto";
 import { Mastra } from "@mastra/core";
 import type { Agent } from "@mastra/core/agent";
 import { createTool } from "@mastra/core/tools";
@@ -38,6 +39,7 @@ import {
   donoDoChat,
   enderecoEscrito,
   InMemoryGovernanceStore,
+  nivelMaximoDosPapeis,
   PostgresGovernanceStore,
   type GovernanceStore,
   type ModoEnvioRotina,
@@ -75,7 +77,7 @@ import {
   type HierarchyAgents,
 } from "./agents/factory.js";
 import { loadConfig, assertCrossModelIndependence, type MaximaServerConfig } from "./config.js";
-import { redactSecrets } from "./env.js";
+import { redactSecrets, textoDoErro } from "./env.js";
 import {
   agentOrganizationId,
   attachRunEmitter,
@@ -244,6 +246,29 @@ export type InboundHandlingResult = Omit<PlaygroundSimulateResponse, "routing" |
   routing: RoutingDecision | null;
 };
 
+/** Organização e nível que a persona usa num turno do Playground. `null` = persona sem Organização conhecida. */
+export interface AlvoDoTurno {
+  organizationId: string | null;
+  /** Nível da persona nessa Organização. */
+  nivelPersona: number;
+  correlationId: string;
+}
+
+/** O que o servidor confere e registra num turno do Playground. */
+export interface ControlePlayground {
+  /** Usuário da equipe que simula (`null` em desenvolvimento, sem login). */
+  operadorId: string | null;
+  /**
+   * Chamado com a Organização resolvida pelo próprio turno, antes de usá-la: uma vez por Organização,
+   * e de novo se o turno mudar para outra. Lançar encerra o turno sem executar nada.
+   */
+  autorizar(alvo: AlvoDoTurno): Promise<void>;
+  /** A Organização do turno é definitiva e está autorizada: a partir daqui roda o agente. */
+  aoAutorizar?(): void;
+  /** Texto de um turno já salvo desta conversa (retoma o pedido em outra instância). */
+  textoDoTurno?(correlationId: string): Promise<string | null>;
+}
+
 export interface HandleInboundOptions {
   /** Envia a resposta pelo canal (padrão `true`; o simulador pode desligar). */
   deliver?: boolean;
@@ -264,6 +289,8 @@ export interface HandleInboundOptions {
   onEvent?: RunEventListener;
   /** Cancela a execução do LLM (ex.: cliente do Playground desconectou). */
   abortSignal?: AbortSignal;
+  /** Playground: autorização e origem do turno. */
+  playground?: ControlePlayground;
   /** Uso interno: id criado na chegada da mensagem, o mesmo dos logs do canal. */
   correlationId?: string;
   /** Uso interno: chamada num Grupo de Área já registrada na chegada (rajada, ADR-0015). */
@@ -361,7 +388,7 @@ export interface MaximaRuntime {
     rawBody: string,
     auth?: RawWebhookAuth,
   ): Promise<{ result: WebhookProcessResult; backgroundWork?: Promise<void> }>;
-  simulateChat(input: z.input<typeof SimulateChatSchema>): Promise<InboundHandlingResult>;
+  simulateChat(input: z.input<typeof SimulateChatSchema>, controle?: ControlePlayground): Promise<InboundHandlingResult>;
   /**
    * Igual a `simulateChat`, mas emite os eventos ao vivo (`PlaygroundRunEvent`) em `onEvent`.
    * O resultado final (fonte da verdade) só é devolvido após entrega/audit log.
@@ -370,6 +397,7 @@ export interface MaximaRuntime {
     input: z.input<typeof SimulateChatSchema>,
     onEvent: RunEventListener,
     signal?: AbortSignal,
+    controle?: ControlePlayground,
   ): Promise<InboundHandlingResult>;
   runCriticalWorkflow(input: CriticalWorkflowInput): Promise<CriticalRunResult>;
   resumeCriticalWorkflow(input: ResumeCriticalInput): Promise<ResumeCriticalResult>;
@@ -395,8 +423,32 @@ interface PendingDisambiguation {
   at: number;
 }
 const PENDING_TTL_MS = 30 * 60 * 1000;
+/** Pedido de quem só mandou o arquivo. */
+const PEDIDO_SO_COM_ARQUIVO = "Analise o arquivo enviado e responda de acordo com o contexto da Organização.";
 
-function normalizeInboundText(msg: InboundChannelMessage): string {
+/** Turno do Playground em curso: tudo o que ele grava na auditoria leva a origem e o operador. */
+const turnoDoPlayground = new AsyncLocalStorage<{ operadorId: string | null }>();
+
+function comOrigemNaAuditoria(base: GovernanceStore): GovernanceStore {
+  return new Proxy(base, {
+    get(alvo, nome) {
+      if (nome === "appendAuditLog") {
+        const appendAuditLog: GovernanceStore["appendAuditLog"] = (organizationId, evento) => {
+          const turno = turnoDoPlayground.getStore();
+          return alvo.appendAuditLog(
+            organizationId,
+            turno ? { ...evento, payload: { ...evento.payload, origem: "playground", operadorId: turno.operadorId } } : evento,
+          );
+        };
+        return appendAuditLog;
+      }
+      const valor: unknown = Reflect.get(alvo, nome, alvo);
+      return typeof valor === "function" ? valor.bind(alvo) : valor;
+    },
+  });
+}
+
+function normalizeInboundText(msg: Pick<InboundChannelMessage, "text">): string {
   // Remove menções (@bot / @5511...) para não poluir o roteamento.
   return msg.text.replace(/@\S+/g, " ").replace(/\s+/g, " ").trim();
 }
@@ -424,11 +476,14 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
   assertCrossModelIndependence(config.models);
 
   // GovernanceStore (única fonte de identidade/permissões; ZERO dado de negócio).
-  const store: GovernanceStore =
+  const storeBase: GovernanceStore =
     options.store ??
     (config.databaseUrl
       ? new PostgresGovernanceStore({ connectionString: config.databaseUrl, vaultKey: config.encryptionKey })
       : new InMemoryGovernanceStore({ vaultKey: config.encryptionKey }));
+  const store = comOrigemNaAuditoria(storeBase);
+  /** Chave das referências da auditoria: a mesma em todas as instâncias. */
+  const chaveDasReferencias = config.encryptionKeyEphemeral ? config.adminToken : config.encryptionKey;
 
   const toolRegistry = options.toolRegistry ?? new ToolRegistry();
   const centralIa =
@@ -474,7 +529,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
         }
       }
     } catch (error) {
-      console.warn(`[maxima] não foi possível carregar as Sessões WAHA do GovernanceStore: ${redactSecrets(error instanceof Error ? error.message : String(error))}`);
+      console.warn(`[maxima] não foi possível carregar as Sessões WAHA do GovernanceStore: ${textoDoErro(error)}`);
     }
   }
 
@@ -625,8 +680,10 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     onInboundMessage: async (msg) => {
       const correlationId = randomUUID();
       // A fila grava o erro do trabalho: ele sai daqui mascarado e com o correlationId.
-      await atenderMensagem(msg, correlationId).catch((error) => {
-        throw mascararErro(error, correlationId);
+      await atenderMensagem(msg, correlationId).catch((error: unknown) => {
+        const texto = textoDoErro(error);
+        // O erro do banco traz a mensagem nos campos: a fila recebe só o texto limpo.
+        throw mascararErro(error instanceof Error && texto !== mascararTexto(error.message) ? new Error(texto) : error, correlationId);
       });
     },
     onEnsureSession: async (sessionId) => {
@@ -662,7 +719,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
             payload: {
               sessionName: snapshot.sessionId,
               status: snapshot.status,
-              phoneNumber: persisted.phoneNumber,
+              phoneNumber: persisted.phoneNumber ? mascararContato(persisted.phoneNumber) : null,
             },
           })
           .catch(() => undefined);
@@ -679,8 +736,8 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
             sessionName: alert.sessionId,
             riskProfile: alert.riskProfile,
             status: alert.status,
-            reason: alert.reason,
-            detail: alert.detail,
+            reason: alert.reason ? mascararTexto(alert.reason) : alert.reason,
+            detail: alert.detail ? mascararTexto(alert.detail) : alert.detail,
           },
         })
         .catch(() => undefined);
@@ -991,7 +1048,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
       }, emoji);
       return true;
     } catch (err) {
-      console.warn(`[whatsapp] falha ao reagir à mensagem ${mascararIdDeMensagem(msg.messageId)} [correlationId=${correlationId}]:`, redactSecrets(err instanceof Error ? err.message : String(err)));
+      console.warn(`[whatsapp] falha ao reagir à mensagem ${mascararIdDeMensagem(msg.messageId)} [correlationId=${correlationId}]:`, textoDoErro(err));
       return false;
     }
   }
@@ -1067,7 +1124,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
       } catch (err) {
         console.warn(
           `[whatsapp] falha ao salvar mensagem inbound no histórico (${mascararTexto(msg.sessionId)} → ${mascararContato(chatKey)}) [correlationId=${correlationId}]:`,
-          redactSecrets(err instanceof Error ? err.message : String(err)),
+          textoDoErro(err),
         );
       }
     };
@@ -1170,7 +1227,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
         delivered = entrega.delivered;
         providerMessageIds = entrega.providerMessageIds;
       } catch (err) {
-        deliveryError = redactSecrets(err instanceof Error ? err.message : String(err)).slice(0, 300);
+        deliveryError = textoDoErro(err).slice(0, 300);
         console.error(`[whatsapp] falha ao entregar resposta (${mascararTexto(msg.sessionId)} → ${mascararContato(msg.chatId)}) [correlationId=${correlationId}]:`, deliveryError);
       }
       const latencyMs = Math.max(0, Date.now() - startedAt);
@@ -1226,7 +1283,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
             } catch (err) {
               console.warn(
                 `[whatsapp] falha ao salvar resposta do agente no histórico (${mascararTexto(msg.sessionId)} → ${mascararContato(chatKey)}) [correlationId=${correlationId}]:`,
-                redactSecrets(err instanceof Error ? err.message : String(err)),
+                textoDoErro(err),
               );
             }
           }
@@ -1270,7 +1327,23 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
       ...(msg.senderName ? { senderName: msg.senderName } : {}),
       ...(msg.isGroup ? { wahaGroupId: msg.chatId } : {}),
     });
+    // Playground: a autorização vale para a Organização que ESTE turno resolveu, antes de ler ou gravar nela.
+    const autorizadas = new Map<string | null, number>();
+    const autorizar = async (organizationId: string | null, nivelPersona: number): Promise<void> => {
+      if (!opts.playground || (autorizadas.get(organizationId) ?? -1) >= nivelPersona) return;
+      await opts.playground.autorizar({ organizationId, nivelPersona, correlationId });
+      autorizadas.set(organizationId, nivelPersona);
+    };
+    /** Organização da pessoa e a dos dados: numa Carteira ou num grupo de fazenda, o turno usa as duas. */
+    const autorizarContexto = async (c: RequestContextData): Promise<void> => {
+      const dados = effectiveOrganizationId(c);
+      if (c.naoCadastrado) await autorizar(null, 0);
+      if (dados !== c.organizationId) await autorizar(c.organizationId, nivelMaximoDosPapeis(c.papeis));
+      await autorizar(dados, c.maxNivelPermissao);
+    };
     if (!identity.ok) {
+      // Sem identidade não há nível conhecido: vale o mais alto.
+      await autorizar(null, 4);
       guard("identidade", targetAgentId, identity.code);
       // Grupo não cadastrado, não configurado ou pausado: silêncio (nunca spam em grupos aleatórios).
       const silentGroup =
@@ -1312,6 +1385,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
       return silentGroup ? { ...out, resposta: identity.mensagem } : out;
     }
     let ctx: RequestContextData = identity.context;
+    await autorizarContexto(ctx);
     knownOrgs.add(ctx.organizationId);
     /** Grupo de Área onde a pessoa chamou o Max (`null` no privado). */
     const grupoAtual = msg.isGroup ? identity.grupo : null;
@@ -1360,7 +1434,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
           });
         }
       } catch (mediaErr) {
-        const errDetail = redactSecrets(mediaErr instanceof Error ? mediaErr.message : String(mediaErr)).slice(0, 300);
+        const errDetail = textoDoErro(mediaErr).slice(0, 300);
         await store
           .appendAuditLog(ctx.organizationId, {
             correlationId,
@@ -1454,30 +1528,53 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     // no GovernanceStore para sobreviver entre instâncias Lambda distintas.
     let text = normalizeInboundText(effectiveMsg);
     if (!text && mediaAttachments.length > 0) {
-      text = "Analise o arquivo enviado e responda de acordo com o contexto da Organização.";
+      text = PEDIDO_SO_COM_ARQUIVO;
     }
     if (audiosOuvidos.length > 0) {
       text = [...audiosOuvidos.map((t) => `[Áudio] ${t}`), text].filter(Boolean).join("\n");
     }
-    const pendingKey = `${ctx.organizationId}:${ctx.userId}:${msg.chatId}${opts.sessionThreadId ? `:${opts.sessionThreadId}` : ""}`;
+    // O Playground tem as próprias pendências: não vê nem responde a pergunta feita à pessoa no WhatsApp.
+    const pendingKey = [
+      ctx.organizationId,
+      ctx.userId,
+      msg.chatId,
+      ...(opts.sessionThreadId ? [opts.sessionThreadId] : []),
+      ...(shouldPersistHistory ? [] : ["playground", opts.playground?.operadorId ?? "dev"]),
+    ].join(":");
+    // Na auditoria, só uma referência: a chave traz o telefone.
+    const pendingRef = createHmac("sha256", chaveDasReferencias).update(pendingKey).digest("hex").slice(0, 32);
+    /** Texto do pedido que ficou pendente: a auditoria guarda o `correlationId`; o texto fica na conversa. */
+    const textoDoPedido = async (correlationIdDoPedido: string, desde: Date): Promise<string | null> => {
+      if (!shouldPersistHistory) {
+        const texto = await opts.playground?.textoDoTurno?.(correlationIdDoPedido).catch(() => null);
+        return texto ? normalizeInboundText({ text: texto }) || null : null;
+      }
+      const recentes = await store
+        .listMensagensRecentesWhatsapp(ctx.organizationId, msg.sessionId, chatKey, { limit: 60, desde: desde.toISOString() })
+        .catch(() => []);
+      const m = recentes.find((x) => x.direcao === "inbound" && x.correlationId === correlationIdDoPedido);
+      if (!m) return null;
+      const transcricao = m.textoTranscrito ? `[Áudio transcrito do WhatsApp]: ${m.textoTranscrito}` : "";
+      return normalizeInboundText({ text: `${m.texto}\n\n${transcricao}` }) || (m.midia ? PEDIDO_SO_COM_ARQUIVO : null);
+    };
     let pend = pending.get(pendingKey);
     if (!pend && !msg.isGroup) {
       const [pendentes, resolvidas] = await Promise.all([
         store.listAuditLogs(ctx.organizationId, { eventType: "desambiguacao.pendente", limit: 15 }),
         store.listAuditLogs(ctx.organizationId, { eventType: "desambiguacao.resolvida", limit: 15 }),
       ]);
-      const ultimoPendente = pendentes.find((log) => log.payload?.pendingKey === pendingKey);
+      const ultimoPendente = pendentes.find((log) => log.payload?.pendingRef === pendingRef);
       if (ultimoPendente) {
         const pendAt = Number(ultimoPendente.payload?.at ?? Date.parse(ultimoPendente.criadoEm));
         const jaResolvido = resolvidas.some(
-          (r) => r.payload?.pendingKey === pendingKey && Number(r.payload?.at ?? Date.parse(r.criadoEm)) >= pendAt,
+          (r) => r.payload?.pendingRef === pendingRef && Number(r.payload?.at ?? Date.parse(r.criadoEm)) >= pendAt,
         );
-        const origText = typeof ultimoPendente.payload?.originalText === "string" ? ultimoPendente.payload.originalText : null;
         const origOptions = Array.isArray(ultimoPendente.payload?.options)
           ? (ultimoPendente.payload.options as CarteiraEntry[])
           : null;
-        if (!jaResolvido && origText && origOptions && origOptions.length > 0 && Date.now() - pendAt < PENDING_TTL_MS) {
-          pend = { text: origText, options: origOptions, at: pendAt };
+        if (!jaResolvido && origOptions && origOptions.length > 0 && Date.now() - pendAt < PENDING_TTL_MS) {
+          const original = await textoDoPedido(ultimoPendente.correlationId, new Date(pendAt - PENDING_TTL_MS));
+          if (original) pend = { text: original, options: origOptions, at: pendAt };
         }
       }
     }
@@ -1487,6 +1584,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
       const escolha = resolverEscolhaDesambiguacao(text, pend.options);
       if (escolha.status === "escolhida") {
         forcedTarget = escolha.entry;
+        await autorizar(escolha.entry.targetOrganizationId, escolha.entry.nivelPermissao);
         // Só a escolha => retoma o pedido ORIGINAL (que assim chega ao agente e entra na memória).
         if (escolha.somenteEscolha) text = pend.text;
         pending.delete(pendingKey);
@@ -1495,7 +1593,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
           userId: ctx.userId,
           agentId: targetAgentId,
           eventType: "desambiguacao.resolvida",
-          payload: { pendingKey, targetOrganizationId: escolha.entry.targetOrganizationId, at: Date.now() },
+          payload: { pendingRef, targetOrganizationId: escolha.entry.targetOrganizationId, at: Date.now() },
         });
       } else if (escolha.status === "fora_da_lista") {
         pend.at = Date.now();
@@ -1523,6 +1621,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
           routing: null,
         });
       }
+      await autorizar(entry.targetOrganizationId, entry.nivelPermissao);
       forcedTarget = entry;
     }
 
@@ -1619,7 +1718,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
           userId: ctx.userId,
           agentId: targetAgentId,
           eventType: "desambiguacao.pendente",
-          payload: { pendingKey, originalText: text, options: carteira.options, at: pendAt },
+          payload: { pendingRef, caracteres: text.length, options: carteira.options, at: pendAt },
         });
         guard("carteiraDisambiguationGuard", targetAgentId, "ambigua");
         return finish({
@@ -1648,6 +1747,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
             routing,
           });
         }
+        await autorizarContexto(underCarteira.context);
         ctx = underCarteira.context;
         knownOrgs.add(carteira.target.targetOrganizationId);
         ({ routing, def: routedDef, catalog: routedCatalog } = await routeFor(ctx, true));
@@ -1683,6 +1783,8 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
       }
     }
     const effOrg = effectiveOrganizationId(ctx);
+    await autorizarContexto(ctx);
+    opts.playground?.aoAutorizar?.();
     // Equipe que executa: a do agente roteado (a da fazenda, ou a da Máxima quando a Consultoria
     // atende uma fazenda da Carteira); sem rota, a equipe da Organização dos dados.
     const roteado = mode === "direto" || routedDef !== null || routing.architect;
@@ -1723,7 +1825,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
           }).catch((err) => {
             console.warn(
               `[whatsapp] falha ao responder no privado o pedido do grupo ${mascararTexto(grupoAtual.nome)} [correlationId=${correlationId}]:`,
-              redactSecrets(err instanceof Error ? err.message : String(err)),
+              textoDoErro(err),
             );
           });
         }
@@ -1988,13 +2090,12 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
         trail: runState.trail,
       });
     } catch (error) {
-      const detalhe = error instanceof Error ? error.message : String(error);
       await store.appendAuditLog(effOrg, {
         correlationId,
         userId: ctx.userId,
         agentId: targetAgentId,
         eventType: "mensagem.erro",
-        payload: { erro: redactSecrets(detalhe).slice(0, 500) },
+        payload: { erro: textoDoErro(error).slice(0, 500) },
       });
       return finish({
         status: "erro",
@@ -2061,21 +2162,25 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     );
   }
 
-  async function simulateChat(rawInput: SimulateChatInput | z.input<typeof SimulateChatSchema>): Promise<InboundHandlingResult> {
-    return runSimulation(rawInput, {});
+  async function simulateChat(
+    rawInput: SimulateChatInput | z.input<typeof SimulateChatSchema>,
+    controle?: ControlePlayground,
+  ): Promise<InboundHandlingResult> {
+    return runSimulation(rawInput, controle ? { playground: controle } : {});
   }
 
   async function simulateChatStream(
     rawInput: SimulateChatInput | z.input<typeof SimulateChatSchema>,
     onEvent: RunEventListener,
     signal?: AbortSignal,
+    controle?: ControlePlayground,
   ): Promise<InboundHandlingResult> {
-    return runSimulation(rawInput, { onEvent, ...(signal ? { abortSignal: signal } : {}) });
+    return runSimulation(rawInput, { onEvent, ...(signal ? { abortSignal: signal } : {}), ...(controle ? { playground: controle } : {}) });
   }
 
   async function runSimulation(
     rawInput: SimulateChatInput | z.input<typeof SimulateChatSchema>,
-    live: Pick<HandleInboundOptions, "onEvent" | "abortSignal">,
+    live: Pick<HandleInboundOptions, "onEvent" | "abortSignal" | "playground">,
   ): Promise<InboundHandlingResult> {
     const input = SimulateChatSchema.parse(rawInput);
     const sessions = Object.keys(config.waha.sessions);
@@ -2111,13 +2216,17 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
       isReplyToBot: false,
       timestamp: now().toISOString(),
     };
-    return handleInboundMessage(msg, {
-      deliver: input.deliver ?? false,
-      ...(input.targetAgentId ? { targetAgentId: input.targetAgentId } : {}),
-      ...(input.targetOrganizationId ? { targetOrganizationId: input.targetOrganizationId } : {}),
-      ...(input.sessionThreadId ? { sessionThreadId: input.sessionThreadId } : {}),
-      ...live,
-    });
+    const operadorId = live.playground?.operadorId ?? null;
+    return turnoDoPlayground.run({ operadorId }, () =>
+      handleInboundMessage(msg, {
+        deliver: input.deliver ?? false,
+        ...(input.targetAgentId ? { targetAgentId: input.targetAgentId } : {}),
+        ...(input.targetOrganizationId ? { targetOrganizationId: input.targetOrganizationId } : {}),
+        // Sem conversa informada, ainda assim a memória não é a da pessoa no WhatsApp.
+        sessionThreadId: input.sessionThreadId ?? `playground-${operadorId ?? "dev"}`,
+        ...live,
+      }),
+    );
   }
 
   const SESSAO_NAO_ATENDE = "O número de WhatsApp desta rotina não atende esta Organização. Nada foi enviado.";
@@ -2365,7 +2474,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
   const runtime: MaximaRuntime = {
     config,
     mastra,
-    store,
+    store: storeBase,
     toolRegistry,
     channel,
     driver: channelParts.driver,
@@ -2388,7 +2497,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
         storageStatus.erro = null;
       } catch (error) {
         storageStatus.inicializado = false;
-        storageStatus.erro = redactSecrets(error instanceof Error ? error.message : String(error)).slice(0, 500);
+        storageStatus.erro = textoDoErro(error).slice(0, 500);
       }
       return { ...storageStatus };
     },
@@ -2493,7 +2602,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
         })().catch((error) => {
           console.warn(
             `[whatsapp] falha ao guardar contexto do grupo ${mascararContato(alvo.chatId)} [correlationId=${correlationId}]:`,
-            redactSecrets(error instanceof Error ? error.message : String(error)),
+            textoDoErro(error),
           );
         });
         return { result: { outcome: "ignored", reason: "group_chatter_ignored", message: alvo }, backgroundWork };
@@ -2509,7 +2618,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
         .catch((error) => {
           console.error(
             `[whatsapp] falha ao processar mensagem ${mascararIdDeMensagem(alvo.messageId)} na sessão ${mascararTexto(alvo.sessionId)} [correlationId=${correlationId}]:`,
-            redactSecrets(error instanceof Error ? error.message : String(error)),
+            textoDoErro(error),
           );
         });
 

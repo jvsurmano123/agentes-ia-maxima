@@ -4,7 +4,7 @@
  */
 import { randomBytes, randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
-import { InMemoryChannelDriver, InMemoryMessageQueue } from "@maxima/channel-whatsapp";
+import { InMemoryChannelDriver, InMemoryMessageQueue, type SessionStatus } from "@maxima/channel-whatsapp";
 import {
   InMemoryGovernanceStore,
   PostgresGovernanceStore,
@@ -18,6 +18,7 @@ import { afterAll, beforeAll, describe, vi } from "vitest";
 import { createApp } from "../app.js";
 import { createTestConfig } from "../config.js";
 import { bootstrapOrganizations } from "../dev-seed.js";
+import type { ModelResolver } from "../models/model-resolver.js";
 import { createMaximaRuntime, type MaximaRuntime } from "../runtime.js";
 
 export type App = ReturnType<typeof createApp>;
@@ -151,15 +152,26 @@ export function emCadaStore(titulo: string, suite: (novoAmbiente: () => Promise<
   });
 }
 
+/** Em produção, todas as instâncias têm a mesma chave. */
+const CHAVE = randomBytes(32).toString("hex");
+
 /** Uma instância do servidor (app + manager próprios) sobre o store recebido. */
-export async function criarInstancia(store: GovernanceStore): Promise<Instancia> {
-  const config = createTestConfig({ cronTickMs: 0 });
+export async function criarInstancia(
+  store: GovernanceStore,
+  extra: { modelResolver?: ModelResolver; /** Situação de cada sessão no provedor; faz o driver se passar pelo gateway real. */ gatewayReal?: SessionStatus } = {},
+): Promise<Instancia> {
+  const config = createTestConfig({ cronTickMs: 0, encryptionKey: CHAVE });
   const driver = new InMemoryChannelDriver({ sessions: config.waha.sessions });
+  if (extra.gatewayReal) {
+    Object.defineProperty(driver, "driverKind", { value: "evolution" });
+    driver.getSessionStatus = async (sessionId) => ({ sessionId, status: extra.gatewayReal!, updatedAt: new Date().toISOString() });
+  }
   const runtime = await createMaximaRuntime({
     config,
     store,
     toolRegistry: new ToolRegistry(),
     channel: { driver, queue: new InMemoryMessageQueue() },
+    ...(extra.modelResolver ? { modelResolver: extra.modelResolver } : {}),
     enableMemory: false,
     enableObservability: false,
     env: {},

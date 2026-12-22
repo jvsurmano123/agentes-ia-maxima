@@ -323,6 +323,13 @@ function liveResult<T>(data: T): ApiResult<T> {
   return { data, source: "live" };
 }
 
+/** 403: o servidor respondeu que o operador não pode ler. Lista vazia com o motivo, nunca demonstração. */
+function semAcessoResult<T>(res: Extract<RawResult, { ok: false }>): ApiResult<T[]> | null {
+  if (res.status !== 403) return null;
+  const mensagem = isRecord(res.body) && typeof res.body.mensagem === "string" ? res.body.mensagem : "Seu Nível de Permissão não alcança esta Organização.";
+  return { data: [], source: "live", fallbackReason: mensagem };
+}
+
 /** Camada do Studio na query (`?escopo=modelo_fazenda`); a própria Organização é o padrão (ADR-0012). */
 export function comEscopo(path: string, escopo?: EscopoRegistro): string {
   if (!escopo || escopo === "organizacao") return path;
@@ -1650,7 +1657,7 @@ export class AdminApiClient {
 
   async listTelasVermelhas(orgId: string): Promise<ApiResult<TelaVermelha[]>> {
     const res = await this.rawRequest(`${this.orgPath(orgId)}/telas-vermelhas`);
-    if (!res.ok) return previewResult(getPreviewTelasVermelhas(orgId), res.reason);
+    if (!res.ok) return semAcessoResult<TelaVermelha>(res) ?? previewResult(getPreviewTelasVermelhas(orgId), res.reason);
     const lista = extrairArray<unknown>(res.data, ["telasVermelhas", "telas", "items"]);
     if (!lista) {
       return previewResult(getPreviewTelasVermelhas(orgId), "Resposta sem Telas Vermelhas");
@@ -1954,7 +1961,7 @@ export class AdminApiClient {
 
   async listPersonas(orgId: string): Promise<ApiResult<PlaygroundPersona[]>> {
     const res = await this.rawRequest(`${this.orgPath(orgId)}/personas`);
-    if (!res.ok) return previewResult(getPreviewPersonas(orgId), res.reason);
+    if (!res.ok) return semAcessoResult<PlaygroundPersona>(res) ?? previewResult(getPreviewPersonas(orgId), res.reason);
     const lista = extrairArray<unknown>(res.data, ["personas", "usuarios", "items"]);
     if (!lista) return previewResult(getPreviewPersonas(orgId), "Resposta sem personas");
     const personas = lista

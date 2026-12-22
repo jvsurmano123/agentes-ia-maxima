@@ -59,7 +59,7 @@ import {
   mascararIdDeMensagem,
 } from "@maxima/shared-types";
 import { z } from "zod";
-import { redactSecrets } from "../env.js";
+import { textoDoErro } from "../env.js";
 import { registerRotinasRoutes } from "./rotinas-routes.js";
 import {
   completeMcpOAuthCallback,
@@ -68,7 +68,7 @@ import {
   startMcpOAuthFlow,
 } from "./mcp-oauth.js";
 import type { MaximaRuntime } from "../runtime.js";
-import { requireNivel } from "./require-nivel.js";
+import { cuidaDoNumero, leituraPermitida, requireLeitura, requireNivel } from "./require-nivel.js";
 import { probeConcessao, type FetchLike, type LookupLike } from "./probes.js";
 import { dadosDoNumeroInformados } from "../whatsapp/grupos.js";
 
@@ -100,6 +100,19 @@ function toOrganizacao(o: OrganizacaoRecord) {
     parametrosMetodologia: o.parametrosMetodologia ?? {},
     criadoEm: o.criadoEm,
   };
+}
+
+/**
+ * Quem não lê telefone na Organização vê o organograma sem os números. A Ficha só é gravada pelo
+ * Nível 4 da Máxima, que recebe o valor inteiro: o recorte nunca volta para o banco.
+ */
+function semTelefones<T extends { parametrosMetodologia?: Record<string, unknown> | null }>(org: T): T {
+  const pessoas = org.parametrosMetodologia?.organograma;
+  if (!Array.isArray(pessoas)) return org;
+  const organograma = pessoas.map((p: unknown) =>
+    p && typeof p === "object" && "telefone" in p && p.telefone ? { ...p, telefone: mascararContato(String(p.telefone)) } : p,
+  );
+  return { ...org, parametrosMetodologia: { ...org.parametrosMetodologia, organograma } };
 }
 
 function toUnidade(u: UnidadeRecord) {
@@ -235,13 +248,18 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
   const exigirNaOrg = (nivel: NivelPermissao, acao: string, nivelNaInterna: NivelPermissao = 4) =>
     requireNivel(nivel, { store, manager }, { acao, nivelNaInterna, organizationId: (c) => c.req.param("orgId")! });
 
+  const lerPessoas = (acao: string) => requireLeitura({ store, manager }, acao);
+
   // -------------------------------------------------------------------------
   // Organizações (todas as do GovernanceStore) — CRUD completo
   // -------------------------------------------------------------------------
   admin.get("/organizacoes", async (c) => {
     const organizacoes = await store.listAllOrganizacoes();
     for (const org of organizacoes) runtime.registerOrganization(org.id);
-    return c.json({ organizacoes });
+    const podeLer = await leituraPermitida(c, { store, manager });
+    return c.json({
+      organizacoes: await Promise.all(organizacoes.map(async (org) => ((await podeLer(org.id)) ? org : semTelefones(org)))),
+    });
   });
   admin.post("/organizacoes", exigirInterno(4, "Criar Organização"), async (c) => {
     const input = await body(
@@ -268,7 +286,11 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
     runtime.registerOrganization(org.id);
     return c.json(toOrganizacao(org), 201);
   });
-  admin.get("/organizacoes/:orgId", async (c) => c.json(toOrganizacao(await requireOrg(c.req.param("orgId")))));
+  admin.get("/organizacoes/:orgId", async (c) => {
+    const org = toOrganizacao(await requireOrg(c.req.param("orgId")));
+    const podeLer = await leituraPermitida(c, { store, manager });
+    return c.json((await podeLer(org.id)) ? org : semTelefones(org));
+  });
   admin.put("/organizacoes/:orgId", exigirInterno(4, "Editar Organização"), async (c) => {
     const orgId = c.req.param("orgId");
     const input = await body(c, UpdateOrganizacaoRequestSchema);
@@ -299,7 +321,7 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
       }
     } catch (error) {
       console.warn(
-        `[maxima] falha ao auditar a exclusão da Organização ${orgId}: ${redactSecrets(error instanceof Error ? error.message : String(error)).slice(0, 300)}`,
+        `[maxima] falha ao auditar a exclusão da Organização ${orgId}: ${textoDoErro(error).slice(0, 300)}`,
       );
     }
     return c.json({ ok: true, ...resultado });
@@ -330,7 +352,7 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
   // -------------------------------------------------------------------------
   // Usuários & Papéis
   // -------------------------------------------------------------------------
-  admin.get("/organizacoes/:orgId/usuarios", async (c) => {
+  admin.get("/organizacoes/:orgId/usuarios", lerPessoas("Listar pessoas"), async (c) => {
     const orgId = c.req.param("orgId");
     await requireOrg(orgId);
     const usuarios = await store.listUsuarios(orgId);
@@ -434,7 +456,7 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
     if (await store.sessaoAtendeOrganizacao(orgId, sessionName)) return;
     throw new GovernanceError("NAO_ENCONTRADO", "Sessão WhatsApp não encontrada nesta Organização.");
   }
-  admin.get("/organizacoes/:orgId/grupos", async (c) => c.json({ grupos: await store.listGruposWhatsapp(c.req.param("orgId")) }));
+  admin.get("/organizacoes/:orgId/grupos", lerPessoas("Listar grupos"), async (c) => c.json({ grupos: await store.listGruposWhatsapp(c.req.param("orgId")) }));
   admin.post("/organizacoes/:orgId/grupos", exigirNaOrg(4, "Criar grupo"), async (c) => {
     const input = await body(c, CreateGrupoWhatsappRequestSchema);
     await assertSessaoAtende(c.req.param("orgId"), input.sessionId);
@@ -487,6 +509,8 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
   admin.get("/organizacoes/:orgId/sessoes-waha", async (c) => {
     const orgId = c.req.param("orgId");
     const shouldSync = isRealWhatsappDriver && c.req.query("sync") !== "false";
+    // Só quem cuida do número grava a situação lida; para os demais ela aparece só na resposta.
+    const gravar = await cuidaDoNumero(c, { manager });
     const sessoes = await store.listSessoesWaha(orgId);
 
     const sincronizadas = await Promise.all(
@@ -502,6 +526,7 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
             (informados.pushName !== undefined && informados.pushName !== s.pushName) ||
             (snap.status === "WORKING" && s.lastError !== null);
           if (!changed) return s;
+          if (!gravar) return { ...s, ...informados, status: snap.status, ...(snap.status === "WORKING" ? { lastError: null } : {}) };
           const updated = await store.atualizarStatusSessaoWaha(s.sessionName, snap.status, new Date(snap.updatedAt), {
             ...informados,
             driver: activeDriverKind,
@@ -540,7 +565,7 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
         });
         if (updated) sessao = updated;
       } catch (err) {
-        const msg = redactSecrets(err instanceof Error ? err.message : String(err)).slice(0, 480);
+        const msg = textoDoErro(err).slice(0, 480);
         const updated = await store
           .atualizarStatusSessaoWaha(sessao.sessionName, "FAILED", now(), { driver: activeDriverKind, lastError: msg })
           .catch(() => null);
@@ -669,7 +694,7 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
       });
     } catch (error) {
       if (error instanceof GovernanceError) throw error;
-      const detalhe = redactSecrets(error instanceof Error ? error.message : String(error)).slice(0, 400);
+      const detalhe = textoDoErro(error).slice(0, 400);
       await store
         .atualizarStatusSessaoWaha(sessionName, "FAILED", now(), { driver: activeDriverKind, lastError: detalhe })
         .catch(() => undefined);
@@ -715,7 +740,7 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
         expiraEmSegundos: 60,
       });
     } catch (error) {
-      const detalhe = redactSecrets(error instanceof Error ? error.message : String(error)).slice(0, 400);
+      const detalhe = textoDoErro(error).slice(0, 400);
       return c.json(
         { error: "GATEWAY_WHATSAPP_ERRO", mensagem: `Falha ao solicitar código de pareamento: ${detalhe}` },
         502,
@@ -738,7 +763,7 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
       });
       return c.json({ ok: true, sessao: updated ? enrichSessaoResponse(updated) : null });
     } catch (error) {
-      const detalhe = redactSecrets(error instanceof Error ? error.message : String(error)).slice(0, 400);
+      const detalhe = textoDoErro(error).slice(0, 400);
       return c.json({ error: "GATEWAY_WHATSAPP_ERRO", mensagem: `Falha ao desconectar sessão: ${detalhe}` }, 502);
     }
   });
@@ -761,12 +786,12 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
       });
       return c.json({ ok: true, sessao: updated ? enrichSessaoResponse(updated) : null });
     } catch (error) {
-      const detalhe = redactSecrets(error instanceof Error ? error.message : String(error)).slice(0, 400);
+      const detalhe = textoDoErro(error).slice(0, 400);
       return c.json({ error: "GATEWAY_WHATSAPP_ERRO", mensagem: `Falha ao reiniciar sessão: ${detalhe}` }, 502);
     }
   });
 
-  admin.get("/organizacoes/:orgId/sessoes-waha/:sessionName/grupos-disponiveis", async (c) => {
+  admin.get("/organizacoes/:orgId/sessoes-waha/:sessionName/grupos-disponiveis", exigirNaOrg(4, "Listar grupos do número"), async (c) => {
     const orgId = c.req.param("orgId");
     const sessionName = c.req.param("sessionName");
     await requireOrgSessao(orgId, sessionName);
@@ -785,7 +810,7 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
         })),
       });
     } catch (error) {
-      const detalhe = redactSecrets(error instanceof Error ? error.message : String(error)).slice(0, 400);
+      const detalhe = textoDoErro(error).slice(0, 400);
       return c.json(
         {
           error: "GATEWAY_WHATSAPP_ERRO",
@@ -844,7 +869,7 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
         enviadoEm: sent.timestamp,
       });
     } catch (error) {
-      const detalhe = redactSecrets(error instanceof Error ? error.message : String(error)).slice(0, 400);
+      const detalhe = textoDoErro(error).slice(0, 400);
       await store
         .appendAuditLog(orgId, {
           correlationId,
@@ -970,7 +995,7 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
       });
       return c.json({ ok: true, conversa: salvo.conversa, mensagem: salvo.mensagem }, 201);
     } catch (error) {
-      const detalhe = redactSecrets(error instanceof Error ? error.message : String(error)).slice(0, 400);
+      const detalhe = textoDoErro(error).slice(0, 400);
       await store
         .registrarMensagemWhatsapp(orgId, {
           sessionName: conversa.sessionName,
@@ -1175,7 +1200,7 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
   // -------------------------------------------------------------------------
   // Auditoria
   // -------------------------------------------------------------------------
-  admin.get("/organizacoes/:orgId/audit-logs", async (c) => {
+  admin.get("/organizacoes/:orgId/audit-logs", lerPessoas("Ler auditoria"), async (c) => {
     const orgId = c.req.param("orgId");
     const rawLimit = Number(c.req.query("limit") ?? AUDIT_LIMIT_DEFAULT);
     const limit = Math.min(AUDIT_LIMIT_MAX, Math.max(1, Number.isFinite(rawLimit) ? Math.trunc(rawLimit) : AUDIT_LIMIT_DEFAULT));
@@ -1274,7 +1299,11 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
         }
         if (alvo) vinculo = "bootstrap";
       }
-      if (alvo) {
+      // O login só é vinculado a quem pode entrar (equipe Máxima). Para a fazenda a resposta mostra o
+      // cadastro, para a tela explicar o acesso restrito, sem gravar nada.
+      const daEquipe = alvo !== null && orgs.some((o) => o.id === alvo?.organizationId && o.tipo === "interna");
+      if (alvo && !daEquipe) usuario = alvo;
+      if (alvo && daEquipe) {
         usuario = await store.updateUsuario(alvo.organizationId, alvo.id, { authUserId: query.authUserId });
         vinculadoAgora = true;
         await store.appendAuditLog(usuario.organizationId, {

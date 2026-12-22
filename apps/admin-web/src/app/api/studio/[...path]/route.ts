@@ -52,8 +52,13 @@ const CABECALHOS_REPASSADOS = ["accept", "content-type", "x-organization-id", "x
 /** Perfil do operador só via `/api/auth/me` (que injeta o `authUserId` da sessão, nunca do navegador). */
 const PREFIXOS_BLOQUEADOS = ["api/admin/auth/"] as const;
 
+/** Segmento que a URL resolveria sozinha (`.`, `..`, vazio): o caminho conferido deixaria de ser o chamado. */
+const SEGMENTO_RELATIVO = /^(?:\.|%2e){0,2}$/i;
+
 function caminhoPermitido(caminho: string): boolean {
-  if (caminho.includes("..") || caminho.includes("//")) return false;
+  if (caminho.includes("..") || caminho.split("/").some((segmento) => SEGMENTO_RELATIVO.test(segmento))) return false;
+  // Conferência final com o mesmo leitor de URL do `fetch`: nada pode mudar entre conferir e chamar.
+  if (new URL(`http://mastra.invalid/${caminho}`).pathname !== `/${caminho}`) return false;
   if (PREFIXOS_BLOQUEADOS.some((prefixo) => caminho.startsWith(prefixo))) return false;
   return PREFIXOS_PERMITIDOS.some((prefixo) => caminho === prefixo || caminho.startsWith(prefixo));
 }
