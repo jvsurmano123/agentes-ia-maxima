@@ -208,7 +208,7 @@ type EhEscopo = (nome: string) => boolean;
 const OPERADOR = /^(?:[=<>!]+|eq|neq?|in|not|is|like|ilike|gte?|lte?|equals?|igual|contains?|contem|between)$/i;
 const TEM_OPERADOR = /[=<>]|\b(?:equals?|igual|i?like)\b|:\s*\S/;
 /** `codfilial=3`, `"id_da_fazenda": "x"`. */
-const NOME_COM_VALOR = /([\p{L}\p{N}_.-]+)["'`\])]*(?:[=:]|[<>!]=?)[^\s=]/gu;
+const NOME_COM_VALOR = /(?<![\p{L}\p{N}_.-])([\p{L}\p{N}_.-]+)["'`\])]*(?:[=:]|[<>!]=?)[^\s=]/gu;
 
 /** Escrito como nome de campo, e não como palavra de uma frase. */
 const ehNomeTecnico = (palavra: string) => palavra.includes("_") || temMarcaDeId(palavra);

@@ -438,6 +438,14 @@ describe("texto, filtro e caminho", () => {
     expect(enviados[0]).toMatchObject(entrada);
   });
 
+  it("texto longo é lido em tempo curto", async () => {
+    const { tool, enviados } = await livreMcp();
+    const inicio = Date.now();
+    for (const texto of ["a".repeat(100_000), "palavra_solta ".repeat(8_000), "a.b-".repeat(25_000)]) await chamar(tool, { ano: 2026, livre: { texto } });
+    expect(enviados).toHaveLength(3);
+    expect(Date.now() - inicio).toBeLessThan(5_000);
+  });
+
   it.each(["/empresas/{id}", "/filiais/{codigo}", "/fazendas/detalhe/{id}", "/fazendas/por-id/{x}", "/fazenda-{id}/lotes"])("caminho %s", async (path) => {
     const nome = /\{(\w+)\}/.exec(path)![1]!;
     const { tool, enviados } = rest({ operacao: { method: "GET", path, params: { [nome]: { required: true } } } });
