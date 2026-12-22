@@ -151,6 +151,15 @@ describe("Admin do Max · contraste WCAG AA e alvos de toque (SAA-32a)", () => {
       expect(razao, `${tema} ${botao} = ${razao.toFixed(2)}:1`).toBeGreaterThanOrEqual(3);
     }
   });
+  it("SAA-264: linha da Rotina quebra em vez de rolar para o lado e os botões têm 44 px no toque", () => {
+    const linha = [".list-row", ".list-row.is-tall", ".list-row.rotina-row"], titulo = [".list-row .row-title", ".row-stack .row-title", ".list-row.rotina-row .row-title"];
+    for (const largura of [320, 390, 820]) {
+      expect([vencedor(linha, "flex-wrap", largura, true), vencedor([".rotina-envio"], "flex-wrap", largura, true), vencedor([".modal-footer"], "flex-wrap", largura, true)]).toEqual(["wrap", "wrap", "wrap"]);
+      expect(vencedor(titulo, "white-space", largura, true)).toBe("normal");
+      expect(vencedor([".btn", ".btn-sm", ".modal-footer .btn"], "min-height", largura, true)).toBe("44px");
+    }
+    expect(vencedor([".previa-texto"], "overflow-wrap", 320, true)).toBe("anywhere");
+  });
   it("mini DESIGN.md registra a decisão de marca, seções 1.1 a 1.8 e promessas alinhadas", () => {
     expect(design).toContain("Decisão ratificada pelo dono");
     for (const secao of ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "1.7", "1.8"]) expect(design).toContain(`## ${secao}`);

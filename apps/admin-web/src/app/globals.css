@@ -1722,6 +1722,8 @@ kbd,
   from { opacity: 0; transform: translateY(4px) scale(0.99); }
   to { opacity: 1; transform: none; }
 }
+/* O diálogo recebe o foco só para o leitor de tela anunciar; os controles mantêm o anel. */
+.modal:focus { outline: none; }
 .modal.is-sm { max-width: 460px; }
 .modal.is-md { max-width: 600px; }
 .modal.is-lg { max-width: 760px; }
@@ -1765,6 +1767,7 @@ kbd,
   display: flex;
   align-items: center;
   justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 8px;
   padding: 14px 20px 18px;
   flex: 0 0 auto;

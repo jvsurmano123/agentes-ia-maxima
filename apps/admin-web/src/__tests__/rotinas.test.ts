@@ -14,6 +14,7 @@ function agendamento(parcial: Partial<AgendamentoResponse> = {}): AgendamentoRes
     ativo: true,
     modoEnvio: "bloqueada",
     ultimaExecucaoEm: null,
+    versao: "v-1",
     ...parcial,
   };
 }

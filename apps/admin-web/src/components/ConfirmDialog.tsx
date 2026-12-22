@@ -18,6 +18,7 @@ export function ConfirmDialog<T>({
   icone,
   bloqueado = false,
   motivoBloqueio,
+  focoInicial = "confirmar",
   onConfirmar,
   onConcluido,
   onClose,
@@ -31,6 +32,8 @@ export function ConfirmDialog<T>({
   icone?: ReactNode;
   bloqueado?: boolean;
   motivoBloqueio?: string;
+  /** `cancelar` quando um Enter sem querer teria efeito fora do sistema (ex.: enviar mensagem). */
+  focoInicial?: "confirmar" | "cancelar";
   onConfirmar: () => Promise<StudioResult<T>>;
   onConcluido: (data: T) => void;
   onClose: () => void;
@@ -65,7 +68,13 @@ export function ConfirmDialog<T>({
       onClose={() => (enviando ? undefined : onClose())}
       footer={
         <>
-          <button type="button" className="btn" onClick={onClose} disabled={enviando}>
+          <button
+            type="button"
+            className="btn"
+            onClick={onClose}
+            disabled={enviando}
+            data-autofocus={focoInicial === "cancelar" ? true : undefined}
+          >
             Cancelar
           </button>
           <button
@@ -74,7 +83,7 @@ export function ConfirmDialog<T>({
             onClick={() => void confirmar()}
             disabled={enviando || bloqueado}
             title={bloqueado ? motivoBloqueio : undefined}
-            data-autofocus
+            data-autofocus={focoInicial === "confirmar" ? true : undefined}
           >
             {enviando ? <Loader2 size={14} className="spin" /> : (icone ?? <Trash2 size={14} />)}
             {rotuloConfirmar}

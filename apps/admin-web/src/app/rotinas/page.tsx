@@ -5,13 +5,17 @@ import {
   CalendarClock,
   ChevronDown,
   Clock,
+  Eye,
   FileText,
+  FlaskConical,
   Info,
   Loader2,
+  Lock,
   Pencil,
   Play,
   Plus,
   RefreshCw,
+  Send,
   Trash2,
 } from "lucide-react";
 import {
@@ -21,6 +25,7 @@ import {
   type EffectiveAgent,
   type ExecutarAgendamentoResponse,
   type GrupoAreaResumo,
+  type SimularAgendamentoResponse,
   type SkillCatalogEntry,
 } from "@maxima/shared-types";
 import { PageFrame } from "@/components/Topbar";
@@ -29,6 +34,7 @@ import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { ErrorAlert, resumoErro } from "@/components/ErrorAlert";
 import { useOrg } from "@/components/OrgContext";
 import { useToast } from "@/components/Toast";
+import { PreviaRotinaDialog } from "@/components/rotinas/PreviaRotinaDialog";
 import { api } from "@/lib/api";
 import {
   FUSOS_COMUNS,
@@ -51,6 +57,17 @@ import {
   type FormRotina,
   type TipoRotina,
 } from "@/lib/rotinas";
+import {
+  AVISO_TRAVA_GERAL,
+  ESTADOS_ENVIO,
+  avisoEnsaio,
+  avisoExecucao,
+  avisoModoEnvio,
+  contarMensagens,
+  efeitoNoHorario,
+  quemRecebe,
+  type ModoLiberavel,
+} from "@/lib/rotinas-envio";
 import type { ApiErrorInfo } from "@/lib/types";
 
 const CRUMBS = [{ label: "Rotinas" }] as const;
@@ -65,6 +82,8 @@ interface PessoaDestino {
   nome: string;
   telefone: string;
 }
+
+const ICONES_ENVIO = { bloqueada: Lock, simulacao: FlaskConical, real: Send } as const;
 
 const TIPOS_DESTINO = ["grupo_da_area", "grupo", "privado"] as const;
 
@@ -97,6 +116,12 @@ export default function RotinasPage() {
     | { agendamento: AgendamentoResponse; ok: false; erro: ApiErrorInfo }
     | null
   >(null);
+  /** Só o id: a prévia lê a Rotina atual da lista e o texto fica dentro do diálogo. */
+  const [previaId, setPreviaId] = useState<string | null>(null);
+  const [confirmandoExecucao, setConfirmandoExecucao] = useState<AgendamentoResponse | null>(null);
+  const [simulando, setSimulando] = useState<Set<string>>(() => new Set());
+  const [bloqueando, setBloqueando] = useState<Set<string>>(() => new Set());
+  const [simulacao, setSimulacao] = useState<{ agendamento: AgendamentoResponse; data: SimularAgendamentoResponse } | null>(null);
 
   const carregar = useCallback(async () => {
     setCarregando(true);
@@ -111,6 +136,9 @@ export default function RotinasPage() {
   }, [orgId]);
 
   useEffect(() => {
+    // Trocar de Organização fecha o que estava aberto sobre uma Rotina da anterior.
+    setPreviaId(null);
+    setConfirmandoExecucao(null);
     void carregar();
   }, [carregar]);
 
@@ -187,36 +215,83 @@ export default function RotinasPage() {
     setAgendamentos((atual) => (atual ? atual.map((item) => (item.id === atualizado.id ? atualizado : item)) : atual));
   }
 
-  async function alternarAtivo(agendamento: AgendamentoResponse) {
-    if (offline || alternando.has(agendamento.id)) return;
-    setAlternando((atual) => new Set(atual).add(agendamento.id));
-    const resposta = await api.atualizarAgendamento(orgId, agendamento.id, { ativo: !agendamento.ativo });
-    setAlternando((atual) => {
+  function marcar(definir: typeof setExecutando, id: string, ligado: boolean) {
+    definir((atual) => {
       const proximo = new Set(atual);
-      proximo.delete(agendamento.id);
+      if (ligado) proximo.add(id);
+      else proximo.delete(id);
       return proximo;
     });
+  }
+
+  async function alternarAtivo(agendamento: AgendamentoResponse) {
+    if (offline || alternando.has(agendamento.id)) return;
+    marcar(setAlternando, agendamento.id, true);
+    const resposta = await api.atualizarAgendamento(orgId, agendamento.id, { ativo: !agendamento.ativo });
+    marcar(setAlternando, agendamento.id, false);
     if (!resposta.ok) {
       toast.error("Não foi possível alterar a Rotina", resumoErro(resposta.error));
       return;
     }
-    substituir(resposta.data ?? { ...agendamento, ativo: !agendamento.ativo });
+    if (resposta.data) substituir(resposta.data);
+    else void carregar();
     toast.success(agendamento.ativo ? "Rotina pausada" : "Rotina ativada", descreverCron(agendamento.cronExpr));
+  }
+
+  /** Freio: um clique, sem confirmação, e disponível mesmo com a tela marcada como offline. */
+  async function bloquear(agendamento: AgendamentoResponse) {
+    if (bloqueando.has(agendamento.id)) return;
+    marcar(setBloqueando, agendamento.id, true);
+    const resposta = await api.mudarModoEnvioAgendamento(orgId, agendamento.id, { modoEnvio: "bloqueada" });
+    marcar(setBloqueando, agendamento.id, false);
+    if (!resposta.ok) {
+      const aviso = avisoModoEnvio(resposta.error, "bloqueada");
+      toast.error(aviso.titulo, aviso.mensagem);
+      void carregar();
+      return;
+    }
+    // O botão some quando a Rotina fica bloqueada: o foco vai para a prévia da mesma linha.
+    document.getElementById(`previa-${agendamento.id}`)?.focus();
+    if (resposta.data) substituir(resposta.data);
+    else void carregar();
+    toast.success("Envio bloqueado", "Esta rotina não envia mais sozinha até alguém liberar de novo.");
+  }
+
+  function aoLiberar(modo: ModoLiberavel, atualizada: AgendamentoResponse | null) {
+    setPreviaId(null);
+    if (atualizada?.modoEnvio !== modo) {
+      toast.info("Confira o estado de envio", "O servidor aceitou o pedido, mas não confirmou o estado novo.");
+      void carregar();
+      return;
+    }
+    substituir(atualizada);
+    if (modo === "real") toast.success("Envio liberado", "Só sai sozinha se a trava geral do servidor estiver ligada para envio.");
+    else toast.success("Rotina em simulação", "No horário, roda sem enviar.");
+  }
+
+  async function simular(agendamento: AgendamentoResponse) {
+    if (offline || simulando.has(agendamento.id)) return;
+    marcar(setSimulando, agendamento.id, true);
+    toast.info("Simulando a rotina…", "Pode levar até 2 minutos. Nada é enviado.");
+    const resposta = await api.simularAgendamento(orgId, agendamento.id);
+    marcar(setSimulando, agendamento.id, false);
+    if (!resposta.ok) {
+      const aviso = avisoEnsaio(resposta.error, "simulacao");
+      toast.error(aviso.titulo, aviso.mensagem);
+      return;
+    }
+    setSimulacao({ agendamento, data: resposta.data });
   }
 
   async function executar(agendamento: AgendamentoResponse) {
     if (offline || executando.has(agendamento.id)) return;
-    setExecutando((atual) => new Set(atual).add(agendamento.id));
-    toast.info("Executando Rotina…", `${nomeAgente.get(agendamento.agentId) ?? agendamento.agentId} · pode levar alguns segundos`);
+    marcar(setExecutando, agendamento.id, true);
+    toast.info("Executando Rotina…", `${nomeAgente.get(agendamento.agentId) ?? agendamento.agentId} · pode levar alguns minutos`);
     const resposta = await api.executarAgendamento(orgId, agendamento);
-    setExecutando((atual) => {
-      const proximo = new Set(atual);
-      proximo.delete(agendamento.id);
-      return proximo;
-    });
+    marcar(setExecutando, agendamento.id, false);
     if (!resposta.ok) {
       setResultado({ agendamento, ok: false, erro: resposta.error });
-      toast.error("A execução falhou", resumoErro(resposta.error));
+      void carregar();
       return;
     }
     substituir(resposta.data.agendamento);
@@ -225,22 +300,29 @@ export default function RotinasPage() {
     else toast.error("Rotina executada com erro", resposta.data.erro ?? "Veja o resultado.");
   }
 
+  const destinoDe = (agendamento: AgendamentoResponse) => resumoDestino(agendamento.payload, { grupos: gruposArea, pessoas });
+  const emPrevia = previaId ? agendamentos?.find((item) => item.id === previaId) : undefined;
+  const algumaLiberada = (agendamentos ?? []).some((item) => item.modoEnvio === "real");
+
   const linha = (agendamento: AgendamentoResponse) => {
     const rodando = executando.has(agendamento.id);
     const trocando = alternando.has(agendamento.id);
     const descricao = descreverCron(agendamento.cronExpr);
+    const estado = ESTADOS_ENVIO[agendamento.modoEnvio];
+    const IconeEnvio = ICONES_ENVIO[agendamento.modoEnvio];
+    const emSimulacao = simulando.has(agendamento.id);
     const detalhes = [
       agendamento.cronExpr,
       agendamento.timezone,
       agendamento.sopId ? `POP ${agendamento.sopId}` : null,
       ehRotinaCobranca(agendamento.payload) ? "Cobrança de Planos de Ação" : null,
-      resumoDestino(agendamento.payload, { grupos: gruposArea, pessoas }),
+      destinoDe(agendamento),
       agrupamento === "status" ? (nomeAgente.get(agendamento.agentId) ?? agendamento.agentId) : null,
     ].filter(Boolean);
     return (
       <div
         key={agendamento.id}
-        className={`list-row is-static is-tall${agendamento.ativo ? "" : " is-dim"}`}
+        className={`list-row is-static is-tall rotina-row${agendamento.ativo ? "" : " is-dim"}`}
         data-agendamento-id={agendamento.id}
       >
         <span className={`dot ${agendamento.ativo ? "is-green" : "is-gray"}`} aria-hidden="true" />
@@ -267,16 +349,6 @@ export default function RotinasPage() {
         <span className="row-actions-fixed">
           <button
             type="button"
-            className="btn btn-sm"
-            onClick={() => void executar(agendamento)}
-            disabled={offline || rodando}
-            title={offline ? MOTIVO_OFFLINE : "Executar agora com o LLM real"}
-          >
-            {rodando ? <Loader2 size={12} className="spin" /> : <Play size={12} />}
-            {rodando ? "Executando…" : "Executar agora"}
-          </button>
-          <button
-            type="button"
             className="icon-btn is-sm"
             title="Editar"
             aria-label={`Editar Rotina ${descricao}`}
@@ -294,6 +366,57 @@ export default function RotinasPage() {
             onClick={() => setApagando(agendamento)}
           >
             <Trash2 size={13} />
+          </button>
+        </span>
+        <span className="rotina-envio">
+          <span className={`badge ${estado.tom}`}>
+            <IconeEnvio size={12} aria-hidden="true" /> {estado.rotulo}
+          </span>
+          <span className="rotina-efeito">{efeitoNoHorario(agendamento)}</span>
+          {agendamento.modoEnvio !== "bloqueada" ? (
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => void bloquear(agendamento)}
+              disabled={bloqueando.has(agendamento.id)}
+              aria-label={`Bloquear envio da Rotina ${descricao}`}
+            >
+              {bloqueando.has(agendamento.id) ? <Loader2 size={12} className="spin" /> : <Lock size={12} />}
+              Bloquear
+            </button>
+          ) : null}
+          <button
+            type="button"
+            id={`previa-${agendamento.id}`}
+            className="btn btn-sm"
+            onClick={() => setPreviaId(agendamento.id)}
+            disabled={offline}
+            title={offline ? MOTIVO_OFFLINE : "Ver as mensagens antes de liberar"}
+            aria-label={`Ver prévia da Rotina ${descricao}`}
+          >
+            <Eye size={12} /> Ver prévia
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => void simular(agendamento)}
+            disabled={offline || emSimulacao}
+            title={offline ? MOTIVO_OFFLINE : "Rodar sem enviar e ver só as contagens"}
+            aria-label={`${emSimulacao ? "Simulando" : "Simular"} a Rotina ${descricao}`}
+          >
+            {emSimulacao ? <Loader2 size={12} className="spin" /> : <FlaskConical size={12} />}
+            {emSimulacao ? "Simulando…" : "Simular"}
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => setConfirmandoExecucao(agendamento)}
+            disabled={offline || rodando}
+            title={offline ? MOTIVO_OFFLINE : "Envia de verdade, agora"}
+            aria-label={`${rodando ? "Executando" : "Executar agora"} a Rotina ${descricao}`}
+          >
+            {rodando ? <Loader2 size={12} className="spin" /> : <Play size={12} />}
+            {rodando ? "Executando…" : "Executar agora"}
           </button>
         </span>
       </div>
@@ -389,6 +512,12 @@ export default function RotinasPage() {
         </div>
       ) : (
         <div className="list">
+          {algumaLiberada ? (
+            <div className="alert alert-info rotinas-aviso">
+              <Info size={15} aria-hidden="true" />
+              <div className="alert-body">{AVISO_TRAVA_GERAL}</div>
+            </div>
+          ) : null}
           {grupos.map((grupo) => {
             const recolhido = recolhidos.has(grupo.id);
             return (
@@ -456,6 +585,92 @@ export default function RotinasPage() {
         }}
       />
 
+      {emPrevia ? (
+        <PreviaRotinaDialog
+          key={emPrevia.id}
+          orgId={orgId}
+          rotina={emPrevia}
+          agente={nomeAgente.get(emPrevia.agentId) ?? emPrevia.agentId}
+          destino={destinoDe(emPrevia)}
+          onClose={() => setPreviaId(null)}
+          onRecarregar={carregar}
+          onLiberada={aoLiberar}
+        />
+      ) : null}
+
+      <ConfirmDialog
+        open={confirmandoExecucao !== null}
+        titulo="Executar e enviar agora?"
+        descricao={
+          confirmandoExecucao
+            ? `${nomeAgente.get(confirmandoExecucao.agentId) ?? confirmandoExecucao.agentId} · ${descreverCron(confirmandoExecucao.cronExpr)}`
+            : undefined
+        }
+        rotuloConfirmar="Executar e enviar"
+        icone={<Send size={14} aria-hidden="true" />}
+        focoInicial="cancelar"
+        bloqueado={offline}
+        motivoBloqueio={MOTIVO_OFFLINE}
+        onClose={() => setConfirmandoExecucao(null)}
+        onConfirmar={async () => ({ ok: true, data: confirmandoExecucao, source: "live" })}
+        onConcluido={(alvo) => {
+          setConfirmandoExecucao(null);
+          if (alvo) void executar(alvo);
+        }}
+      >
+        <p>
+          <strong>As mensagens saem de verdade pelo WhatsApp.</strong> Vale mesmo com a rotina pausada, com o envio bloqueado ou com
+          a trava geral desligada.
+        </p>
+        {confirmandoExecucao ? (
+          <dl className="kv">
+            <dt>Quem recebe</dt>
+            <dd>{quemRecebe(confirmandoExecucao, destinoDe(confirmandoExecucao))}</dd>
+          </dl>
+        ) : null}
+        <p className="text-sm text-2">Para conferir sem enviar, use “Ver prévia” ou “Simular”.</p>
+      </ConfirmDialog>
+
+      <Modal
+        open={simulacao !== null}
+        title="Resultado da simulação"
+        subtitle={
+          simulacao
+            ? `${nomeAgente.get(simulacao.agendamento.agentId) ?? simulacao.agendamento.agentId} · ${descreverCron(simulacao.agendamento.cronExpr)}`
+            : undefined
+        }
+        size="sm"
+        onClose={() => setSimulacao(null)}
+        footer={
+          <button type="button" className="btn" onClick={() => setSimulacao(null)} data-autofocus>
+            Fechar
+          </button>
+        }
+      >
+        {simulacao ? (
+          <div className="stack">
+            {simulacao.data.ok ? null : (
+              <ErrorAlert
+                erro={{
+                  status: null,
+                  code: "SIMULACAO_COM_ERRO",
+                  offline: false,
+                  mensagem: simulacao.data.erro ?? "A rotina parou antes de terminar.",
+                }}
+                titulo="A simulação terminou com erro"
+              />
+            )}
+            <dl className="kv">
+              <dt>Sairiam</dt>
+              <dd>{contarMensagens(simulacao.data.mensagens)}</dd>
+              <dt>Tamanho total</dt>
+              <dd>{simulacao.data.caracteres.toLocaleString("pt-BR")} caracteres</dd>
+            </dl>
+            <p className="text-sm text-2">Nada foi enviado. Para ler as mensagens, use “Ver prévia”.</p>
+          </div>
+        ) : null}
+      </Modal>
+
       <Modal
         open={resultado !== null}
         title="Resultado da execução"
@@ -491,6 +706,9 @@ export default function RotinasPage() {
                   {resultado.data.correlationId}
                 </dd>
               </dl>
+              {resultado.data.ok ? null : (
+                <p className="text-sm text-2">Parte das mensagens pode ter saído. Confira a Auditoria antes de executar de novo.</p>
+              )}
               {resultado.data.erro ? (
                 <ErrorAlert
                   erro={{ status: null, code: "EXECUCAO_FALHOU", offline: false, mensagem: resultado.data.erro }}
@@ -509,7 +727,10 @@ export default function RotinasPage() {
               )}
             </div>
           ) : (
-            <ErrorAlert erro={resultado.erro} titulo="A execução não foi concluída" />
+            <ErrorAlert
+              erro={{ ...resultado.erro, mensagem: avisoExecucao(resultado.erro).mensagem }}
+              titulo={avisoExecucao(resultado.erro).titulo}
+            />
           )
         ) : null}
       </Modal>
@@ -660,6 +881,12 @@ function RotinaModal({
     >
       <form id="form-rotina" className="form-stack" onSubmit={salvar} noValidate>
         {erroApi ? <ErrorAlert erro={erroApi} /> : null}
+        {estado?.modo === "editar" && estado.agendamento.modoEnvio !== "bloqueada" ? (
+          <div className="alert alert-warn">
+            <Lock size={15} aria-hidden="true" />
+            <div className="alert-body">Mudar agente, conteúdo, horário ou destino bloqueia o envio até alguém liberar de novo.</div>
+          </div>
+        ) : null}
         <div className="form-grid">
           <div className="field span-2">
             <span className="field-label">Tipo de rotina</span>
