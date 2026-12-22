@@ -214,7 +214,7 @@ describe("Histórico e Observabilidade de Conversas WhatsApp", () => {
   });
 
   it("suporta Human Takeover (pausar agente), resposta manual do operador e exportação JSON/Markdown", async () => {
-    const { app, runtime, org, sentTexts, getLlmCalls, authHeaders } = await setup();
+    const { app, runtime, store, org, sentTexts, getLlmCalls, authHeaders } = await setup();
 
     // Mensagem inicial para criar a conversa
     await runtime.handleInboundMessage({
@@ -283,6 +283,20 @@ describe("Histórico e Observabilidade de Conversas WhatsApp", () => {
     expect(sentTexts).toHaveLength(2);
     expect(sentTexts[1]!.text).toBe("Oi Carlos! Te ligo em 2 minutos.");
 
+    // A auditoria guarda o contato mascarado; a conversa é achada pelo `conversaId`.
+    const teste = await app.request(`/api/admin/organizacoes/${org.id}/sessoes-waha/fazenda-01/testar-envio`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ destino: "5511999992222", texto: "Teste" }),
+    });
+    expect(teste.status).toBe(200);
+    const trilha = await store.listAuditLogs(org.id, { limit: 1000 });
+    const doContato = trilha.filter((l) => /^(mensagem\.|whatsapp\.teste_envio|whatsapp_conversa\.resposta_operador)/.test(l.eventType));
+    expect(new Set(doContato.map((l) => l.eventType.split(".")[0]))).toEqual(new Set(["mensagem", "whatsapp", "whatsapp_conversa"]));
+    for (const l of doContato) expect(l.payload.chatId, l.eventType).toBe(l.eventType === "whatsapp.teste_envio" ? "***2222" : "***1111");
+    expect(JSON.stringify(doContato.map((l) => l.payload))).not.toMatch(/55119999\d{5}/);
+    expect(doContato.find((l) => l.eventType.endsWith("resposta_operador"))?.payload.conversaId).toBe(conversaId);
+
     // Verifica timeline completa: inbound(1), outbound_agente(2), inbound(3), outbound_operador(4)
     const det = (await (
       await app.request(`/api/admin/organizacoes/${org.id}/whatsapp-conversas/${conversaId}`, { headers: authHeaders })
@@ -313,5 +327,46 @@ describe("Histórico e Observabilidade de Conversas WhatsApp", () => {
     const mdText = await expMd.text();
     expect(mdText).toContain("# Conversa WhatsApp — Carlos Pecuarista");
     expect(mdText).toContain("Oi Carlos! Te ligo em 2 minutos.");
+  });
+
+  it("responder: vale pelo número da Organização ou pelo da Máxima, em conversa que é dela", async () => {
+    const { app, store, org, sentTexts, authHeaders } = await setup();
+    const interna = await store.createOrganizacao({ slug: "interna", nome: "Interna", tipo: "interna" });
+    const outra = await store.createOrganizacao({ slug: "outra", nome: "Outra", tipo: "cliente" });
+    await store.registrarSessaoWaha(interna.id, { sessionName: "numero-interno", riskProfile: "internal", driver: "evolution" });
+    await store.registrarSessaoWaha(outra.id, { sessionName: "numero-b", riskProfile: "farm", driver: "evolution" });
+    await store.registrarGrupoWhatsapp(outra.id, { wahaGroupId: "1203630002@g.us", nome: "Grupo B", sessionId: "numero-interno", todasAreas: true });
+    await store.registrarGrupoWhatsapp(org.id, { wahaGroupId: "1203630001@g.us", nome: "Grupo A", sessionId: "numero-interno", todasAreas: true });
+    const responder = async (sessionName: string, chatId: string) => {
+      const { conversa } = await store.registrarMensagemWhatsapp(org.id, {
+        sessionName,
+        chatId,
+        canal: chatId.endsWith("@g.us") ? "whatsapp_group" : "whatsapp_dm",
+        direcao: "inbound",
+        correlationId: "c",
+        texto: "Mensagem antiga",
+        statusEntrega: "recebida",
+      });
+      const res = await app.request(`/api/admin/organizacoes/${org.id}/whatsapp-conversas/${conversa.id}/responder`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ texto: "Resposta" }),
+      });
+      const mensagens = await store.listMensagensRecentesWhatsapp(org.id, sessionName, chatId);
+      return { status: res.status, corpo: await res.text(), gravadas: mensagens.length };
+    };
+    for (const [sessao, chat, status] of [
+      ["numero-b", "5511999991111@s.whatsapp.net", 409],
+      ["nao-registrado", "5511999991111@s.whatsapp.net", 409],
+      ["fazenda-01", "1203630002@g.us", 404],
+    ] as const) {
+      const r = await responder(sessao, chat);
+      expect(r, `${sessao} ${chat}`).toMatchObject({ status, gravadas: 1 });
+      expect(r.corpo).not.toMatch(/Outra|numero-b/);
+    }
+    expect(sentTexts).toEqual([]);
+    expect((await responder("numero-interno", "5511999991111@s.whatsapp.net")).status).toBe(201);
+    expect((await responder("numero-interno", "1203630001@g.us")).status).toBe(201);
+    expect(sentTexts.map((m) => m.sessionId)).toEqual(["numero-interno", "numero-interno"]);
   });
 });

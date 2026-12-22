@@ -4,9 +4,10 @@
  * situação de cada pessoa, membros e convite, kit sugerido criado em segundo plano, saída dos
  * grupos de quem é desativado, permissões (Nível 4 e CLC) e falhas do provedor (502).
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { InMemoryChannelDriver, InMemoryMessageQueue } from "@maxima/channel-whatsapp";
 import { InMemoryGovernanceStore, type SessaoWahaStatus } from "@maxima/governance-db";
+import { mascararContato } from "@maxima/shared-types";
 import type {
   AreaGrupo,
   AtualizarMembrosResultado,
@@ -101,9 +102,9 @@ interface Harness {
   pendentes: () => number;
 }
 
-async function criarHarness(opcoes: { semNumero?: boolean; status?: SessaoWahaStatus } = {}): Promise<Harness> {
+async function criarHarness(opcoes: { semNumero?: boolean; status?: SessaoWahaStatus; logoUrl?: string } = {}): Promise<Harness> {
   const base = createTestConfig();
-  const config = createTestConfig({ cronTickMs: 0, whatsapp: { ...base.whatsapp, logoUrl: LOGO } });
+  const config = createTestConfig({ cronTickMs: 0, whatsapp: { ...base.whatsapp, logoUrl: opcoes.logoUrl ?? LOGO } });
   const store = new InMemoryGovernanceStore({ vaultKey: config.encryptionKey });
   const fx = await semear(store);
   const driver = new InMemoryChannelDriver({ sessions: config.waha.sessions, botPhone: BOT });
@@ -332,7 +333,7 @@ describe("Admin do WhatsApp — visão geral e configuração", () => {
 
     const audit = await h.store.listAuditLogs(h.fx.agua, { eventType: "whatsapp.grupo_configurado" });
     expect(audit).toHaveLength(1);
-    expect(audit[0]!.payload).toMatchObject({ wahaGroupId: GRUPO_PEC, areas: [area1!.id], nivelNaoCadastrado: 1, por: "Renan (CLC)" });
+    expect(audit[0]!.payload).toMatchObject({ wahaGroupId: mascararContato(GRUPO_PEC), areas: [area1!.id], nivelNaoCadastrado: 1, por: "Renan (CLC)" });
 
     // Mudar a configuração não repete a apresentação.
     const edit = await configurar(h, GRUPO_PEC, { organizationId: h.fx.agua, areas: [area1!.id, area2!.id], unidadeId: h.fx.retiro }, LOGIN.renan);
@@ -429,7 +430,11 @@ describe("Admin do WhatsApp — visão geral e configuração", () => {
 
     const fora = await call(h, "DELETE", orgPath(h.fx.agua, `/whatsapp/grupos/${r.body.id}`), undefined, LOGIN.paula);
     expect(fora.status).toBe(403);
-    const del = await call<{ ok: boolean }>(h, "DELETE", orgPath(h.fx.agua, `/whatsapp/grupos/${r.body.id}`), undefined, LOGIN.renan);
+    // Tirar a configuração exige Nível 4: o CLC com Carteira Nível 2 não tira.
+    const clc = await call(h, "DELETE", orgPath(h.fx.agua, `/whatsapp/grupos/${r.body.id}`), undefined, LOGIN.renan);
+    expect(clc.status).toBe(403);
+    expect(await h.store.findGrupoByWahaGroupId(GRUPO_PEC)).not.toBeNull();
+    const del = await call<{ ok: boolean }>(h, "DELETE", orgPath(h.fx.agua, `/whatsapp/grupos/${r.body.id}`), undefined, LOGIN.marcelo);
     expect(del.body).toEqual({ ok: true });
     expect(await h.store.findGrupoByWahaGroupId(GRUPO_PEC)).toBeNull();
     expect(await h.store.listAuditLogs(h.fx.agua, { eventType: "whatsapp.grupo_configuracao_removida" })).toHaveLength(1);
@@ -497,6 +502,35 @@ describe("Admin do WhatsApp — membros, convite e saída dos grupos", () => {
     expect(s.body.error).toBe("GATEWAY_WHATSAPP_ERRO");
   });
 
+  it("o número do grupo precisa atender a Organização: ações pelo WhatsApp são recusadas e o cadastro continua editável", async () => {
+    const h = await criarHarness();
+    const pec = await configurar(h, GRUPO_PEC, { organizationId: h.fx.agua, todasAreas: true, apresentar: false });
+    await h.store.registrarSessaoWaha(h.fx.luzia, { sessionName: "numero-vizinho", riskProfile: "farm" });
+    await h.store.updateGrupoWhatsapp(h.fx.agua, pec.body.id, { sessionId: "numero-vizinho" });
+    const [antes, leitura] = [h.driver.getGroupOperations().length, vi.spyOn(h.driver, "getGroupParticipants")];
+    const caminho = orgPath(h.fx.agua, `/whatsapp/grupos/${pec.body.id}`);
+    for (const [metodo, rota, corpo] of [
+      ["POST", "/sincronizar", undefined],
+      ["GET", "/convite", undefined],
+      ["POST", "/membros", { adicionar: [TEL.novo] }],
+    ] as const) {
+      const r = await call<{ mensagem: string }>(h, metodo, `${caminho}${rota}`, corpo);
+      expect(r.status, rota).toBe(409);
+      expect(r.body.mensagem, rota).toContain("não atende esta Organização");
+      expect(JSON.stringify(r.body), rota).not.toMatch(/numero-vizinho|Santa Luzia/);
+    }
+    const saida = await call<RemoverDosGruposResultado>(h, "POST", orgPath(h.fx.agua, `/usuarios/${h.fx.users.vitor}/remover-dos-grupos`), {
+      grupos: [{ organizationId: h.fx.agua, grupoId: pec.body.id }],
+    });
+    expect(saida.body).toMatchObject({ removidos: [], falhas: [{ grupoId: pec.body.id, erro: expect.stringContaining("não atende esta Organização") }] });
+    expect(h.driver.getGroupOperations()).toHaveLength(antes);
+    expect(leitura).not.toHaveBeenCalled();
+
+    expect((await call(h, "GET", caminho)).status).toBe(200);
+    expect((await call(h, "PATCH", caminho, { ativo: false })).status).toBe(200);
+    expect((await call(h, "DELETE", caminho)).status).toBe(200);
+  });
+
   it("pessoa desativada: lista os grupos dela e remove onde o número é administrador", async () => {
     const h = await criarHarness();
     const pec = await configurar(h, GRUPO_PEC, { organizationId: h.fx.agua, todasAreas: true, apresentar: false });
@@ -511,7 +545,11 @@ describe("Admin do WhatsApp — membros, convite e saída dos grupos", () => {
     const alvos = { grupos: [{ organizationId: h.fx.agua, grupoId: pec.body.id }, { organizationId: h.fx.agua, grupoId: antigo.body.id }] };
     const semCarteira = await call(h, "POST", orgPath(h.fx.agua, `/usuarios/${h.fx.users.vitor}/remover-dos-grupos`), alvos, LOGIN.paula);
     expect(semCarteira.status).toBe(403);
-    const r = await call<RemoverDosGruposResultado>(h, "POST", orgPath(h.fx.agua, `/usuarios/${h.fx.users.vitor}/remover-dos-grupos`), alvos, LOGIN.renan);
+    // Remover pessoa dos grupos exige Nível 4: o CLC com Carteira Nível 2 não remove.
+    const clc = await call(h, "POST", orgPath(h.fx.agua, `/usuarios/${h.fx.users.vitor}/remover-dos-grupos`), alvos, LOGIN.renan);
+    expect(clc.status).toBe(403);
+    expect(h.driver.getGroupOperations().filter((o) => o.op === "participants")).toHaveLength(0);
+    const r = await call<RemoverDosGruposResultado>(h, "POST", orgPath(h.fx.agua, `/usuarios/${h.fx.users.vitor}/remover-dos-grupos`), alvos, LOGIN.marcelo);
     expect(r.status).toBe(200);
     expect(r.body.removidos).toEqual([{ grupoId: pec.body.id, nome: "Água Chapada · Pecuária" }]);
     expect(r.body.falhas).toHaveLength(1);
@@ -658,6 +696,35 @@ describe("Admin do WhatsApp — kit sugerido", () => {
     expect(kit?.status).toBe("falhou");
     expect(kit?.itens[0]?.erro).toContain("interrompida");
     expect(h.driver.getGroupOperations().filter((o) => o.op === "create")).toHaveLength(criadosAntes);
+  });
+
+  it.each([
+    ["público", LOGO, [LOGO]],
+    ["da própria máquina", "https://127.0.0.1/logo.png", []],
+    ["da rede interna", "https://10.0.0.5/logo.png", []],
+    ["de metadados", "https://169.254.169.254/logo.png", []],
+    ["sem https", "http://cdn.maxima.test/logo.png", []],
+  ])("kit: foto do grupo em endereço %s", async (_caso, logoUrl, fotos) => {
+    const h = await criarHarness({ logoUrl });
+    const trocarFoto = vi.spyOn(h.driver, "updateGroupPicture");
+    const kit = await h.store.criarKitWhatsapp(h.fx.agua, { itens: [itemPendente("AC · Geral")] });
+    await call(h, "GET", "/whatsapp/visao-geral");
+    await h.segundoPlano();
+    // O grupo sai do mesmo jeito; sem endereço público, só fica sem foto.
+    expect((await h.store.getKitWhatsapp(h.fx.agua, kit.id))?.itens).toMatchObject([{ status: "criado", erro: null }]);
+    expect(trocarFoto.mock.calls.map((argumentos) => argumentos[2])).toEqual(fotos);
+  });
+
+  it("quem não pode criar o kit também não o faz andar", async () => {
+    const h = await criarHarness();
+    const parado = await h.store.criarKitWhatsapp(h.fx.agua, { solicitadoPor: "Renan (CLC)", itens: [itemPendente("AC · Geral")] });
+    const negado = await call<{ error: string }>(h, "GET", orgPath(h.fx.agua, `/whatsapp/kits/${parado.id}`), undefined, LOGIN.paula);
+    expect(negado).toMatchObject({ status: 403, body: { error: "NIVEL_INSUFICIENTE" } });
+    expect((await call(h, "GET", "/whatsapp/visao-geral", undefined, LOGIN.paula)).status).toBe(200);
+    expect(h.pendentes()).toBe(0);
+    expect((await call(h, "GET", "/whatsapp/visao-geral", undefined, LOGIN.renan)).status).toBe(200);
+    expect(h.pendentes()).toBe(1);
+    await h.segundoPlano();
   });
 
   it("kit exige o número conectado", async () => {

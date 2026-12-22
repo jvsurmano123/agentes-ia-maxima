@@ -1,4 +1,7 @@
-import type { InboundChannelMessage } from "@maxima/shared-types";
+import { ehUrlDeMidiaPublica, type InboundChannelMessage } from "@maxima/shared-types";
+import type { BuscaDeMidia } from "./conexao-midia.js";
+import { baixarMidiaPublica, lerCorpoLimitado } from "./protecao.js";
+import type { LookupLike } from "./enderecos.js";
 import type { ChannelDriver, DownloadedMedia } from "./types.js";
 
 export type FetchLikeMedia = (input: string, init?: RequestInit) => Promise<Response>;
@@ -7,6 +10,7 @@ const MAX_AUDIO_BYTES = 15 * 1024 * 1024;
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const MAX_DOCUMENT_BYTES = 8 * 1024 * 1024;
 const MAX_TEXT_DOCUMENT_CHARS = 32_000;
+const PRAZO_DOWNLOAD_MS = 30_000;
 
 export interface WhisperTranscriberOptions {
   /** Base URL OpenAI-compatible (ex.: `https://whisper.187-127-1-42.sslip.io/v1`). */
@@ -156,7 +160,8 @@ export interface ProcessedInboundMedia {
 async function resolveMediaBytes(
   driver: ChannelDriver,
   message: InboundChannelMessage,
-  fetchImpl: FetchLikeMedia = (input, init) => fetch(input, init),
+  busca?: BuscaDeMidia,
+  lookup?: LookupLike,
 ): Promise<DownloadedMedia | null> {
   const media = message.media;
   if (!media) return null;
@@ -175,12 +180,16 @@ async function resolveMediaBytes(
     if (downloaded) return downloaded;
   }
 
-  if (media.url && /^https?:\/\//i.test(media.url)) {
-    const res = await fetchImpl(media.url);
-    if (!res.ok) return null;
-    const arrayBuffer = await res.arrayBuffer();
+  // Mídia guardada no próprio provedor já saiu por `downloadMedia`; aqui, só endereço público.
+  if (media.url && ehUrlDeMidiaPublica(media.url)) {
+    const signal = AbortSignal.timeout(PRAZO_DOWNLOAD_MS);
+    const res = await baixarMidiaPublica(media.url, busca, lookup, signal);
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
+      return null;
+    }
     return {
-      buffer: Buffer.from(arrayBuffer),
+      buffer: await lerCorpoLimitado(res, MAX_AUDIO_BYTES, signal),
       mimeType: res.headers.get("content-type") || media.mimeType,
       ...(media.filename ? { filename: media.filename } : {}),
     };
@@ -211,13 +220,16 @@ export async function processInboundMedia(options: {
   driver: ChannelDriver;
   message: InboundChannelMessage;
   transcriber?: AudioTranscriber | null;
-  fetch?: FetchLikeMedia;
+  /** Busca de mídia pública. A padrão liga só nos IPs conferidos. */
+  fetch?: BuscaDeMidia;
+  /** Resolução de nome (testes não acessam a rede). */
+  lookup?: LookupLike;
 }): Promise<ProcessedInboundMedia | null> {
   const { driver, message, transcriber } = options;
   const media = message.media;
   if (!media) return null;
 
-  const downloaded = await resolveMediaBytes(driver, message, options.fetch);
+  const downloaded = await resolveMediaBytes(driver, message, options.fetch, options.lookup);
   if (!downloaded) {
     return {
       extractedText: `[Mídia (${media.kind}, ${media.mimeType}) recebida, mas não foi possível baixar o conteúdo.]`,

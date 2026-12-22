@@ -1,5 +1,6 @@
 export * from "./types.js";
 export * from "./hitl.js";
+export * from "./escopo-servidor.js";
 export * from "./mcp-pool.js";
 export * from "./registry.js";
 export * from "./mapa-capacidades-central-maxima.js";

@@ -9,6 +9,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseEnv } from "node:util";
+import { mascararTexto } from "@maxima/shared-types";
 
 const APP_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -47,10 +48,35 @@ export function loadEnvFiles(
   return out;
 }
 
-/** Remove credenciais de connection strings em mensagens de erro (nunca logar segredos). */
-export function redactSecrets(message: string): string {
+/** O erro do banco repete a consulta, os parâmetros e os valores gravados: fica só o que identifica a falha. */
+function semDadosDoBanco(message: string): string {
   return message
-    .replace(/(postgres(?:ql)?:\/\/)[^\s'"]+/gi, "$1***")
-    .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, "$1***")
-    .replace(/\b(sk-[A-Za-z0-9_-]{6,}|gsk_[A-Za-z0-9]{10,}|AIza[0-9A-Za-z_-]{10,})\b/g, "***");
+    .replace(/Failed query:[\s\S]*/, "Falha na consulta ao banco.")
+    .replace(/(invalid input (?:syntax|value) for [^:]+: )[\s\S]*/i, "$1***")
+    .replace(/(Failing row contains )[\s\S]*/i, "$1***")
+    .replace(/(Key \([^)]*\)=)\(((?=[^)]*\p{L})[^)]*)\)/giu, "$1(***)");
+}
+
+/**
+ * Texto de um erro para log e auditoria, sem segredo, contato nem dado gravado. Erro do banco traz valores em
+ * formatos demais para limpar um a um: com SQLSTATE em qualquer causa, fica só um texto fixo e o código.
+ */
+export function textoDoErro(error: unknown): string {
+  for (let e: unknown = error, i = 0; typeof e === "object" && e !== null && i < 10; e = (e as { cause?: unknown }).cause, i += 1) {
+    const codigo = (e as { code?: unknown }).code;
+    if (typeof codigo === "string" && /^(?=.*\d)[0-9A-Z]{5}$/.test(codigo)) return `Falha na consulta ao banco. [SQLSTATE ${codigo}]`;
+  }
+  return redactSecrets(error instanceof Error ? error.message : String(error));
+}
+
+/** Tira de uma mensagem de erro as credenciais e os contatos do WhatsApp (nunca logar nenhum dos dois). */
+export function redactSecrets(message: string): string {
+  message = semDadosDoBanco(message);
+  // Credenciais primeiro: a máscara de dígitos partiria uma chave no meio.
+  return mascararTexto(
+    message
+      .replace(/(postgres(?:ql)?:\/\/)[^\s'"]+/gi, "$1***")
+      .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, "$1***")
+      .replace(/\b(sk-[A-Za-z0-9_-]{6,}|gsk_[A-Za-z0-9]{10,}|AIza[0-9A-Za-z_-]{10,})\b/g, "***"),
+  );
 }

@@ -223,7 +223,17 @@ export const AcaoPlanoSchema = NovaAcaoPlanoSchema.extend({
   id: z.string().min(1),
   status: StatusAcaoSchema,
   evidencias: z.array(z.object({ descricao: z.string(), em: z.string() })).default([]),
-  cobrancas: z.array(z.object({ em: z.string(), para: z.string(), escalada: z.boolean().default(false) })).default([]),
+  /** `resultado` ausente = enviada. `incerta` = o provedor não confirmou; `falhou` = certamente não saiu. */
+  cobrancas: z
+    .array(
+      z.object({
+        em: z.string(),
+        para: z.string(),
+        escalada: z.boolean().default(false),
+        resultado: z.enum(["falhou", "incerta"]).optional(),
+      }),
+    )
+    .default([]),
   /**
    * Início do ciclo de cobrança atual (ISO). Prazo novo, responsável novo ou reabertura
    * recomeçam a contagem: cobranças anteriores ficam no histórico, mas não levam a escalar.

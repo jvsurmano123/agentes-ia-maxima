@@ -3,7 +3,7 @@
  * Plano de Ação por eventos e cobrança ativa.
  */
 import { randomBytes } from "node:crypto";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { InMemoryGovernanceStore } from "@maxima/governance-db";
 import { lerFichaOrganizacao, type NivelPermissao, type RequestContextData } from "@maxima/shared-types";
 import type { AnyTool } from "@maxima/tool-registry";
@@ -12,14 +12,18 @@ import { getAgentDefinition } from "../hierarchy/catalog.js";
 import { defaultTrainingConfigFor } from "../hierarchy/default-training.js";
 import {
   acoesParaCobrar,
+  atualizarAcao,
   createMetodologiaTools,
+  EnvioNaoAutorizadoError,
   executarCobrancaPlanos,
   listarPlanos,
   NUCLEO_MAXIMA,
   PLANO_ACAO_EVENT_TYPE,
+  registrarCobrancas,
   renderContextoOrganizacao,
   renderIdentidade,
   renderQuemFala,
+  resolverDestinatarios,
   resumoCobranca,
 } from "../metodologia/index.js";
 
@@ -371,6 +375,353 @@ describe("Cobrança ativa", () => {
     );
     expect(d3.enviadas.find((e) => e.escalada)?.grupo).toBeUndefined();
     expect(enviados.slice(-2).map((e) => e.chatId).sort()).toEqual(["120363000000000301@g.us", "5565900000101@s.whatsapp.net"]);
+  });
+
+  describe("uma mensagem por pessoa (SAA-264)", () => {
+    const FONE = { gerente: "5565900000101" };
+    const pessoa = (nome: string, telefone: string, extra: Record<string, unknown> = {}) =>
+      exec("registrar_na_ficha", { tipo: "pessoa", pessoa: { cargo: nome, nome, telefone, reportaA: "Gerente", falaComIa: true, ...extra }, confirmado: true }, gerente());
+    const plano = (titulo: string, acoes: Array<{ oQue: string; quem: string; telefone?: string }>, agentId?: string) =>
+      exec(
+        "registrar_plano_acao",
+        {
+          titulo,
+          problema: "Meta não atingida",
+          acoes: acoes.map(({ oQue, quem, telefone }) => ({ oQue, quem: { nome: quem, ...(telefone ? { telefone } : {}) }, quando: "2026-12-18", prioridade: "media", evidenciaEsperada: "foto" })),
+          confirmado: true,
+          ...(agentId ? { agentId } : {}),
+        },
+        gerente(),
+      );
+    const acoes = (quem: string, n: number, prefixo = "Ação") => Array.from({ length: n }, (_, i) => ({ oQue: `${prefixo} ${i + 1} de ${quem}`, quem }));
+    type Enviada = { chatId: string; text: string };
+    const cobrar = async (agora: Date, extra: { maxPessoas?: number; simular?: boolean } = {}, send?: (m: Enviada) => Promise<void>) => {
+      const enviados: Enviada[] = [];
+      const r = await executarCobrancaPlanos(
+        {
+          store: fx.store,
+          send: async (m) => {
+            await send?.(m);
+            enviados.push({ chatId: m.chatId, text: m.text });
+          },
+        },
+        { organizationId: fx.org, correlationId: "c", userId: "00000000-0000-4000-8000-00000000c120", agentId: "fazenda-pdca-resultado", agora, sessionId: "s", ...extra },
+      );
+      return { r, enviados };
+    };
+    const D = (dia: number) => new Date(`2026-12-${dia}T12:00:00Z`);
+    const listadas = (texto: string) => texto.split("\n").filter((l) => /^\d+\. /.test(l)).map((l) => l.replace(/^\d+\. /, "").split(/,| \(/)[0]);
+
+    beforeEach(async () => {
+      await pessoa("Gerente", FONE.gerente, { reportaA: undefined });
+    });
+
+    it("7 ações: uma mensagem com 5 e 'mais 2'; só as 5 contam como cobradas e as outras abrem a lista seguinte", async () => {
+      await pessoa("Dudu", "5565900000102");
+      await plano("Plano A", acoes("Dudu", 4, "A"));
+      await plano("Plano B", acoes("Dudu", 3, "B"));
+      const { r, enviados } = await cobrar(D(18));
+      expect(enviados).toHaveLength(1);
+      expect(enviados[0]!.chatId).toBe("5565900000102@c.us");
+      const primeira = listadas(enviados[0]!.text);
+      expect(primeira).toHaveLength(5);
+      expect(enviados[0]!.text).toContain("mais 2");
+      expect(r).toMatchObject({ mensagens: 1, pendentes: 7, adiadas: 0 });
+      const cobradas = async () =>
+        (await listarPlanos(fx.store, fx.org)).flatMap((p) => p.acoes.filter((a) => a.cobrancas.length > 0).map((a) => a.oQue)).sort();
+      expect(await cobradas()).toEqual([...primeira].sort());
+
+      const dia2 = listadas((await cobrar(D(19))).enviados[0]!.text);
+      expect(dia2.slice(0, 2).some((a) => primeira.includes(a!))).toBe(false);
+      expect(await cobradas()).toHaveLength(7);
+    });
+
+    it.each([
+      ["0 e DDD", "065900000102"],
+      ["00 e país", "005565900000102"],
+      ["país, 0 e DDD", "55065900000102"],
+      ["DDD sem zeros", "65900000102"],
+    ])("telefone escrito com %s é o mesmo telefone: uma mensagem só", async (_caso, escrito) => {
+      await pessoa("Gerente", FONE.gerente, { reportaA: undefined });
+      await plano("Plano A", [
+        { oQue: "Conferir o cocho", quem: "Beto", telefone: "5565900000102" },
+        { oQue: "Conferir a aguada", quem: "Beto", telefone: escrito },
+      ]);
+      const { enviados } = await cobrar(D(18));
+      expect(enviados.map((e) => e.chatId)).toEqual(["5565900000102@c.us"]);
+      expect(listadas(enviados[0]!.text)).toHaveLength(2);
+    });
+
+    it("telefone de outro país escrito com 00 não recebe o código do Brasil", async () => {
+      await plano("Plano A", [{ oQue: "Conferir o embarque", quem: "Beto", telefone: "00351912345678" }]);
+      expect((await cobrar(D(18))).enviados.map((e) => e.chatId)).toEqual(["351912345678@c.us"]);
+    });
+
+    it("o superior recebe uma mensagem só, com as ações de toda a equipe", async () => {
+      await pessoa("Ana", "5565900000103", { falaComIa: false });
+      await pessoa("Beto", "5565900000104", { falaComIa: false });
+      await plano("Plano A", [...acoes("Ana", 2), ...acoes("Beto", 1)]);
+      const { r, enviados } = await cobrar(D(18));
+      expect(enviados.map((e) => e.chatId)).toEqual([`${FONE.gerente}@c.us`]);
+      expect(listadas(enviados[0]!.text)).toHaveLength(3);
+      expect(enviados[0]!.text).toContain("de Ana");
+      expect(r.enviadas.every((e) => e.escalada && e.para === "Gerente")).toBe(true);
+    });
+
+    it("quem é responsável e superior ao mesmo tempo recebe uma mensagem só, com lugar para a equipe", async () => {
+      await pessoa("Ana", "5565900000103", { falaComIa: false });
+      await plano("Plano A", [...acoes("Gerente", 6), ...acoes("Ana", 3)]);
+      const { enviados } = await cobrar(D(18));
+      expect(enviados).toHaveLength(1);
+      expect(listadas(enviados[0]!.text)).toHaveLength(5);
+      expect(listadas(enviados[0]!.text).filter((a) => a!.includes("Ana"))).toHaveLength(2);
+      expect(enviados[0]!.text).toContain("mais 4");
+    });
+
+    it("12 pessoas: a execução automática cobra 10 e, na seguinte, começa por quem ficou de fora", async () => {
+      const nomes = Array.from({ length: 12 }, (_, i) => `Pessoa${String(i + 1).padStart(2, "0")}`);
+      for (const [i, n] of nomes.entries()) await pessoa(n, `55659000002${String(i).padStart(2, "0")}`, { reportaA: undefined });
+      await plano("Plano A", nomes.slice(0, 6).map((quem) => ({ oQue: `Tarefa de ${quem}`, quem })));
+      await plano("Plano B", nomes.slice(6).map((quem) => ({ oQue: `Tarefa de ${quem}`, quem })));
+      const d1 = await cobrar(D(18), { maxPessoas: 10 });
+      expect(d1.enviados).toHaveLength(10);
+      expect(d1.r.adiadas).toBe(2);
+      const cobrados = new Set(d1.enviados.map((e) => e.chatId));
+      const d2 = await cobrar(D(19), { maxPessoas: 10 });
+      expect(d2.enviados).toHaveLength(10);
+      expect(d2.enviados.slice(0, 2).every((e) => !cobrados.has(e.chatId))).toBe(true);
+      // "Executar agora" não tem limite.
+      expect((await cobrar(D(20))).enviados).toHaveLength(12);
+    });
+
+    it("quem já foi cobrado em datas diferentes: vem primeiro quem está há mais tempo sem cobrança", async () => {
+      // Ordem do cadastro e das ações diferente da ordem das cobranças. A Ana tem a cobrança mais antiga
+      // de todas, mas também a mais recente: vale a última.
+      const cobradaEm: Record<string, number[]> = { Ana: [14, 20], Beto: [18], Caio: [19], Duda: [17] };
+      for (const [i, nome] of Object.keys(cobradaEm).entries()) await pessoa(nome, `556590000030${i}`, { reportaA: undefined });
+      await plano("Plano A", Object.keys(cobradaEm).flatMap((nome) => acoes(nome, 1)));
+      const [p] = await listarPlanos(fx.store, fx.org);
+      const autor = { correlationId: "c", userId: null, agentId: null, nome: "Teste" };
+      for (const a of p!.acoes) {
+        const para = a.quem.nome;
+        for (const dia of cobradaEm[para]!) {
+          await registrarCobrancas(fx.store, fx.org, [{ planoId: p!.id, acaoId: a.id, escalada: false }], { para, resultado: "enviada" }, autor, D(dia));
+        }
+      }
+      const cobrados = async (dia: number, maxPessoas?: number) =>
+        (await cobrar(D(dia), { simular: maxPessoas === undefined, ...(maxPessoas ? { maxPessoas } : {}) })).r.enviadas.map((e) => e.para);
+      expect(await cobrados(21)).toEqual(["Duda", "Beto", "Caio", "Ana"]);
+      // Com limite, a vez roda: quem ficou de fora abre o dia seguinte.
+      expect(await cobrados(21, 2)).toEqual(["Duda", "Beto"]);
+      expect(await cobrados(22, 2)).toEqual(["Caio", "Ana"]);
+    });
+
+    it("simulação monta as mesmas mensagens e não conta como cobrança", async () => {
+      await pessoa("Dudu", "5565900000102");
+      await plano("Plano A", acoes("Dudu", 2));
+      const simulada = await cobrar(D(18), { simular: true });
+      expect((await listarPlanos(fx.store, fx.org)).flatMap((p) => p.acoes.flatMap((a) => a.cobrancas))).toEqual([]);
+      expect((await cobrar(D(18))).enviados).toEqual(simulada.enviados);
+    });
+
+    it("falha de uma pessoa não para as outras; envio não autorizado para tudo", async () => {
+      await pessoa("Dudu", "5565900000102", { reportaA: undefined });
+      await pessoa("Ana", "5565900000103", { reportaA: undefined });
+      await plano("Plano A", [...acoes("Dudu", 2), ...acoes("Ana", 1)]);
+      const { r, enviados } = await cobrar(D(18), {}, async (m) => {
+        if (m.chatId.startsWith("5565900000102")) throw new Error("fora do ar");
+      });
+      expect(enviados.map((e) => e.chatId)).toEqual(["5565900000103@c.us"]);
+      expect(r.falhas).toHaveLength(2);
+      await expect(
+        cobrar(D(19), {}, async () => {
+          throw new EnvioNaoAutorizadoError();
+        }),
+      ).rejects.toThrow(EnvioNaoAutorizadoError);
+    });
+
+    it("o mesmo celular com e sem o 9º dígito é uma pessoa só: uma mensagem com tudo", async () => {
+      await plano("Plano A", acoes("Beto", 1, "A").map((a) => ({ ...a, telefone: "5562999990000" })));
+      await plano("Plano B", acoes("Beto", 1, "B").map((a) => ({ ...a, telefone: "556299990000" })));
+      const { r, enviados } = await cobrar(D(18));
+      expect(enviados).toHaveLength(1);
+      expect(r.enviadas).toHaveLength(2);
+      expect((await cobrar(D(18))).enviados).toEqual([]);
+    });
+
+    it("quem foi desativado não recebe, mesmo anotado sem o 9º dígito", async () => {
+      const u = await fx.store.createUsuario(fx.org, { nome: "Outro Nome", telefoneWhatsapp: "5562999990001" });
+      await fx.store.updateUsuario(fx.org, u.id, { ativo: false });
+      await plano("Plano A", acoes("Beto", 1).map((a) => ({ ...a, telefone: "556299990001" })));
+      expect((await cobrar(D(18))).enviados).toEqual([]);
+    });
+
+    describe("cobrança nunca se repete no mesmo dia", () => {
+      type Envio = (m: Enviada, antesDeSair: () => Promise<void>) => Promise<void>;
+      const executar = (agora: Date, send: Envio, extra: { haTempo?: () => boolean; maxPessoas?: number } = {}) => {
+        const { haTempo, ...entrada } = extra;
+        return executarCobrancaPlanos(
+          { store: fx.store, send, ...(haTempo ? { haTempo } : {}) },
+          { organizationId: fx.org, correlationId: "c", userId: "00000000-0000-4000-8000-00000000c120", agentId: "fazenda-pdca-resultado", agora, sessionId: "s", ...entrada },
+        );
+      };
+      const cobrancas = async () => (await listarPlanos(fx.store, fx.org)).flatMap((p) => p.acoes.flatMap((a) => a.cobrancas));
+      const erroHttp = (status: number) => Object.assign(new Error(`provedor respondeu ${status}`), { status });
+      const falhar =
+        (erro: Error): Envio =>
+        async (_m, antesDeSair) => {
+          await antesDeSair();
+          throw erro;
+        };
+      const naoEnviar: Envio = async () => {
+        throw new Error("não deveria enviar");
+      };
+
+      it("o registro existe antes da mensagem sair: um evento por plano com todas as ações dele", async () => {
+        await pessoa("Dudu", "5565900000102");
+        await plano("Plano A", acoes("Dudu", 2, "A"));
+        await plano("Plano B", acoes("Dudu", 2, "B"));
+        let naHora = -1;
+        await executar(D(18), async (_m, antesDeSair) => {
+          await antesDeSair();
+          naHora = (await cobrancas()).length;
+        });
+        expect(naHora).toBe(4);
+        expect(await cobrancas()).toHaveLength(4);
+        const tipos = (await fx.store.listAuditLogs(fx.org, { eventType: "plano_acao.evento" })).map((l) => l.payload.tipo);
+        expect(tipos.filter((t) => t === "cobranca_registrada")).toHaveLength(2);
+      });
+
+      it("sem conseguir registrar, a mensagem não sai", async () => {
+        await pessoa("Dudu", "5565900000102");
+        await plano("Plano A", acoes("Dudu", 1));
+        let saiu = false;
+        const gravar = vi.spyOn(fx.store, "appendAuditLog").mockRejectedValueOnce(new Error("banco fora"));
+        const r = await executar(D(18), async (_m, antesDeSair) => {
+          await antesDeSair();
+          saiu = true;
+        });
+        gravar.mockRestore();
+        expect([saiu, r.mensagens, r.falhas.length]).toEqual([false, 0, 1]);
+      });
+
+      it("resposta perdida fica como incerta: não repete hoje, volta amanhã e não conta para escalar", async () => {
+        await pessoa("Dudu", "5565900000102");
+        await plano("Plano A", acoes("Dudu", 1));
+        for (const [dia, erro] of [[18, new Error("tempo esgotado")], [19, erroHttp(502)], [20, erroHttp(408)], [21, erroHttp(400)]] as const) {
+          const r = await executar(D(dia), falhar(erro));
+          expect(r.falhas).toMatchObject([{ incerta: true }]);
+          expect(resumoCobranca(r)).toContain("sem confirmação");
+          expect((await executar(D(dia), naoEnviar)).pendentes).toBe(0);
+        }
+        expect((await cobrancas()).map((c) => c.resultado)).toEqual(["incerta", "incerta", "incerta", "incerta"]);
+        const d5 = await cobrar(D(22));
+        expect(d5.r.enviadas).toMatchObject([{ para: "Dudu", escalada: false }]);
+      });
+
+      it.each([
+        ["chave recusada pelo provedor", erroHttp(401)],
+        ["instância inexistente", erroHttp(404)],
+        ["provedor fora do ar", new TypeError("fetch failed", { cause: Object.assign(new Error("recusada"), { code: "ECONNREFUSED" }) })],
+      ])("%s: certamente não saiu, então dá para tentar de novo no mesmo dia", async (_caso, erro) => {
+        await pessoa("Dudu", "5565900000102");
+        await plano("Plano A", acoes("Dudu", 1));
+        const r = await executar(D(18), falhar(erro));
+        expect(r.falhas).toEqual([expect.not.objectContaining({ incerta: true })]);
+        expect((await cobrar(D(18))).enviados).toHaveLength(1);
+        expect((await cobrancas()).map((c) => c.resultado)).toEqual([undefined]);
+      });
+
+      it("número com defeito não segura a vez dos outros", async () => {
+        for (const [n, fone] of [["Dudu", "5565900000102"], ["Ana", "5565900000103"]] as const) await pessoa(n, fone, { reportaA: undefined });
+        await plano("Plano A", [...acoes("Dudu", 1), ...acoes("Ana", 1)]);
+        await executar(D(18), falhar(erroHttp(400)), { maxPessoas: 1 });
+        const { enviados } = await cobrar(D(19), { maxPessoas: 1 });
+        expect(enviados.map((e) => e.chatId)).toEqual(["5565900000103@c.us"]);
+      });
+
+      it("acabou o tempo: para antes da próxima pessoa e o resto abre a execução seguinte", async () => {
+        for (const [n, fone] of [["Dudu", "5565900000102"], ["Ana", "5565900000103"]] as const) await pessoa(n, fone, { reportaA: undefined });
+        await plano("Plano A", [...acoes("Dudu", 1), ...acoes("Ana", 1)]);
+        const chats: string[] = [];
+        const send: Envio = async (m) => void chats.push(m.chatId);
+        const r = await executar(D(18), send, { haTempo: () => chats.length === 0 });
+        expect(r).toMatchObject({ mensagens: 1, adiadas: 1 });
+        await executar(D(19), send, { maxPessoas: 1 });
+        expect(new Set(chats).size).toBe(2);
+      });
+
+      it("ação concluída ou repassada durante a execução sai da mensagem", async () => {
+        for (const [n, fone] of [["Bia", "5565900000182"], ["Ana", "5565900000183"], ["Caio", "5565900000184"]] as const) await pessoa(n, fone, { reportaA: undefined });
+        await plano("Plano A", [...acoes("Ana", 1), ...acoes("Bia", 3)]);
+        const [p] = await listarPlanos(fx.store, fx.org);
+        const daBia = p!.acoes.filter((a) => a.quem.nome === "Bia").map((a) => a.id);
+        const autor = { correlationId: "c", userId: null, agentId: null, nome: "Teste" };
+        const enviados: Enviada[] = [];
+        await executar(D(18), async (m, antesDeSair) => {
+          await antesDeSair();
+          enviados.push(m);
+          if (enviados.length > 1) return;
+          await atualizarAcao(fx.store, fx.org, p!.id, daBia[0]!, { status: "concluida" }, autor, D(18));
+          await atualizarAcao(fx.store, fx.org, p!.id, daBia[1]!, { quem: { nome: "Caio" } }, autor, D(18));
+        });
+        expect(enviados.map((m) => m.chatId)).toEqual(["5565900000183@c.us", "5565900000182@c.us"]);
+        expect(enviados[1]!.text).toContain("Ação 3 de Bia");
+        expect(enviados[1]!.text).not.toMatch(/Ação [12] de Bia/);
+      });
+
+      it("o mesmo telefone com e sem o 55 é uma pessoa; dois ativos com o mesmo nome não recebem no palpite", async () => {
+        await pessoa("Bia", "5565900000182", { reportaA: undefined });
+        await exec(
+          "registrar_plano_acao",
+          {
+            titulo: "Plano A",
+            problema: "Meta não atingida",
+            acoes: ["5565900000182", "65900000182"].map((telefone, i) => ({ oQue: `Ação ${i + 1} de Bia`, quem: { nome: "Bia", telefone }, quando: "2026-12-18", prioridade: "media" })),
+            confirmado: true,
+          },
+          gerente(),
+        );
+        expect((await cobrar(D(18))).enviados.map((e) => e.chatId)).toEqual(["5565900000182@c.us"]);
+        for (const telefoneWhatsapp of ["5565900000191", "5565900000192"]) await fx.store.createUsuario(fx.org, { nome: "João Silva", telefoneWhatsapp });
+        const [homonimo] = acoesParaCobrar(await listarPlanos(fx.store, fx.org), "2026-12-19");
+        const item = { ...homonimo!, acao: { ...homonimo!.acao, quem: { nome: "João Silva" } } };
+        const usuarios = await fx.store.listUsuarios(fx.org);
+        expect(resolverDestinatarios(item, null, usuarios).responsavel).toBeNull();
+        const comId = { ...item, acao: { ...item.acao, quem: { nome: "João Silva", usuarioId: usuarios.find((u) => u.telefoneWhatsapp.endsWith("192"))!.id } } };
+        expect(resolverDestinatarios(comId, null, usuarios).responsavel?.telefone).toBe("5565900000192");
+      });
+
+      it("quem foi desativado não recebe, nem se isso acontecer durante a execução", async () => {
+        const [bia, ana] = await Promise.all(
+          [["Bia", "5565900000182"], ["Ana", "5565900000183"]].map(([nome, telefoneWhatsapp]) => fx.store.createUsuario(fx.org, { nome: nome!, telefoneWhatsapp: telefoneWhatsapp! })),
+        );
+        for (const [n, fone] of [["Bia", "5565900000182"], ["Ana", "5565900000183"]] as const) await pessoa(n, fone, { reportaA: undefined });
+        await plano("Plano A", [...acoes("Bia", 1), ...acoes("Ana", 1)]);
+        const chats: string[] = [];
+        const r = await executar(D(18), async (m) => {
+          chats.push(m.chatId);
+          await fx.store.updateUsuario(fx.org, (m.chatId.startsWith("5565900000182") ? ana : bia)!.id, { ativo: false });
+        });
+        expect(chats).toHaveLength(1);
+        expect(r).toMatchObject({ dispensadas: 1, falhas: [] });
+        const seguinte = await executar(D(19), async (m) => void chats.push(m.chatId));
+        expect(seguinte.semContato).toHaveLength(1);
+        expect(new Set(chats).size).toBe(1);
+      });
+    });
+
+    it("quem o porteiro não deixa receber sai antes do limite de pessoas", async () => {
+      await pessoa("Dudu", "5565900000102", { reportaA: undefined });
+      await pessoa("Ana", "5565900000103", { reportaA: undefined });
+      await plano("Plano A", [...acoes("Dudu", 1), ...acoes("Ana", 1)]);
+      const enviados: string[] = [];
+      await executarCobrancaPlanos(
+        { store: fx.store, send: async (m) => void enviados.push(m.chatId), podeReceber: async (c) => c.nome !== "Dudu" },
+        { organizationId: fx.org, correlationId: "c", userId: "00000000-0000-4000-8000-00000000c120", agentId: "fazenda-pdca-resultado", agora: D(18), sessionId: "s", maxPessoas: 1 },
+      );
+      expect(enviados).toEqual(["5565900000103@c.us"]);
+    });
   });
 
   it("quem não conversa com a IA é cobrado via o superior", async () => {

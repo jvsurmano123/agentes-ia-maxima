@@ -1,4 +1,5 @@
 import { readdirSync, readFileSync } from "node:fs";
+import { ehChatDeGrupo } from "@maxima/shared-types";
 import { expect, it } from "vitest";
 import { CLASSES_DE_ENVIO, HORARIO_PADRAO, LIMITE_TEXTO_CANAL } from "../porteiro/contrato.js";
 import type { ContextoDeEnvio, PedidoDeEnvio } from "../porteiro/contrato.js";
@@ -14,7 +15,7 @@ const PEDIDO: PedidoDeEnvio = {
   sensivel: false, nivelMinimo: 2, chaveIdempotencia: "k1", origem: "rotina:1", correlationId: "c1",
 };
 const CONTEXTO: ContextoDeEnvio = {
-  operadorAutenticado: false, registroAnterior: null, destino: PESSOA, preferencia: null,
+  operadorAutenticado: false, registroAnterior: null, destino: PESSOA, chatEhGrupo: false, preferencia: null,
   horario: HORARIO_PADRAO, enviosNaUltimaHora: 0,
 };
 const decidir = (p: object, c: Contexto, agora = MEIO_DIA) => decidirEnvio({ ...PEDIDO, ...p }, { ...CONTEXTO, ...c }, em(agora));
@@ -95,12 +96,52 @@ it("ordena a fila pela prioridade do §3.7", () => {
   expect(fila).toEqual(["liberacao", "liberacao_relogio", "operador_manual", "aviso_sistema", "cobranca", "follow_up", "rotina"]);
 });
 
+const conversaDe = (chatId: string): Contexto => ({ ...operador, destino: { tipo: "conversa", ativo: true }, chatEhGrupo: ehChatDeGrupo(chatId) });
+const testeDe = (chatId: string): Contexto => ({ ...operador, destino: { tipo: "teste", ativo: true }, chatEhGrupo: ehChatDeGrupo(chatId) });
+const testeEm = (chatId: string) => ({ ...manual, origem: "admin:whatsapp-teste", destino: { ...teste, chatId }, sensivel: true });
+const CHAT_GRUPO = "120363025000111222@g.us";
+const CHAT_PRIVADO = "5565999990000@s.whatsapp.net";
+
+it.each<[string, object, Contexto, object]>([
+  ["conversa de grupo", { ...manual, destino: conversa, sensivel: true }, conversaDe(CHAT_GRUPO), bloqueio("sensivel_em_grupo")],
+  ["conversa privada", { ...manual, destino: conversa, sensivel: true }, conversaDe(CHAT_PRIVADO), ENVIAR],
+  ["conversa de grupo sem conteúdo sensível", { ...manual, destino: conversa }, conversaDe(CHAT_GRUPO), ENVIAR],
+  ["teste em grupo", testeEm(CHAT_GRUPO), testeDe(CHAT_GRUPO), bloqueio("sensivel_em_grupo")],
+  ["teste em grupo com contexto errado", testeEm(CHAT_GRUPO), testeDe(CHAT_PRIVADO), bloqueio("sensivel_em_grupo")],
+  ["teste no privado", testeEm(CHAT_PRIVADO), testeDe(CHAT_PRIVADO), ENVIAR],
+  ["pessoa cujo chat é um grupo", { sensivel: true }, { chatEhGrupo: true }, bloqueio("sensivel_em_grupo")],
+  ["pessoa no privado", { sensivel: true }, {}, ENVIAR],
+  ["liberação para pessoa cujo chat é um grupo", { classe: "liberacao" }, { chatEhGrupo: true }, bloqueio("sensivel_em_grupo")],
+  ["grupo com contexto errado", { destino: grupo, sensivel: true }, { ...GRUPO, chatEhGrupo: false }, bloqueio("sensivel_em_grupo")],
+  ["contexto sem a informação", { sensivel: true }, { chatEhGrupo: undefined }, bloqueio("sensivel_em_grupo")],
+])("conteúdo sensível nunca sai em chat de grupo: %s", (_nome, p, c, esperado) => {
+  expect(decidir(p, c)).toEqual(esperado);
+});
+
+it.each(["http://exemplo.com/a.pdf", "https://localhost/a.pdf", "https://169.254.169.254/a", "file:///etc/hosts"])(
+  "anexo fora de https público é conteúdo inválido: %s",
+  (mediaUrl) => {
+    expect(decidir({ conteudo: { texto: "Bom dia", mediaUrl } }, {})).toEqual(bloqueio("conteudo_invalido"));
+    expect(decidir({ conteudo: { texto: "Bom dia", mediaUrl: "https://exemplo.com/arquivo.pdf" } }, {})).toEqual(ENVIAR);
+  },
+);
+
+it("o pacote de contratos usado pelo porteiro só depende do zod", () => {
+  const pasta = new URL("../../../../packages/shared-types/src/", import.meta.url);
+  for (const arquivo of readdirSync(pasta).filter((a) => a.endsWith(".ts"))) {
+    const codigo = readFileSync(new URL(arquivo, pasta), "utf8");
+    const imports = [...codigo.matchAll(/(?:from|import|require)\s*\(?\s*["']([^"']+)["']/g)].map((m) => m[1] ?? "");
+    expect(imports.filter((i) => i !== "zod" && !i.startsWith("./")), arquivo).toEqual([]);
+    expect(codigo, arquivo).not.toMatch(/\bfetch\(|process\.env/);
+  }
+});
+
 it("o módulo não importa banco, canal nem rede", () => {
   const pasta = new URL("../porteiro/", import.meta.url);
   for (const arquivo of readdirSync(pasta)) {
     const codigo = readFileSync(new URL(arquivo, pasta), "utf8");
     const imports = [...codigo.matchAll(/(?:from|import|require)\s*\(?\s*["']([^"']+)["']/g)].map((m) => m[1]);
-    expect(imports.filter((i) => i !== "zod" && i !== "./contrato.js"), arquivo).toEqual([]);
+    expect(imports.filter((i) => i !== "zod" && i !== "./contrato.js" && i !== "@maxima/shared-types"), arquivo).toEqual([]);
     expect(codigo, arquivo).not.toMatch(/\bfetch\(|process\.env|Date\.now|new Date\(\)/);
   }
 });

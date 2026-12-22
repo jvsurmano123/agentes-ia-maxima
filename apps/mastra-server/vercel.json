@@ -4,8 +4,16 @@
   "regions": ["gru1"],
   "functions": {
     "api/index.js": {
-      "maxDuration": 60,
+      "maxDuration": 300,
       "includeFiles": "../../sops/**"
+    }
+  },
+  "schedules": {
+    "agendador-de-rotinas": {
+      "schedule": "*/15 7-20 * * *",
+      "timezone": "America/Sao_Paulo",
+      "path": "/internal/agendador/tick",
+      "requestMethod": "GET"
     }
   },
   "rewrites": [

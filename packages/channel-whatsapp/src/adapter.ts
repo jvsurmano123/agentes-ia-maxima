@@ -1,8 +1,11 @@
-import type {
-  InboundChannelMessage,
-  OutboundChannelMessage,
-  SessionRiskProfile,
+import {
+  exigirUrlDeMidiaPublica,
+  mascararTexto,
+  type InboundChannelMessage,
+  type OutboundChannelMessage,
+  type SessionRiskProfile,
 } from "@maxima/shared-types";
+import { mascararErro } from "./protecao.js";
 import {
   EXPLICIT_POP_COMMAND_PATTERN,
   PacingPolicy,
@@ -204,7 +207,7 @@ export class WhatsAppChannelAdapter {
   private requireRiskProfile(sessionId: string): SessionRiskProfile {
     const riskProfile = this.sessions.get(sessionId);
     if (!riskProfile) {
-      throw new Error(`Unknown WhatsApp session: ${sessionId}`);
+      throw new Error(`Unknown WhatsApp session: ${mascararTexto(sessionId)}`);
     }
     return riskProfile;
   }
@@ -396,18 +399,15 @@ export class WhatsAppChannelAdapter {
   private async deliverOutbound(
     message: OutboundChannelMessage,
   ): Promise<void> {
-    const result = await this.driver.sendMessage(message);
-    this.sentResults.push(result);
+    try {
+      this.sentResults.push(await this.driver.sendMessage(message));
+    } catch (error) {
+      // A fila grava o erro do envio: ele sai daqui sem telefone e com o correlationId.
+      throw mascararErro(error, message.correlationId);
+    }
   }
 
-  /**
-   * Enqueues an outbound message with anti-ban pacing calculated per isolated
-   * session (typing simulation, minimum spacing, and per-minute cap).
-   */
-  async enqueueOutbound(
-    message: OutboundChannelMessage,
-  ): Promise<OutboundEnqueueResult> {
-    const riskProfile = this.requireRiskProfile(message.sessionId);
+  private planSend(message: OutboundChannelMessage, riskProfile: SessionRiskProfile): PacingPlan {
     const now = this.now();
     const existing = this.scheduledBySession.get(message.sessionId) ?? [];
     const activeTimestamps = existing.filter(
@@ -422,6 +422,47 @@ export class WhatsAppChannelAdapter {
     });
     activeTimestamps.push(plan.scheduledAt);
     this.scheduledBySession.set(message.sessionId, activeTimestamps);
+    return plan;
+  }
+
+  /**
+   * Envia fora da fila, uma única tentativa, e só resolve com a resposta do provedor. A fila repete o
+   * envio que falhou, e uma resposta perdida viraria mensagem repetida: rotina agendada usa este caminho.
+   * `antesDeEnviar` roda depois do espaçamento, colado ao envio; se lançar, nada sai.
+   */
+  async sendNow(
+    message: OutboundChannelMessage,
+    options: { antesDeEnviar?: () => Promise<void>; espacar?: boolean } = {},
+  ): Promise<ChannelSendResult> {
+    if (!this.sessions.has(message.sessionId) && this.onEnsureSession) {
+      const discovered = await this.onEnsureSession(message.sessionId);
+      if (discovered) this.registerSession(message.sessionId, discovered);
+    }
+    const riskProfile = this.requireRiskProfile(message.sessionId);
+    if (message.mediaUrl) exigirUrlDeMidiaPublica(message.mediaUrl);
+    const { delayMs } = this.planSend(message, riskProfile);
+    if (options.espacar !== false && delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
+    await options.antesDeEnviar?.();
+    try {
+      const result = await this.driver.sendMessage(message);
+      this.sentResults.push(result);
+      return result;
+    } catch (error) {
+      throw mascararErro(error, message.correlationId);
+    }
+  }
+
+  /**
+   * Enqueues an outbound message with anti-ban pacing calculated per isolated
+   * session (typing simulation, minimum spacing, and per-minute cap).
+   */
+  async enqueueOutbound(
+    message: OutboundChannelMessage,
+  ): Promise<OutboundEnqueueResult> {
+    const riskProfile = this.requireRiskProfile(message.sessionId);
+    // Recusa antes da fila: endereço ruim não melhora com nova tentativa.
+    if (message.mediaUrl) exigirUrlDeMidiaPublica(message.mediaUrl);
+    const plan = this.planSend(message, riskProfile);
 
     const jobId = await this.queue.enqueueOutbound(message, {
       delayMs: plan.delayMs,

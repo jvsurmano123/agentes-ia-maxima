@@ -488,7 +488,7 @@ describe("Equipes por tipo de Organização + Modelo Fazenda (ADR-0012)", () => 
       const ag = await h.store.createAgendamento(h.fx.agua, { agentId: "fazenda-questionador", cronExpr: "0 6 * * *", timezone: "America/Sao_Paulo" });
       await call(h, "DELETE", orgPath(h.fx.agua, "/agentes/fazenda-questionador"));
       const ctx = (await h.runtime.cron.buildCronContext(ag, new Date()))!;
-      await expect(h.runtime.runScheduledJob({ agendamento: ag, requestContext: ctx, firedAt: new Date(), origem: "manual" })).rejects.toMatchObject({
+      await expect(h.runtime.runScheduledJob({ agendamento: ag, requestContext: ctx, firedAt: new Date(), origem: "manual", modo: "real", autorizarEnvio: async () => true })).rejects.toMatchObject({
         code: "NAO_ENCONTRADO",
       });
     });
@@ -527,6 +527,24 @@ describe("Equipes por tipo de Organização + Modelo Fazenda (ADR-0012)", () => 
       const r = await simulate(h, { senderPhone: PHONES.marcelo, text: "Crie um agente novo para a área de compras" });
       expect(r.routing).toMatchObject({ architect: true });
       expect(await h.store.listPedidosAgente(h.fx.agua)).toHaveLength(0);
+    });
+
+    it("aviso do pedido: só pelo número que atende a Organização e no grupo que ainda é dela", async () => {
+      await h.store.registrarSessaoWaha(h.fx.luzia, { sessionName: "numero-luzia", riskProfile: "farm" });
+      const avisar = async (chatId: string) => {
+        const p = await h.store.criarPedidoAgente(h.fx.agua, { descricao: "Agente para controle de vacinas", canal: "whatsapp_group", chatId, solicitanteTelefone: PHONES.vitor });
+        const r = await call(h, "PUT", orgPath(h.fx.agua, `/pedidos-agente/${p.id}`), { status: "recusado", motivo: "Já existe um agente para isso." }, LOGIN.marcelo);
+        return AtualizarPedidoAgenteResponseSchema.parse(r.body);
+      };
+      const antes = h.driver.getSentMessages().length;
+      await h.store.registrarGrupoWhatsapp(h.fx.agua, { wahaGroupId: "1203630001@g.us", nome: "Grupo A", sessionId: "numero-luzia", todasAreas: true });
+      const pelaSessao = await avisar("1203630001@g.us");
+      expect(pelaSessao).toMatchObject({ aviso: "pendente", avisoMotivo: expect.stringContaining("Grupo A") });
+      expect(h.driver.getSentMessages()).toHaveLength(antes);
+
+      await h.store.registrarGrupoWhatsapp(h.fx.luzia, { wahaGroupId: "1203630002@g.us", nome: "Grupo B", sessionId: "numero-luzia", todasAreas: true });
+      await avisar("1203630002@g.us");
+      expect(h.driver.getSentMessages().slice(antes).filter((m) => m.chatId === "1203630002@g.us")).toEqual([]);
     });
 
     it("fila: Novo → Em análise → Atendido (aviso enviado pelo Max) e Recusado exige motivo", async () => {

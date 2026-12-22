@@ -43,6 +43,42 @@ Chaves, endpoints e modelos de IA são configurados no Admin, em **Ferramentas &
 3. Se houver migration nova no `governance-db`, rode `pnpm db:migrate` contra o banco de produção antes de publicar a API.
 4. Se algum id de agente mudou ou saiu do catálogo, confira as rotinas e os POPs das Organizações que apontam para ele.
 5. Ajustes de agente gravados no formato antigo (cópia completa, antes da `0008` e do ADR-0012) precisam ser reduzidos ao que difere da camada de cima. Rode a prévia `pnpm --filter @maxima/mastra-server normalizar-overrides` com o `DATABASE_URL` de produção; conferida a prévia, rode de novo com `--aplicar`. O script audita cada registro (`agente.ajuste_normalizado`) e, rodado de novo, não muda nada.
+6. **Integrações externas:** levante as concessões ativas (REST e MCP) que usam fazenda, propriedade, empresa, filial, produtor, cliente, Organização ou tenant, também com o nome colado (`codfilial`, `idempresa`), e preencha o escopo de cada uma, como em [Escopo das integrações](#escopo-das-integrações). Sem ele, a ferramenta responde `ESCOPO_NAO_RESOLVIDO` e nada é enviado.
+7. **Quem atende conversas** de um cliente tem Carteira de Nível 2 ou mais naquela Organização, ou Papel interno irrestrito (Toda a Organização) de Nível 4. Papel interno de Nível 2 ou 3, sozinho, só atende as conversas da própria Máxima. A mesma regra vale para ler as conversas no Admin. Confira as Carteiras antes de publicar, para ninguém perder o atendimento ([ADR-0023](adr/0023-autorizacao-por-nivel-no-admin.md)).
+8. **Quem tem Nível 4** na Máxima e nas Carteiras: confira a lista e tire o que não for mais necessário.
+
+### Escopo das integrações
+
+O modelo não vê nem escolhe a fazenda ou a Organização de uma integração. O valor vem de `config` da concessão:
+
+| Campo de `config` | Para que serve |
+| :--- | :--- |
+| `escopoServidor` | valores fixos, com o nome do campo na integração |
+| `usarIdDaOrganizacao` | `true` só quando a integração usa o mesmo id de Organização do Max: preenche `organization_id`, `tenant_id` e afins |
+| `camposDoModelo` | lista de nomes exatos que parecem escolher a fazenda ou a empresa e não escolhem (`area_da_fazenda`, `cliente_id` de quem compra). Só eles o modelo pode preencher. Aceita `campo` (vale na concessão inteira) ou `ferramenta.campo` (só nela; prefira). `fazenda_id`, `fazenda_atual` e semelhantes não são aceitos aqui |
+| `credencialRestrita` | `true` só quando a credencial já enxerga apenas aquela fazenda; sem isso, ferramenta de SQL ou GraphQL livre não roda (`CREDENCIAL_NAO_RESTRITA`) |
+
+Exemplo fictício:
+
+```json
+{ "escopoServidor": { "fazenda_id": "fazenda-exemplo-001" } }
+```
+
+O valor segue exatamente como foi escrito. Na Central planejada, com PostgREST, a leitura de tabela usa filtro e a função usa o valor puro, por isso a concessão leva os dois:
+
+```json
+{ "escopoServidor": { "fazenda_id": "eq.fazenda-exemplo-001", "p_fazenda_id": "fazenda-exemplo-001" } }
+```
+
+`fazenda_id` atende `/rest/v1/documento_versao`; `p_fazenda_id` atende as funções em `/rest/v1/rpc/`.
+
+Em ferramenta que não recebe nenhum valor de `escopoServidor`, todo identificador que o modelo preenche (`id`, `lote_id`, `codigo`, `cnpj`...) precisa estar em `camposDoModelo`, ou a concessão declara `credencialRestrita`. Em ferramenta que busca fazendas ou Organizações, isso vale para qualquer campo de texto. Também conta o identificador escrito num filtro dentro do texto (`lote_id = 22`, `lote_id.eq.22`). Campo `unidade` com medida (`kg`, `kg/ha`, `R$/@`, `frasco`) segue sem declaração; com outro valor, precisa dela. O texto de uma chamada tem limite de 120 mil caracteres (`TEXTO_LONGO_DEMAIS`).
+
+Campo com nome suspeito e sem valor é recusado com `ESCOPO_NAO_RESOLVIDO`, e a mensagem diz o nome a declarar. Em ferramenta com escopo, campo fora do schema dela é recusado com `CAMPO_NAO_DECLARADO`. O valor de um campo de nome incomum precisa do nome exato em `escopoServidor`.
+
+Para levantar, procure campos como `fazenda_id`, `organization_id` ou `tenant`, ferramentas de fazenda que recebem só `id`, e ferramentas de SQL. Uma concessão atende uma fazenda: para várias, crie uma concessão em cada Organização.
+
+A tela de Concessões mantém o `config`, mas ainda não tem campo para o escopo. Um Nível 4 da Máxima preenche pela API: `GET /api/admin/organizacoes/:orgId/concessoes`, acrescente o campo ao `config` devolvido e envie o `config` **inteiro** em `PUT /api/admin/organizacoes/:orgId/concessoes/:concessaoId`, porque ele substitui o anterior.
 
 ## Publicar
 
@@ -115,6 +151,41 @@ Use `request_rollback` (MCP ou API da Vercel) ou o **Instant Rollback** do paine
 - Depois de um rollback, um deploy novo não assume o domínio sozinho: promova-o com `request_promote`.
 - O rollback não desfaz migration, e o deploy antigo roda com as variáveis de ambiente de quando foi criado.
 - Se o Admin novo depende de rota nova da API, volte o Admin antes da API.
+
+## Rotinas agendadas (ADR-0024)
+
+O agendamento está em `apps/mastra-server/vercel.json` e **nasce ativo no primeiro deploy de produção que o contém**. Quem segura o envio é a trava geral: com `MAXIMA_ROTINAS_MODO` ausente, a chamada responde e não faz nada.
+
+| Variável (projeto da API) | Para que serve | Sem ela |
+| :--- | :--- | :--- |
+| `CRON_SECRET` | segredo aleatório de 32 caracteres ou mais, só do agendador (`openssl rand -hex 32`) | o tick responde 503 e nada dispara |
+| `MAXIMA_ROTINAS_MODO` | `desligado`, `simulacao` ou `real` | vale `desligado` |
+
+Mudar variável na Vercel só vale depois de um novo deploy.
+
+**Ligar a simulação:** migrations aplicadas, `CRON_SECRET` criado, `MAXIMA_ROTINAS_MODO=simulacao` e deploy. No Admin, veja a prévia de cada rotina e libere para simulação. Nada sai.
+
+**Envio real:** só com OK do dono para aquela etapa e com o Porteiro de Envio aplicando na Organização. Sem o Porteiro, `real` funciona como simulação.
+
+**Desligar, do mais rápido ao mais completo:**
+
+1. Bloquear a rotina no Admin: vale já para o próximo envio dela, inclusive no meio de uma execução, automática ou manual.
+2. `vercel schedules disable agendador-de-rotinas`: para todas, sem deploy. Se depois voltar para um deploy anterior ao recurso e publicar de novo, o agendamento nasce ativo outra vez: confira o passo 3.
+3. `MAXIMA_ROTINAS_MODO=desligado` e novo deploy.
+
+Os passos 2 e 3 não alcançam o botão **Executar agora**, que envia de verdade. Bloquear a rotina para um clique em andamento, mas não impede o próximo.
+
+**Conferir:**
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' https://<api>/internal/agendador/tick   # 401 = protegido; 503 = falta o segredo
+```
+
+Cada chamada deixa uma linha `[agendador]` no log com `devidas`, `executadas`, `falhas`, `duracaoMs` e `instanciaNova`. No Admin, em Auditoria, procure `rotina.` e `cron.execucao`.
+
+**Consumo:** são 56 chamadas por dia, 1.736 em 31 dias, de um limite de 5.000 no plano atual. Some a CPU e a memória de todos os projetos da conta na página Usage. Com 50% do limite, avise o Boss; com 75%, use o passo 2.
+
+**Voltar um deploy:** a Vercel restaura o agendamento daquele deploy. Anterior a este recurso, nada dispara sozinho. A migration `0013` pode ficar no banco.
 
 ## Gateway WhatsApp (Evolution API v2 na VPS)
 

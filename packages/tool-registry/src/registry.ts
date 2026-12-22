@@ -13,6 +13,7 @@ import { z } from "zod";
 import { createIngestionTools } from "./adapters/ingestion.js";
 import { createPluggyTools, type PluggyClient } from "./adapters/pluggy.js";
 import { buildAuthMaterial, createRestToolFromGrant, RestAuthSchema } from "./adapters/rest-generic.js";
+import { comEscopoDoServidor, EscopoDaConcessaoSchema } from "./escopo-servidor.js";
 import { withHitlGuard } from "./hitl.js";
 import { fingerprintDefinition, McpClientPool } from "./mcp-pool.js";
 import {
@@ -103,6 +104,7 @@ const McpGrantConfigSchema = z.object({
   /** Tools sempre tratadas como escrita, mesmo anotadas como readOnly. */
   writeTools: z.array(z.string()).default([]),
   acaoIrreversivel: z.record(z.string(), AcaoIrreversivelTipoSchema).default({}),
+  ...EscopoDaConcessaoSchema.shape,
 });
 
 const MOTIVO_MENSAGENS: Record<MotivoIndisponibilidade, string> = {
@@ -620,7 +622,7 @@ export class ToolRegistry {
             { toolId, toolKey: grant.toolKey, acaoIrreversivel: acao, descricaoAcao: `${grant.nome}: ${rawName}` },
             hitl,
           );
-      result.tools[toolId] = finalTool;
+      result.tools[toolId] = comEscopoDoServidor(finalTool, { grant, escopo: config, recurso: rawName, nomesFixos: [...Object.keys(config.headersFromSecrets), ...Object.keys(config.envFromSecrets)] });
       result.meta[toolId] = {
         toolId,
         grantId: grant.id,

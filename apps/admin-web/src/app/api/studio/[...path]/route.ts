@@ -26,10 +26,14 @@ import { adminToken, erroJson, internalBaseUrl } from "../../../../lib/server/ma
 
 export const dynamic = "force-dynamic";
 /** Mesmo teto do mastra-server (`vercel.json`): uma execução ao vivo nunca passa disso. */
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 /** Simulações reais com LLM podem levar dezenas de segundos (até chegarem os cabeçalhos). */
 const UPSTREAM_TIMEOUT_MS = 90_000;
+
+/** Prévia, simulação e "Executar agora" rodam a Rotina inteira antes de responder. */
+const ROTINA_TIMEOUT_MS = 290_000;
+const RODA_ROTINA = /^api\/admin\/organizacoes\/[^/]+\/agendamentos\/[^/]+\/(?:previa|simular|executar)$/;
 
 /** Respostas incrementais repassadas sem buffer (Playground ao vivo). */
 const TIPOS_STREAMING = ["application/x-ndjson", "text/event-stream"] as const;
@@ -48,8 +52,13 @@ const CABECALHOS_REPASSADOS = ["accept", "content-type", "x-organization-id", "x
 /** Perfil do operador só via `/api/auth/me` (que injeta o `authUserId` da sessão, nunca do navegador). */
 const PREFIXOS_BLOQUEADOS = ["api/admin/auth/"] as const;
 
+/** Segmento que a URL resolveria sozinha (`.`, `..`, vazio): o caminho conferido deixaria de ser o chamado. */
+const SEGMENTO_RELATIVO = /^(?:\.|%2e){0,2}$/i;
+
 function caminhoPermitido(caminho: string): boolean {
-  if (caminho.includes("..") || caminho.includes("//")) return false;
+  if (caminho.includes("..") || caminho.split("/").some((segmento) => SEGMENTO_RELATIVO.test(segmento))) return false;
+  // Conferência final com o mesmo leitor de URL do `fetch`: nada pode mudar entre conferir e chamar.
+  if (new URL(`http://mastra.invalid/${caminho}`).pathname !== `/${caminho}`) return false;
   if (PREFIXOS_BLOQUEADOS.some((prefixo) => caminho.startsWith(prefixo))) return false;
   return PREFIXOS_PERMITIDOS.some((prefixo) => caminho === prefixo || caminho.startsWith(prefixo));
 }
@@ -88,7 +97,8 @@ async function encaminhar(request: NextRequest, ctx: { params: Promise<{ path: s
   const corpo = temCorpo ? await request.text() : undefined;
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS);
+  const limiteMs = RODA_ROTINA.test(caminho) ? ROTINA_TIMEOUT_MS : UPSTREAM_TIMEOUT_MS;
+  const timer = setTimeout(() => controller.abort(), limiteMs);
   // Navegador desistiu (botão Parar, aba fechada): cancela o upstream também.
   const sinalCliente = (request as { signal?: AbortSignal }).signal;
   const abortarUpstream = () => controller.abort();
@@ -133,7 +143,7 @@ async function encaminhar(request: NextRequest, ctx: { params: Promise<{ path: s
     const abortado = erro instanceof Error && erro.name === "AbortError";
     const detalhe = erro instanceof Error ? (erro.cause instanceof Error ? erro.cause.message : erro.message) : String(erro);
     return abortado
-      ? erroJson(504, "MASTRA_TIMEOUT", `mastra-server não respondeu em ${UPSTREAM_TIMEOUT_MS / 1000}s.`)
+      ? erroJson(504, "MASTRA_TIMEOUT", `mastra-server não respondeu em ${limiteMs / 1000}s.`)
       : erroJson(502, "MASTRA_INACESSIVEL", `mastra-server inacessível em ${internalBaseUrl()} (${detalhe}).`);
   } finally {
     clearTimeout(timer);

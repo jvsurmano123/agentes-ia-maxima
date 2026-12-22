@@ -99,7 +99,8 @@ interface ResultadoDoPorteiro {
 
 - O destino normal é sempre um **id** (pessoa ou grupo cadastrado). O porteiro descobre a sessão e o chat; quem chama nunca passa telefone solto. As duas exceções são explícitas e só valem para `operador_manual`: `conversa` (Admin responder) e `teste` (Admin testar envio); Zod e a checagem de runtime recusam esses destinos em qualquer outra classe.
 - **`operador_manual` só sai de contexto confiável:** a classe (e os destinos `conversa`/`teste`) só pode ser montada por um helper interno do porteiro chamado pelas rotas do Admin com operador autenticado (`x-operator-id` resolvido na `SAA-95a`, origem `admin:*`); rotina, agente ou workflow não conseguem montar `operador_manual` nem `conversa`/`teste`, e a validação de runtime recusa a classe fora desse contexto.
-- O anexo usa o mesmo campo do canal (`mediaUrl`, `packages/shared-types/src/channel.ts:67`).
+- O anexo usa o mesmo campo do canal (`mediaUrl`, `packages/shared-types/src/channel.ts`) e a mesma regra: só `https` em endereço público (`packages/shared-types/src/midia-publica.ts`). Fora dela, o pedido é `conteudo_invalido`.
+- O servidor baixa o arquivo pela conexão já conferida e manda os bytes ao provedor, que não recebe o endereço. Limites: 5 MB para imagem, 15 MB para áudio, 8 MB para documento, 20 s para baixar.
 - O porteiro **não compõe nem reescreve o texto**. Em `aplicar`, quem chama recebe a `decisaoEfetiva` e segue o §4 (ex.: a Cobrança sobe para o superior cadastrado em caso de bloqueio do responsável, com nova chave). Em `registrar`, quem chama segue o §7. A única composição de texto é a mensagem agrupada de adiados do §5, feita pela rotina de saída da `SAA-123e` com os textos da `SAA-124`/`SAA-126` e entregue como um pedido novo; o porteiro só entrega.
 - A "necessidade de liberação humana" (objetivo da SAA-122, D8) se esgota na classe `liberacao` e no fluxo do ADR-0019; não é um critério separado deste porteiro.
 
@@ -111,7 +112,7 @@ Para na primeira que decidir.
 2. **Idempotência (modo `aplicar`):** mesma Organização e mesma `chaveIdempotencia` com decisão **final** (`enviar` ou `bloquear`) já registrada em `modo=aplicar`: `duplicado`, sem novo envio. Um registro `adiar` em `aplicar` **não** é final: a reavaliação atualiza a mesma linha e não devolve `duplicado`. Linhas `modo=registrar`/`simulado` nunca fecham a chave nem produzem `duplicado` (ver §7); um `duplicado` calculado em `registrar` só vai para o evento de auditoria. Em `aplicar`, a reserva da chave é **atômica antes de entregar ao canal** (`INSERT ... ON CONFLICT` no índice único parcial de `aplicar` + leitura da linha, §9) e a linha tem estado de entrega (`pendente`/`entregue`/`falhou`): só quem reservou entrega, duas chamadas paralelas com a mesma chave não duplicam o envio e falha do canal vira retentativa de entrega, não nova decisão.
 3. **Destino e permissão:**
    - `pessoa`: usuário ativo da Organização (ou da Máxima com Carteira sobre ela), com número cadastrado e nível igual ou maior que `nivelMinimo`. O nível é o efetivo do código atual (`resolverNivelEfetivoCom`, `packages/governance-db/src/repository.ts:804-821`: maior nível entre os papéis; Carteira quando operador interno age sobre Organização cliente). O escopo por Unidade/Centro de Custo do GLOSSARY:28/ADR-0007:3 ainda não é aplicado pelo código: fica como **follow-up obrigatório do RBAC (`SAA-99`) antes do uso real das checagens de nível**, não como parte deste porteiro.
-   - `grupo`: grupo cadastrado e ativo da Organização; `nivelMinimo` não se aplica a grupo (não há nível de pessoa; ver ADR-0015:17). **Conteúdo `sensivel` nunca vai para grupo** (`sensivel_em_grupo`).
+   - `grupo`: grupo cadastrado e ativo da Organização; `nivelMinimo` não se aplica a grupo (não há nível de pessoa; ver ADR-0015:17). **Conteúdo `sensivel` nunca vai para grupo** (`sensivel_em_grupo`). A regra olha o chat que recebe, não o tipo do destino: o contexto traz `chatEhGrupo`, derivado do id do chat (`@g.us`), também para `pessoa`, `conversa` e `teste`.
    - **Pedido de Liberação nunca vai para grupo:** `liberacao` e `liberacao_relogio` com destino `grupo` são bloqueadas aqui, por regra de classe (`sensivel_em_grupo`), independentemente da flag `sensivel` (ADR-0019 §1: "Nada é decidido em grupo").
    - `conversa`: só `operador_manual`, conversa existente da mesma Organização; envia pelo chat/sessão da própria conversa e resolve `usuario_id`/`grupo_id` quando houver (esses campos anuláveis em `packages/governance-db/src/schema.ts:925-929` não bloqueiam).
    - `teste`: só `operador_manual` com origem `admin:whatsapp-teste`, sessão ativa da Organização; o `chatId` é usado só em memória para entregar e nunca é gravado cru (§9).
@@ -225,3 +226,16 @@ Para na primeira que decidir.
 - Origens antigas que hoje mandam para telefone não cadastrado (Cobrança, fallback de Pedidos de Agente) vão bloquear e abrir exceção até o cadastro ser corrigido na `SAA-123c`.
 - Migration aditiva com checagem dupla no Portão 2.
 - Uma regra errada pode calar mensagens; mitigado pelo modo `registrar` e pelo alerta de pico de bloqueios.
+
+## Checklist de seções
+
+- [x] Contexto e problema: seção Contexto.
+- [x] Decisão: §1 a §10.
+- [x] Alternativas consideradas: seção "Alternativas consideradas e descartadas".
+- [x] Consequências e riscos: seção Consequências, com as negativas.
+- [x] Dados/PII: §9; o `chatId` de teste não é gravado e o texto só fica guardado enquanto a mensagem está adiada.
+- [x] Acesso e permissões: §2 e §3; `operador_manual` só nasce das rotas do Admin e o nível é conferido no destino.
+- [x] Retenção e expurgo: §9; o texto é apagado ao sair, bloquear ou expirar. Prazos gerais foram adiados pelo dono.
+- [x] Rollback/reversão: §7; o modo `registrar` não muda o envio, e a tabela é aditiva.
+- [x] Dependências e impacto: §8 e a lista de origens que hoje enviam.
+- [x] Plano de migração/adoção: §10.

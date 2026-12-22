@@ -1,6 +1,7 @@
 import { createTool } from "@mastra/core/tools";
 import { AcaoIrreversivelTipoSchema, ConcessaoModoSchema } from "@maxima/shared-types";
 import { z } from "zod";
+import { comEscopoDoServidor, EscopoDaConcessaoSchema, pareceCampoDeEscopo } from "../escopo-servidor.js";
 import { withHitlGuard } from "../hitl.js";
 import {
   emptyBuildResult,
@@ -40,6 +41,7 @@ import { HttpToolError, httpRequest, resolveFetch } from "./http.js";
  *   (e o executor recusa qualquer outro método em tempo de execução).
  * - Concessão `escrita_hitl`: operações de escrita passam pelo guard de Aprovação Humana
  *   e devolvem `HITL_REQUIRED` sem aprovação válida.
+ * - Fazenda, Organização e tenant vêm do servidor (`escopoServidor`), nunca do modelo.
  * - Segredo referenciado e ausente no cofre ⇒ concessão não exposta (fail-closed).
  */
 
@@ -111,6 +113,7 @@ export const RestGrantConfigSchema = z.object({
   timeoutMs: z.number().int().positive().max(120_000).default(15_000),
   maxResponseChars: z.number().int().positive().max(2_000_000).default(200_000),
   allowInsecureHttp: z.boolean().default(false),
+  ...EscopoDaConcessaoSchema.shape,
   operations: z.array(RestOperationSchema).min(1).optional(),
   // Atalho para concessão de operação única (id = toolKey).
   description: z.string().optional(),
@@ -132,6 +135,34 @@ function paramLocation(name: string, param: RestParam, op: RestOperation): "path
   if (param.in) return param.in;
   if (op.path.includes(`{${name}}`)) return "path";
   return op.method === "GET" || op.method === "DELETE" ? "query" : "body";
+}
+
+/** Trechos que não mudam de quem é o id: `/fazendas/detalhe/{id}`, `/fazendas/por-id/{id}`. */
+const TRECHO_NEUTRO = /^(?:por|by|id|codigo|code|uuid|slug|nome|name|detalhes?|details?|buscar|consultar|get|show|ver|[-_])+$/i;
+
+/** Em `/fazendas/{id}`, o `id` escolhe a fazenda mesmo com nome genérico. */
+function apelidosDeTenant(path: string): Record<string, string> {
+  const apelidos: Record<string, string> = {};
+  const trechos = path.split(/[/?&]/).filter(Boolean);
+  trechos.forEach((trecho, i) => {
+    for (const { 1: nome = "", index } of trecho.matchAll(/\{([^{}]+)\}/g)) {
+      // O dono do id vem colado (`fazenda-{id}`) ou no trecho fixo anterior.
+      const colado = trecho.slice(0, index).replace(/\{[^{}]*\}/g, "").replace(/[^\p{L}\p{N}]+$/u, "");
+      const anterior = trechos.slice(0, i).reverse().find((t) => !TRECHO_NEUTRO.test(t)) ?? "";
+      const recurso = colado && !TRECHO_NEUTRO.test(colado) ? colado : anterior;
+      if (recurso.includes("{") || !pareceCampoDeEscopo(recurso) || pareceCampoDeEscopo(nome)) continue;
+      apelidos[nome] = `${recurso}_${/^(id|uuid)$/i.test(nome) ? "id" : nome}`;
+    }
+  });
+  return apelidos;
+}
+
+/** O que a operação consulta: o último trecho fixo do caminho (`/fazendas?id=`) ou, sem caminho, o id dela. */
+function recursoDaOperacao(op: RestOperation): string {
+  const ultimo = op.path.split(/[/?]/).filter((t) => t && !TRECHO_NEUTRO.test(t)).at(-1) ?? "";
+  if (ultimo.startsWith("{")) return "";
+  const fimDoId = op.id.split(/[_-]|(?<=[a-z])(?=[A-Z])/).at(-1) ?? "";
+  return `${ultimo} ${pareceCampoDeEscopo(fimDoId) ? op.id : ""}`.trim();
 }
 
 function paramToZod(param: RestParam): z.ZodType {
@@ -426,7 +457,15 @@ export function createRestToolFromGrant(options: RestAdapterOptions): AdapterBui
         )
       : raw;
 
-    result.tools[toolId] = tool;
+    result.tools[toolId] = comEscopoDoServidor(tool, {
+      grant,
+      escopo: config,
+      recurso: recursoDaOperacao(op),
+      apelidos: apelidosDeTenant(op.path),
+      camposDeCaminho: Object.entries(op.params).filter(([nome, param]) => paramLocation(nome, param, op) === "path").map(([nome]) => nome),
+      nomes: [op.id],
+      nomesFixos: [...Object.keys(config.headersFromSecrets), ...Object.keys(config.staticHeaders)],
+    });
     result.meta[toolId] = {
       toolId,
       grantId: grant.id,

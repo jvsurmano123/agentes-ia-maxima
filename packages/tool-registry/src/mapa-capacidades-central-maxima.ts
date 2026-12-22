@@ -4,6 +4,7 @@
  * Central. Em sandbox/dry-run leituras resolvem sem execução real e escritas ficam bloqueadas.
  */
 import { z } from "zod";
+import { pareceCampoDeEscopo } from "./escopo-servidor.js";
 
 export const FONTE_CENTRAL_MAXIMA = "central_maxima" as const;
 
@@ -14,6 +15,8 @@ export const ContratoCentralSchema = z.object({
   operacao: z.enum(["leitura", "escrita"]).default("leitura"),
   descricao: z.string().min(10),
   parametros: z.array(z.string().min(1)).default([]),
+  /** Dos `parametros`, os que o servidor resolve; nunca vêm do modelo. */
+  parametrosDoServidor: z.array(z.string().min(1)).default([]),
   resposta: z.string().min(3),
   autenticacao: z.enum(["jwt_da_organizacao", "service_role_do_motor"]),
 });
@@ -27,7 +30,7 @@ export type CapacidadeCentral = {
 };
 
 type Entrada = Omit<CapacidadeCentral, "fonte">;
-const atalho = (metodo: "GET" | "POST", endpoint: string, descricao: string, resposta: string, parametros: string[], autenticacao: ContratoCentral["autenticacao"] = "jwt_da_organizacao", operacao?: "escrita"): ContratoCentral => ({ metodo, endpoint, ...(endpoint.startsWith("/rest/v1/") ? { schema: "central" as const } : {}), ...(operacao ? { operacao } : {}), descricao, parametros, resposta, autenticacao });
+const atalho = (metodo: "GET" | "POST", endpoint: string, descricao: string, resposta: string, parametros: string[], autenticacao: ContratoCentral["autenticacao"] = "jwt_da_organizacao", operacao?: "escrita"): ContratoCentral => ({ metodo, endpoint, ...(endpoint.startsWith("/rest/v1/") ? { schema: "central" as const } : {}), ...(operacao ? { operacao } : {}), descricao, parametros, parametrosDoServidor: parametros.map((p) => p.split("=")[0]!).filter(pareceCampoDeEscopo), resposta, autenticacao });
 const CAPACIDADES: ReadonlyArray<Entrada> = [
   { capacidade: "central_maxima_planejamento", descricao: "Previsto do PDCA: metas e planejamento publicado da fazenda (documentos versionados).", contrato: atalho("GET", "/rest/v1/documento_versao", "Versões publicadas em central.documento_versao com embed documento!inner(tipo) (tipo fica em central.documento).", "documento_versao[] com entrada publicada (previsto do mês/acumulado).", ["fazenda_id=eq.{fazenda_id}", "select=*,documento!inner(tipo,ano)", "documento.tipo=in.(metas,planejamento_alimentar,plano_tatico)", "estado=eq.publicada"]) },
   { capacidade: "central_maxima_indicadores", descricao: "Ocorrido zootécnico consolidado da fazenda (ex.: mortalidade mensal).", contrato: atalho("POST", "/rest/v1/rpc/realizado_das_metas", "RPC central.realizado_das_metas(p_fazenda_id, p_ano).", "{ indicador, mes, valor }[] (mortalidade implementada na Central).", ["p_fazenda_id", "p_ano"]) },

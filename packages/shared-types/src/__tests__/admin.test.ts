@@ -350,6 +350,7 @@ describe("Admin — Rotinas (agendamentos)", () => {
       ativo: true,
       modoEnvio: "bloqueada",
       ultimaExecucaoEm: null,
+      versao: "v1",
     });
     const r = ExecutarAgendamentoResponseSchema.parse({
       ok: true,

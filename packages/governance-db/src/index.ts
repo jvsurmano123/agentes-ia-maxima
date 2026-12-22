@@ -1,5 +1,6 @@
 export * from "./schema.js";
 export * from "./types.js";
+export * from "./rotinas.js";
 export * from "./vault.js";
 export {
   GovernanceError,

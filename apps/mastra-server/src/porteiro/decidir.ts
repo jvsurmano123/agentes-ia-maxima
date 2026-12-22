@@ -1,3 +1,4 @@
+import { ehChatDeGrupo } from "@maxima/shared-types";
 import { CLASSES_DE_ENVIO, PedidoDeEnvioSchema } from "./contrato.js";
 import type { ClasseDeEnvio, ContextoDeEnvio, DecisaoDoPorteiro, HorarioPermitido } from "./contrato.js";
 import type { MotivoBloqueio, PedidoDeEnvio } from "./contrato.js";
@@ -22,7 +23,7 @@ export function decidirEnvio(pedido: PedidoDeEnvio, contexto: ContextoDeEnvio, a
     if (agora.getTime() - anterior.adiadoDesde.getTime() >= VALIDADE_DO_ADIADO_MS) return bloquear("expirado");
   }
 
-  const recusa = recusaDoDestino(pedido, contexto.destino);
+  const recusa = recusaDoDestino(pedido, contexto);
   if (recusa) return bloquear(recusa);
 
   const { horario, preferencia } = contexto;
@@ -46,17 +47,22 @@ export function decidirEnvio(pedido: PedidoDeEnvio, contexto: ContextoDeEnvio, a
 
 const bloquear = (motivo: MotivoBloqueio): DecisaoDoPorteiro => ({ tipo: "bloquear", motivo });
 
-function recusaDoDestino(pedido: PedidoDeEnvio, cadastro: ContextoDeEnvio["destino"]): MotivoBloqueio | null {
+function recusaDoDestino(pedido: PedidoDeEnvio, contexto: ContextoDeEnvio): MotivoBloqueio | null {
   const { classe, destino } = pedido;
+  const cadastro = contexto.destino;
   if (!cadastro || cadastro.tipo !== destino.tipo) return "destino_invalido";
   if (destino.tipo === "teste" && pedido.origem !== "admin:whatsapp-teste") return "destino_invalido";
   if (!cadastro.ativo) return "destino_inativo";
   if (cadastro.tipo === "pessoa") {
     if (!cadastro.temNumero) return "destino_invalido";
-    return cadastro.nivel >= pedido.nivelMinimo ? null : "sem_permissao";
+    if (cadastro.nivel < pedido.nivelMinimo) return "sem_permissao";
   }
   const soPrivado = pedido.sensivel || classe === "liberacao" || classe === "liberacao_relogio";
-  return cadastro.tipo === "grupo" && soPrivado ? "sensivel_em_grupo" : null;
+  // Vale o chat que recebe, não o tipo do destino: conversa e teste também podem ser de grupo.
+  // Contexto sem a informação conta como grupo.
+  const emGrupo =
+    contexto.chatEhGrupo !== false || cadastro.tipo === "grupo" || (destino.tipo === "teste" && ehChatDeGrupo(destino.chatId));
+  return emGrupo && soPrivado ? "sensivel_em_grupo" : null;
 }
 
 /** `null` se a janela está aberta; senão, o próximo instante de abertura no fuso da Organização. */

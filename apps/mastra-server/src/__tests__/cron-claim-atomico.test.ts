@@ -44,10 +44,10 @@ function contrato(nome: string, criarInstancias: () => Promise<[GovernanceStore,
             store,
             listOrganizationIds: () => [org.id],
             modoEnvio: () => "real",
-            // Roda entre a leitura do agendamento e a reivindicação.
-            resolveDefinition: async () => {
+            // Roda uma vez por disparo, entre a leitura do agendamento e a reserva.
+            areaDoAgente: async () => {
               await chegar();
-              return undefined;
+              return "";
             },
             execute: async (job) => {
               execucoes.push(`${job.agendamento.id}@${job.firedAt.toISOString().slice(0, 16)}`);
@@ -56,14 +56,14 @@ function contrato(nome: string, criarInstancias: () => Promise<[GovernanceStore,
           }),
       ) as [CronDispatcher, CronDispatcher];
 
-      const minuto1 = await Promise.all([a.tick(new Date("2026-12-17T09:00:05Z")), b.tick(new Date("2026-12-17T09:00:40Z"))]);
-      expect(execucoes).toEqual([`${ag.id}@2026-12-17T09:00`]);
+      const minuto1 = await Promise.all([a.tick(new Date("2099-12-17T12:00:05Z")), b.tick(new Date("2099-12-17T12:00:40Z"))]);
+      expect(execucoes).toEqual([`${ag.id}@2099-12-17T12:00`]);
       // A instância que perdeu pula sem erro e sem registrar execução.
       expect(minuto1.flat()).toMatchObject([{ agendamentoId: ag.id, ok: true }]);
       expect(await storeA.listAuditLogs(org.id, { eventType: "cron.execucao" })).toHaveLength(1);
 
-      const minuto2 = await Promise.all([a.tick(new Date("2026-12-17T09:01:00Z")), b.tick(new Date("2026-12-17T09:01:00Z"))]);
-      expect(execucoes).toEqual([`${ag.id}@2026-12-17T09:00`, `${ag.id}@2026-12-17T09:01`]);
+      const minuto2 = await Promise.all([a.tick(new Date("2099-12-17T12:01:00Z")), b.tick(new Date("2099-12-17T12:01:00Z"))]);
+      expect(execucoes).toEqual([`${ag.id}@2099-12-17T12:00`, `${ag.id}@2099-12-17T12:01`]);
       expect(minuto2.flat()).toHaveLength(1);
     });
 
@@ -74,10 +74,10 @@ function contrato(nome: string, criarInstancias: () => Promise<[GovernanceStore,
       const ag = await store.createAgendamento(org.id, { agentId: "fazenda-recria-suplementacao", cronExpr: "* * * * *" });
       await store.alterarModoEnvioAgendamento(org.id, ag.id, "real", null);
       const execute = vi.fn(async () => ({ text: "não deveria executar" }));
-      const reivindicar = vi.spyOn(store, "reivindicarExecucaoAgendamento").mockRejectedValueOnce(new Error("banco indisponível"));
+      const reivindicar = vi.spyOn(store, "reservarExecucaoRotina").mockRejectedValueOnce(new Error("banco indisponível"));
       const dispatcher = new CronDispatcher({ store, listOrganizationIds: () => [org.id], modoEnvio: () => "real", execute });
 
-      await dispatcher.tick(new Date("2026-12-17T09:00:05Z")).catch(() => undefined);
+      await dispatcher.tick(new Date("2099-12-17T12:00:05Z")).catch(() => undefined);
       expect(reivindicar).toHaveBeenCalledOnce();
       reivindicar.mockRestore();
       expect(execute).not.toHaveBeenCalled();
@@ -91,14 +91,14 @@ function contrato(nome: string, criarInstancias: () => Promise<[GovernanceStore,
       const ag = await store.createAgendamento(org.id, { agentId: "fazenda-recria-suplementacao", cronExpr: "* * * * *" });
       await store.alterarModoEnvioAgendamento(org.id, ag.id, "real", null);
       const execute = vi.fn(async () => ({ text: "não deveria executar" }));
-      const resolveDefinition = vi.fn(async () => {
+      const areaDoAgente = vi.fn(async () => {
         await outra.alterarModoEnvioAgendamento(org.id, ag.id, modo, null);
-        return undefined;
+        return "";
       });
-      const dispatcher = new CronDispatcher({ store, listOrganizationIds: () => [org.id], modoEnvio: (a) => (a.modoEnvio === "real" ? "real" : "desligado"), resolveDefinition, execute });
+      const dispatcher = new CronDispatcher({ store, listOrganizationIds: () => [org.id], modoEnvio: (a) => (a.modoEnvio === "real" ? "real" : "desligado"), areaDoAgente, execute });
 
-      expect(await dispatcher.tick(new Date("2026-12-17T09:00:05Z"))).toEqual([]);
-      expect(resolveDefinition).toHaveBeenCalledOnce();
+      expect(await dispatcher.tick(new Date("2099-12-17T12:00:05Z"))).toEqual([]);
+      expect(areaDoAgente).toHaveBeenCalledOnce();
       expect(execute).not.toHaveBeenCalled();
       expect((await store.getAgendamento(org.id, ag.id))?.ultimaExecucaoEm).toBeNull();
     });

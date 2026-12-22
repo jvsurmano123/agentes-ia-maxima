@@ -56,7 +56,7 @@ async function buildStudioDefaultContext(): Promise<RequestContextData | null> {
     channelType: "whatsapp_dm",
   });
   if (resolved.ok) return resolved.context;
-  console.warn("[maxima-studio] fallback context:", resolved);
+  console.warn("[maxima-studio] fallback context:", resolved.code);
   return null;
 }
 

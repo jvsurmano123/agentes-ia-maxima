@@ -42,7 +42,7 @@ import {
 } from "../context.js";
 import { AGENT_CATALOG, type MaximaAgentDefinition } from "../hierarchy/catalog.js";
 import { allowedFrontsFor } from "../hierarchy/router.js";
-import { ANTI_CRYSTALLIZATION_INSTRUCTIONS, resolveMemoryScope, type MaximaMemory } from "../memory/memory.js";
+import { ANTI_CRYSTALLIZATION_INSTRUCTIONS, memoriaDescartavel, resolveMemoryScope, type MaximaMemory } from "../memory/memory.js";
 import { roleForAgent, type ModelResolver } from "../models/model-resolver.js";
 import {
   antiHallucinationOutputGuard,
@@ -87,6 +87,21 @@ export interface HierarchyAgents {
 
 /** Aprovações Humanas que liberam UMA execução de escrita (fornecidas pelo servidor, nunca pelo LLM). */
 export const MAXIMA_HITL_APPROVALS_KEY = "maxima__hitlApprovals";
+/** Simulação e prévia de rotina: ferramenta que grava ou age fora do Max responde sem executar. */
+export const MAXIMA_SOMENTE_LEITURA_KEY = "maxima__somenteLeitura";
+/** Ferramentas próprias do Max que só leem. O que não está aqui, nem é cálculo ou leitura concedida, não roda. */
+const LEITURAS_DO_MAX: ReadonlySet<string> = new Set(["consultar_ficha_organizacao", "consultar_planos_acao"]);
+
+export function impedirEscrita(tool: AnyTool): AnyTool {
+  const { id, description, inputSchema } = tool;
+  return createTool({
+    id,
+    description,
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    inputSchema: inputSchema as any,
+    execute: async () => ({ status: "SIMULACAO", mensagem: "Simulação de rotina: esta ação não foi executada e nada foi gravado." }),
+  }) as AnyTool;
+}
 
 /** Ferramentas Determinísticas entregues a TODO especialista (o CHECK do PDCA é universal). */
 export const METODOLOGIA_DETERMINISTIC_TOOL_IDS = ["avaliarDesvioMeta"] as const;
@@ -383,6 +398,13 @@ async function resolveSpecialistToolsUncached(
           : "Ficha e Plano de Ação da Organização",
     );
   }
+  if (requestContext.get(MAXIMA_SOMENTE_LEITURA_KEY) === true) {
+    for (const [id, tool] of Object.entries(tools)) {
+      const concedida = resolved.meta[id];
+      const soLe = concedida ? concedida.operacao === "leitura" : id in deterministic || LEITURAS_DO_MAX.has(id);
+      if (!soLe) tools[id] = impedirEscrita(tool);
+    }
+  }
   const resolution = {
     agentId: def.id,
     organizationId: resolved.organizationId,
@@ -647,6 +669,7 @@ function memoryConfigFor(deps: AgentFactoryDeps) {
   if (!memory) return {};
   return {
     memory: ({ requestContext }: { requestContext: RequestContext }) => {
+      if (requestContext.get(MAXIMA_SOMENTE_LEITURA_KEY) === true) return memoriaDescartavel(getRunState(requestContext) ?? requestContext);
       const ctx = getMaximaContext(requestContext);
       return memory.forScope(ctx ? resolveMemoryScope(ctx).escopo : "pessoa");
     },
@@ -708,7 +731,6 @@ export function buildOrquestrador(
   arquiteto: Agent | null,
 ): Agent {
   const def = spec.def;
-  const memory = deps.memory ?? null;
   const estavel = [
     NUCLEO_MAXIMA,
     ANTI_CRYSTALLIZATION_INSTRUCTIONS,
@@ -737,14 +759,7 @@ export function buildOrquestrador(
       if (arquiteto && !areas && !ctx.naoCadastrado) visible["arquiteto-agentes"] = arquiteto;
       return visible;
     },
-    ...(memory
-      ? {
-          memory: ({ requestContext }: { requestContext: RequestContext }) => {
-            const ctx = getMaximaContext(requestContext);
-            return memory.forScope(ctx ? resolveMemoryScope(ctx).escopo : "pessoa");
-          },
-        }
-      : {}),
+    ...memoryConfigFor(deps),
     inputProcessors: [trailProcessor(def.id), promptInjectionGuard(def.id), carteiraDisambiguationGuard(def.id)],
     outputProcessors: [antiHallucinationOutputGuard(def.id)],
   });
@@ -797,7 +812,10 @@ export function buildArquiteto(deps: AgentFactoryDeps, spec: EffectiveAgentSpec)
     description: `${def.nome}: ${def.descricao}`,
     instructions: async ({ requestContext }) => blocos(estavel, await camadasDinamicas(deps, requestContext, { ficha: false, rota: false })),
     model: modelFor(deps, spec),
-    tools: deps.architectTools ?? {},
+    tools: ({ requestContext }: { requestContext: RequestContext }) =>
+      requestContext.get(MAXIMA_SOMENTE_LEITURA_KEY) === true
+        ? Object.fromEntries(Object.entries(deps.architectTools ?? {}).map(([id, tool]) => [id, impedirEscrita(tool)]))
+        : (deps.architectTools ?? {}),
     ...memoryConfigFor(deps),
     inputProcessors: [trailProcessor(def.id), rbacGuard(def)],
   });

@@ -26,7 +26,7 @@ import { Topbar } from "@/components/Topbar";
 import { ErrorAlert, resumoErro } from "@/components/ErrorAlert";
 import { useOrg } from "@/components/OrgContext";
 import { useToast } from "@/components/Toast";
-import { api } from "@/lib/api";
+import { api, motivoSemAcesso } from "@/lib/api";
 import {
   ROTULOS_ACAO_IRREVERSIVEL,
   ROTULOS_MOTIVO_TELA,
@@ -113,6 +113,7 @@ function TelasVermelhasView() {
 
   const [telas, setTelas] = useState<TelaVermelha[]>([]);
   const [fonte, setFonte] = useState<ApiSource | null>(null);
+  const [semAcesso, setSemAcesso] = useState<string | null>(null);
   const [carregando, setCarregando] = useState(true);
   const [refreshKey, setRefreshKey] = useState(0);
   const [nomesAgentes, setNomesAgentes] = useState<Record<string, string>>({});
@@ -135,6 +136,7 @@ function TelasVermelhasView() {
       if (!ativo) return;
       setTelas(resposta.data);
       setFonte(resposta.source);
+      setSemAcesso(motivoSemAcesso(resposta));
       setSelecionadaId((atual) => {
         if (atual && resposta.data.some((tela) => tela.id === atual)) return atual;
         return (resposta.data.find((tela) => tela.status === "aberta") ?? resposta.data[0])?.id ?? null;
@@ -313,6 +315,12 @@ function TelasVermelhasView() {
           {carregando && telas.length === 0 ? (
             <div className="loading-row">
               <Loader2 size={14} className="spin" /> Carregando Telas Vermelhas…
+            </div>
+          ) : semAcesso ? (
+            <div className="empty" role="alert">
+              <ShieldCheck size={22} />
+              <span className="empty-title">Sem acesso às Telas Vermelhas desta Organização</span>
+              <span>{semAcesso}</span>
             </div>
           ) : telas.length === 0 ? (
             <div className="empty">

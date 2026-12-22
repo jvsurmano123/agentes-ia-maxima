@@ -611,6 +611,8 @@ export async function createCanonicalScenarioFixture(
         "erp_carteira_pedidos",
         "erp_pcp_producao",
       ],
+      // A fazenda consultada na integração vem da concessão, não do modelo.
+      config: { escopoServidor: { targetOrganizationSlug: "fazenda-agua-chapada" } },
       secret: JSON.stringify({ apiKey: "maxima-central-secret" }),
     }),
     erpOb: await store.createConcessao(maxima.id, {
@@ -629,6 +631,8 @@ export async function createCanonicalScenarioFixture(
         "erp_compras_pedidos",
       ],
       config: {
+        // Identifica o produto, não a fazenda: o modelo pode preencher.
+        camposDoModelo: ["produtoCodigo"],
         acaoIrreversivel: {
           emitir_boleto: "emissao_boleto",
           fechar_pedido_compra: "fechamento_compra",

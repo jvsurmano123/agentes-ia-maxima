@@ -8,7 +8,7 @@ import type { InboundMediaAttachment } from "@maxima/channel-whatsapp";
 import type { RequestContextData } from "@maxima/shared-types";
 import { buildMastraRequestContext, type RunState } from "../context.js";
 import { resolveMemoryScope } from "../memory/memory.js";
-import { MAXIMA_HITL_APPROVALS_KEY } from "./factory.js";
+import { MAXIMA_HITL_APPROVALS_KEY, MAXIMA_SOMENTE_LEITURA_KEY } from "./factory.js";
 import type { HitlApproval } from "@maxima/tool-registry";
 
 export interface AgentRunResult {
@@ -46,6 +46,11 @@ export interface RunAgentOptions {
    * mas elas não entram na memória nem passam pelos guardrails do pedido.
    */
   context?: readonly string[];
+  /**
+   * Simulação e prévia: ferramentas só de leitura e rastreio sem entrada nem saída (o texto não
+   * fica gravado em lugar nenhum).
+   */
+  semRastroNemEscrita?: boolean;
 }
 
 type TripwireLike = { reason?: string; processorId?: string; metadata?: unknown } | undefined;
@@ -82,6 +87,7 @@ export async function runAgent(agent: Agent, prompt: string, options: RunAgentOp
     runState: options.runState,
     extra: {
       ...(options.extra ?? {}),
+      ...(options.semRastroNemEscrita ? { [MAXIMA_SOMENTE_LEITURA_KEY]: true } : {}),
       ...(options.hitlApprovals?.length ? { [MAXIMA_HITL_APPROVALS_KEY]: options.hitlApprovals } : {}),
     },
   });
@@ -89,6 +95,7 @@ export async function runAgent(agent: Agent, prompt: string, options: RunAgentOp
   const execOptions = {
     requestContext,
     maxSteps: options.maxSteps ?? 8,
+    ...(options.semRastroNemEscrita ? { tracingOptions: { hideInput: true, hideOutput: true } } : {}),
     ...(options.useMemory ? { memory: { thread: scope.thread, resource: scope.resource } } : {}),
     ...(options.abortSignal ? { abortSignal: options.abortSignal } : {}),
     ...(options.system ? { system: options.system } : {}),

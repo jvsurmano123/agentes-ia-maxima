@@ -108,11 +108,14 @@ import {
   normalizarGrupoWhatsapp,
   normalizarMetricasAuditoria,
   normalizarPapel,
+  normalizarPrevia,
+  normalizarSimulacaoRotina,
   normalizarTesteConexao,
   normalizarUsuario,
   normalizarUsuarioComPapeis,
   registroDe,
 } from "./normalizadores-admin";
+import type { PedidoModoEnvio } from "./rotinas-envio";
 import type {
   AgendamentoResponse,
   AtribuirPapelRequest,
@@ -122,11 +125,14 @@ import type {
   CreatePapelRequest,
   CreateSessaoWahaRequest,
   CreateUsuarioRequest,
+  ExecutarAgendamentoRequest,
   ExecutarAgendamentoResponse,
   McpOAuthStartRequest,
   McpOAuthStartResponse,
   MetricasAuditoriaResponse,
   PapelResponse,
+  PreviaAgendamentoResponse,
+  SimularAgendamentoResponse,
   TestarConexaoResponse,
   UpdateAgendamentoRequest,
   UpdateCarteiraRequest,
@@ -315,6 +321,23 @@ function previewResult<T>(data: T, fallbackReason?: string): ApiResult<T> {
 
 function liveResult<T>(data: T): ApiResult<T> {
   return { data, source: "live" };
+}
+
+/** 403: o servidor respondeu que o operador não pode ler. Lista vazia com o motivo, nunca demonstração. */
+function semAcessoResult<T>(res: Extract<RawResult, { ok: false }>): ApiResult<T[]> | null {
+  if (res.status !== 403) return null;
+  const mensagem = isRecord(res.body) && typeof res.body.mensagem === "string" ? res.body.mensagem : "Seu Nível de Permissão não alcança esta Organização.";
+  return { data: [], source: "live", fallbackReason: mensagem };
+}
+
+/** Motivo do 403 de uma leitura (`null` quando o operador pode ler): sem acesso não é o mesmo que lista vazia. */
+export function motivoSemAcesso(res: ApiResult<unknown>): string | null {
+  return res.source === "live" ? (res.fallbackReason ?? null) : null;
+}
+
+/** Quantas Telas Vermelhas estão abertas; `null` quando o operador não pode lê-las. */
+export function contarTelasAbertas(res: ApiResult<TelaVermelha[]>): number | null {
+  return motivoSemAcesso(res) ? null : res.data.filter((tela) => tela.status === "aberta").length;
 }
 
 /** Camada do Studio na query (`?escopo=modelo_fazenda`); a própria Organização é o padrão (ADR-0012). */
@@ -1287,6 +1310,8 @@ export class AdminApiClient {
   private readonly adminToken: string | null;
   private readonly fetchImpl: FetchLike;
   private readonly timeoutMs: number;
+  /** Prévia, simulação e execução rodam o agente inteiro: o proxy espera 290 s, o navegador um pouco mais. */
+  private readonly timeoutRotinaMs: number;
   private readonly now: () => Date;
 
   constructor(options: ApiClientOptions = {}) {
@@ -1305,12 +1330,13 @@ export class AdminApiClient {
         return fetch(input, init);
       });
     this.timeoutMs = options.timeoutMs ?? 95_000;
+    this.timeoutRotinaMs = options.timeoutMs ?? 295_000;
     this.now = options.now ?? (() => new Date());
   }
 
-  private async rawRequest(path: string, init?: RequestInit): Promise<RawResult> {
+  private async rawRequest(path: string, init?: RequestInit, timeoutMs = this.timeoutMs): Promise<RawResult> {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const headers: Record<string, string> = { Accept: "application/json" };
       if (path.startsWith("/api/") && this.adminToken) {
@@ -1641,7 +1667,7 @@ export class AdminApiClient {
 
   async listTelasVermelhas(orgId: string): Promise<ApiResult<TelaVermelha[]>> {
     const res = await this.rawRequest(`${this.orgPath(orgId)}/telas-vermelhas`);
-    if (!res.ok) return previewResult(getPreviewTelasVermelhas(orgId), res.reason);
+    if (!res.ok) return semAcessoResult<TelaVermelha>(res) ?? previewResult(getPreviewTelasVermelhas(orgId), res.reason);
     const lista = extrairArray<unknown>(res.data, ["telasVermelhas", "telas", "items"]);
     if (!lista) {
       return previewResult(getPreviewTelasVermelhas(orgId), "Resposta sem Telas Vermelhas");
@@ -1729,11 +1755,16 @@ export class AdminApiClient {
     method: "POST" | "PUT" | "PATCH" | "DELETE",
     body: unknown,
     parse: (data: unknown) => T | null,
+    timeoutMs?: number,
   ): Promise<StudioResult<T>> {
-    const res = await this.rawRequest(path, {
-      method,
-      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-    });
+    const res = await this.rawRequest(
+      path,
+      {
+        method,
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      },
+      timeoutMs,
+    );
     if (res.ok) {
       const data = parse(res.data);
       if (data === null) {
@@ -1940,7 +1971,7 @@ export class AdminApiClient {
 
   async listPersonas(orgId: string): Promise<ApiResult<PlaygroundPersona[]>> {
     const res = await this.rawRequest(`${this.orgPath(orgId)}/personas`);
-    if (!res.ok) return previewResult(getPreviewPersonas(orgId), res.reason);
+    if (!res.ok) return semAcessoResult<PlaygroundPersona>(res) ?? previewResult(getPreviewPersonas(orgId), res.reason);
     const lista = extrairArray<unknown>(res.data, ["personas", "usuarios", "items"]);
     if (!lista) return previewResult(getPreviewPersonas(orgId), "Resposta sem personas");
     const personas = lista
@@ -2512,18 +2543,49 @@ export class AdminApiClient {
     );
   }
 
-  /** Execução imediata com LLM real (pode levar dezenas de segundos). */
+  /** Bloquear não pede versão; liberar e simular levam a versão da prévia vista. */
+  mudarModoEnvioAgendamento(
+    orgId: string,
+    agendamentoId: string,
+    pedido: PedidoModoEnvio,
+  ): Promise<StudioResult<AgendamentoResponse | null>> {
+    return this.mutacao(
+      `${this.orgPath(orgId)}/agendamentos/${encodeURIComponent(agendamentoId)}/modo-envio`,
+      "PUT",
+      pedido,
+      (data) => normalizarAgendamento(registroDe(data, ["agendamento", "rotina"])),
+    );
+  }
+
+  /** Monta as mensagens sem enviar. O texto só existe nesta resposta: não guarde em cache nem em log. */
+  previaAgendamento(orgId: string, agendamentoId: string): Promise<StudioResult<PreviaAgendamentoResponse>> {
+    return this.rodarRotina(orgId, agendamentoId, "previa", normalizarPrevia);
+  }
+
+  /** Percorre o caminho inteiro com envio falso e devolve só contagens. */
+  simularAgendamento(orgId: string, agendamentoId: string): Promise<StudioResult<SimularAgendamentoResponse>> {
+    return this.rodarRotina(orgId, agendamentoId, "simular", normalizarSimulacaoRotina);
+  }
+
+  /** Execução imediata: envia de verdade (pode levar minutos). */
   executarAgendamento(
     orgId: string,
     agendamento: AgendamentoResponse,
   ): Promise<StudioResult<ExecutarAgendamentoResponse>> {
     const agoraIso = this.now().toISOString();
-    return this.escrita(
-      `${this.orgPath(orgId)}/agendamentos/${encodeURIComponent(agendamento.id)}/executar`,
-      "POST",
-      undefined,
-      (data) => normalizarExecucao(data, agendamento, agoraIso),
-    );
+    const pedido: ExecutarAgendamentoRequest = { versao: agendamento.versao };
+    return this.rodarRotina(orgId, agendamento.id, "executar", (data) => normalizarExecucao(data, agendamento, agoraIso), pedido);
+  }
+
+  private rodarRotina<T>(
+    orgId: string,
+    agendamentoId: string,
+    acao: "previa" | "simular" | "executar",
+    parse: (data: unknown) => T | null,
+    pedido?: ExecutarAgendamentoRequest,
+  ): Promise<StudioResult<T>> {
+    const path = `${this.orgPath(orgId)}/agendamentos/${encodeURIComponent(agendamentoId)}/${acao}`;
+    return this.escrita(path, "POST", pedido, parse, this.timeoutRotinaMs);
   }
 
   // Auditoria ----------------------------------------------------------------------

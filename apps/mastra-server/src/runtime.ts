@@ -8,7 +8,8 @@
  *   execução (orquestrador → Diretor → Especialista, ou workflow de 3 camadas) →
  *   anti-alucinação → resposta no mesmo chat (grupo ou DM) → audit log.
  */
-import { randomUUID } from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { createHmac, randomUUID } from "node:crypto";
 import { Mastra } from "@mastra/core";
 import type { Agent } from "@mastra/core/agent";
 import { createTool } from "@mastra/core/tools";
@@ -21,6 +22,7 @@ import {
   WahaGowsDriver,
   WhatsAppChannelAdapter,
   formatMarkdownForWhatsApp,
+  mascararErro,
   processInboundMedia,
   splitWhatsAppMessage,
   type AudioTranscriber,
@@ -33,15 +35,22 @@ import {
 import { ALL_DETERMINISTIC_TOOLS } from "@maxima/deterministic-tools";
 import {
   GovernanceError,
+  destinoDependeDaArea,
+  enderecoEscrito,
   InMemoryGovernanceStore,
+  nivelMaximoDosPapeis,
   PostgresGovernanceStore,
   type GovernanceStore,
+  type GrupoWhatsappRecord,
   type ModoEnvioRotina,
   type TelaVermelhaRecord,
 } from "@maxima/governance-db";
 import {
-  DestinoRotinaSchema,
+  lerDestinoRotina,
   ehRotinaCobranca,
+  mascararContato,
+  mascararIdDeMensagem,
+  mascararTexto,
   PlaygroundSimulateRequestSchema,
   type PlaygroundEventoGravado,
   type PlaygroundRunEvent,
@@ -68,7 +77,7 @@ import {
   type HierarchyAgents,
 } from "./agents/factory.js";
 import { loadConfig, assertCrossModelIndependence, type MaximaServerConfig } from "./config.js";
-import { redactSecrets } from "./env.js";
+import { textoDoErro } from "./env.js";
 import {
   agentOrganizationId,
   attachRunEmitter,
@@ -87,7 +96,7 @@ import {
 import { getAgentDefinition, requireAgentDefinition, type MaximaAgentDefinition } from "./hierarchy/catalog.js";
 import { detectIrreversibleAction, requiresCriticalWorkflow, routeDemand } from "./hierarchy/router.js";
 import { createMaximaMemory, hardenMastraStorageFunctions, type MaximaMemory } from "./memory/memory.js";
-import { executarCobrancaPlanos, resumoCobranca } from "./metodologia/index.js";
+import { avisosDeGrupo, EnvioNaoAutorizadoError, executarCobrancaPlanos, MAX_PESSOAS_POR_EXECUCAO, resumoCobranca } from "./metodologia/index.js";
 import { fusoDaOrganizacao } from "./metodologia/plano-acao.js";
 import { CentralIa, rotuloChamada } from "./models/central-ia.js";
 import { createCentralIaModelResolver, type ModelResolver } from "./models/model-resolver.js";
@@ -100,7 +109,15 @@ import {
   resolverEscolhaDesambiguacao,
   PROMPT_INJECTION_REFUSAL,
 } from "./processors/guardrails.js";
-import { CronDispatcher, createFollowUpWorkflow, FOLLOW_UP_WORKFLOW_ID, type CronJobContext } from "./scheduler/cron-dispatcher.js";
+import {
+  CronDispatcher,
+  createFollowUpWorkflow,
+  erroSeguro,
+  FOLLOW_UP_WORKFLOW_ID,
+  type CronJobContext,
+  type CronJobOutput,
+  type MensagemDaRotina,
+} from "./scheduler/cron-dispatcher.js";
 import { modoEfetivo } from "./scheduler/modo-envio.js";
 import {
   ARCHITECT_SANDBOX_WORKFLOW_ID,
@@ -131,6 +148,9 @@ import {
   grupoAtendido,
   JANELA_CONTEXTO_GRUPO_MS,
   grupoDaArea,
+  recusaDoEndereco,
+  recusaDoNumeroDoGrupo,
+  SessaoNaoAtendeError,
   jaRespondeuDesconhecido,
   dadosDoNumeroInformados,
   numeroDaMaxima,
@@ -187,6 +207,19 @@ export interface MaximaRuntimeOptions {
    * rajada (`null`).
    */
   esperaRajadaMs?: number | null;
+  /** Tempo de um ciclo de rotinas depois do qual nenhuma nova começa (função com limite de duração). */
+  limiteCicloRotinasMs?: number;
+  /** Tempo depois do qual nenhum envio de rotina começa, no ciclo e no "Executar agora". */
+  limiteEnvioRotinasMs?: number;
+  /**
+   * Ponto de ligação do porteiro de entrega (Missão 5). Sem ele, nenhuma rotina automática sai como
+   * `real` (ADR-0024 §2).
+   */
+  porteiroDasRotinas?: {
+    aplicando(organizationId: string): boolean | Promise<boolean>;
+    /** Quem não pode receber sai da cobrança antes do limite de pessoas. */
+    podeReceber?(organizationId: string, telefone: string): Promise<boolean>;
+  };
 }
 
 /** Estado do storage do Mastra (workflows suspensos, memória, traces). */
@@ -216,6 +249,29 @@ export type InboundHandlingResult = Omit<PlaygroundSimulateResponse, "routing" |
   routing: RoutingDecision | null;
 };
 
+/** Organização e nível que a persona usa num turno do Playground. `null` = persona sem Organização conhecida. */
+export interface AlvoDoTurno {
+  organizationId: string | null;
+  /** Nível da persona nessa Organização. */
+  nivelPersona: number;
+  correlationId: string;
+}
+
+/** O que o servidor confere e registra num turno do Playground. */
+export interface ControlePlayground {
+  /** Usuário da equipe que simula (`null` em desenvolvimento, sem login). */
+  operadorId: string | null;
+  /**
+   * Chamado com a Organização resolvida pelo próprio turno, antes de usá-la: uma vez por Organização,
+   * e de novo se o turno mudar para outra. Lançar encerra o turno sem executar nada.
+   */
+  autorizar(alvo: AlvoDoTurno): Promise<void>;
+  /** A Organização do turno é definitiva e está autorizada: a partir daqui roda o agente. */
+  aoAutorizar?(): void;
+  /** Texto de um turno já salvo desta conversa (retoma o pedido em outra instância). */
+  textoDoTurno?(correlationId: string): Promise<string | null>;
+}
+
 export interface HandleInboundOptions {
   /** Envia a resposta pelo canal (padrão `true`; o simulador pode desligar). */
   deliver?: boolean;
@@ -236,6 +292,10 @@ export interface HandleInboundOptions {
   onEvent?: RunEventListener;
   /** Cancela a execução do LLM (ex.: cliente do Playground desconectou). */
   abortSignal?: AbortSignal;
+  /** Playground: autorização e origem do turno. */
+  playground?: ControlePlayground;
+  /** Uso interno: id criado na chegada da mensagem, o mesmo dos logs do canal. */
+  correlationId?: string;
   /** Uso interno: chamada num Grupo de Área já registrada na chegada (rajada, ADR-0015). */
   chamadaDoGrupo?: {
     correlationId: string;
@@ -331,7 +391,7 @@ export interface MaximaRuntime {
     rawBody: string,
     auth?: RawWebhookAuth,
   ): Promise<{ result: WebhookProcessResult; backgroundWork?: Promise<void> }>;
-  simulateChat(input: z.input<typeof SimulateChatSchema>): Promise<InboundHandlingResult>;
+  simulateChat(input: z.input<typeof SimulateChatSchema>, controle?: ControlePlayground): Promise<InboundHandlingResult>;
   /**
    * Igual a `simulateChat`, mas emite os eventos ao vivo (`PlaygroundRunEvent`) em `onEvent`.
    * O resultado final (fonte da verdade) só é devolvido após entrega/audit log.
@@ -340,12 +400,15 @@ export interface MaximaRuntime {
     input: z.input<typeof SimulateChatSchema>,
     onEvent: RunEventListener,
     signal?: AbortSignal,
+    controle?: ControlePlayground,
   ): Promise<InboundHandlingResult>;
   runCriticalWorkflow(input: CriticalWorkflowInput): Promise<CriticalRunResult>;
   resumeCriticalWorkflow(input: ResumeCriticalInput): Promise<ResumeCriticalResult>;
   proposeAgent(proposal: ArchitectProposal): Promise<{ runId: string; status: string; result: ArchitectOutput | null; telaVermelhaId: string | null }>;
   activateAgent(input: { organizationId: string; agentId: string; aprovador: { userId: string; organizationId: string }; justificativa?: string }): Promise<ResumeCriticalResult>;
-  runScheduledJob(job: CronJobContext): Promise<{ text: string }>;
+  runScheduledJob(job: CronJobContext): Promise<CronJobOutput>;
+  /** Área atual do agente, como entra na versão da rotina (`""` = sem área). */
+  areaParaRotina(organizationId: string, agentId: string): Promise<string>;
   start(): Promise<void>;
   stop(): Promise<void>;
 }
@@ -358,13 +421,59 @@ export type SimulateChatInput = z.infer<typeof SimulateChatSchema>;
 // Helpers
 // ---------------------------------------------------------------------------
 interface PendingDisambiguation {
-  text: string;
+  /** Pedido que ficou esperando a escolha; `null` quando não foi encontrado. */
+  text: string | null;
+  /** Arquivos do pedido: só na memória desta instância, nunca gravados. */
+  anexos: InboundMediaAttachment[];
+  /** O pedido tinha um arquivo que não está mais disponível. */
+  semArquivo: boolean;
   options: CarteiraEntry[];
   at: number;
 }
 const PENDING_TTL_MS = 30 * 60 * 1000;
+/** Pedido de quem só mandou o arquivo. */
+const PEDIDO_SO_COM_ARQUIVO = "Analise o arquivo enviado e responda de acordo com o contexto da Organização.";
 
-function normalizeInboundText(msg: InboundChannelMessage): string {
+/** Vai como contexto do agente quando a pessoa responde com um pedido novo. */
+const CONTEXTO_ARQUIVO_ANTERIOR =
+  "A pessoa enviou um arquivo antes desta mensagem, que não está disponível aqui. Se o pedido depender dele, peça para enviar de novo.";
+
+/** Turno do Playground em curso: a auditoria e a Tela Vermelha que ele abre levam a origem. */
+const turnoDoPlayground = new AsyncLocalStorage<{ operadorId: string | null }>();
+
+function comOrigemNaAuditoria(base: GovernanceStore): GovernanceStore {
+  return new Proxy(base, {
+    get(alvo, nome) {
+      if (nome === "appendAuditLog") {
+        const appendAuditLog: GovernanceStore["appendAuditLog"] = (organizationId, evento) => {
+          const turno = turnoDoPlayground.getStore();
+          return alvo.appendAuditLog(
+            organizationId,
+            turno ? { ...evento, payload: { ...evento.payload, origem: "playground", operadorId: turno.operadorId } } : evento,
+          );
+        };
+        return appendAuditLog;
+      }
+      if (nome === "abrirTelaVermelha") {
+        const abrirTelaVermelha: GovernanceStore["abrirTelaVermelha"] = (organizationId, tela) => {
+          const turno = turnoDoPlayground.getStore();
+          if (!turno) return alvo.abrirTelaVermelha(organizationId, tela);
+          const payload = typeof tela.payloadExecutor === "object" && tela.payloadExecutor !== null ? tela.payloadExecutor : {};
+          return alvo.abrirTelaVermelha(organizationId, {
+            ...tela,
+            resumo: `[Teste do Playground] ${tela.resumo}`.slice(0, 2000),
+            payloadExecutor: { ...payload, origem: "playground", operadorId: turno.operadorId },
+          });
+        };
+        return abrirTelaVermelha;
+      }
+      const valor: unknown = Reflect.get(alvo, nome, alvo);
+      return typeof valor === "function" ? valor.bind(alvo) : valor;
+    },
+  });
+}
+
+function normalizeInboundText(msg: Pick<InboundChannelMessage, "text">): string {
   // Remove menções (@bot / @5511...) para não poluir o roteamento.
   return msg.text.replace(/@\S+/g, " ").replace(/\s+/g, " ").trim();
 }
@@ -392,11 +501,14 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
   assertCrossModelIndependence(config.models);
 
   // GovernanceStore (única fonte de identidade/permissões; ZERO dado de negócio).
-  const store: GovernanceStore =
+  const storeBase: GovernanceStore =
     options.store ??
     (config.databaseUrl
       ? new PostgresGovernanceStore({ connectionString: config.databaseUrl, vaultKey: config.encryptionKey })
       : new InMemoryGovernanceStore({ vaultKey: config.encryptionKey }));
+  const store = comOrigemNaAuditoria(storeBase);
+  /** Chave das referências da auditoria: a mesma em todas as instâncias. */
+  const chaveDasReferencias = config.encryptionKeyEphemeral ? config.adminToken : config.encryptionKey;
 
   const toolRegistry = options.toolRegistry ?? new ToolRegistry();
   const centralIa =
@@ -442,7 +554,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
         }
       }
     } catch (error) {
-      console.warn(`[maxima] não foi possível carregar as Sessões WAHA do GovernanceStore: ${redactSecrets(error instanceof Error ? error.message : String(error))}`);
+      console.warn(`[maxima] não foi possível carregar as Sessões WAHA do GovernanceStore: ${textoDoErro(error)}`);
     }
   }
 
@@ -591,7 +703,13 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     sessions: config.waha.sessions,
     ...(config.whatsapp.webhookSecret ? { webhookSecret: config.whatsapp.webhookSecret } : {}),
     onInboundMessage: async (msg) => {
-      await atenderMensagem(msg);
+      const correlationId = randomUUID();
+      // A fila grava o erro do trabalho: ele sai daqui mascarado e com o correlationId.
+      await atenderMensagem(msg, correlationId).catch((error: unknown) => {
+        const texto = textoDoErro(error);
+        // O erro do banco traz a mensagem nos campos: a fila recebe só o texto limpo.
+        throw mascararErro(error instanceof Error && texto !== mascararTexto(error.message) ? new Error(texto) : error, correlationId);
+      });
     },
     onEnsureSession: async (sessionId) => {
       const stored = await store.findSessaoWahaByName(sessionId).catch(() => null);
@@ -626,7 +744,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
             payload: {
               sessionName: snapshot.sessionId,
               status: snapshot.status,
-              phoneNumber: persisted.phoneNumber,
+              phoneNumber: persisted.phoneNumber ? mascararContato(persisted.phoneNumber) : null,
             },
           })
           .catch(() => undefined);
@@ -643,8 +761,8 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
             sessionName: alert.sessionId,
             riskProfile: alert.riskProfile,
             status: alert.status,
-            reason: alert.reason,
-            detail: alert.detail,
+            reason: alert.reason ? mascararTexto(alert.reason) : alert.reason,
+            detail: alert.detail ? mascararTexto(alert.detail) : alert.detail,
           },
         })
         .catch(() => undefined);
@@ -692,14 +810,24 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     },
   });
   const architect = createArchitectSandboxWorkflow({ store, knownDeterministicTools: Object.keys(ALL_DETERMINISTIC_TOOLS) });
-  // ADR-0024 §2: até a SAA-177, nenhuma Organização tem o porteiro em `aplicar`, então nada sai como `real`.
-  const modoAutomatico = (rotina: ModoEnvioRotina | null) => modoEfetivo({ geral: config.rotinasModo, rotina, porteiroAplicando: false });
+  // ADR-0024 §2: sem porteiro em `aplicar` na Organização (Missão 5), nada automático sai como `real`.
+  const modoAutomatico = async (organizationId: string, rotina: ModoEnvioRotina | null) =>
+    modoEfetivo({
+      geral: config.rotinasModo,
+      rotina,
+      porteiroAplicando: (await options.porteiroDasRotinas?.aplicando(organizationId)) === true,
+    });
+  /** Área do agente para a versão da rotina: `""` = agente sem área (ou fora da equipe). */
+  const areaParaRotina = async (organizationId: string, agentId: string): Promise<string> => {
+    const def = await agentManager.getDefinition(organizationId, agentId);
+    return (def && areaDoAgente(def)) ?? "";
+  };
   const followUp = createFollowUpWorkflow({
     store,
     now,
-    modoEnvio: () => modoAutomatico(null),
+    modoEnvio: (organizationId) => modoAutomatico(organizationId, null),
     send: async (m) => {
-      await channel.sendMessage({ sessionId: m.sessionId, chatId: m.chatId, text: m.text, correlationId: m.correlationId });
+      await channel.sendNow({ sessionId: m.sessionId, chatId: m.chatId, text: m.text, correlationId: m.correlationId }, { espacar: isRealGateway });
     },
   });
 
@@ -934,7 +1062,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
   }
 
   /** 👍 na mensagem (agradecimento no grupo). Falha no envio não interrompe nada. */
-  async function reagir(msg: InboundChannelMessage, emoji: string): Promise<boolean> {
+  async function reagir(msg: InboundChannelMessage, emoji: string, correlationId: string): Promise<boolean> {
     if (!channelParts.driver.sendReaction) return false;
     try {
       await channelParts.driver.sendReaction(msg.sessionId, {
@@ -945,14 +1073,14 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
       }, emoji);
       return true;
     } catch (err) {
-      console.warn(`[whatsapp] falha ao reagir à mensagem ${msg.messageId}:`, redactSecrets(err instanceof Error ? err.message : String(err)));
+      console.warn(`[whatsapp] falha ao reagir à mensagem ${mascararIdDeMensagem(msg.messageId)} [correlationId=${correlationId}]:`, textoDoErro(err));
       return false;
     }
   }
 
   async function handleInboundMessage(msg: InboundChannelMessage, opts: HandleInboundOptions = {}): Promise<InboundHandlingResult> {
     const startedAt = Date.now();
-    const correlationId = opts.chamadaDoGrupo?.correlationId ?? randomUUID();
+    const correlationId = opts.chamadaDoGrupo?.correlationId ?? opts.correlationId ?? randomUUID();
     const shouldDeliver = opts.deliver !== false;
     const targetAgentId = opts.targetAgentId && opts.targetAgentId !== "orquestrador" ? opts.targetAgentId : "orquestrador";
     const mode: "orquestrador" | "direto" = targetAgentId === "orquestrador" ? "orquestrador" : "direto";
@@ -1020,8 +1148,8 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
         });
       } catch (err) {
         console.warn(
-          `[whatsapp] falha ao salvar mensagem inbound no histórico (${msg.sessionId} → ${chatKey}):`,
-          redactSecrets(err instanceof Error ? err.message : String(err)),
+          `[whatsapp] falha ao salvar mensagem inbound no histórico (${mascararTexto(msg.sessionId)} → ${mascararContato(chatKey)}) [correlationId=${correlationId}]:`,
+          textoDoErro(err),
         );
       }
     };
@@ -1124,8 +1252,8 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
         delivered = entrega.delivered;
         providerMessageIds = entrega.providerMessageIds;
       } catch (err) {
-        deliveryError = redactSecrets(err instanceof Error ? err.message : String(err)).slice(0, 300);
-        console.error(`[whatsapp] falha ao entregar resposta (${msg.sessionId} → ${msg.chatId}):`, deliveryError);
+        deliveryError = textoDoErro(err).slice(0, 300);
+        console.error(`[whatsapp] falha ao entregar resposta (${mascararTexto(msg.sessionId)} → ${mascararContato(msg.chatId)}) [correlationId=${correlationId}]:`, deliveryError);
       }
       const latencyMs = Math.max(0, Date.now() - startedAt);
       const fullResult: InboundHandlingResult = { ...result, delivered, latencyMs };
@@ -1179,8 +1307,8 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
               });
             } catch (err) {
               console.warn(
-                `[whatsapp] falha ao salvar resposta do agente no histórico (${msg.sessionId} → ${chatKey}):`,
-                redactSecrets(err instanceof Error ? err.message : String(err)),
+                `[whatsapp] falha ao salvar resposta do agente no histórico (${mascararTexto(msg.sessionId)} → ${mascararContato(chatKey)}) [correlationId=${correlationId}]:`,
+                textoDoErro(err),
               );
             }
           }
@@ -1194,7 +1322,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
           eventType: `mensagem.${result.status}`,
           payload: {
             canal: msg.isGroup ? "whatsapp_group" : "whatsapp_dm",
-            chatId: msg.chatId,
+            chatId: mascararContato(msg.chatId),
             organizationId: result.organizationId,
             rota: result.routing,
             trilha: result.trail,
@@ -1224,7 +1352,23 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
       ...(msg.senderName ? { senderName: msg.senderName } : {}),
       ...(msg.isGroup ? { wahaGroupId: msg.chatId } : {}),
     });
+    // Playground: a autorização vale para a Organização que ESTE turno resolveu, antes de ler ou gravar nela.
+    const autorizadas = new Map<string | null, number>();
+    const autorizar = async (organizationId: string | null, nivelPersona: number): Promise<void> => {
+      if (!opts.playground || (autorizadas.get(organizationId) ?? -1) >= nivelPersona) return;
+      await opts.playground.autorizar({ organizationId, nivelPersona, correlationId });
+      autorizadas.set(organizationId, nivelPersona);
+    };
+    /** Organização da pessoa e a dos dados: numa Carteira ou num grupo de fazenda, o turno usa as duas. */
+    const autorizarContexto = async (c: RequestContextData): Promise<void> => {
+      const dados = effectiveOrganizationId(c);
+      if (c.naoCadastrado) await autorizar(null, 0);
+      if (dados !== c.organizationId) await autorizar(c.organizationId, nivelMaximoDosPapeis(c.papeis));
+      await autorizar(dados, c.maxNivelPermissao);
+    };
     if (!identity.ok) {
+      // Sem identidade não há nível conhecido: vale o mais alto.
+      await autorizar(null, 4);
       guard("identidade", targetAgentId, identity.code);
       // Grupo não cadastrado, não configurado ou pausado: silêncio (nunca spam em grupos aleatórios).
       const silentGroup =
@@ -1266,6 +1410,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
       return silentGroup ? { ...out, resposta: identity.mensagem } : out;
     }
     let ctx: RequestContextData = identity.context;
+    await autorizarContexto(ctx);
     knownOrgs.add(ctx.organizationId);
     /** Grupo de Área onde a pessoa chamou o Max (`null` no privado). */
     const grupoAtual = msg.isGroup ? identity.grupo : null;
@@ -1314,7 +1459,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
           });
         }
       } catch (mediaErr) {
-        const errDetail = redactSecrets(mediaErr instanceof Error ? mediaErr.message : String(mediaErr)).slice(0, 300);
+        const errDetail = textoDoErro(mediaErr).slice(0, 300);
         await store
           .appendAuditLog(ctx.organizationId, {
             correlationId,
@@ -1356,7 +1501,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
 
     // 1d. Agradecimento no grupo ("valeu, Max"): só a reação 👍, sem LLM.
     if (grupoAtual && !msg.media && ehAgradecimento(msg.text)) {
-      const reagiu = shouldDeliver ? await reagir(msg, REACAO_AGRADECIMENTO) : false;
+      const reagiu = shouldDeliver ? await reagir(msg, REACAO_AGRADECIMENTO, correlationId) : false;
       guard("agradecimento", targetAgentId, reagiu ? "reacao_enviada" : "reacao");
       return finish({
         status: "respondido",
@@ -1408,49 +1553,99 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     // no GovernanceStore para sobreviver entre instâncias Lambda distintas.
     let text = normalizeInboundText(effectiveMsg);
     if (!text && mediaAttachments.length > 0) {
-      text = "Analise o arquivo enviado e responda de acordo com o contexto da Organização.";
+      text = PEDIDO_SO_COM_ARQUIVO;
     }
     if (audiosOuvidos.length > 0) {
       text = [...audiosOuvidos.map((t) => `[Áudio] ${t}`), text].filter(Boolean).join("\n");
     }
-    const pendingKey = `${ctx.organizationId}:${ctx.userId}:${msg.chatId}${opts.sessionThreadId ? `:${opts.sessionThreadId}` : ""}`;
+    // O Playground tem as próprias pendências: não vê nem responde a pergunta feita à pessoa no WhatsApp.
+    const pendingKey = [
+      ctx.organizationId,
+      ctx.userId,
+      msg.chatId,
+      ...(opts.sessionThreadId ? [opts.sessionThreadId] : []),
+      ...(shouldPersistHistory ? [] : ["playground", opts.playground?.operadorId ?? "dev"]),
+    ].join(":");
+    // Na auditoria, só uma referência: a chave traz o telefone.
+    const pendingRef = createHmac("sha256", chaveDasReferencias).update(pendingKey).digest("hex").slice(0, 32);
+    /**
+     * Pedido que ficou pendente em outra instância: a auditoria guarda o `correlationId`; o texto fica na
+     * conversa. Do arquivo só resta o resumo, então ele precisa ser enviado de novo.
+     */
+    const pedidoPendente = async (correlationIdDoPedido: string): Promise<Pick<PendingDisambiguation, "text" | "semArquivo">> => {
+      if (!shouldPersistHistory) {
+        const texto = await opts.playground?.textoDoTurno?.(correlationIdDoPedido).catch(() => null);
+        return { text: texto ? normalizeInboundText({ text: texto }) || null : null, semArquivo: false };
+      }
+      const m = await store
+        .findMensagemWhatsappPorCorrelationId(ctx.organizationId, msg.sessionId, chatKey, correlationIdDoPedido)
+        .catch(() => null);
+      if (!m) return { text: null, semArquivo: false };
+      const transcricao = m.textoTranscrito ? `[Áudio transcrito do WhatsApp]: ${m.textoTranscrito}` : "";
+      return { text: normalizeInboundText({ text: `${m.texto}\n\n${transcricao}` }) || null, semArquivo: m.midia !== null && !m.textoTranscrito };
+    };
     let pend = pending.get(pendingKey);
     if (!pend && !msg.isGroup) {
       const [pendentes, resolvidas] = await Promise.all([
         store.listAuditLogs(ctx.organizationId, { eventType: "desambiguacao.pendente", limit: 15 }),
         store.listAuditLogs(ctx.organizationId, { eventType: "desambiguacao.resolvida", limit: 15 }),
       ]);
-      const ultimoPendente = pendentes.find((log) => log.payload?.pendingKey === pendingKey);
+      const ultimoPendente = pendentes.find((log) => log.payload?.pendingRef === pendingRef);
       if (ultimoPendente) {
         const pendAt = Number(ultimoPendente.payload?.at ?? Date.parse(ultimoPendente.criadoEm));
         const jaResolvido = resolvidas.some(
-          (r) => r.payload?.pendingKey === pendingKey && Number(r.payload?.at ?? Date.parse(r.criadoEm)) >= pendAt,
+          (r) => r.payload?.pendingRef === pendingRef && Number(r.payload?.at ?? Date.parse(r.criadoEm)) >= pendAt,
         );
-        const origText = typeof ultimoPendente.payload?.originalText === "string" ? ultimoPendente.payload.originalText : null;
         const origOptions = Array.isArray(ultimoPendente.payload?.options)
           ? (ultimoPendente.payload.options as CarteiraEntry[])
           : null;
-        if (!jaResolvido && origText && origOptions && origOptions.length > 0 && Date.now() - pendAt < PENDING_TTL_MS) {
-          pend = { text: origText, options: origOptions, at: pendAt };
+        if (!jaResolvido && origOptions && origOptions.length > 0 && Date.now() - pendAt < PENDING_TTL_MS) {
+          pend = { ...(await pedidoPendente(ultimoPendente.correlationId)), anexos: [], options: origOptions, at: pendAt };
         }
       }
     }
     let forcedTarget: CarteiraEntry | null = null;
+    /** Pedido novo junto com a escolha: avisa o agente do arquivo que ficou no pedido anterior. */
+    let avisoDeArquivo: string | null = null;
     if (pend && Date.now() - pend.at < PENDING_TTL_MS && !msg.isGroup) {
       // Aceita número da lista ("1."), ordinal, nome/slug ou menção aproximada única.
-      const escolha = resolverEscolhaDesambiguacao(text, pend.options);
+      // Com arquivo reenviado, a resposta é a legenda: o conteúdo do arquivo não escolhe a fazenda.
+      const reenviou = msg.media !== undefined && msg.media.kind !== "audio";
+      const escolha = resolverEscolhaDesambiguacao(reenviou ? normalizeInboundText(msg) : text, pend.options);
       if (escolha.status === "escolhida") {
         forcedTarget = escolha.entry;
+        await autorizar(escolha.entry.targetOrganizationId, escolha.entry.nivelPermissao);
         // Só a escolha => retoma o pedido ORIGINAL (que assim chega ao agente e entra na memória).
-        if (escolha.somenteEscolha) text = pend.text;
+        const incompleto = escolha.somenteEscolha && (pend.semArquivo ? !reenviou : pend.text === null);
+        if (escolha.somenteEscolha && !incompleto) {
+          text = pend.text ?? PEDIDO_SO_COM_ARQUIVO;
+          if (!reenviou) mediaAttachments = pend.anexos;
+          // Do arquivo de texto, o conteúdo extraído vem na própria mensagem, depois da legenda.
+          else if (effectiveMsg !== msg) text = `${text}\n${effectiveMsg.text.trim().slice(msg.text.trim().length).trim()}`;
+        } else if (!reenviou && (pend.semArquivo || pend.anexos.length > 0)) {
+          avisoDeArquivo = CONTEXTO_ARQUIVO_ANTERIOR;
+        }
         pending.delete(pendingKey);
         await store.appendAuditLog(ctx.organizationId, {
           correlationId,
           userId: ctx.userId,
           agentId: targetAgentId,
           eventType: "desambiguacao.resolvida",
-          payload: { pendingKey, targetOrganizationId: escolha.entry.targetOrganizationId, at: Date.now() },
+          payload: { pendingRef, targetOrganizationId: escolha.entry.targetOrganizationId, at: Date.now() },
         });
+        if (incompleto) {
+          guard("carteiraDisambiguationGuard", targetAgentId, pend.semArquivo ? "arquivo_indisponivel" : "pedido_indisponivel");
+          const fazenda = escolha.entry.targetOrganizationNome;
+          return finish({
+            status: "desambiguacao",
+            resposta: pend.semArquivo
+              ? `Certo, é sobre ${fazenda}. Não consegui recuperar o arquivo que você enviou. Mande o arquivo de novo e escreva na legenda o nome da fazenda e o que você precisa.`
+              : `Certo, é sobre ${fazenda}. Não consegui recuperar o seu pedido. Escreva de novo o que você precisa, com o nome da fazenda.`,
+            organizationId: ctx.organizationId,
+            effectiveOrganizationId: null,
+            routing: null,
+          });
+        }
       } else if (escolha.status === "fora_da_lista") {
         pend.at = Date.now();
         guard("carteiraDisambiguationGuard", targetAgentId, "opcao_inexistente");
@@ -1477,6 +1672,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
           routing: null,
         });
       }
+      await autorizar(entry.targetOrganizationId, entry.nivelPermissao);
       forcedTarget = entry;
     }
 
@@ -1567,13 +1763,15 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
       const carteira = checkCarteiraDisambiguation({ ctx, text, routing, specialist: routedDef });
       if (carteira.status === "ambigua") {
         const pendAt = Date.now();
-        pending.set(pendingKey, { text, options: carteira.options, at: pendAt });
+        // Pergunta vencida não segura arquivo na memória.
+        for (const [chave, p] of pending) if (pendAt - p.at >= PENDING_TTL_MS) pending.delete(chave);
+        pending.set(pendingKey, { text, anexos: mediaAttachments, semArquivo: false, options: carteira.options, at: pendAt });
         await store.appendAuditLog(ctx.organizationId, {
           correlationId,
           userId: ctx.userId,
           agentId: targetAgentId,
           eventType: "desambiguacao.pendente",
-          payload: { pendingKey, originalText: text, options: carteira.options, at: pendAt },
+          payload: { pendingRef, caracteres: text.length, options: carteira.options, at: pendAt },
         });
         guard("carteiraDisambiguationGuard", targetAgentId, "ambigua");
         return finish({
@@ -1602,6 +1800,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
             routing,
           });
         }
+        await autorizarContexto(underCarteira.context);
         ctx = underCarteira.context;
         knownOrgs.add(carteira.target.targetOrganizationId);
         ({ routing, def: routedDef, catalog: routedCatalog } = await routeFor(ctx, true));
@@ -1637,6 +1836,8 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
       }
     }
     const effOrg = effectiveOrganizationId(ctx);
+    await autorizarContexto(ctx);
+    opts.playground?.aoAutorizar?.();
     // Equipe que executa: a do agente roteado (a da fazenda, ou a da Máxima quando a Consultoria
     // atende uma fazenda da Carteira); sem rota, a equipe da Organização dos dados.
     const roteado = mode === "direto" || routedDef !== null || routing.architect;
@@ -1676,8 +1877,8 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
             privadoDoGrupo: { grupoNome: grupoAtual.nome, pedido: text },
           }).catch((err) => {
             console.warn(
-              `[whatsapp] falha ao responder no privado o pedido do grupo ${grupoAtual.nome}:`,
-              redactSecrets(err instanceof Error ? err.message : String(err)),
+              `[whatsapp] falha ao responder no privado o pedido do grupo ${mascararTexto(grupoAtual.nome)} [correlationId=${correlationId}]:`,
+              textoDoErro(err),
             );
           });
         }
@@ -1820,7 +2021,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     // No grupo: as regras do grupo (sistema) e a conversa recente (só contexto, fora da memória),
     // no caminho normal e no Workflow Crítico.
     let sistemaGrupo: string | null = null;
-    let contextoGrupo: string | null = null;
+    let contextoGrupo: string | null = avisoDeArquivo;
     if (grupoAtual) {
       const orgGrupo = await store.getOrganizacao(grupoAtual.organizationId).catch(() => null);
       sistemaGrupo = blocoEsteGrupo({
@@ -1942,13 +2143,12 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
         trail: runState.trail,
       });
     } catch (error) {
-      const detalhe = error instanceof Error ? error.message : String(error);
       await store.appendAuditLog(effOrg, {
         correlationId,
         userId: ctx.userId,
         agentId: targetAgentId,
         eventType: "mensagem.erro",
-        payload: { erro: detalhe.slice(0, 500) },
+        payload: { erro: textoDoErro(error).slice(0, 500) },
       });
       return finish({
         status: "erro",
@@ -1969,18 +2169,17 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
    * fica registrada na chegada; o Max espera e responde uma vez só, pela última chamada da mesma
    * pessoa, juntando as mensagens seguidas dela (ADR-0015).
    */
-  async function atenderMensagem(recebida: InboundChannelMessage): Promise<void> {
+  async function atenderMensagem(recebida: InboundChannelMessage, correlationId: string = randomUUID()): Promise<void> {
     if (esperaRajadaMs === null || !recebida.isGroup || recebida.media || recebida.messageId.startsWith("sim_")) {
-      await handleInboundMessage(recebida, { deliver: true });
+      await handleInboundMessage(recebida, { deliver: true, correlationId });
       return;
     }
     const grupo = await grupoAtendido(store, recebida.chatId);
     if (!grupo) {
-      await handleInboundMessage(recebida, { deliver: true });
+      await handleInboundMessage(recebida, { deliver: true, correlationId });
       return;
     }
     const msg = await comTelefoneDoParticipante(store, recebida, grupo);
-    const correlationId = randomUUID();
     const registrada = await registrarMensagemDoGrupo({ store }, msg, grupo, { correlationId }).then(
       () => true,
       () => false,
@@ -2016,21 +2215,25 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     );
   }
 
-  async function simulateChat(rawInput: SimulateChatInput | z.input<typeof SimulateChatSchema>): Promise<InboundHandlingResult> {
-    return runSimulation(rawInput, {});
+  async function simulateChat(
+    rawInput: SimulateChatInput | z.input<typeof SimulateChatSchema>,
+    controle?: ControlePlayground,
+  ): Promise<InboundHandlingResult> {
+    return runSimulation(rawInput, controle ? { playground: controle } : {});
   }
 
   async function simulateChatStream(
     rawInput: SimulateChatInput | z.input<typeof SimulateChatSchema>,
     onEvent: RunEventListener,
     signal?: AbortSignal,
+    controle?: ControlePlayground,
   ): Promise<InboundHandlingResult> {
-    return runSimulation(rawInput, { onEvent, ...(signal ? { abortSignal: signal } : {}) });
+    return runSimulation(rawInput, { onEvent, ...(signal ? { abortSignal: signal } : {}), ...(controle ? { playground: controle } : {}) });
   }
 
   async function runSimulation(
     rawInput: SimulateChatInput | z.input<typeof SimulateChatSchema>,
-    live: Pick<HandleInboundOptions, "onEvent" | "abortSignal">,
+    live: Pick<HandleInboundOptions, "onEvent" | "abortSignal" | "playground">,
   ): Promise<InboundHandlingResult> {
     const input = SimulateChatSchema.parse(rawInput);
     const sessions = Object.keys(config.waha.sessions);
@@ -2066,45 +2269,114 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
       isReplyToBot: false,
       timestamp: now().toISOString(),
     };
-    return handleInboundMessage(msg, {
-      deliver: input.deliver ?? false,
-      ...(input.targetAgentId ? { targetAgentId: input.targetAgentId } : {}),
-      ...(input.targetOrganizationId ? { targetOrganizationId: input.targetOrganizationId } : {}),
-      ...(input.sessionThreadId ? { sessionThreadId: input.sessionThreadId } : {}),
-      ...live,
-    });
+    const operadorId = live.playground?.operadorId ?? null;
+    return turnoDoPlayground.run({ operadorId }, () =>
+      handleInboundMessage(msg, {
+        deliver: input.deliver ?? false,
+        ...(input.targetAgentId ? { targetAgentId: input.targetAgentId } : {}),
+        ...(input.targetOrganizationId ? { targetOrganizationId: input.targetOrganizationId } : {}),
+        // A memória é do operador, mesmo sem conversa informada ou com o id da conversa de outro. O id
+        // recebido vem por último; a Organização dos dados entra em `resolveMemoryScope`.
+        sessionThreadId: `${operadorId ?? "dev"}:${input.sessionThreadId ?? "sem-conversa"}`,
+        ...live,
+      }),
+    );
   }
 
-  async function runScheduledJob(job: CronJobContext): Promise<{ text: string }> {
-    const modo = job.origem === "manual" ? "real" : modoAutomatico(job.agendamento.modoEnvio);
-    if (modo !== "real") throw new Error(`Envio automático barrado pela trava geral das rotinas (modo ${modo}).`);
-    const agentId = job.agendamento.agentId;
-    const orgId = job.agendamento.organizationId;
-    // Cobrança ativa do Plano de Ação: rotina determinística (sem LLM) — a IA envia e cobra.
-    if (ehRotinaCobranca(job.agendamento.payload)) {
-      const sessao = job.agendamento.payload.sessionId;
-      const resultado = await executarCobrancaPlanos(
-        {
-          store,
-          send: (m) => channel.sendMessage(m),
-          areaDoAgente: async (id) => {
-            const d = await agentManager.getDefinition(orgId, id);
-            return d ? areaDoAgente(d) : null;
-          },
-          chatPrivado,
-        },
-        {
-          organizationId: orgId,
-          correlationId: job.requestContext.correlationId,
-          userId: job.requestContext.userId,
-          agentId,
-          agora: now(),
-          timezone: job.agendamento.timezone,
-          ...(typeof sessao === "string" ? { sessionId: sessao } : {}),
-        },
-      );
-      return { text: resumoCobranca(resultado) };
+  type EntregarRotina = (m: MensagemDaRotina, antesDeSair?: () => Promise<void>) => Promise<void>;
+
+  async function runScheduledJob(job: CronJobContext): Promise<CronJobOutput> {
+    const { agendamento } = job;
+    if (job.origem === "automatica") {
+      // Defesa em profundidade: o agendador já conferiu; o runtime confere de novo.
+      const permitido = await modoAutomatico(agendamento.organizationId, agendamento.modoEnvio);
+      if (permitido === "desligado" || (job.modo === "real" && permitido !== "real")) {
+        throw new Error(`Envio automático barrado pela trava geral das rotinas (modo ${permitido}).`);
+      }
     }
+    const simulacao = job.modo !== "real";
+    const mensagens = { total: 0, caracteres: 0 };
+    const comecou = Date.now();
+    const tempoRestanteMs =
+      job.tempoRestanteMs ?? (() => (options.limiteEnvioRotinasMs === undefined ? Infinity : options.limiteEnvioRotinasMs - (Date.now() - comecou)));
+    /** Única saída de mensagem da rotina: simula, ou confere a reserva e envia. */
+    const entregar: EntregarRotina = async (m, antesDeSair) => {
+      // Vale para qualquer destino e também na prévia: rotina de uma Organização só fala por número que a atende.
+      if (!(await store.sessaoAtendeOrganizacao(agendamento.organizationId, m.sessionId))) throw new SessaoNaoAtendeError();
+      if (simulacao) job.aoSimular?.(m);
+      else {
+        const { titulo: _titulo, ...mensagem } = m;
+        await channel.sendNow(mensagem, {
+          espacar: isRealGateway,
+          antesDeEnviar: async () => {
+            if (tempoRestanteMs() <= 0) throw new EnvioNaoAutorizadoError("O tempo da execução acabou antes do envio.");
+            if (!(await job.autorizarEnvio?.())) throw new EnvioNaoAutorizadoError();
+            await antesDeSair?.();
+          },
+        });
+      }
+      mensagens.total += 1;
+      mensagens.caracteres += m.text.length;
+    };
+    if (ehRotinaCobranca(agendamento.payload)) {
+      const { texto, adiadas, avisos } = await cobrarPlanos(job, entregar, simulacao, () => tempoRestanteMs() > 0);
+      return { text: texto, mensagens, adiadas, avisos };
+    }
+    return { text: await rodarAgenteDaRotina(job, entregar, simulacao, tempoRestanteMs()), mensagens };
+  }
+
+  /** Cobrança ativa do Plano de Ação: rotina determinística (sem LLM) — a IA envia e cobra. */
+  async function cobrarPlanos(
+    job: CronJobContext,
+    entregar: EntregarRotina,
+    simular: boolean,
+    haTempo: () => boolean,
+  ): Promise<{ texto: string; adiadas: number; avisos: string[] }> {
+    const { organizationId, agentId, timezone, payload } = job.agendamento;
+    const sessao = payload.sessionId;
+    const { podeReceber } = options.porteiroDasRotinas ?? {};
+    const resultado = await executarCobrancaPlanos(
+      {
+        store,
+        send: entregar,
+        haTempo,
+        areaDoAgente: async (id) => {
+          const d = await agentManager.getDefinition(organizationId, id);
+          return d ? areaDoAgente(d) : null;
+        },
+        chatPrivado,
+        ...(podeReceber ? { podeReceber: (contato: { telefone: string }) => podeReceber(organizationId, contato.telefone) } : {}),
+      },
+      {
+        organizationId,
+        correlationId: job.requestContext.correlationId,
+        userId: job.requestContext.userId,
+        agentId,
+        agora: now(),
+        timezone,
+        simular,
+        ...(job.origem === "automatica" || simular ? { maxPessoas: MAX_PESSOAS_POR_EXECUCAO } : {}),
+        ...(typeof sessao === "string" ? { sessionId: sessao } : {}),
+      },
+    );
+    if (resultado.mensagens === 0 && resultado.falhas.length > 0) {
+      const { erro, incerta } = resultado.falhas.find((f) => f.incerta) ?? resultado.falhas[0]!;
+      throw new Error(
+        incerta
+          ? `O WhatsApp não confirmou a cobrança. Ela pode ter chegado e não se repete hoje: ${erro}`
+          : `Nenhuma cobrança saiu: ${erro}`,
+      );
+    }
+    return { texto: resumoCobranca(resultado), adiadas: resultado.adiadas, avisos: avisosDeGrupo(resultado) };
+  }
+
+  async function rodarAgenteDaRotina(
+    job: CronJobContext,
+    entregar: EntregarRotina,
+    simulacao: boolean,
+    tempoMs: number,
+  ): Promise<string> {
+    const { agentId, organizationId: orgId } = job.agendamento;
     // Só agentes da equipe da Organização (ADR-0012): fora do catálogo, a rotina falha com motivo claro.
     const def = await agentManager.getDefinition(orgId, agentId);
     if (!def) {
@@ -2112,6 +2384,11 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
         "NAO_ENCONTRADO",
         `O agente '${agentId}' não existe (ou está oculto) na equipe desta Organização: a rotina não foi executada.`,
       );
+    }
+    // A área pode mudar entre a reserva e aqui: automático só segue para a área que foi revisada.
+    const { payload, areaLiberada } = job.agendamento;
+    if (job.origem === "automatica" && destinoDependeDaArea(payload) && areaLiberada !== null && (areaDoAgente(def) ?? "") !== areaLiberada) {
+      throw new GovernanceError("CONFLITO", "A área do agente mudou depois da liberação. Nada foi enviado: revise e libere a rotina de novo.");
     }
     // Destino antes de rodar o agente: sem destino, a rotina falha com o motivo (ADR-0015).
     const destino = await destinoDaRotina(job, def);
@@ -2129,23 +2406,32 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
       score: 0,
       motivo: `Agendamento ${job.agendamento.id}.`,
     };
-    const runState = createRunState(job.requestContext.correlationId, routing);
+    const { correlationId } = job.requestContext;
+    const runState = createRunState(correlationId, routing);
     const agent = await agentManager.getAgent(orgId, agentId);
-    const out = await runAgent(agent, prompt, { ctx: job.requestContext, runState, useMemory: false });
+    const prazo = Number.isFinite(tempoMs) ? AbortSignal.timeout(Math.max(1, Math.round(tempoMs))) : null;
+    const out = await runAgent(agent, prompt, {
+      ctx: job.requestContext,
+      runState,
+      useMemory: false,
+      semRastroNemEscrita: simulacao,
+      ...(prazo ? { abortSignal: prazo } : {}),
+    });
+    // Interrompido, o agente pode devolver um pedaço de texto: nada disso sai.
+    if (prazo?.aborted) throw new Error("O agente não terminou a tempo. Nada foi enviado.");
     const safe = enforceAntiHallucination(out.tripwire ? out.tripwire.reason : out.text, runState.toolLog);
-    if (safe.text) {
-      let deliveryError: string | null = null;
-      try {
-        await channel.sendMessage({
-          sessionId: destino.sessionId,
-          chatId: destino.chatId,
-          text: safe.text,
-          correlationId: job.requestContext.correlationId,
-        });
-      } catch (err) {
-        deliveryError = redactSecrets(err instanceof Error ? err.message : String(err)).slice(0, 300);
-        throw err;
-      } finally {
+    if (!safe.text) return safe.text;
+    let deliveryError: string | null = null;
+    // Número que não atende a Organização não deixa conversa gravada: por ela, alguém poderia responder.
+    let guardar = !simulacao;
+    try {
+      await entregar({ sessionId: destino.sessionId, chatId: destino.chatId, text: safe.text, correlationId, titulo: destino.titulo });
+    } catch (err) {
+      deliveryError = textoDoErro(err).slice(0, 300);
+      if (err instanceof SessaoNaoAtendeError) guardar = false;
+      throw err;
+    } finally {
+      if (guardar) {
         await store
           .registrarMensagemWhatsapp(orgId, {
             sessionName: destino.sessionId,
@@ -2154,7 +2440,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
             ...(destino.titulo ? { titulo: destino.titulo } : {}),
             ...(destino.grupoId ? { grupoId: destino.grupoId } : {}),
             direcao: "outbound_rotina",
-            correlationId: job.requestContext.correlationId,
+            correlationId,
             texto: safe.text,
             statusExecucao: "respondido",
             statusEntrega: deliveryError ? "falha" : "enviada",
@@ -2164,7 +2450,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
           .catch(() => undefined);
       }
     }
-    return { text: safe.text };
+    return safe.text;
   }
 
   interface DestinoResolvido {
@@ -2182,13 +2468,15 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
   async function destinoDaRotina(job: CronJobContext, def: MaximaAgentDefinition): Promise<DestinoResolvido | { erro: string }> {
     const orgId = job.agendamento.organizationId;
     const payload = (job.agendamento.payload ?? {}) as Record<string, unknown>;
-    if (payload.destino === undefined && typeof payload.sessionId === "string" && typeof payload.chatId === "string") {
-      const chatId = payload.chatId;
-      return { sessionId: payload.sessionId, chatId, canal: chatId.endsWith("@g.us") ? "whatsapp_group" : "whatsapp_dm", grupoId: null, titulo: null };
+    const endereco = enderecoEscrito(payload);
+    if (endereco) {
+      const { sessionId, chatId } = endereco;
+      const erro = await recusaDoEndereco(store, orgId, endereco, job.grupos);
+      if (erro) return { erro };
+      return { sessionId, chatId, canal: chatId.endsWith("@g.us") ? "whatsapp_group" : "whatsapp_dm", grupoId: null, titulo: null };
     }
-    const parsed = DestinoRotinaSchema.safeParse(payload.destino ?? { tipo: "grupo_da_area" });
-    if (!parsed.success) return { erro: "O destino da rotina é inválido: escolha o grupo da área, um grupo ou o privado de uma pessoa." };
-    const destino = parsed.data;
+    const destino = lerDestinoRotina(payload);
+    if (!destino) return { erro: "O destino da rotina é inválido: escolha o grupo da área, um grupo ou o privado de uma pessoa." };
     if (destino.tipo === "privado") {
       const usuario = await store.getUsuario(orgId, destino.usuarioId).catch(() => null);
       if (!usuario || !usuario.ativo) return { erro: "A pessoa escolhida como destino não existe ou está desativada nesta Organização." };
@@ -2197,11 +2485,15 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
       if (!numero) return { erro: "O Número da Máxima não está configurado." };
       return { sessionId: numero.sessionName, chatId: chatPrivado(usuario.telefoneWhatsapp), canal: "whatsapp_dm", grupoId: null, titulo: usuario.nome };
     }
-    const grupos = await store.listGruposWhatsapp(orgId).catch(() => []);
+    const grupos = job.grupos ?? (await store.listGruposWhatsapp(orgId).catch(() => []));
+    const noGrupo = async (g: GrupoWhatsappRecord): Promise<DestinoResolvido | { erro: string }> =>
+      (await store.sessaoAtendeOrganizacao(orgId, g.sessionId))
+        ? { sessionId: g.sessionId, chatId: g.wahaGroupId, canal: "whatsapp_group", grupoId: g.id, titulo: g.nome }
+        : { erro: recusaDoNumeroDoGrupo(g.nome) };
     if (destino.tipo === "grupo") {
       const grupo = grupos.find((g) => g.id === destino.grupoId && g.ativo && g.configuradoEm !== null);
       if (!grupo) return { erro: "O grupo escolhido como destino não existe, está pausado ou não foi configurado." };
-      return { sessionId: grupo.sessionId, chatId: grupo.wahaGroupId, canal: "whatsapp_group", grupoId: grupo.id, titulo: grupo.nome };
+      return noGrupo(grupo);
     }
     const area = areaDoAgente(def);
     const grupo = grupoDaArea(grupos, area);
@@ -2213,14 +2505,19 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
           : "Nenhum grupo desta Organização atende todas as áreas: configure um grupo Geral ou escolha outro destino na rotina.",
       };
     }
-    return { sessionId: grupo.sessionId, chatId: grupo.wahaGroupId, canal: "whatsapp_group", grupoId: grupo.id, titulo: grupo.nome };
+    return noGrupo(grupo);
   }
 
   const cron = new CronDispatcher({
     store,
-    listOrganizationIds: () => [...knownOrgs],
+    // Em ambiente sem estado, a Organização pode ter sido criada por outra instância.
+    listOrganizationIds: async () => [...new Set([...knownOrgs, ...(await store.listAllOrganizacoes()).map((o) => o.id)])],
     execute: (job) => runScheduledJob(job),
-    modoEnvio: (ag) => modoAutomatico(ag.modoEnvio),
+    modoEnvio: (ag) => modoAutomatico(ag.organizationId, ag.modoEnvio),
+    areaDoAgente: areaParaRotina,
+    onError: (error, onde) => console.error(`[rotinas] ${JSON.stringify(onde)} ${erroSeguro(error)}`),
+    ...(options.limiteCicloRotinasMs !== undefined ? { limiteCicloMs: options.limiteCicloRotinasMs } : {}),
+    ...(options.limiteEnvioRotinasMs !== undefined ? { limiteEnvioMs: options.limiteEnvioRotinasMs } : {}),
     resolveDefinition: (orgId, agentId) => agentManager.getDefinition(orgId, agentId),
     now,
     tickMs: config.cronTickMs,
@@ -2229,7 +2526,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
   const runtime: MaximaRuntime = {
     config,
     mastra,
-    store,
+    store: storeBase,
     toolRegistry,
     channel,
     driver: channelParts.driver,
@@ -2252,7 +2549,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
         storageStatus.erro = null;
       } catch (error) {
         storageStatus.inicializado = false;
-        storageStatus.erro = redactSecrets(error instanceof Error ? error.message : String(error)).slice(0, 500);
+        storageStatus.erro = textoDoErro(error).slice(0, 500);
       }
       return { ...storageStatus };
     },
@@ -2327,6 +2624,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
       }
 
       const msg = event.message;
+      const correlationId = randomUUID();
       const configuredRisk = channel.getRiskProfile(msg.sessionId);
       if (!configuredRisk) {
         return { result: { outcome: "ignored", reason: "unknown_session" } };
@@ -2355,8 +2653,8 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
           await registrarContextoGrupo({ store }, alvo);
         })().catch((error) => {
           console.warn(
-            `[whatsapp] falha ao guardar contexto do grupo ${alvo.chatId}:`,
-            redactSecrets(error instanceof Error ? error.message : String(error)),
+            `[whatsapp] falha ao guardar contexto do grupo ${mascararContato(alvo.chatId)} [correlationId=${correlationId}]:`,
+            textoDoErro(error),
           );
         });
         return { result: { outcome: "ignored", reason: "group_chatter_ignored", message: alvo }, backgroundWork };
@@ -2367,12 +2665,12 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
         return { result: { outcome: "ignored", reason: "duplicate_message", message: alvo } };
       }
 
-      const backgroundWork = atenderMensagem(alvo)
+      const backgroundWork = atenderMensagem(alvo, correlationId)
         .then(() => undefined)
         .catch((error) => {
           console.error(
-            `[whatsapp] falha ao processar mensagem ${alvo.messageId} na sessão ${alvo.sessionId}:`,
-            redactSecrets(error instanceof Error ? error.message : String(error)),
+            `[whatsapp] falha ao processar mensagem ${mascararIdDeMensagem(alvo.messageId)} na sessão ${mascararTexto(alvo.sessionId)} [correlationId=${correlationId}]:`,
+            textoDoErro(error),
           );
         });
 
@@ -2388,6 +2686,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     proposeAgent,
     activateAgent,
     runScheduledJob,
+    areaParaRotina,
     start: async () => {
       await channel.start();
       if (config.cronTickMs > 0) cron.start();

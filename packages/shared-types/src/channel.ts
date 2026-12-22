@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { UrlDeMidiaPublicaSchema } from "./midia-publica.js";
 
 export const SessionRiskProfileSchema = z.enum(["internal", "farm", "commercial"]);
 export type SessionRiskProfile = z.infer<typeof SessionRiskProfileSchema>;
@@ -64,7 +65,8 @@ export const OutboundChannelMessageSchema = z.object({
    * WhatsApp, o texto também traz `@<dígitos>` de cada uma.
    */
   mentions: z.array(z.string().min(5)).max(50).optional(),
-  mediaUrl: z.string().url().optional(),
+  /** Só https público (`midia-publica.ts`). */
+  mediaUrl: UrlDeMidiaPublicaSchema.optional(),
   correlationId: z.string().optional(),
 });
 export type OutboundChannelMessage = z.infer<typeof OutboundChannelMessageSchema>;

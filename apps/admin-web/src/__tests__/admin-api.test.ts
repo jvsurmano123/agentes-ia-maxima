@@ -371,6 +371,7 @@ describe("AdminApiClient · Rotinas e Auditoria", () => {
     ativo: true,
     modoEnvio: "bloqueada" as const,
     ultimaExecucaoEm: null,
+    versao: "v-1",
   };
 
   it("cria Rotina com fuso padrão e executa agora devolvendo texto e latência", async () => {

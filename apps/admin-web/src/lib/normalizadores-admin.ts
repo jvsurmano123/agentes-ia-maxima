@@ -6,17 +6,20 @@
  * exigir UUIDs estritos (seeds locais usam IDs determinísticos). Nenhum normalizador
  * repassa segredo (as chaves da Central de IA chegam apenas como `hasKey`/`keyHint`).
  */
-import type {
-  AgendamentoResponse,
-  AuthMeResponse,
-  CarteiraDetalhada,
-  ExecutarAgendamentoResponse,
-  MetricasAuditoriaResponse,
-  NivelPermissao,
-  PapelResponse,
-  TestarConexaoResponse,
-  UsuarioComPapeis,
-  UsuarioResponse,
+import {
+  mascararTexto,
+  type AgendamentoResponse,
+  type AuthMeResponse,
+  type CarteiraDetalhada,
+  type ExecutarAgendamentoResponse,
+  type MetricasAuditoriaResponse,
+  type NivelPermissao,
+  type PapelResponse,
+  type PreviaAgendamentoResponse,
+  type SimularAgendamentoResponse,
+  type TestarConexaoResponse,
+  type UsuarioComPapeis,
+  type UsuarioResponse,
 } from "@maxima/shared-types";
 import type { AuditLogView, GrupoWhatsappView } from "./types";
 
@@ -179,6 +182,7 @@ export function normalizarTesteConexao(raw: unknown, agoraIso: string): TestarCo
 // ---------------------------------------------------------------------------
 // Rotinas (agendamentos)
 // ---------------------------------------------------------------------------
+/** Falha fechada: modo desconhecido vira `bloqueada`; sem `versao` vira `""`, que não libera. */
 export function normalizarAgendamento(raw: unknown): AgendamentoResponse | null {
   if (!isRecord(raw)) return null;
   const id = str(raw.id);
@@ -196,6 +200,57 @@ export function normalizarAgendamento(raw: unknown): AgendamentoResponse | null 
     ativo: bool(raw.ativo) ?? true,
     modoEnvio: raw.modoEnvio === "real" || raw.modoEnvio === "simulacao" ? raw.modoEnvio : "bloqueada",
     ultimaExecucaoEm: strOuNull(raw.ultimaExecucaoEm),
+    versao: str(raw.versao) ?? "",
+  };
+}
+
+/**
+ * Prévia de uma Rotina. Uma mensagem fora do formato invalida a prévia inteira: mostrar só
+ * parte dela faria a pessoa liberar sem ter visto tudo.
+ */
+export function normalizarPrevia(raw: unknown): PreviaAgendamentoResponse | null {
+  if (!isRecord(raw) || typeof raw.ok !== "boolean" || !Array.isArray(raw.mensagens)) return null;
+  const mensagens: PreviaAgendamentoResponse["mensagens"] = [];
+  for (const item of raw.mensagens as unknown[]) {
+    if (!isRecord(item) || typeof item.texto !== "string") return null;
+    const para = str(item.para);
+    if (!para || (item.canal !== "grupo" && item.canal !== "privado")) return null;
+    // O servidor já manda mascarado; aqui é a segunda barreira antes da tela.
+    mensagens.push({ para: mascararTexto(para), titulo: strOuNull(item.titulo), canal: item.canal, texto: item.texto });
+  }
+  // Quem fica para o próximo horário faz parte do que a pessoa revisa: contagem ilegível também invalida.
+  const adiadas = raw.adiadas ?? 0;
+  if (typeof adiadas !== "number" || !Number.isSafeInteger(adiadas) || adiadas < 0) return null;
+  // Quem não recebe também faz parte da revisão: aviso ilegível invalida a prévia.
+  const avisos = raw.avisos ?? [];
+  if (!Array.isArray(avisos) || !avisos.every((a): a is string => typeof a === "string")) return null;
+  const erro = str(raw.erro);
+  return {
+    ok: raw.ok,
+    versao: str(raw.versao) ?? "",
+    correlationId: str(raw.correlationId) ?? "",
+    mensagens,
+    ...(typeof raw.adiadas === "number" ? { adiadas } : {}),
+    ...(avisos.length > 0 ? { avisos: avisos.map((a) => mascararTexto(a)) } : {}),
+    resumo: strOuNull(raw.resumo),
+    ...(erro ? { erro } : {}),
+  };
+}
+
+/** Simulação: só contagens. Qualquer outro campo da resposta é descartado. */
+export function normalizarSimulacaoRotina(raw: unknown): SimularAgendamentoResponse | null {
+  if (!isRecord(raw) || typeof raw.ok !== "boolean") return null;
+  const mensagens = num(raw.mensagens);
+  const caracteres = num(raw.caracteres);
+  if (mensagens === undefined || caracteres === undefined) return null;
+  const erro = str(raw.erro);
+  return {
+    ok: raw.ok,
+    versao: str(raw.versao) ?? "",
+    correlationId: str(raw.correlationId) ?? "",
+    mensagens,
+    caracteres,
+    ...(erro ? { erro } : {}),
   };
 }
 

@@ -26,11 +26,9 @@ import {
   type UsuarioRecord,
 } from "@maxima/governance-db";
 import {
-  AlterarModoEnvioRequestSchema,
   AtribuirPapelRequestSchema,
   AtualizarWhatsappConversaRequestSchema,
   AuthMeQuerySchema,
-  CreateAgendamentoRequestSchema,
   CreateCarteiraRequestSchema,
   CreateGrupoWhatsappRequestSchema,
   CreatePapelRequestSchema,
@@ -42,7 +40,6 @@ import {
   ResponderWhatsappConversaRequestSchema,
   TestarEnvioWhatsappRequestSchema,
   UnidadeTipoSchema,
-  UpdateAgendamentoRequestSchema,
   UpdateCarteiraRequestSchema,
   UpdateConcessaoRequestSchema,
   UpdateGrupoWhatsappRequestSchema,
@@ -54,14 +51,16 @@ import {
   type AgendamentoResponse,
   type AuthMeResponse,
   type CarteiraDetalhada,
-  type ExecutarAgendamentoResponse,
   type MetricasAuditoriaResponse,
   type NivelPermissao,
   type UsuarioComPapeis,
   type UsuarioResponse,
+  mascararContato,
+  mascararIdDeMensagem,
 } from "@maxima/shared-types";
 import { z } from "zod";
-import { redactSecrets } from "../env.js";
+import { textoDoErro } from "../env.js";
+import { registerRotinasRoutes } from "./rotinas-routes.js";
 import {
   completeMcpOAuthCallback,
   disconnectMcpOAuth,
@@ -69,8 +68,7 @@ import {
   startMcpOAuthFlow,
 } from "./mcp-oauth.js";
 import type { MaximaRuntime } from "../runtime.js";
-import { CronParseError, parseCron } from "../scheduler/cron-dispatcher.js";
-import { requireNivel } from "./require-nivel.js";
+import { cuidaDoNumero, leituraPermitida, requireLeitura, requireNivel } from "./require-nivel.js";
 import { probeConcessao, type FetchLike, type LookupLike } from "./probes.js";
 import { dadosDoNumeroInformados } from "../whatsapp/grupos.js";
 
@@ -82,7 +80,7 @@ export interface ProductAdminOptions {
   now?: () => Date;
 }
 
-type BodyReader = <T extends z.ZodType>(c: Context, schema: T) => Promise<z.infer<T>>;
+export type BodyReader = <T extends z.ZodType>(c: Context, schema: T) => Promise<z.infer<T>>;
 
 const ADMIN_TZ = "America/Sao_Paulo";
 const AUDIT_LIMIT_DEFAULT = 100;
@@ -102,6 +100,19 @@ function toOrganizacao(o: OrganizacaoRecord) {
     parametrosMetodologia: o.parametrosMetodologia ?? {},
     criadoEm: o.criadoEm,
   };
+}
+
+/**
+ * Quem não lê telefone na Organização vê o organograma sem os números. A Ficha só é gravada pelo
+ * Nível 4 da Máxima, que recebe o valor inteiro: o recorte nunca volta para o banco.
+ */
+function semTelefones<T extends { parametrosMetodologia?: Record<string, unknown> | null }>(org: T): T {
+  const pessoas = org.parametrosMetodologia?.organograma;
+  if (!Array.isArray(pessoas)) return org;
+  const organograma = pessoas.map((p: unknown) =>
+    p && typeof p === "object" && "telefone" in p && p.telefone ? { ...p, telefone: mascararContato(String(p.telefone)) } : p,
+  );
+  return { ...org, parametrosMetodologia: { ...org.parametrosMetodologia, organograma } };
 }
 
 function toUnidade(u: UnidadeRecord) {
@@ -182,21 +193,6 @@ function toCarteiraBasica(c: CarteiraRecord) {
   };
 }
 
-function toAgendamento(a: AgendamentoOrgRecord): AgendamentoResponse {
-  return {
-    id: a.id,
-    organizationId: a.organizationId,
-    agentId: a.agentId,
-    sopId: a.sopId,
-    cronExpr: a.cronExpr,
-    timezone: a.timezone,
-    payload: a.payload ?? {},
-    ativo: a.ativo,
-    modoEnvio: a.modoEnvio,
-    ultimaExecucaoEm: a.ultimaExecucaoEm,
-  };
-}
-
 /** Dia `YYYY-MM-DD` no fuso informado. */
 export function dayKey(date: Date, timeZone = ADMIN_TZ): string {
   return new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(date);
@@ -246,15 +242,26 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
     return org;
   }
 
+  /** `I`: Nível na Organização interna (rotas de plataforma). */
+  const exigirInterno = (nivel: NivelPermissao, acao: string) => requireNivel(nivel, { store, manager }, { acao });
+  /** `O`: Nível na Organização da rota; `nivelNaInterna` quando ela é a própria Máxima (ADR-0023). */
+  const exigirNaOrg = (nivel: NivelPermissao, acao: string, nivelNaInterna: NivelPermissao = 4) =>
+    requireNivel(nivel, { store, manager }, { acao, nivelNaInterna, organizationId: (c) => c.req.param("orgId")! });
+
+  const lerPessoas = (acao: string) => requireLeitura({ store, manager }, acao);
+
   // -------------------------------------------------------------------------
   // Organizações (todas as do GovernanceStore) — CRUD completo
   // -------------------------------------------------------------------------
   admin.get("/organizacoes", async (c) => {
     const organizacoes = await store.listAllOrganizacoes();
     for (const org of organizacoes) runtime.registerOrganization(org.id);
-    return c.json({ organizacoes });
+    const podeLer = await leituraPermitida(c, { store, manager });
+    return c.json({
+      organizacoes: await Promise.all(organizacoes.map(async (org) => ((await podeLer(org.id)) ? org : semTelefones(org)))),
+    });
   });
-  admin.post("/organizacoes", async (c) => {
+  admin.post("/organizacoes", exigirInterno(4, "Criar Organização"), async (c) => {
     const input = await body(
       c,
       z.object({
@@ -279,8 +286,12 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
     runtime.registerOrganization(org.id);
     return c.json(toOrganizacao(org), 201);
   });
-  admin.get("/organizacoes/:orgId", async (c) => c.json(toOrganizacao(await requireOrg(c.req.param("orgId")))));
-  admin.put("/organizacoes/:orgId", async (c) => {
+  admin.get("/organizacoes/:orgId", async (c) => {
+    const org = toOrganizacao(await requireOrg(c.req.param("orgId")));
+    const podeLer = await leituraPermitida(c, { store, manager });
+    return c.json((await podeLer(org.id)) ? org : semTelefones(org));
+  });
+  admin.put("/organizacoes/:orgId", exigirInterno(4, "Editar Organização"), async (c) => {
     const orgId = c.req.param("orgId");
     const input = await body(c, UpdateOrganizacaoRequestSchema);
     await requireOrg(orgId);
@@ -310,7 +321,7 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
       }
     } catch (error) {
       console.warn(
-        `[maxima] falha ao auditar a exclusão da Organização ${orgId}: ${redactSecrets(error instanceof Error ? error.message : String(error)).slice(0, 300)}`,
+        `[maxima] falha ao auditar a exclusão da Organização ${orgId}: ${textoDoErro(error).slice(0, 300)}`,
       );
     }
     return c.json({ ok: true, ...resultado });
@@ -320,17 +331,17 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
   // Unidades
   // -------------------------------------------------------------------------
   admin.get("/organizacoes/:orgId/unidades", async (c) => c.json({ unidades: await store.listUnidades(c.req.param("orgId")) }));
-  admin.post("/organizacoes/:orgId/unidades", async (c) => {
+  admin.post("/organizacoes/:orgId/unidades", exigirNaOrg(3, "Criar Unidade"), async (c) => {
     const input = await body(c, z.object({ nome: z.string(), tipo: UnidadeTipoSchema }));
     return c.json(await store.createUnidade(c.req.param("orgId"), input), 201);
   });
-  admin.put("/organizacoes/:orgId/unidades/:unidadeId", async (c) => {
+  admin.put("/organizacoes/:orgId/unidades/:unidadeId", exigirNaOrg(3, "Editar Unidade"), async (c) => {
     const orgId = c.req.param("orgId");
     const input = await body(c, UpdateUnidadeRequestSchema);
     await requireOrg(orgId);
     return c.json(toUnidade(await store.updateUnidade(orgId, c.req.param("unidadeId"), input)));
   });
-  admin.delete("/organizacoes/:orgId/unidades/:unidadeId", async (c) => {
+  admin.delete("/organizacoes/:orgId/unidades/:unidadeId", exigirNaOrg(4, "Excluir Unidade"), async (c) => {
     const orgId = c.req.param("orgId");
     await requireOrg(orgId);
     // Referenciada por grupo WhatsApp ou por escopo de Papel => CONFLITO (409).
@@ -341,7 +352,7 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
   // -------------------------------------------------------------------------
   // Usuários & Papéis
   // -------------------------------------------------------------------------
-  admin.get("/organizacoes/:orgId/usuarios", async (c) => {
+  admin.get("/organizacoes/:orgId/usuarios", lerPessoas("Listar pessoas"), async (c) => {
     const orgId = c.req.param("orgId");
     await requireOrg(orgId);
     const usuarios = await store.listUsuarios(orgId);
@@ -418,13 +429,13 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
     await requireOrg(orgId);
     return c.json({ carteiras: (await store.listCarteirasDaOrg(orgId)).map(toCarteira) });
   });
-  admin.post("/organizacoes/:orgId/carteiras", async (c) => {
+  admin.post("/organizacoes/:orgId/carteiras", requireNivel(4, { store, manager }, { acao: "Criar Carteira" }), async (c) => {
     const input = await body(c, CreateCarteiraRequestSchema);
     const carteira = await store.createCarteira(c.req.param("orgId"), input);
     runtime.registerOrganization(input.targetOrganizationId);
     return c.json(carteira, 201);
   });
-  admin.put("/organizacoes/:orgId/carteiras/:carteiraId", async (c) => {
+  admin.put("/organizacoes/:orgId/carteiras/:carteiraId", requireNivel(4, { store, manager }, { acao: "Mudar Nível da Carteira" }), async (c) => {
     const orgId = c.req.param("orgId");
     const input = await body(c, UpdateCarteiraRequestSchema);
     await requireOrg(orgId);
@@ -432,7 +443,7 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
     const detalhada = (await store.listCarteirasDaOrg(orgId)).find((x) => x.id === carteira.id);
     return c.json(detalhada ? toCarteira(detalhada) : toCarteiraBasica(carteira));
   });
-  admin.delete("/organizacoes/:orgId/carteiras/:carteiraId", async (c) => {
+  admin.delete("/organizacoes/:orgId/carteiras/:carteiraId", requireNivel(4, { store, manager }, { acao: "Excluir Carteira" }), async (c) => {
     await store.deleteCarteira(c.req.param("orgId"), c.req.param("carteiraId"));
     return c.json({ ok: true });
   });
@@ -440,18 +451,25 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
   // -------------------------------------------------------------------------
   // Grupos WhatsApp
   // -------------------------------------------------------------------------
-  admin.get("/organizacoes/:orgId/grupos", async (c) => c.json({ grupos: await store.listGruposWhatsapp(c.req.param("orgId")) }));
-  admin.post("/organizacoes/:orgId/grupos", async (c) => {
+  /** Só vale número da própria Organização ou da Máxima. Mesma resposta para inexistente e alheio. */
+  async function assertSessaoAtende(orgId: string, sessionName: string): Promise<void> {
+    if (await store.sessaoAtendeOrganizacao(orgId, sessionName)) return;
+    throw new GovernanceError("NAO_ENCONTRADO", "Sessão WhatsApp não encontrada nesta Organização.");
+  }
+  admin.get("/organizacoes/:orgId/grupos", lerPessoas("Listar grupos"), async (c) => c.json({ grupos: await store.listGruposWhatsapp(c.req.param("orgId")) }));
+  admin.post("/organizacoes/:orgId/grupos", exigirNaOrg(4, "Criar grupo"), async (c) => {
     const input = await body(c, CreateGrupoWhatsappRequestSchema);
+    await assertSessaoAtende(c.req.param("orgId"), input.sessionId);
     return c.json(await store.registrarGrupoWhatsapp(c.req.param("orgId"), input), 201);
   });
-  admin.put("/organizacoes/:orgId/grupos/:grupoId", async (c) => {
+  admin.put("/organizacoes/:orgId/grupos/:grupoId", exigirNaOrg(4, "Editar grupo"), async (c) => {
     const orgId = c.req.param("orgId");
     const input = await body(c, UpdateGrupoWhatsappRequestSchema);
     await requireOrg(orgId);
+    if (input.sessionId !== undefined) await assertSessaoAtende(orgId, input.sessionId);
     return c.json(toGrupo(await store.updateGrupoWhatsapp(orgId, c.req.param("grupoId"), input)));
   });
-  admin.delete("/organizacoes/:orgId/grupos/:grupoId", async (c) => {
+  admin.delete("/organizacoes/:orgId/grupos/:grupoId", exigirNaOrg(4, "Excluir grupo"), async (c) => {
     await store.deleteGrupoWhatsapp(c.req.param("orgId"), c.req.param("grupoId"));
     return c.json({ ok: true });
   });
@@ -491,6 +509,8 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
   admin.get("/organizacoes/:orgId/sessoes-waha", async (c) => {
     const orgId = c.req.param("orgId");
     const shouldSync = isRealWhatsappDriver && c.req.query("sync") !== "false";
+    // Só quem cuida do número grava a situação lida; para os demais ela aparece só na resposta.
+    const gravar = await cuidaDoNumero(c, { manager });
     const sessoes = await store.listSessoesWaha(orgId);
 
     const sincronizadas = await Promise.all(
@@ -506,6 +526,7 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
             (informados.pushName !== undefined && informados.pushName !== s.pushName) ||
             (snap.status === "WORKING" && s.lastError !== null);
           if (!changed) return s;
+          if (!gravar) return { ...s, ...informados, status: snap.status, ...(snap.status === "WORKING" ? { lastError: null } : {}) };
           const updated = await store.atualizarStatusSessaoWaha(s.sessionName, snap.status, new Date(snap.updatedAt), {
             ...informados,
             driver: activeDriverKind,
@@ -524,7 +545,7 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
     });
   });
 
-  admin.post("/organizacoes/:orgId/sessoes-waha", async (c) => {
+  admin.post("/organizacoes/:orgId/sessoes-waha", exigirInterno(4, "Criar sessão WAHA"), async (c) => {
     const orgId = c.req.param("orgId");
     const input = await body(c, CreateSessaoWahaRequestSchema);
     await requireOrg(orgId);
@@ -544,7 +565,7 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
         });
         if (updated) sessao = updated;
       } catch (err) {
-        const msg = redactSecrets(err instanceof Error ? err.message : String(err)).slice(0, 480);
+        const msg = textoDoErro(err).slice(0, 480);
         const updated = await store
           .atualizarStatusSessaoWaha(sessao.sessionName, "FAILED", now(), { driver: activeDriverKind, lastError: msg })
           .catch(() => null);
@@ -555,7 +576,7 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
     return c.json({ ...enrichSessaoResponse(sessao), registradoNoCanal }, 201);
   });
 
-  admin.put("/organizacoes/:orgId/sessoes-waha/:sessionName", async (c) => {
+  admin.put("/organizacoes/:orgId/sessoes-waha/:sessionName", exigirInterno(4, "Editar sessão WAHA"), async (c) => {
     const orgId = c.req.param("orgId");
     const sessionName = c.req.param("sessionName");
     const input = await body(c, UpdateSessaoWahaRequestSchema);
@@ -583,7 +604,7 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
     return c.json({ ok: true });
   });
 
-  admin.post("/organizacoes/:orgId/sessoes-waha/:sessionName/qr", async (c) => {
+  admin.post("/organizacoes/:orgId/sessoes-waha/:sessionName/qr", exigirInterno(4, "Gerar QR da sessão WAHA"), async (c) => {
     const orgId = c.req.param("orgId");
     const sessionName = c.req.param("sessionName");
     const sessao = await requireOrgSessao(orgId, sessionName);
@@ -673,7 +694,7 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
       });
     } catch (error) {
       if (error instanceof GovernanceError) throw error;
-      const detalhe = redactSecrets(error instanceof Error ? error.message : String(error)).slice(0, 400);
+      const detalhe = textoDoErro(error).slice(0, 400);
       await store
         .atualizarStatusSessaoWaha(sessionName, "FAILED", now(), { driver: activeDriverKind, lastError: detalhe })
         .catch(() => undefined);
@@ -684,7 +705,7 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
     }
   });
 
-  admin.post("/organizacoes/:orgId/sessoes-waha/:sessionName/pairing-code", async (c) => {
+  admin.post("/organizacoes/:orgId/sessoes-waha/:sessionName/pairing-code", exigirInterno(4, "Gerar código de pareamento da sessão WAHA"), async (c) => {
     const orgId = c.req.param("orgId");
     const sessionName = c.req.param("sessionName");
     const sessao = await requireOrgSessao(orgId, sessionName);
@@ -719,7 +740,7 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
         expiraEmSegundos: 60,
       });
     } catch (error) {
-      const detalhe = redactSecrets(error instanceof Error ? error.message : String(error)).slice(0, 400);
+      const detalhe = textoDoErro(error).slice(0, 400);
       return c.json(
         { error: "GATEWAY_WHATSAPP_ERRO", mensagem: `Falha ao solicitar código de pareamento: ${detalhe}` },
         502,
@@ -727,7 +748,7 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
     }
   });
 
-  admin.post("/organizacoes/:orgId/sessoes-waha/:sessionName/desconectar", async (c) => {
+  admin.post("/organizacoes/:orgId/sessoes-waha/:sessionName/desconectar", exigirInterno(4, "Desconectar sessão WAHA"), async (c) => {
     const orgId = c.req.param("orgId");
     const sessionName = c.req.param("sessionName");
     await requireOrgSessao(orgId, sessionName);
@@ -742,12 +763,12 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
       });
       return c.json({ ok: true, sessao: updated ? enrichSessaoResponse(updated) : null });
     } catch (error) {
-      const detalhe = redactSecrets(error instanceof Error ? error.message : String(error)).slice(0, 400);
+      const detalhe = textoDoErro(error).slice(0, 400);
       return c.json({ error: "GATEWAY_WHATSAPP_ERRO", mensagem: `Falha ao desconectar sessão: ${detalhe}` }, 502);
     }
   });
 
-  admin.post("/organizacoes/:orgId/sessoes-waha/:sessionName/reiniciar", async (c) => {
+  admin.post("/organizacoes/:orgId/sessoes-waha/:sessionName/reiniciar", exigirInterno(4, "Reiniciar sessão WAHA"), async (c) => {
     const orgId = c.req.param("orgId");
     const sessionName = c.req.param("sessionName");
     const sessao = await requireOrgSessao(orgId, sessionName);
@@ -765,12 +786,12 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
       });
       return c.json({ ok: true, sessao: updated ? enrichSessaoResponse(updated) : null });
     } catch (error) {
-      const detalhe = redactSecrets(error instanceof Error ? error.message : String(error)).slice(0, 400);
+      const detalhe = textoDoErro(error).slice(0, 400);
       return c.json({ error: "GATEWAY_WHATSAPP_ERRO", mensagem: `Falha ao reiniciar sessão: ${detalhe}` }, 502);
     }
   });
 
-  admin.get("/organizacoes/:orgId/sessoes-waha/:sessionName/grupos-disponiveis", async (c) => {
+  admin.get("/organizacoes/:orgId/sessoes-waha/:sessionName/grupos-disponiveis", exigirNaOrg(4, "Listar grupos do número"), async (c) => {
     const orgId = c.req.param("orgId");
     const sessionName = c.req.param("sessionName");
     await requireOrgSessao(orgId, sessionName);
@@ -789,7 +810,7 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
         })),
       });
     } catch (error) {
-      const detalhe = redactSecrets(error instanceof Error ? error.message : String(error)).slice(0, 400);
+      const detalhe = textoDoErro(error).slice(0, 400);
       return c.json(
         {
           error: "GATEWAY_WHATSAPP_ERRO",
@@ -800,7 +821,7 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
     }
   });
 
-  admin.post("/organizacoes/:orgId/sessoes-waha/:sessionName/testar-envio", async (c) => {
+  admin.post("/organizacoes/:orgId/sessoes-waha/:sessionName/testar-envio", exigirInterno(4, "Testar envio pela sessão WAHA"), async (c) => {
     const orgId = c.req.param("orgId");
     const sessionName = c.req.param("sessionName");
     const sessao = await requireOrgSessao(orgId, sessionName);
@@ -824,7 +845,7 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
       await store.appendAuditLog(orgId, {
         correlationId,
         eventType: "whatsapp.teste_envio",
-        payload: { sessionName, chatId, providerMessageId: sent.providerMessageId, ok: true },
+        payload: { sessionName, chatId: mascararContato(chatId), providerMessageId: mascararIdDeMensagem(sent.providerMessageId), ok: true },
       });
       await store
         .registrarMensagemWhatsapp(orgId, {
@@ -848,12 +869,12 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
         enviadoEm: sent.timestamp,
       });
     } catch (error) {
-      const detalhe = redactSecrets(error instanceof Error ? error.message : String(error)).slice(0, 400);
+      const detalhe = textoDoErro(error).slice(0, 400);
       await store
         .appendAuditLog(orgId, {
           correlationId,
           eventType: "whatsapp.teste_envio",
-          payload: { sessionName, chatId, ok: false, erro: detalhe },
+          payload: { sessionName, chatId: mascararContato(chatId), ok: false, erro: detalhe },
         })
         .catch(() => undefined);
       return c.json({ error: "GATEWAY_WHATSAPP_ERRO", mensagem: `Falha ao enviar mensagem de teste: ${detalhe}` }, 502);
@@ -871,7 +892,10 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
     return undefined;
   };
 
-  admin.get("/organizacoes/:orgId/whatsapp-conversas", async (c) => {
+  // Ler e atender conversa é Nível 2 também na Máxima: é o Nível de quem atende (Consultor e CLC).
+  const exigirAtendimento = (acao: string, soNegativas = false) =>
+    requireNivel(2, { store, manager }, { acao, regra: "atendimento", soNegativas, organizationId: (c) => c.req.param("orgId")! });
+  admin.get("/organizacoes/:orgId/whatsapp-conversas", exigirAtendimento("Listar conversas", true), async (c) => {
     const orgId = c.req.param("orgId");
     await requireOrg(orgId);
     const canalRaw = c.req.query("canal")?.trim();
@@ -897,7 +921,7 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
     return c.json(res);
   });
 
-  admin.get("/organizacoes/:orgId/whatsapp-conversas/:conversaId", async (c) => {
+  admin.get("/organizacoes/:orgId/whatsapp-conversas/:conversaId", exigirAtendimento("Ler conversa", true), async (c) => {
     const orgId = c.req.param("orgId");
     const conversaId = c.req.param("conversaId");
     await requireOrg(orgId);
@@ -911,7 +935,7 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
     return c.json(conversa);
   });
 
-  admin.patch("/organizacoes/:orgId/whatsapp-conversas/:conversaId", async (c) => {
+  admin.patch("/organizacoes/:orgId/whatsapp-conversas/:conversaId", exigirAtendimento("Alterar conversa"), async (c) => {
     const orgId = c.req.param("orgId");
     const conversaId = c.req.param("conversaId");
     await requireOrg(orgId);
@@ -920,13 +944,19 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
     return c.json(atualizada);
   });
 
-  admin.post("/organizacoes/:orgId/whatsapp-conversas/:conversaId/responder", async (c) => {
+  admin.post("/organizacoes/:orgId/whatsapp-conversas/:conversaId/responder", exigirAtendimento("Responder conversa"), async (c) => {
     const orgId = c.req.param("orgId");
     const conversaId = c.req.param("conversaId");
     await requireOrg(orgId);
     const input = await body(c, ResponderWhatsappConversaRequestSchema);
     const conversa = await store.getWhatsappConversa(orgId, conversaId, { limit: 1 });
     if (!conversa) throw new GovernanceError("NAO_ENCONTRADO", "Conversa WhatsApp não encontrada nesta Organização.");
+    // A resposta sai pelo número da conversa: ele precisa atender esta Organização, e o grupo precisa ser dela.
+    if (!(await store.sessaoAtendeOrganizacao(orgId, conversa.sessionName))) {
+      throw new GovernanceError("CONFLITO", "O número de WhatsApp desta conversa não atende esta Organização. Peça ao administrador para conferir o cadastro do número. Nada foi enviado.");
+    }
+    const dono = conversa.canal === "whatsapp_group" ? await store.findGrupoByWahaGroupId(conversa.chatId) : null;
+    if (dono && dono.organizationId !== orgId) throw new GovernanceError("NAO_ENCONTRADO", "Conversa WhatsApp não encontrada nesta Organização.");
 
     const sessao = await store.findSessaoWahaByName(conversa.sessionName).catch(() => null);
     if (sessao && runtime.channel.getRiskProfile(conversa.sessionName) !== sessao.riskProfile) {
@@ -964,14 +994,14 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
         payload: {
           conversaId,
           sessionName: conversa.sessionName,
-          chatId: conversa.chatId,
-          providerMessageId: sent.providerMessageId,
+          chatId: mascararContato(conversa.chatId),
+          providerMessageId: mascararIdDeMensagem(sent.providerMessageId),
           ok: true,
         },
       });
       return c.json({ ok: true, conversa: salvo.conversa, mensagem: salvo.mensagem }, 201);
     } catch (error) {
-      const detalhe = redactSecrets(error instanceof Error ? error.message : String(error)).slice(0, 400);
+      const detalhe = textoDoErro(error).slice(0, 400);
       await store
         .registrarMensagemWhatsapp(orgId, {
           sessionName: conversa.sessionName,
@@ -990,14 +1020,14 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
         .appendAuditLog(orgId, {
           correlationId,
           eventType: "whatsapp_conversa.resposta_operador",
-          payload: { conversaId, sessionName: conversa.sessionName, chatId: conversa.chatId, ok: false, erro: detalhe },
+          payload: { conversaId, sessionName: conversa.sessionName, chatId: mascararContato(conversa.chatId), ok: false, erro: detalhe },
         })
         .catch(() => undefined);
       return c.json({ error: "GATEWAY_WHATSAPP_ERRO", mensagem: `Falha ao enviar mensagem manual: ${detalhe}` }, 502);
     }
   });
 
-  admin.get("/organizacoes/:orgId/whatsapp-conversas/:conversaId/exportar", async (c) => {
+  admin.get("/organizacoes/:orgId/whatsapp-conversas/:conversaId/exportar", exigirAtendimento("Exportar conversa"), async (c) => {
     const orgId = c.req.param("orgId");
     const conversaId = c.req.param("conversaId");
     await requireOrg(orgId);
@@ -1161,7 +1191,7 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
     const updated = await disconnectMcpOAuth({ store, organizationId: orgId, concessaoId, now });
     return c.json(updated);
   });
-  admin.post("/oauth/mcp/callback", async (c) => {
+  admin.post("/oauth/mcp/callback", exigirInterno(4, "Concluir OAuth da concessão"), async (c) => {
     const input = await body(c, McpOAuthCallbackRequestSchema);
     const res = await completeMcpOAuthCallback({
       store,
@@ -1171,120 +1201,12 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
     return c.json(res);
   });
 
-  // -------------------------------------------------------------------------
-  // Rotinas (agendamentos_org)
-  // -------------------------------------------------------------------------
-  async function assertAgenteNoCatalogo(orgId: string, agentId: string): Promise<void> {
-    const catalog = await manager.getCatalog(orgId);
-    if (!catalog.byId.has(agentId)) {
-      throw new GovernanceError("ENTRADA_INVALIDA", `O agente '${agentId}' não existe no catálogo efetivo desta Organização.`);
-    }
-  }
-  function assertCron(expr: string): void {
-    try {
-      parseCron(expr);
-    } catch (error) {
-      if (error instanceof CronParseError) throw new GovernanceError("ENTRADA_INVALIDA", `Expressão cron inválida: ${error.message}`);
-      throw error;
-    }
-  }
-  function assertTimezone(tz: string): void {
-    try {
-      new Intl.DateTimeFormat("en-US", { timeZone: tz });
-    } catch {
-      throw new GovernanceError("ENTRADA_INVALIDA", `Fuso horário inválido: '${tz}'.`);
-    }
-  }
-
-  const exigirNivel4 = (acao: string) =>
-    requireNivel(4, { store, manager }, { acao, organizationId: (c) => c.req.param("orgId")! });
-  const autorDaMudanca = (c: Context) => {
-    const operador = c.get("operadorResolvido");
-    return operador?.tipo === "equipe" ? operador.ref.userId : null;
-  };
-  admin.get("/organizacoes/:orgId/agendamentos", async (c) =>
-    c.json({ agendamentos: (await store.listAgendamentos(c.req.param("orgId"))).map(toAgendamento) }),
-  );
-  admin.post("/organizacoes/:orgId/agendamentos", exigirNivel4("Criar rotina"), async (c) => {
-    const orgId = c.req.param("orgId");
-    const input = await body(c, CreateAgendamentoRequestSchema);
-    await requireOrg(orgId);
-    assertCron(input.cronExpr);
-    assertTimezone(input.timezone);
-    await assertAgenteNoCatalogo(orgId, input.agentId);
-    const ag = await store.createAgendamento(orgId, input);
-    // O CronDispatcher relê os agendamentos a cada tick: basta a Organização estar registrada.
-    runtime.registerOrganization(orgId);
-    return c.json(toAgendamento(ag), 201);
-  });
-  admin.put("/organizacoes/:orgId/agendamentos/:agendamentoId", exigirNivel4("Editar rotina"), async (c) => {
-    const orgId = c.req.param("orgId");
-    const input = await body(c, UpdateAgendamentoRequestSchema);
-    if (input.cronExpr) assertCron(input.cronExpr);
-    if (input.timezone) assertTimezone(input.timezone);
-    if (input.agentId) await assertAgenteNoCatalogo(orgId, input.agentId);
-    const ag = await store.updateAgendamento(orgId, c.req.param("agendamentoId"), input, autorDaMudanca(c));
-    runtime.registerOrganization(orgId);
-    return c.json(toAgendamento(ag));
-  });
-  admin.put(
-    "/organizacoes/:orgId/agendamentos/:agendamentoId/modo-envio",
-    exigirNivel4("Mudar modo de envio da rotina"),
-    async (c) => {
-      const { modoEnvio } = await body(c, AlterarModoEnvioRequestSchema);
-      const autorId = autorDaMudanca(c);
-      const ag = await store.alterarModoEnvioAgendamento(c.req.param("orgId"), c.req.param("agendamentoId"), modoEnvio, autorId);
-      return c.json(toAgendamento(ag));
-    },
-  );
-  admin.delete("/organizacoes/:orgId/agendamentos/:agendamentoId", exigirNivel4("Apagar rotina"), async (c) => {
-    await store.deleteAgendamento(c.req.param("orgId"), c.req.param("agendamentoId"));
-    return c.json({ ok: true });
-  });
-  admin.post("/organizacoes/:orgId/agendamentos/:agendamentoId/executar", exigirNivel4("Executar rotina"), async (c) => {
-    const orgId = c.req.param("orgId");
-    const agendamentoId = c.req.param("agendamentoId");
-    const ag = await store.getAgendamento(orgId, agendamentoId);
-    if (!ag) throw new GovernanceError("NAO_ENCONTRADO", "Rotina (agendamento) não encontrada nesta Organização.");
-    const executadoEm = now();
-    const ctx = await runtime.cron.buildCronContext(ag, executadoEm);
-    if (!ctx) throw new GovernanceError("NAO_ENCONTRADO", "Organização da rotina não encontrada.");
-    const correlationId = ctx.correlationId.replace(/^cron:/, "cron-manual:");
-    const started = Date.now();
-    let texto = "";
-    let erro: string | undefined;
-    try {
-      const out = await runtime.runScheduledJob({ agendamento: ag, requestContext: { ...ctx, correlationId }, firedAt: executadoEm, origem: "manual" });
-      texto = out.text;
-    } catch (error) {
-      erro = redactSecrets(error instanceof Error ? error.message : String(error)).slice(0, 500) || "Falha ao executar a rotina.";
-    }
-    const latencyMs = Math.max(0, Date.now() - started);
-    await store.registrarExecucaoAgendamento(orgId, agendamentoId, executadoEm);
-    await store.appendAuditLog(orgId, {
-      correlationId,
-      agentId: ag.agentId,
-      sopId: ag.sopId,
-      eventType: "agendamento.execucao_manual",
-      payload: { agendamentoId, ok: erro === undefined, latencyMs, ...(erro ? { erro } : {}) },
-    });
-    const atualizado = (await store.getAgendamento(orgId, agendamentoId)) ?? ag;
-    const resposta: ExecutarAgendamentoResponse = {
-      ok: erro === undefined,
-      agendamento: toAgendamento(atualizado),
-      correlationId,
-      texto,
-      latencyMs,
-      executadoEm: executadoEm.toISOString(),
-      ...(erro ? { erro } : {}),
-    };
-    return c.json(resposta);
-  });
+  registerRotinasRoutes(admin, runtime, body, { now, requireOrg });
 
   // -------------------------------------------------------------------------
   // Auditoria
   // -------------------------------------------------------------------------
-  admin.get("/organizacoes/:orgId/audit-logs", async (c) => {
+  admin.get("/organizacoes/:orgId/audit-logs", lerPessoas("Ler auditoria"), async (c) => {
     const orgId = c.req.param("orgId");
     const rawLimit = Number(c.req.query("limit") ?? AUDIT_LIMIT_DEFAULT);
     const limit = Math.min(AUDIT_LIMIT_MAX, Math.max(1, Number.isFinite(rawLimit) ? Math.trunc(rawLimit) : AUDIT_LIMIT_DEFAULT));
@@ -1383,7 +1305,11 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
         }
         if (alvo) vinculo = "bootstrap";
       }
-      if (alvo) {
+      // O login só é vinculado a quem pode entrar (equipe Máxima). Para a fazenda a resposta mostra o
+      // cadastro, para a tela explicar o acesso restrito, sem gravar nada.
+      const daEquipe = alvo !== null && orgs.some((o) => o.id === alvo?.organizationId && o.tipo === "interna");
+      if (alvo && !daEquipe) usuario = alvo;
+      if (alvo && daEquipe) {
         usuario = await store.updateUsuario(alvo.organizationId, alvo.id, { authUserId: query.authUserId });
         vinculadoAgora = true;
         await store.appendAuditLog(usuario.organizationId, {

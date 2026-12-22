@@ -7,10 +7,10 @@ services:
       - "127.0.0.1:3000:3000"
     environment:
       WHATSAPP_DEFAULT_ENGINE: GOWS
-      WAHA_API_KEY: ${WAHA_API_KEY:-waha-secret-key}
+      WAHA_API_KEY: ${WAHA_API_KEY:?defina WAHA_API_KEY no .env (gere com openssl rand -hex 32)}
       WHATSAPP_HOOK_URL: http://mastra-server:4111/webhooks/waha
       WHATSAPP_HOOK_EVENTS: message,session.status
-      WHATSAPP_HOOK_HMAC_KEY: ${WHATSAPP_WEBHOOK_SECRET:-${WAHA_WEBHOOK_SECRET:?defina WHATSAPP_WEBHOOK_SECRET ou WAHA_WEBHOOK_SECRET}}
+      WHATSAPP_HOOK_HMAC_KEY: ${WHATSAPP_WEBHOOK_SECRET:-${WAHA_WEBHOOK_SECRET:?defina WHATSAPP_WEBHOOK_SECRET ou WAHA_WEBHOOK_SECRET no .env}}
     volumes:
       - waha_sessions:/app/.sessions
 

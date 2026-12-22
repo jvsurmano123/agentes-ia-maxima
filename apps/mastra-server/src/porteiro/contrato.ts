@@ -1,3 +1,4 @@
+import { UrlDeMidiaPublicaSchema } from "@maxima/shared-types";
 import { z } from "zod";
 
 /** Classes de envio na ordem de prioridade da fila (ADR-0020 §3.7). */
@@ -23,7 +24,7 @@ export const PedidoDeEnvioSchema = z
     organizationId: id,
     classe: z.enum(CLASSES_DE_ENVIO),
     destino: DestinoSchema,
-    conteudo: z.strictObject({ texto: naoVazio.max(LIMITE_TEXTO_CANAL), mediaUrl: z.string().url().optional() }),
+    conteudo: z.strictObject({ texto: naoVazio.max(LIMITE_TEXTO_CANAL), mediaUrl: UrlDeMidiaPublicaSchema.optional() }),
     sensivel: z.boolean(),
     nivelMinimo: z.number().int().min(0).max(4),
     valorReais: z.number().optional(),
@@ -61,6 +62,8 @@ export interface ContextoDeEnvio {
     | { tipo: "pessoa"; ativo: boolean; temNumero: boolean; nivel: number }
     | { tipo: "grupo" | "conversa" | "teste"; ativo: boolean }
     | null;
+  /** O chat que vai receber é um grupo? Vem de `ehChatDeGrupo(chatId)`, para todo tipo de destino. */
+  chatEhGrupo: boolean;
   preferencia: { paradoEm: Date | null; pausadoAte: Date | null; soTarde: boolean } | null;
   horario: HorarioPermitido;
   /** Mensagens ativas já enviadas pela mesma origem ao mesmo destino na última hora. */

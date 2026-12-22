@@ -514,6 +514,7 @@ pre,
 .view-bar {
   display: flex;
   align-items: center;
+  flex: 0 0 auto; /* sem isto, a 2ª linha da barra some atrás da lista no celular */
   gap: 8px;
   min-height: 48px;
   padding: 8px 12px 8px 16px;
@@ -1722,6 +1723,8 @@ kbd,
   from { opacity: 0; transform: translateY(4px) scale(0.99); }
   to { opacity: 1; transform: none; }
 }
+/* O diálogo recebe o foco só para o leitor de tela anunciar; os controles mantêm o anel. */
+.modal:focus { outline: none; }
 .modal.is-sm { max-width: 460px; }
 .modal.is-md { max-width: 600px; }
 .modal.is-lg { max-width: 760px; }
@@ -1750,6 +1753,7 @@ kbd,
   line-height: 1.5;
 }
 .modal-header .icon-btn {
+  flex-shrink: 0;
   margin: -4px -6px 0 auto;
 }
 .modal-tabs {
@@ -1765,6 +1769,7 @@ kbd,
   display: flex;
   align-items: center;
   justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 8px;
   padding: 14px 20px 18px;
   flex: 0 0 auto;
@@ -2359,6 +2364,13 @@ kbd,
   .toggle::after { top: 15px; left: 8px; }
   .list-row .row-actions { display: flex; }
   .topbar { min-height: 52px; height: auto; }
+  .crumb.is-link { min-width: 44px; min-height: 44px; }
+  /* Falta espaço: o nome da Organização encolhe antes do nome da página. */
+  .crumbs .crumb:first-child { flex-shrink: 1000; }
+}
+
+@media (max-width: 640px) {
+  .modal-footer .btn { flex: 1 1 auto; justify-content: center; }
 }
 
 @media (max-width: 500px) {
