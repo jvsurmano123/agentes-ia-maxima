@@ -55,7 +55,7 @@ O modelo não vê nem escolhe a fazenda ou a Organização de uma integração. 
 | :--- | :--- |
 | `escopoServidor` | valores fixos, com o nome do campo na integração |
 | `usarIdDaOrganizacao` | `true` só quando a integração usa o mesmo id de Organização do Max: preenche `organization_id`, `tenant_id` e afins |
-| `camposDoModelo` | lista de nomes exatos que parecem escolher a fazenda ou a empresa e não escolhem (`area_da_fazenda`, `cliente_id` de quem compra). Só eles o modelo pode preencher. `fazenda_id` e semelhantes não são aceitos aqui |
+| `camposDoModelo` | lista de nomes exatos que parecem escolher a fazenda ou a empresa e não escolhem (`area_da_fazenda`, `cliente_id` de quem compra). Só eles o modelo pode preencher. Aceita `campo` (vale na concessão inteira) ou `ferramenta.campo` (só nela; prefira). `fazenda_id`, `fazenda_atual` e semelhantes não são aceitos aqui |
 | `credencialRestrita` | `true` só quando a credencial já enxerga apenas aquela fazenda; sem isso, ferramenta de SQL ou GraphQL livre não roda (`CREDENCIAL_NAO_RESTRITA`) |
 
 Exemplo fictício:
@@ -63,6 +63,8 @@ Exemplo fictício:
 ```json
 { "escopoServidor": { "fazenda_id": "fazenda-exemplo-001" } }
 ```
+
+Em ferramenta que não recebe nenhum valor de `escopoServidor`, todo identificador que o modelo preenche (`id`, `lote_id`, `codigo`, `cnpj`...) precisa estar em `camposDoModelo`, ou a concessão declara `credencialRestrita`. Em ferramenta que busca fazendas ou Organizações, isso vale para qualquer campo de texto. O texto de uma chamada tem limite de 120 mil caracteres (`TEXTO_LONGO_DEMAIS`).
 
 Campo com nome suspeito e sem valor é recusado com `ESCOPO_NAO_RESOLVIDO`, e a mensagem diz o nome a declarar. Em ferramenta com escopo, campo fora do schema dela é recusado com `CAMPO_NAO_DECLARADO`. O valor de um campo de nome incomum precisa do nome exato em `escopoServidor`.
 
