@@ -34,6 +34,7 @@ emCadaStore("pendências com liberação", (novoAmbiente) => {
         ferramenta: "pagar_titulo",
         payload: { valor, titulo: randomUUID() },
         campoValor: "valor",
+        referencia: randomUUID(),
         auditorDivergiu: false,
         responsaveis: [{ ...ref(c.rui), fase: "cliente", nivelMinimo: 2, superior: false }],
         apresentacao: { acao: "Pagar título", destino: "Fornecedor Exemplo" },

@@ -1,8 +1,10 @@
 /** Pedidos de liberação no Admin (ADR-0019): lista, detalhe, decisão com a chave desligada, reenvio e chave. */
 import {
   ehB2b,
+  faltaOCliente,
   GovernanceError,
   isUuid,
+  lerResultado,
   telefoneCanonico,
   type GovernanceStore,
   type Impedimento,
@@ -30,6 +32,7 @@ import {
 import type { Context, Hono } from "hono";
 import { avisarCaidos } from "../liberacao/cadastro.js";
 import type { AvisosDeLiberacao, ExecutorDeLiberacao } from "../liberacao/contrato.js";
+import { RESULTADO_AGUARDA_BANCO } from "../liberacao/execucao.js";
 import { responsaveisDosAbertos } from "../liberacao/responsaveis.js";
 import { NOME_DA_ACAO, type MotivoDaTrava } from "../liberacao/textos.js";
 import type { CredencialOperador, Porteiro } from "../porteiro/porta.js";
@@ -165,7 +168,7 @@ const rotulo = (chave: string): string => ROTULO[chave] ?? chave.replace(/_/g, "
 
 const aprovadas = (p: Pedido) => p.aprovacoes.filter((a) => a.decisao === "aprovada");
 /** O auditor da Máxima resolveu a discordância e nasceu o pedido do cliente: este não executa. */
-const virouPedidoDoCliente = (p: Pedido): boolean => p.status === "aprovada" && p.fase === "auditor" && p.acaoIrreversivel !== null;
+const virouPedidoDoCliente = (p: Pedido): boolean => p.status === "aprovada" && faltaOCliente(p);
 
 export function registerLiberacaoRoutes(
   admin: Hono,
@@ -292,12 +295,14 @@ export function registerLiberacaoRoutes(
       if (agora.getTime() - ultimo < INTERVALO_DE_REENVIO_MS) return "O aviso foi reenviado há menos de 10 minutos.";
       return operador?.tipo === "equipe" ? null : "Entre com o seu login para reenviar.";
     };
+    const { texto, confirmacao } = lerResultado(d.execucao?.resultado ?? null);
     const [motivoDecidir, motivoReenviar] = [await naoDecide(), naoReenvia()];
     return {
       ...resumo,
       porQueTravou: POR_QUE_TRAVOU[p.motivo],
       campos: Object.entries(p.apresentacao).map(([chave, valor]) => ({ rotulo: rotulo(chave), valor: mascararTexto(String(valor)) })),
-      resultado: d.execucao?.resultado ? mascararTexto(d.execucao.resultado) : null,
+      resultado: texto === RESULTADO_AGUARDA_BANCO ? "A solicitação de pagamento foi criada; falta confirmar no aplicativo do banco." : texto && mascararTexto(texto),
+      confirmacaoNoBanco: confirmacao,
       linhaDoTempo: await linhaDoTempo(pessoas, d, agora),
       acoes: {
         decidir: { pode: motivoDecidir === null, motivo: motivoDecidir },

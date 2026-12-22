@@ -1,6 +1,6 @@
 /** O que a pessoa administradora precisa saber de uma concessão: chamadas recusadas e `config` que não carrega. */
 import { GovernanceError, type GovernanceStore } from "@maxima/governance-db";
-import { motivoDoConfigInvalido, type RecusaDaConcessao } from "@maxima/tool-registry";
+import { camposDaLiberacaoQueFaltam, motivoDoConfigInvalido, type RecusaDaConcessao } from "@maxima/tool-registry";
 
 export const EVENTO_RECUSA = "concessao.chamada_recusada";
 const JANELA_MS = 24 * 60 * 60_000;
@@ -34,6 +34,8 @@ export interface AvisoDeConcessao {
   /** Do mais frequente ao menos frequente. */
   motivos: string[];
   configInvalida: string | null;
+  /** Escritas que abrem pedido de liberação incompleto, com os campos de `config.liberacao` que faltam. */
+  liberacaoIncompleta: string[];
 }
 
 export async function avisosDasConcessoes(store: GovernanceStore, organizationId: string, agora: Date): Promise<AvisoDeConcessao[]> {
@@ -53,9 +55,10 @@ export async function avisosDasConcessoes(store: GovernanceStore, organizationId
         parcial,
         motivos: codigos.map(([code]) => MOTIVOS[code as RecusaDaConcessao["code"]] ?? code),
         configInvalida: motivoDoConfigInvalido(concessao),
+        liberacaoIncompleta: camposDaLiberacaoQueFaltam(concessao),
       };
     })
-    .filter((aviso) => aviso.recusadas > 0 || aviso.configInvalida !== null);
+    .filter((aviso) => aviso.recusadas > 0 || aviso.configInvalida !== null || aviso.liberacaoIncompleta.length > 0);
 }
 
 /** Antes de gravar: `config` que não carregaria responde 400 com o motivo. */

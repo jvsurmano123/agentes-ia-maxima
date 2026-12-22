@@ -6,6 +6,7 @@ import {
   CONFIG_PADRAO,
   type ConfigLiberacao,
   ConfigLiberacaoSchema,
+  type ConfirmacaoNoBanco,
   type Impedimento,
   type MotivoRecusa,
   type NovoPedido,
@@ -69,6 +70,20 @@ function canonico(valor: unknown): string {
 export const hashDoConteudo = (payload: unknown): string => createHash("sha256").update(canonico(payload)).digest("hex");
 export const conteudoConfere = (p: Pick<Pedido, "payload" | "payloadHash">): boolean =>
   hashDoConteudo(p.payload) === p.payloadHash;
+
+/** Impressão que distingue um pedido de outro: sem os textos livres do modelo. */
+export function identidadeDoConteudo(payload: unknown, textos: readonly string[] = []): string {
+  if (textos.length === 0 || payload === null || typeof payload !== "object" || Array.isArray(payload)) return hashDoConteudo(payload);
+  return hashDoConteudo(Object.fromEntries(Object.entries(payload).filter(([campo]) => !textos.includes(campo))));
+}
+
+// `execucao.resultado` é uma coluna só: a confirmação no banco vai na segunda linha.
+export const juntarResultado = (texto: string, confirmacao: ConfirmacaoNoBanco): string => `${texto}\n${JSON.stringify(confirmacao)}`;
+/** O texto do resultado, que pode ir à pessoa, e a confirmação, que não pode. */
+export function lerResultado(resultado: string | null): { texto: string | null; confirmacao: ConfirmacaoNoBanco | null } {
+  const [, texto, json] = /^([^\n]*)\n(\{"solicitacao":.*\})$/.exec(resultado ?? "") ?? [];
+  return json ? { texto: texto!, confirmacao: JSON.parse(json) as ConfirmacaoNoBanco } : { texto: resultado, confirmacao: null };
+}
 
 /** O que o banco devolveria: sem `undefined`, datas em texto. A impressão é tirada disto. */
 export const comoJson = (payload: unknown): unknown => JSON.parse(JSON.stringify(payload ?? null));

@@ -8,6 +8,7 @@ import {
   type HitlApproval,
   type HitlGuardOptions,
   type HitlRequiredResult,
+  type ToolErrorResult,
 } from "./types.js";
 
 /** JSON canônico (chaves ordenadas) para hash estável de payloads. */
@@ -34,6 +35,8 @@ export interface HitlGuardSpec {
   acaoIrreversivel: AcaoIrreversivelTipo | null;
   minNivelAprovador?: number;
   descricaoAcao?: string;
+  /** Lê na fonte, antes de pedir a liberação, quem recebe. Um erro volta no lugar do pedido. */
+  lerDestino?: (input: unknown) => Promise<string | ToolErrorResult>;
 }
 
 export function buildHitlRequired(
@@ -110,7 +113,10 @@ export function withHitlGuard(
     execute: async (input: unknown, context: unknown) => {
       const approval = await consumeMatchingApproval(guarda, spec.toolId, input);
       if (!approval) {
-        return buildHitlRequired(spec, options.organizationId, input);
+        const pedido = buildHitlRequired(spec, options.organizationId, input);
+        if (!spec.lerDestino) return pedido;
+        const destino = await spec.lerDestino(input);
+        return typeof destino === "string" ? { ...pedido, destino } : destino;
       }
       if (!original.execute) {
         throw new Error(`Tool ${original.id} não possui execute.`);
@@ -150,6 +156,10 @@ export interface LeituraDaEscrita {
   campoValor: string | null;
   campoReferencia: string | null;
   campoDestino: string | null;
+  /** Quem recebe vem lido pela ferramenta (`HitlRequiredResult.destino`), não do conteúdo. */
+  destinoDaFerramenta?: true;
+  /** Textos livres escritos pelo modelo: não distinguem um pedido de outro. */
+  textosDoModelo?: readonly string[];
 }
 
 /** Concessões que discordam sobre a mesma ferramenta não valem: na dúvida, nenhum campo. */
@@ -163,7 +173,9 @@ export function leituraDaEscrita(grants: readonly ConcessaoFerramenta[], toolKey
 function lerConcessao(grant: ConcessaoFerramenta, toolId: string): LeituraDaEscrita {
   const base = { fonte: grant.nome, campoReferencia: null, campoDestino: null };
   // O formato do pagamento é definido aqui no código, não na concessão.
-  if (grant.tipo === "open_finance_pluggy") return { ...base, campoValor: "valor" };
+  if (grant.tipo === "open_finance_pluggy") {
+    return { ...base, campoValor: "valor", campoReferencia: "recipientId", destinoDaFerramenta: true, textosDoModelo: ["descricao", "justificativa"] };
+  }
   const lida = LiberacaoDaConcessaoSchema.safeParse(grant.config.liberacao ?? {});
   const regra = Object.entries(lida.success ? lida.data : {}).find(
     ([nome]) => sanitizeToolId(nome) === toolId || sanitizeToolId(`${grant.toolKey}_${nome}`) === toolId,

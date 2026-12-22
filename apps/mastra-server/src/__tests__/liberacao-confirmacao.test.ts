@@ -283,8 +283,11 @@ describe("depois de liberar, o resultado real", () => {
     expect(textos.join()).not.toMatch(/concluído/);
   });
   it("aguardando o banco: nunca diz que pagou", async () => {
-    const { p, textos } = await resultado(async () => ({ situacao: "concluido", resultado: AGUARDANDO_BANCO }));
+    const confirmacao = { solicitacao: "pr-1", endereco: "https://banco.test/x" };
+    const { p, textos } = await resultado(async () => ({ situacao: "incerto", resultado: AGUARDANDO_BANCO, confirmacao }));
     expect(textos).toEqual(Array(2).fill(T.aguardando_banco(p)));
+    expect(textos[0]).toContain("a solicitação de pagamento foi criada. *Ainda não foi pago.*\nFalta confirmar no aplicativo do banco.");
+    expect(textos.join()).not.toMatch(/pr-1|banco\.test|enviado/);
   });
 
   it("sem ação automática por trás: diz isso, nunca 'concluído'", async () => {

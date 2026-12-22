@@ -9,6 +9,7 @@ import {
   type TipoAviso,
   type TrabalhoDoRelogio,
   ehB2b,
+  lerResultado,
   telefoneCanonico,
 } from "@maxima/governance-db";
 import { formatarDataHora, formatarPrazo } from "../conversa/texto.js";
@@ -23,7 +24,7 @@ const DIA_MS = 24 * 60 * MINUTO;
 /** Depois disto, quem pediu fica sabendo da negativa mesmo sem o motivo. */
 const ESPERA_DO_MOTIVO_MS = 10 * MINUTO;
 
-/** `execucao.resultado` de um pagamento aceito pelo banco e ainda não pago: nunca é dado como concluído. */
+/** `execucao.resultado` de uma solicitação de pagamento criada e ainda não paga: nunca é dado como concluído. */
 export const AGUARDANDO_BANCO = "aguardando_banco";
 
 /** Textos que a especificação não previa. */
@@ -31,6 +32,9 @@ export const TEXTOS_DO_AVISO = {
   decide_a_equipe: () => "Essa ação precisa da liberação da equipe Máxima antes de seguir. Nada foi feito ainda.",
   ainda_nao_avisei: () =>
     "Essa ação precisa de liberação e ainda não consegui avisar o responsável. Vou tentar de novo. Nada foi feito ainda.",
+  /** Sem código: quem pediu depois pode não ser do mesmo grupo de quem pediu primeiro. */
+  ja_pedido: () =>
+    "Outra pessoa já fez um pedido igual, e ele ainda espera a liberação. Não abri outro, e nada foi feito ainda.\nO resultado vai para quem pediu primeiro.",
   perdeu_a_validade: (d: { codigo: string }) =>
     `O pedido *${d.codigo}* não vale mais, porque algo mudou depois que ele nasceu. Nada foi feito. Você não precisa responder.`,
   peca_de_novo: (d: { codigo: string }) =>
@@ -279,13 +283,16 @@ export function criarAvisos({ store, porteiro, agora }: DepsDosAvisos): AvisosDa
       await mandar({ pedido: antigo, para, texto, chave: "substituicao", marca: "substituicao" });
     }
     const quemPediu = antigo.solicitante;
-    if (novo || !quemPediu || foiReservado(d, quemPediu, "substituicao")) return;
+    // Quem fez o pedido novo já sabe; quem fez só o antigo espera um resultado que não virá.
+    const jaSabe = novo && (!novo.solicitante || !quemPediu || mesmaPessoa(novo.solicitante, quemPediu));
+    if (jaSabe || !quemPediu || foiReservado(d, quemPediu, "substituicao")) return;
     await mandar({ pedido: antigo, para: quemPediu, texto: TEXTOS_DO_AVISO.peca_de_novo(antigo), chave: "substituicao", marca: "substituicao" });
   }
 
   // ---- M07, M08 e M09
   async function textoDoResultado({ pedido: p, execucao }: DesfechoDaExecucao, para: RefPessoa): Promise<string | null> {
-    const { situacao, resultado } = execucao;
+    const { situacao } = execucao;
+    const { texto: resultado } = lerResultado(execucao.resultado);
     if (situacao === "executando") return null;
     if (resultado === AGUARDANDO_BANCO && (situacao === "concluido" || situacao === "incerto")) return T.aguardando_banco(p);
     if (situacao === "sem_acao") return T.sem_acao(p);
@@ -354,7 +361,7 @@ export function criarAvisos({ store, porteiro, agora }: DepsDosAvisos): AvisosDa
   }
 
   const avisos: AvisosDaConversa = {
-    async abertura(org, { pedido: p, substituidos, aptos }: AberturaPedido) {
+    async abertura(org, { pedido: p, substituidos, aptos, pedidoDeOutro }: AberturaPedido) {
       const config = await ligada(org);
       if (!config) return { respostaAoSolicitante: TEXTOS_DO_AVISO.decide_a_equipe() };
       for (const antigo of substituidos) await avisarQueda(antigo, p, aptos);
@@ -365,6 +372,7 @@ export function criarAvisos({ store, porteiro, agora }: DepsDosAvisos): AvisosDa
       if (chamados.length === 0) {
         return { respostaAoSolicitante: saidas.includes("depois") ? TEXTOS_DO_AVISO.ainda_nao_avisei() : T.M22() };
       }
+      if (pedidoDeOutro) return { respostaAoSolicitante: TEXTOS_DO_AVISO.ja_pedido() };
       if (p.fase === "auditor") return { respostaAoSolicitante: T.auditor_discordou() };
       if (p.origem !== "privado") return { respostaAoSolicitante: T.M04() };
       const [unico, ...outros] = semRepetir(chamados);
