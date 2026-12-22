@@ -479,3 +479,106 @@
   flex: 0 1 auto;
   max-width: 100%;
 }
+
+/* --------------------------------------------------------------------------
+   Rotinas · estado de envio na linha e prévia das mensagens
+   -------------------------------------------------------------------------- */
+.list-row.rotina-row {
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
+.rotina-row .row-stack {
+  flex: 1 1 0;
+}
+.rotina-envio {
+  display: flex;
+  flex: 1 0 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+  padding-left: 17px;
+}
+.rotina-efeito {
+  flex: 1 1 180px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text-2);
+}
+.rotinas-aviso {
+  margin: 8px 10px;
+}
+.previa-conteudo:focus {
+  outline: none;
+}
+.previa-espera {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 20px 0;
+}
+.previa-espera > span {
+  display: flex;
+  flex-direction: column;
+}
+.previa-lista {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.previa-mensagem,
+.previa-vazia {
+  padding: 10px 12px;
+  border: 1px solid var(--border-card);
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+}
+.previa-para {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 8px;
+  margin: 0 0 6px;
+  font-size: 12.5px;
+  font-weight: 500;
+}
+.previa-texto {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 820px) {
+  .rotina-row .row-stack {
+    min-width: calc(100% - 82px);
+  }
+  .list-row.rotina-row .row-title,
+  .rotina-row .row-sub {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .rotina-row .row-when {
+    order: 1;
+    flex: 1 1 auto;
+    width: auto;
+    padding-left: 17px;
+    text-align: left;
+  }
+  .rotina-row .row-actions-fixed {
+    order: 1;
+    gap: 8px;
+  }
+  .rotina-envio {
+    order: 2;
+  }
+  .rotina-efeito {
+    flex-basis: 100%;
+  }
+  .previa-texto {
+    font-size: 14px;
+  }
+}
