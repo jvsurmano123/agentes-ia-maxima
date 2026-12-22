@@ -3,7 +3,7 @@
  * em duas instâncias do servidor que só dividem o banco e o provedor falso. Nada sai para a rede; telefones
  * fictícios. O provedor anota cada mensagem num livro único.
  */
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import type { MastraModelConfig } from "@mastra/core/llm";
 import { EvolutionApiDriver, InMemoryMessageQueue, type FetchLike } from "@maxima/channel-whatsapp";
 import type { GovernanceStore } from "@maxima/governance-db";
@@ -181,6 +181,13 @@ export async function subir(store: GovernanceStore, provedor: Provedor, erp: Ret
   });
   await runtime.channel.start();
   const trabalhos: Promise<unknown>[] = [];
+  // O que a função publicada termina depois de responder ao provedor.
+  const processar = runtime.processWebhookAsync;
+  runtime.processWebhookAsync = async (...entrada) => {
+    const saida = await processar(...entrada);
+    if (saida.backgroundWork) trabalhos.push(saida.backgroundWork);
+    return saida;
+  };
   const app = createApp(runtime, { now, fetch: provedor.fetch as never, whatsapp: { emSegundoPlano: (t) => void trabalhos.push(t) } });
   const terminar = async () => {
     while (trabalhos.length > 0) await Promise.all(trabalhos.splice(0));
@@ -297,8 +304,8 @@ export async function semear(store: GovernanceStore) {
     escritorio: await pessoa(org, "Marta Reis", 3),
     vaqueiro: await pessoa(org, "Bento Lima", 1),
     tratador: await pessoa(org, "Nico Alves", 1),
-    operador1: await operador("Operador Um", `login-1-${s}`),
-    operador2: await operador("Operador Dois", `login-2-${s}`),
+    operador1: await operador("Operador Um", randomUUID()),
+    operador2: await operador("Operador Dois", randomUUID()),
   };
   const linha = (p: Pessoa, cargo: string, reportaA?: string) => ({ nome: p.nome, cargo, usuarioId: p.id, ...(reportaA ? { reportaA } : {}) });
   await store.updateOrganizacao(org, {

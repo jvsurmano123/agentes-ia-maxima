@@ -140,7 +140,7 @@ export async function enviarDetalhes(deps: DepsDosDetalhes, entrada: PedidoDeDet
           sensivel: true,
           nivelMinimo: Math.min(...p.responsaveis.filter((x) => x.fase === p.fase && mesmaPessoa(x, pessoa)).map((x) => x.nivelMinimo), 4),
           chaveIdempotencia: `liberacao:${id}:${pessoa.usuarioId}:detalhes:${idDaMensagem}`,
-          origem: "liberacao",
+          origem: `liberacao:${id}`,
           correlationId: workflowRunId,
         },
         { autorizar: podeVer },
