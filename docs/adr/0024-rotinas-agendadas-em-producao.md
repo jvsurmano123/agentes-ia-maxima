@@ -40,6 +40,8 @@ O acompanhamento (follow-up) usa a mesma trava. **"Executar agora" fica fora das
 - Mudar um grupo, uma pessoa ou a área do agente de forma que troque o destino devolve a rotina para `bloqueada` na mesma transação, com `agendamento.modo_alterado`. Excluir a pessoa, ou excluir ou restaurar o agente, também bloqueia. Mudar só o nome do grupo não bloqueia.
 - Rotina no formato antigo (`sessionId` e `chatId` no conteúdo) só vale quando o chat é de um grupo ou de uma pessoa cadastrada na Organização. O celular com e sem o 9º dígito é o mesmo.
 - O número de WhatsApp de uma rotina ou de um grupo é da própria Organização ou da Organização interna (o Número da Máxima). Destino sem dono conhecido é recusado ao criar, editar, religar, liberar, reservar e enviar. Pausar uma rotina antiga nessa situação continua permitido.
+- `destino: null` vale o mesmo que destino ausente. Banco, servidor e Admin leem o destino por uma função só (`lerDestinoRotina`).
+- A mesma conferência de número e conversa vale para o follow-up, a resposta do operador, o aviso de pedido e as ações do Admin em um grupo. Ver, renomear, pausar e tirar a configuração do grupo não usam o número e continuam permitidos.
 - "Executar agora" também leva a versão que a pessoa tinha na tela: se a rotina ou o destino mudou, o servidor responde 409 e nada sai.
 - Com a trava geral desligada, o ciclo só encerra a execução manual que caiu no meio (`rotina.interrompida`). Nada sai.
 - A versão não inclui o texto do POP nem as instruções do agente. Publicar esses textos já exige Nível 4.
@@ -74,6 +76,7 @@ O acompanhamento (follow-up) usa a mesma trava. **"Executar agora" fica fora das
 - Só a ação listada na mensagem conta como cobrada.
 - A cobrança é gravada colada ao envio, antes dele. Sem conseguir gravar, não envia. Se o provedor não confirma, a cobrança fica como `incerta`: não se repete no mesmo dia e não conta para escalar. Se o provedor recusou, fica como `falhou` e pode sair de novo.
 - Quem falhou vai para o fim da fila: um número com defeito não segura a vez dos outros.
+- Se o número do grupo de uma pessoa não atende a Organização, só ela fica sem a mensagem, sem desvio para o privado. A prévia e o resultado dizem o nome do grupo; os outros recebem.
 - Só uma cobrança roda por vez em cada Organização, seja qual for a rotina. A outra espera o próximo ciclo.
 - A lista é relida antes de cada envio: ação concluída, repassada ou já cobrada sai da mensagem. Pessoa desativada no cadastro não recebe, nem pelo telefone anotado na ficha. Dois ativos com o mesmo nome, sem telefone nem cadastro ligado à ação: ninguém recebe, e a ação aparece como sem contato.
 - "Executar agora" não tem limite de pessoas, só de tempo.

@@ -451,7 +451,7 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
   // -------------------------------------------------------------------------
   // Grupos WhatsApp
   // -------------------------------------------------------------------------
-  /** O grupo só usa número da própria Organização ou da Máxima. Mesma resposta para inexistente e alheio. */
+  /** Só vale número da própria Organização ou da Máxima. Mesma resposta para inexistente e alheio. */
   async function assertSessaoAtende(orgId: string, sessionName: string): Promise<void> {
     if (await store.sessaoAtendeOrganizacao(orgId, sessionName)) return;
     throw new GovernanceError("NAO_ENCONTRADO", "Sessão WhatsApp não encontrada nesta Organização.");
@@ -951,6 +951,10 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
     const input = await body(c, ResponderWhatsappConversaRequestSchema);
     const conversa = await store.getWhatsappConversa(orgId, conversaId, { limit: 1 });
     if (!conversa) throw new GovernanceError("NAO_ENCONTRADO", "Conversa WhatsApp não encontrada nesta Organização.");
+    // A resposta sai pelo número da conversa: ele precisa atender esta Organização, e o grupo precisa ser dela.
+    await assertSessaoAtende(orgId, conversa.sessionName);
+    const dono = conversa.canal === "whatsapp_group" ? await store.findGrupoByWahaGroupId(conversa.chatId) : null;
+    if (dono && dono.organizationId !== orgId) throw new GovernanceError("NAO_ENCONTRADO", "Conversa WhatsApp não encontrada nesta Organização.");
 
     const sessao = await store.findSessaoWahaByName(conversa.sessionName).catch(() => null);
     if (sessao && runtime.channel.getRiskProfile(conversa.sessionName) !== sessao.riskProfile) {

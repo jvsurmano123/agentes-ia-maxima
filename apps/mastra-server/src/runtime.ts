@@ -36,17 +36,17 @@ import { ALL_DETERMINISTIC_TOOLS } from "@maxima/deterministic-tools";
 import {
   GovernanceError,
   destinoDependeDaArea,
-  donoDoChat,
   enderecoEscrito,
   InMemoryGovernanceStore,
   nivelMaximoDosPapeis,
   PostgresGovernanceStore,
   type GovernanceStore,
+  type GrupoWhatsappRecord,
   type ModoEnvioRotina,
   type TelaVermelhaRecord,
 } from "@maxima/governance-db";
 import {
-  DestinoRotinaSchema,
+  lerDestinoRotina,
   ehRotinaCobranca,
   mascararContato,
   mascararIdDeMensagem,
@@ -96,7 +96,7 @@ import {
 import { getAgentDefinition, requireAgentDefinition, type MaximaAgentDefinition } from "./hierarchy/catalog.js";
 import { detectIrreversibleAction, requiresCriticalWorkflow, routeDemand } from "./hierarchy/router.js";
 import { createMaximaMemory, hardenMastraStorageFunctions, type MaximaMemory } from "./memory/memory.js";
-import { EnvioNaoAutorizadoError, executarCobrancaPlanos, MAX_PESSOAS_POR_EXECUCAO, resumoCobranca } from "./metodologia/index.js";
+import { avisosDeGrupo, EnvioNaoAutorizadoError, executarCobrancaPlanos, MAX_PESSOAS_POR_EXECUCAO, resumoCobranca } from "./metodologia/index.js";
 import { fusoDaOrganizacao } from "./metodologia/plano-acao.js";
 import { CentralIa, rotuloChamada } from "./models/central-ia.js";
 import { createCentralIaModelResolver, type ModelResolver } from "./models/model-resolver.js";
@@ -148,6 +148,9 @@ import {
   grupoAtendido,
   JANELA_CONTEXTO_GRUPO_MS,
   grupoDaArea,
+  recusaDoEndereco,
+  recusaDoNumeroDoGrupo,
+  SessaoNaoAtendeError,
   jaRespondeuDesconhecido,
   dadosDoNumeroInformados,
   numeroDaMaxima,
@@ -2229,8 +2232,6 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     );
   }
 
-  const SESSAO_NAO_ATENDE = "O número de WhatsApp desta rotina não atende esta Organização. Nada foi enviado.";
-
   type EntregarRotina = (m: MensagemDaRotina, antesDeSair?: () => Promise<void>) => Promise<void>;
 
   async function runScheduledJob(job: CronJobContext): Promise<CronJobOutput> {
@@ -2250,7 +2251,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     /** Única saída de mensagem da rotina: simula, ou confere a reserva e envia. */
     const entregar: EntregarRotina = async (m, antesDeSair) => {
       // Vale para qualquer destino e também na prévia: rotina de uma Organização só fala por número que a atende.
-      if (!(await store.sessaoAtendeOrganizacao(agendamento.organizationId, m.sessionId))) throw new EnvioNaoAutorizadoError(SESSAO_NAO_ATENDE);
+      if (!(await store.sessaoAtendeOrganizacao(agendamento.organizationId, m.sessionId))) throw new SessaoNaoAtendeError();
       if (simulacao) job.aoSimular?.(m);
       else {
         const { titulo: _titulo, ...mensagem } = m;
@@ -2267,8 +2268,8 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
       mensagens.caracteres += m.text.length;
     };
     if (ehRotinaCobranca(agendamento.payload)) {
-      const { texto, adiadas } = await cobrarPlanos(job, entregar, simulacao, () => tempoRestanteMs() > 0);
-      return { text: texto, mensagens, adiadas };
+      const { texto, adiadas, avisos } = await cobrarPlanos(job, entregar, simulacao, () => tempoRestanteMs() > 0);
+      return { text: texto, mensagens, adiadas, avisos };
     }
     return { text: await rodarAgenteDaRotina(job, entregar, simulacao, tempoRestanteMs()), mensagens };
   }
@@ -2279,7 +2280,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     entregar: EntregarRotina,
     simular: boolean,
     haTempo: () => boolean,
-  ): Promise<{ texto: string; adiadas: number }> {
+  ): Promise<{ texto: string; adiadas: number; avisos: string[] }> {
     const { organizationId, agentId, timezone, payload } = job.agendamento;
     const sessao = payload.sessionId;
     const { podeReceber } = options.porteiroDasRotinas ?? {};
@@ -2315,7 +2316,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
           : `Nenhuma cobrança saiu: ${erro}`,
       );
     }
-    return { texto: resumoCobranca(resultado), adiadas: resultado.adiadas };
+    return { texto: resumoCobranca(resultado), adiadas: resultado.adiadas, avisos: avisosDeGrupo(resultado) };
   }
 
   async function rodarAgenteDaRotina(
@@ -2370,13 +2371,16 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     const safe = enforceAntiHallucination(out.tripwire ? out.tripwire.reason : out.text, runState.toolLog);
     if (!safe.text) return safe.text;
     let deliveryError: string | null = null;
+    // Número que não atende a Organização não deixa conversa gravada: por ela, alguém poderia responder.
+    let guardar = !simulacao;
     try {
       await entregar({ sessionId: destino.sessionId, chatId: destino.chatId, text: safe.text, correlationId, titulo: destino.titulo });
     } catch (err) {
       deliveryError = redactSecrets(err instanceof Error ? err.message : String(err)).slice(0, 300);
+      if (err instanceof SessaoNaoAtendeError) guardar = false;
       throw err;
     } finally {
-      if (!simulacao) {
+      if (guardar) {
         await store
           .registrarMensagemWhatsapp(orgId, {
             sessionName: destino.sessionId,
@@ -2416,19 +2420,12 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     const endereco = enderecoEscrito(payload);
     if (endereco) {
       const { sessionId, chatId } = endereco;
-      const { grupo, pessoa } = donoDoChat(chatId, {
-        grupos: job.grupos ?? (await store.listGruposWhatsapp(orgId)),
-        usuarios: await store.listUsuarios(orgId),
-      });
-      if (grupo && (!grupo.ativo || grupo.configuradoEm === null)) return { erro: "O grupo desta rotina está pausado ou não foi configurado." };
-      if (pessoa && !pessoa.ativo) return { erro: "A pessoa que recebe esta rotina está desativada nesta Organização." };
-      if (!grupo && !pessoa) return { erro: "O destino desta rotina não é um grupo nem uma pessoa cadastrada nesta Organização." };
-      if (!(await store.sessaoAtendeOrganizacao(orgId, sessionId))) return { erro: SESSAO_NAO_ATENDE };
+      const erro = await recusaDoEndereco(store, orgId, endereco, job.grupos);
+      if (erro) return { erro };
       return { sessionId, chatId, canal: chatId.endsWith("@g.us") ? "whatsapp_group" : "whatsapp_dm", grupoId: null, titulo: null };
     }
-    const parsed = DestinoRotinaSchema.safeParse(payload.destino ?? { tipo: "grupo_da_area" });
-    if (!parsed.success) return { erro: "O destino da rotina é inválido: escolha o grupo da área, um grupo ou o privado de uma pessoa." };
-    const destino = parsed.data;
+    const destino = lerDestinoRotina(payload);
+    if (!destino) return { erro: "O destino da rotina é inválido: escolha o grupo da área, um grupo ou o privado de uma pessoa." };
     if (destino.tipo === "privado") {
       const usuario = await store.getUsuario(orgId, destino.usuarioId).catch(() => null);
       if (!usuario || !usuario.ativo) return { erro: "A pessoa escolhida como destino não existe ou está desativada nesta Organização." };
@@ -2438,10 +2435,14 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
       return { sessionId: numero.sessionName, chatId: chatPrivado(usuario.telefoneWhatsapp), canal: "whatsapp_dm", grupoId: null, titulo: usuario.nome };
     }
     const grupos = job.grupos ?? (await store.listGruposWhatsapp(orgId).catch(() => []));
+    const noGrupo = async (g: GrupoWhatsappRecord): Promise<DestinoResolvido | { erro: string }> =>
+      (await store.sessaoAtendeOrganizacao(orgId, g.sessionId))
+        ? { sessionId: g.sessionId, chatId: g.wahaGroupId, canal: "whatsapp_group", grupoId: g.id, titulo: g.nome }
+        : { erro: recusaDoNumeroDoGrupo(g.nome) };
     if (destino.tipo === "grupo") {
       const grupo = grupos.find((g) => g.id === destino.grupoId && g.ativo && g.configuradoEm !== null);
       if (!grupo) return { erro: "O grupo escolhido como destino não existe, está pausado ou não foi configurado." };
-      return { sessionId: grupo.sessionId, chatId: grupo.wahaGroupId, canal: "whatsapp_group", grupoId: grupo.id, titulo: grupo.nome };
+      return noGrupo(grupo);
     }
     const area = areaDoAgente(def);
     const grupo = grupoDaArea(grupos, area);
@@ -2453,7 +2454,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
           : "Nenhum grupo desta Organização atende todas as áreas: configure um grupo Geral ou escolha outro destino na rotina.",
       };
     }
-    return { sessionId: grupo.sessionId, chatId: grupo.wahaGroupId, canal: "whatsapp_group", grupoId: grupo.id, titulo: grupo.nome };
+    return noGrupo(grupo);
   }
 
   const cron = new CronDispatcher({

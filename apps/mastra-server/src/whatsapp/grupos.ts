@@ -10,12 +10,13 @@ import type {
   WhatsAppGroupParticipant,
   WhatsAppGroupWebhookEvent,
 } from "@maxima/channel-whatsapp";
-import type {
-  GovernanceStore,
-  GrupoWhatsappRecord,
-  ParticipanteWhatsappInput,
-  SessaoWahaRecord,
-  WhatsappMensagemRecord,
+import {
+  donoDoChat,
+  type GovernanceStore,
+  type GrupoWhatsappRecord,
+  type ParticipanteWhatsappInput,
+  type SessaoWahaRecord,
+  type WhatsappMensagemRecord,
 } from "@maxima/governance-db";
 import {
   CANONICAL_AGENT_IDS,
@@ -143,20 +144,8 @@ export function pedeDadoPessoal(texto: string, especialistaId?: string | null): 
   return DADO_PESSOAL.test(semAcentos(texto));
 }
 
-/**
- * Grupo que atende a área: o configurado só para ela vence o "Todas"; no empate, vale o
- * configurado primeiro. Sem área (`null`), só um grupo "Todas". Só grupos ativos e configurados.
- */
-export function grupoDaArea(grupos: readonly GrupoWhatsappRecord[], areaId: string | null): GrupoWhatsappRecord | null {
-  const elegiveis = grupos.filter((g) => g.ativo && g.configuradoEm !== null);
-  const ordem = (a: GrupoWhatsappRecord, b: GrupoWhatsappRecord) =>
-    (a.configuradoEm ?? "").localeCompare(b.configuradoEm ?? "") || a.criadoEm.localeCompare(b.criadoEm);
-  if (areaId) {
-    const especifico = elegiveis.filter((g) => !g.todasAreas && g.areas.includes(areaId)).sort(ordem)[0];
-    if (especifico) return especifico;
-  }
-  return elegiveis.filter((g) => g.todasAreas).sort(ordem)[0] ?? null;
-}
+/** A mesma escolha vale para a versão da rotina e para o envio. */
+export { grupoDaArea } from "@maxima/governance-db";
 
 const horaBr = (iso: string, timeZone: string) => {
   try {
@@ -358,6 +347,36 @@ export function dadosDoNumeroInformados(snap: {
     ...(snap.phoneNumber ? { phoneNumber: snap.phoneNumber } : {}),
     ...(snap.pushName ? { pushName: snap.pushName } : {}),
   };
+}
+
+/** O número de WhatsApp escolhido não atende a Organização: nada chega a ser pedido ao provedor. */
+export class SessaoNaoAtendeError extends Error {
+  constructor(message = "O número de WhatsApp desta rotina não atende esta Organização. Nada foi enviado.") {
+    super(message);
+    this.name = "SessaoNaoAtendeError";
+  }
+}
+
+export const recusaDoNumeroDoGrupo = (nome: string): string => `O grupo "${nome}" usa um número de WhatsApp que não atende esta Organização. Corrija o número do grupo.`;
+
+/**
+ * Endereço de envio escrito por extenso (rotina no formato antigo, acompanhamento): o chat é de um grupo ou
+ * de uma pessoa desta Organização e o número a atende? Devolve o motivo da recusa ou `null`.
+ */
+export async function recusaDoEndereco(
+  store: GovernanceStore,
+  organizationId: string,
+  { sessionId, chatId }: { sessionId: string; chatId: string },
+  grupos?: readonly GrupoWhatsappRecord[],
+): Promise<string | null> {
+  const { grupo, pessoa } = donoDoChat(chatId, {
+    grupos: grupos ?? (await store.listGruposWhatsapp(organizationId)),
+    usuarios: await store.listUsuarios(organizationId),
+  });
+  if (grupo && (!grupo.ativo || grupo.configuradoEm === null)) return "O grupo desta rotina está pausado ou não foi configurado.";
+  if (pessoa && !pessoa.ativo) return "A pessoa que recebe esta rotina está desativada nesta Organização.";
+  if (!grupo && !pessoa) return "O destino desta rotina não é um grupo nem uma pessoa cadastrada nesta Organização.";
+  return (await store.sessaoAtendeOrganizacao(organizationId, sessionId)) ? null : new SessaoNaoAtendeError().message;
 }
 
 /** Grupo configurado e ativo onde a mensagem chegou (para guardar contexto ou responder). */

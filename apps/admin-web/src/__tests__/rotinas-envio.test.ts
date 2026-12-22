@@ -71,6 +71,24 @@ describe("Rotinas · normalização falha fechada", () => {
   });
 });
 
+describe("Rotinas · quem não recebe", () => {
+  const AVISO = 'Sem mensagem para Pessoa Exemplo. O grupo "Retiro" usa um número de WhatsApp que não atende esta Organização.';
+
+  it("o aviso do servidor aparece na prévia, com telefone mascarado", () => {
+    const lida = normalizarPrevia({ ...previa(), avisos: [AVISO, "Ligar para 5565900001234"] })!;
+    expect(lida.avisos?.[0]).toBe(AVISO);
+    expect(lida.avisos?.[1]).not.toContain("5565900001234");
+    const html = renderToStaticMarkup(createElement(ConteudoPrevia, { previa: lida, impedimento: null }));
+    expect(html).toContain("Sem mensagem para Pessoa Exemplo.");
+    expect(html).toContain(MENSAGEM.texto);
+  });
+
+  it("sem aviso nada muda; aviso ilegível invalida a prévia", () => {
+    expect(normalizarPrevia({ ...previa(), avisos: [] })).toEqual(previa());
+    for (const avisos of ["texto", {}, [1], [null]]) expect(normalizarPrevia({ ...previa(), avisos }), JSON.stringify(avisos)).toBeNull();
+  });
+});
+
 describe("Rotinas · quem fica para o próximo horário", () => {
   /** Corpo da rota `/previa`, como `rotinas-routes.ts` monta: `adiadas` vai sempre, mesmo zero. */
   const doServidor = (adiadas: number, mensagens = [MENSAGEM]) =>

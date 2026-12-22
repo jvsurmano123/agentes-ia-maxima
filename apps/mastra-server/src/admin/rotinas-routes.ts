@@ -29,7 +29,7 @@ const RECUSA_DO_CLIQUE: Record<string, string> = {
   em_execucao: "Esta rotina, ou outra cobrança desta Organização, já está em execução. Espere terminar antes de executar de novo.",
   ja_executada: "Esta rotina acabou de ser executada. Confira o resultado antes de executar de novo.",
   desatualizada: "A rotina ou o destino dela mudou depois que você abriu a tela. Confira de novo antes de executar.",
-  destino_invalido: "O destino desta rotina não é desta Organização. Edite a rotina e escolha outro destino.",
+  destino_invalido: "O destino ou o número de WhatsApp desta rotina não atende esta Organização. Confira o destino da rotina e o número do grupo.",
 };
 
 export function registerRotinasRoutes(
@@ -73,6 +73,13 @@ export function registerRotinasRoutes(
     return ag;
   }
 
+  /** Tela aberta antes de o servidor ser atualizado não manda a versão: a saída é recarregar. */
+  async function versaoDaTela(c: Context): Promise<string> {
+    const lido = ExecutarAgendamentoRequestSchema.safeParse(await c.req.json().catch(() => null));
+    if (lido.success) return lido.data.versao;
+    throw new GovernanceError("ENTRADA_INVALIDA", "Esta tela está desatualizada. Recarregue a página e execute de novo. Nada foi enviado.");
+  }
+
   /** Respostas com a versão de cada rotina, a partir de uma única leitura de grupos e pessoas. */
   async function responder(orgId: string, rotinas: readonly AgendamentoOrgRecord[]): Promise<AgendamentoResponse[]> {
     if (rotinas.length === 0) return [];
@@ -106,6 +113,7 @@ export function registerRotinasRoutes(
     const mensagens: MensagemDaRotina[] = [];
     let resumo = "";
     let adiadas = 0;
+    let avisos: string[] = [];
     let erro: string | undefined;
     const comecou = Date.now();
     try {
@@ -119,6 +127,7 @@ export function registerRotinasRoutes(
       });
       resumo = saida.text;
       adiadas = saida.adiadas ?? 0;
+      avisos = saida.avisos ?? [];
     } catch (error) {
       erro = erroSeguro(error);
     }
@@ -140,7 +149,7 @@ export function registerRotinasRoutes(
         ...(erro !== undefined ? { erro } : {}),
       },
     });
-    return { versao, correlationId, mensagens, caracteres, resumo, adiadas, erro };
+    return { versao, correlationId, mensagens, caracteres, resumo, adiadas, avisos, erro };
   }
 
   admin.get("/organizacoes/:orgId/agendamentos", requireLeitura({ store, manager }, "Listar rotinas"), async (c) => {
@@ -207,6 +216,7 @@ export function registerRotinasRoutes(
         texto: mascararTexto(m.text),
       })),
       adiadas: previa.adiadas,
+      ...(previa.avisos.length > 0 ? { avisos: previa.avisos.map(mascararTexto) } : {}),
       resumo: previa.mensagens.length === 0 && previa.resumo ? mascararTexto(previa.resumo) : null,
       ...(previa.erro !== undefined ? { erro: previa.erro } : {}),
     };
@@ -231,7 +241,7 @@ export function registerRotinasRoutes(
     const pedidoEm = now();
     const orgId = c.req.param("orgId");
     const ag = await rotinaDaRota(c);
-    const { versao } = await body(c, ExecutarAgendamentoRequestSchema);
+    const versao = await versaoDaTela(c);
     const ctx = await runtime.cron.buildCronContext(ag, pedidoEm);
     if (!ctx) throw new GovernanceError("NAO_ENCONTRADO", "Organização da rotina não encontrada.");
     const correlationId = ctx.correlationId.replace(/^cron:/, "cron-manual:");

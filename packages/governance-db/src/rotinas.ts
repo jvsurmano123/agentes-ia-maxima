@@ -3,7 +3,7 @@
  * revisado, a comparação na reserva e os textos de auditoria. Funções puras, sem acesso a dados.
  */
 import { createHash } from "node:crypto";
-import { DestinoRotinaSchema, ROTINA_COBRANCA_PLANO_ACAO } from "@maxima/shared-types";
+import { lerDestinoRotina, ROTINA_COBRANCA_PLANO_ACAO } from "@maxima/shared-types";
 import { gerarVariantesTelefoneBr } from "./rules.js";
 import type {
   AgendamentoOrgRecord,
@@ -54,6 +54,16 @@ const doGrupo = (g: GrupoWhatsappRecord) => ({
 const porConfiguracao = (a: GrupoWhatsappRecord, b: GrupoWhatsappRecord) =>
   (a.configuradoEm ?? "").localeCompare(b.configuradoEm ?? "") || a.criadoEm.localeCompare(b.criadoEm) || a.id.localeCompare(b.id);
 
+/**
+ * Grupo que atende a área: o configurado só para ela vence o "Todas"; no empate, vale o
+ * configurado primeiro. Sem área (`null`), só um grupo "Todas". Só grupos ativos e configurados.
+ */
+export function grupoDaArea(grupos: readonly GrupoWhatsappRecord[], areaId: string | null): GrupoWhatsappRecord | null {
+  const elegiveis = grupos.filter((g) => g.ativo && g.configuradoEm !== null).sort(porConfiguracao);
+  const especifico = areaId ? elegiveis.find((g) => !g.todasAreas && g.areas.includes(areaId)) : undefined;
+  return especifico ?? elegiveis.find((g) => g.todasAreas) ?? null;
+}
+
 export const ehCobrancaDePlanos = (payload: Record<string, unknown> | null | undefined): boolean =>
   payload?.rotina === ROTINA_COBRANCA_PLANO_ACAO;
 
@@ -73,36 +83,43 @@ export function donoDoChat<G extends { wahaGroupId: string }, U extends { telefo
 
 /** Formato antigo `{ sessionId, chatId }`: o endereço vem escrito no conteúdo da rotina. */
 export function enderecoEscrito(payload: Record<string, unknown> | null | undefined): { sessionId: string; chatId: string } | null {
-  if (ehCobrancaDePlanos(payload) || payload?.destino !== undefined) return null;
-  const { sessionId, chatId } = payload ?? {};
-  return typeof sessionId === "string" && typeof chatId === "string" ? { sessionId, chatId } : null;
-}
-
-/** Sessão de WhatsApp escrita no conteúdo da rotina (formato antigo ou cobrança com sessão própria). */
-export function sessaoEscrita(payload: Record<string, unknown> | null | undefined): string | null {
-  if (ehCobrancaDePlanos(payload)) return typeof payload?.sessionId === "string" ? payload.sessionId : null;
-  return enderecoEscrito(payload)?.sessionId ?? null;
+  if (ehCobrancaDePlanos(payload)) return null;
+  const lido = lerDestinoRotina(payload);
+  return lido?.tipo === "endereco" ? { sessionId: lido.sessionId, chatId: lido.chatId } : null;
 }
 
 /**
- * O destino escrito na rotina é desta Organização? Devolve o motivo da recusa ou `null`. O que depende
- * do cadastro do dia (grupo pausado, área sem grupo, pessoa desativada) é conferido no envio.
+ * Número de WhatsApp por onde a rotina sairia: o escrito no conteúdo (formato antigo ou cobrança com
+ * sessão própria) ou o do grupo de destino. `null` = não dá para saber aqui: privado (sai pelo Número da
+ * Máxima), área não informada ou sem grupo, e a cobrança, que confere o grupo de cada pessoa ao enviar.
+ */
+export function sessaoDoDestino(payload: Record<string, unknown> | null | undefined, grupos: readonly GrupoWhatsappRecord[], area: string | null): string | null {
+  if (ehCobrancaDePlanos(payload)) return typeof payload?.sessionId === "string" ? payload.sessionId : null;
+  const lido = lerDestinoRotina(payload);
+  if (lido?.tipo === "endereco") return lido.sessionId;
+  if (lido?.tipo === "grupo") return grupos.find((g) => g.id === lido.grupoId)?.sessionId ?? null;
+  if (lido?.tipo === "grupo_da_area" && area !== null) return grupoDaArea(grupos, area)?.sessionId ?? null;
+  return null;
+}
+
+/**
+ * O destino da rotina é desta Organização? Devolve o motivo da recusa ou `null`. `sessaoDaOrganizacao` diz
+ * se o número de `sessaoDoDestino` a atende. O que depende do cadastro do dia (grupo pausado, área sem
+ * grupo, pessoa desativada) é conferido no envio.
  */
 export function problemaDoDestino(
   payload: Record<string, unknown> | null | undefined,
   estado: EstadoDestinoRotina,
   sessaoDaOrganizacao: boolean,
 ): string | null {
-  if (sessaoEscrita(payload) !== null && !sessaoDaOrganizacao) return "O número de WhatsApp desta rotina não atende esta Organização.";
+  if (!sessaoDaOrganizacao) return "O número de WhatsApp desta rotina não atende esta Organização.";
   if (ehCobrancaDePlanos(payload)) return null;
-  const endereco = enderecoEscrito(payload);
-  if (endereco) {
-    const { grupo, pessoa } = donoDoChat(endereco.chatId, estado);
+  const destino = lerDestinoRotina(payload);
+  if (!destino) return "O destino da rotina é inválido: escolha o grupo da área, um grupo ou o privado de uma pessoa.";
+  if (destino.tipo === "endereco") {
+    const { grupo, pessoa } = donoDoChat(destino.chatId, estado);
     return grupo || pessoa ? null : "O destino desta rotina não é um grupo nem uma pessoa cadastrada nesta Organização.";
   }
-  const lido = DestinoRotinaSchema.safeParse(payload?.destino ?? { tipo: "grupo_da_area" });
-  if (!lido.success) return "O destino da rotina é inválido: escolha o grupo da área, um grupo ou o privado de uma pessoa.";
-  const destino = lido.data;
   if (destino.tipo === "grupo" && !estado.grupos.some((g) => g.id === destino.grupoId)) return "O grupo escolhido como destino não existe nesta Organização.";
   if (destino.tipo === "privado" && !estado.usuarios.some((u) => u.id === destino.usuarioId)) return "A pessoa escolhida como destino não existe nesta Organização.";
   return null;
@@ -111,14 +128,12 @@ export function problemaDoDestino(
 function destinoVersionado(rotina: RotinaVersionavel, estado: EstadoDestinoRotina, area: string | null): unknown {
   const payload = rotina.payload ?? {};
   const cobranca = ehCobrancaDePlanos(payload);
+  const destino = lerDestinoRotina(payload);
   // Formato antigo `{ sessionId, chatId }`: o endereço está no conteúdo; o dono dele, no cadastro.
-  const endereco = enderecoEscrito(payload);
-  if (endereco) {
-    const { grupo, pessoa } = donoDoChat(endereco.chatId, estado);
+  if (!cobranca && destino?.tipo === "endereco") {
+    const { grupo, pessoa } = donoDoChat(destino.chatId, estado);
     return grupo ? doGrupo(grupo) : pessoa ? { pessoa: pessoa.id, ativo: pessoa.ativo } : null;
   }
-  const lido = DestinoRotinaSchema.safeParse(payload.destino ?? { tipo: "grupo_da_area" });
-  const destino = lido.success ? lido.data : null;
   if (!cobranca && destino?.tipo === "privado") {
     const u = estado.usuarios.find((x) => x.id === destino.usuarioId);
     return u ? { ativo: u.ativo, telefone: u.telefoneWhatsapp } : "inexistente";
@@ -172,9 +187,7 @@ export function rotinaValeDepoisDe(rotina: Pick<AgendamentoOrgRecord, "modoAlter
 
 /** O destino é escolhido pela área do agente? Só aí mudar a área muda quem recebe. */
 export function destinoDependeDaArea(payload: Record<string, unknown> | null | undefined): boolean {
-  if (ehCobrancaDePlanos(payload)) return false;
-  if (payload?.destino === undefined) return enderecoEscrito(payload) === null;
-  return (payload.destino as { tipo?: unknown } | null)?.tipo === "grupo_da_area";
+  return !ehCobrancaDePlanos(payload) && lerDestinoRotina(payload)?.tipo === "grupo_da_area";
 }
 
 const depois = (a: string, b: string) => Date.parse(a) > Date.parse(b);
