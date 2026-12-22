@@ -216,7 +216,7 @@ export function createArchitectSandboxWorkflow(deps: ArchitectSandboxDeps) {
 
   const step2 = createStep({
     id: ARCHITECT_APPROVAL_STEP_ID,
-    description: "Tela Vermelha `aprovacao_agente_sandbox` (Nível 4) + suspend; ativa somente no resume aprovado.",
+    description: "Pedido de liberação `aprovacao_agente_sandbox` (Nível 4) + suspend; ativa somente no resume aprovado.",
     inputSchema: SandboxResultSchema,
     outputSchema: ArchitectOutputSchema,
     suspendSchema: ArchitectSuspendSchema,
@@ -277,10 +277,10 @@ export function createArchitectSandboxWorkflow(deps: ArchitectSandboxDeps) {
 
       const tela = await deps.store.getTelaVermelha(inputData.organizationId, resumeData.telaVermelhaId);
       if (!tela || tela.motivo !== "aprovacao_agente_sandbox" || tela.workflowRunId !== runId) {
-        throw new Error("Tela Vermelha de aprovação do sandbox não corresponde a esta execução.");
+        throw new Error("O pedido de liberação do sandbox não corresponde a esta execução.");
       }
       if (tela.status !== resumeData.decisao) {
-        throw new Error(`Resume recusado: Tela Vermelha está '${tela.status}', não '${resumeData.decisao}'.`);
+        throw new Error(`Retomada recusada: o pedido de liberação está '${tela.status}', não '${resumeData.decisao}'.`);
       }
       if (tela.status === "rejeitada") {
         return {
@@ -291,7 +291,7 @@ export function createArchitectSandboxWorkflow(deps: ArchitectSandboxDeps) {
         };
       }
       const aprovacao = tela.aprovacoes.find((x) => x.decisao === "aprovada" && x.nivelPermissaoEfetivo >= NIVEL_APROVACAO_SANDBOX);
-      if (!aprovacao) throw new Error("Nenhuma aprovação Nível 4 registrada na Tela Vermelha.");
+      if (!aprovacao) throw new Error("Nenhuma aprovação Nível 4 registrada no pedido de liberação.");
       const aprovador = { userId: aprovacao.userId, organizationId: aprovacao.organizationId };
       // O GovernanceStore revalida o Nível efetivo 4 do aprovador antes de promover.
       await deps.store.definirStatusAgenteDinamico(inputData.organizationId, inputData.agentId, "ativo", aprovador, {

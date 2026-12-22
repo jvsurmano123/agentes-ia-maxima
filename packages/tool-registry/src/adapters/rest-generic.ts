@@ -244,7 +244,7 @@ export function buildAuthMaterial(
       const token = secrets[auth.secretKey] ?? secrets.access_token ?? secrets.token;
       if (!token) {
         throw new HttpToolError(
-          `Autenticação OAuth pendente: faça login nesta concessão pelo painel antes de usar.`,
+          `Autenticação OAuth pendente: a equipe Máxima precisa refazer o login desta conexão antes do uso.`,
           "SEGREDO_AUSENTE",
         );
       }

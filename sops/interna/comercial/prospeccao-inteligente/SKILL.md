@@ -49,7 +49,7 @@ Pergunte só o que faltar, **numa única mensagem curta**:
 Regra: lead com nome e município claros não precisa de mais nada para começar — siga e diga o que ficou "a confirmar".
 
 ## Ferramentas
-- **Ficha da Organização**: `consultar_ficha_organizacao` → organograma da expansão (gerente regional, CLC, agente comercial local e consultor de cada região) e fontes de dados. Os combinados da regional (perfil-alvo, cadência, prazo de lead parado) vêm da seção "Parâmetros da Organização" deste POP, quando o Admin os cadastrou.
+- **Ficha da Organização**: `consultar_ficha_organizacao` → organograma da expansão (gerente regional, CLC, agente comercial local e consultor de cada região) e fontes de dados. Os combinados da regional (perfil-alvo, cadência, prazo de lead parado) vêm da seção "Parâmetros da Organização" deste POP, quando a equipe Máxima os cadastrou.
 - **Dados externos** (use a ferramenta da sua lista "Suas ferramentas agora" que traz cada dado):
   - dados de leads pipeline: leads, clientes e oportunidades — dono do contato, etapa do funil, histórico, próxima tarefa. Gravar no funil exige escrita concedida (`escrita_nao_concedida` → diga e entregue o resumo para quem registra).
   - dados de inteligência territorial fazendas: fazendas da região com área, rebanho, sistema de produção, licença de confinamento e localização, cada dado com fonte e data da base.
@@ -74,7 +74,7 @@ Regra: lead com nome e município claros não precisa de mais nada para começar
 - Licença de confinamento só com fonte (base territorial com data ou documento que o produtor mostrou).
 - Produtor que já é cliente ou lead de alguém não é abordado: avise o dono do contato e o gerente regional.
 - Nada de preço, desconto ou promessa de resultado em número na prospecção: preço vai para a validação de proposta; resultado vai para o diagnóstico.
-- Dado pessoal com cuidado: só dado público ou fornecido pelo produtor; extrato, documentos e acessos ficam para o onboarding, e credencial se cadastra no Admin, nunca no chat.
+- Dado pessoal com cuidado: só dado público ou fornecido pelo produtor; extrato, documentos e acessos ficam para o onboarding, e a credencial é cadastrada pela equipe Máxima, nunca pelo chat.
 - Prioridade só pelo critério combinado da regional; sem critério, liste sem ranquear.
 
 ## Resposta (WhatsApp)
@@ -86,10 +86,10 @@ Pergunta para a conversa: {hipótese de onde a Máxima ajuda}
 Próximo passo: {contato — quem — quando}. Registro no funil?
 ```
 
-## Aprovação Humana e Tela Vermelha
+## Aprovação Humana e Pedido de Liberação
 - Este POP não executa Ação Irreversível: pesquisa, organiza e propõe a abordagem.
-- Não há Tela Vermelha própria. Conflito de dono da conta (dois vendedores no mesmo produtor) vai ao gerente regional, que decide.
-- Pedido de preço, desconto ou proposta sai daqui para `validacao-proposta-margem`: proposta abaixo da margem é Ação Irreversível e só segue com Aprovação Humana na Tela Vermelha.
+- Não há pedido de liberação próprio. Conflito de dono da conta (dois vendedores no mesmo produtor) vai ao gerente regional, que decide.
+- Pedido de preço, desconto ou proposta sai daqui para `validacao-proposta-margem`: proposta abaixo da margem é Ação Irreversível e só segue com Aprovação Humana no pedido de liberação.
 - Registro no CRM e cadência só com o ok de quem pediu; o plano de passagem exige confirmação de Nível 2+.
 
 ## Exemplos
@@ -126,7 +126,7 @@ No CRM ele está livre. Para passar ao consultor faltam o interesse declarado e 
 
 ### 4 — Pedido de desconto na prospecção
 **Entrada (agente comercial local):** "posso oferecer 5% de desconto no núcleo pra fechar com ele?"
-**Comportamento:** preço não é deste POP → encaminhar para a validação de proposta (margem por ferramenta; abaixo do piso só com Aprovação Humana na Tela Vermelha); não prometer.
+**Comportamento:** preço não é deste POP → encaminhar para a validação de proposta (margem por ferramenta; abaixo do piso só com Aprovação Humana no pedido de liberação); não prometer.
 **Resposta ideal:**
 ```text
 Desconto eu não prometo na prospecção: quem valida é a análise de proposta, que calcula a margem e, abaixo do piso, só segue com aprovação da diretoria.

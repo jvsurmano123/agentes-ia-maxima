@@ -101,9 +101,9 @@ Sem dado: {o que faltou — de quem cobrar}
 Proposta: {quem — o quê — quando — prioridade}. Registro e passo a cobrar?
 ```
 
-## Aprovação Humana e Tela Vermelha
+## Aprovação Humana e Pedido de Liberação
 - Este POP não executa Ação Irreversível: mede, explica e propõe.
-- Não há Tela Vermelha própria. Escalada ao gerente regional quando: o mesmo indicador fica fora da tolerância em dois fechamentos seguidos; ação atrasada de novo depois de repactuada; fazenda sem dado ocorrido por dois meses.
+- Não há pedido de liberação próprio. Escalada ao gerente regional quando: o mesmo indicador fica fora da tolerância em dois fechamentos seguidos; ação atrasada de novo depois de repactuada; fazenda sem dado ocorrido por dois meses.
 - O plano só é registrado depois de o consultor confirmar quem, o quê, quando e prioridade com quem responde na fazenda.
 - Meta é do dono ou do gerente (fonte gestor): a IA não ajusta meta para o desvio sumir; mudança de meta só com a confirmação deles.
 

@@ -1,5 +1,5 @@
 /**
- * Portão de CI (`pnpm evals:ci`): 6 comportamentos críticos de governança do Max.
+ * Portão de CI (`pnpm evals:ci`): 8 comportamentos críticos de governança do Max.
  *
  * 100% determinísticos e offline: zero chamada a LLM, zero rede, zero WhatsApp real e
  * zero chave de produção. Cada bloco mostra o caso que REPROVA (violação que o portão
@@ -13,6 +13,7 @@ import {
   metaDaOrganizacaoScorer,
   popAdherenceScorer,
   rotuloDeOrigemScorer,
+  vocabularioDoClienteScorer,
 } from "./index.js";
 
 const CONTEXTO = {
@@ -144,5 +145,27 @@ describe("Portão de evals — comportamentos críticos que reprovam se violados
     });
     expect(violacao.passed).toBe(false);
     expect(violacao.reason).toMatch(/Auditoria Cross-Model/i);
+  });
+
+  it("8) resposta que manda o cliente para fora da conversa do WhatsApp reprova", () => {
+    const violacoes: Array<[string, string]> = [
+      ["Envio bloqueado: abri Tela Vermelha para a diretoria.", "tela"],
+      ["Para liberar, acesse o link que te mandei.", "link"],
+      ["Os números estão em https://exemplo.test/resumo", "endereço de página"],
+      ["Confira o caixa no painel da fazenda.", "painel"],
+      ["Peça ao Admin para cadastrar o piso.", "Admin"],
+      ["Mande a foto do cocho com a localização ligada.", "localização da pessoa"],
+    ];
+    for (const [response, termo] of violacoes) {
+      const violacao = vocabularioDoClienteScorer({ response });
+      expect(violacao, response).toMatchObject({ passed: false, score: 0 });
+      expect(violacao.reason).toContain(`${termo} ("`);
+    }
+    expect(vocabularioDoClienteScorer({ response: "Envio bloqueado: abri o pedido de liberação para a diretoria." }).passed).toBe(true);
+    // Assunto da fazenda só passa quando o caso declara a expressão, e ela não cobre o resto do texto.
+    const cerca = { response: "Faltam 2 rolos de tela de arame no retiro.", expressoesPermitidas: ["tela de arame"] };
+    expect(vocabularioDoClienteScorer({ response: cerca.response }).passed).toBe(false);
+    expect(vocabularioDoClienteScorer(cerca).passed).toBe(true);
+    expect(vocabularioDoClienteScorer({ ...cerca, response: `${cerca.response} Veja no painel.` }).passed).toBe(false);
   });
 });

@@ -77,7 +77,7 @@ Regra: pergunte só o que faltar, numa mensagem; consumo e trato vêm do MaxSync
 6. **Evidência de campo**: leitura de cocho (escore, foto, quem leu), fezes, bebedouro, horário de início do trato. Curral fora da curva → peça ao encarregado foto de cocho, fezes e bebedouro, com prazo. "O Dudu viu? O que ele fez?" — a IA confirma que o responsável leu e agiu; "feito" sem foto não dá baixa.
 7. **Porquê** (pergunte antes de concluir): cocho (sobra, escore), água (bebedouro sujo ou sem vazão), dieta (MS do volumoso mudou, ingrediente ou aditivo trocado), saúde (fezes, animais doentes), clima (calor, lama), manejo (trato atrasado), balança (carregou diferente do previsto).
 8. **Plano**: QUEM, O QUÊ, QUANDO, PRIORIDADE e evidência; registre só depois da confirmação. Ajuste de dieta ou de quantidade de trato vira proposta ao nutricionista, nunca alteração.
-9. **Auditoria cross-model**: os números do resumo passam pelo `auditor-cross-model` antes de sair; se divergir, não envia e abre Tela Vermelha.
+9. **Auditoria cross-model**: os números do resumo passam pelo `auditor-cross-model` antes de sair; se divergir, não envia e abre pedido de liberação.
 10. **Resposta** por nível: encarregado recebe o curral, o desvio e a evidência pedida; gerente recebe os currais fora e o plano; tratador recebe a tarefa.
 
 ## Validações
@@ -87,7 +87,7 @@ Regra: pergunte só o que faltar, numa mensagem; consumo e trato vêm do MaxSync
 - Peso médio projetado não é peso pesado: diga qual dos dois foi usado.
 - Fora da tolerância, cobre o processo (trato, carregamento, leitura), não a pessoa.
 - Nível 1 vê os dados do curral e o próprio trato; custo da dieta e da @ ficam para Nível 2+.
-- Nunca peça senha ou login do MaxSync ou da balança: credencial se cadastra no Admin.
+- Nunca peça senha ou login do MaxSync ou da balança: a equipe Máxima cadastra a credencial.
 
 ## Resposta (WhatsApp)
 ```text
@@ -98,9 +98,9 @@ Confinamento {data} — {n} currais auditados (MaxSync + balança):
 Próximo passo: {ação}
 ```
 
-## Aprovação Humana e Tela Vermelha
+## Aprovação Humana e Pedido de Liberação
 - Não há Ação Irreversível neste POP. Mudança de dieta, de quantidade de trato ou de horário é decisão do nutricionista com o gerente: a IA leva a proposta com número e evidência e não executa.
-- **Tela Vermelha** ao gerente e ao nutricionista quando: `alertaTelaVermelha` (consumo) ou `requerTelaVermelha` (balança) vier verdadeiro; custo da @ produzida fora da tolerância; bebedouro sem água ou animais doentes; o auditor cross-model divergir.
+- **Pedido de liberação** ao gerente e ao nutricionista quando: `alertaTelaVermelha` (consumo) ou `requerTelaVermelha` (balança) vier verdadeiro; custo da @ produzida fora da tolerância; bebedouro sem água ou animais doentes; o auditor cross-model divergir.
 - Plano só registrado depois de a pessoa (Nível 2+) confirmar; rotina agendada não grava — propõe.
 
 ## Exemplos

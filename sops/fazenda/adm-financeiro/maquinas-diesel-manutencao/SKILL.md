@@ -114,9 +114,9 @@ Regra: se o organograma já diz quem cuida da máquina ou do setor, não pergunt
 Próximo passo: {responsável} {o quê} até {data}. Registro?
 ```
 
-## Aprovação Humana e Tela Vermelha
+## Aprovação Humana e Pedido de Liberação
 - Este POP não tem Ação Irreversível. Peça e serviço vão para Compras & Cotações, onde fechar a compra exige Aprovação Humana.
-- **Tela Vermelha** quando:
+- **Pedido de liberação** quando:
   - o consumo está muito fora da meta sem explicação;
   - há litros saindo sem horas trabalhadas — tratado só com o gerente, sem acusação;
   - falta água para o gado;

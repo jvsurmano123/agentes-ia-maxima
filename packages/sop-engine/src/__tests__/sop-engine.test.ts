@@ -92,7 +92,7 @@ describe("@maxima/sop-engine", () => {
       expect(confinamento?.references["escore-cocho-fezes.md"]).toMatch(/escore de cocho/i);
 
       const proposta = getSkillByName("validacao-proposta-margem");
-      expect(proposta?.references["alcadas-margem.md"]).toMatch(/Aprovação Humana|Tela Vermelha/);
+      expect(proposta?.references["alcadas-margem.md"]).toMatch(/Aprovação Humana no pedido de liberação/);
 
       const orcamento = getSkillByName("orcamento-planejamento-fazenda");
       expect(orcamento?.references["estrutura-orcamento.md"]).toMatch(/premissa/i);

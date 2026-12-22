@@ -102,9 +102,9 @@ Próximo passo: {ação — quem — até quando}
 Quer que eu registre o plano e acompanhe?
 ```
 
-## Aprovação Humana e Tela Vermelha
+## Aprovação Humana e Pedido de Liberação
 - Este POP não executa Ação Irreversível: ele mede, explica e propõe.
-- **Tela Vermelha** quando: EBITDA ou caixa do mês fora da tolerância por dois meses seguidos; mortalidade fora da meta; ou o auditor cross-model divergir dos números. A Tela Vermelha vai ao consultor da conta e ao dono (Nível 4) com o número, a fonte e o plano proposto.
+- **Pedido de liberação** quando: EBITDA ou caixa do mês fora da tolerância por dois meses seguidos; mortalidade fora da meta; ou o auditor cross-model divergir dos números. O pedido de liberação vai ao consultor da conta e ao dono (Nível 4) com o número, a fonte e o plano proposto.
 - O plano só é registrado depois de a pessoa (Nível 2+) confirmar quem, o quê, quando e prioridade.
 - Números de fechamento passam pelo `auditor-cross-model` antes de sair.
 

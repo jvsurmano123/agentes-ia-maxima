@@ -762,7 +762,7 @@ describe("Cobrança ativa", () => {
 // ---------------------------------------------------------------------------
 describe("Instruções em camadas", () => {
   it("núcleo traz PDCA, número com origem, plano de ação e governança", () => {
-    for (const trecho of ["PDCA", "Número tem origem", "QUEM", "Tela Vermelha", "balde não pode transbordar"]) expect(NUCLEO_MAXIMA).toContain(trecho);
+    for (const trecho of ["PDCA", "Número tem origem", "QUEM", "pedido de liberação", "balde não pode transbordar"]) expect(NUCLEO_MAXIMA).toContain(trecho);
   });
 
   it("identidade do especialista vem do organograma; treinamento padrão traz roteiro, voz da frente e exemplo", () => {

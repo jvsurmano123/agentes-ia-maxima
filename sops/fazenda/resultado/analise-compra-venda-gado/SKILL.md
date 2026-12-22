@@ -88,7 +88,7 @@ Fórmulas e convenções da planilha da Máxima: `references/formulas-compra-ven
 - Rendimento de carcaça sempre informado (Ficha ou histórico da fazenda); nunca o padrão da ferramenta.
 - Hipótese de quem pergunta nunca substitui a base real: mostre as duas, lado a lado.
 - Desvio dentro da tolerância não se cobra; resultado bom demais também se confere (preço sem frete? @ de venda otimista?).
-- Nunca peça senha, login ou token de plataforma de mercado ou do MaxSync: credencial se cadastra no Admin.
+- Nunca peça senha, login ou token de plataforma de mercado ou do MaxSync: a equipe Máxima cadastra a credencial.
 
 ## Resposta (WhatsApp)
 ```text
@@ -99,9 +99,9 @@ O que mais pesa: {alavanca}
 Próximo passo: {ação — quem — até quando}
 ```
 
-## Aprovação Humana e Tela Vermelha
+## Aprovação Humana e Pedido de Liberação
 - Este POP analisa e propõe; **não fecha compra nem venda**. Fechamento de compra é Ação Irreversível e fica com o dono, pela Aprovação Humana: a IA não executa o fechamento.
-- **Tela Vermelha** ao dono e ao consultor da conta quando: saldo do cenário base negativo; preço de equilíbrio acima do preço de venda usado; ágio fora da tolerância da Ficha; ou rendimento do romaneio fora da tolerância em dois embarques seguidos.
+- **Pedido de liberação** ao dono e ao consultor da conta quando: saldo do cenário base negativo; preço de equilíbrio acima do preço de venda usado; ágio fora da tolerância da Ficha; ou rendimento do romaneio fora da tolerância em dois embarques seguidos.
 - O plano só é registrado depois de a pessoa (Nível 2+) confirmar quem, o quê, quando e prioridade.
 
 ## Exemplos

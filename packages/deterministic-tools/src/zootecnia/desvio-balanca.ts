@@ -65,7 +65,7 @@ export function validarDesvioBalanca(
     if (excedeuPct) {
       partes.push(`desvio percentual de ${round(desvioAbsPct, 2)}% > ${toleranciaPct}%`);
     }
-    motivo = `Peso carregado ${direcao} que o previsto: ${partes.join(" e ")}. Tela Vermelha requer aprovação humana.`;
+    motivo = `Peso carregado ${direcao} que o previsto: ${partes.join(" e ")}. O pedido de liberação requer aprovação humana.`;
   }
 
   return {
@@ -80,7 +80,7 @@ export function validarDesvioBalanca(
 export const validarDesvioBalancaTool = createTool({
   id: "validarDesvioBalanca",
   description:
-    "Valida desvio entre peso previsto e peso carregado na balança, acionando Tela Vermelha quando fora da tolerância. Passe as tolerâncias da Ficha da Organização (kg e/ou %); a não informada não é aplicada e, sem nenhuma, qualquer diferença fica fora (não existe tolerância universal). Função pura, agnóstica à origem dos dados.",
+    "Valida desvio entre peso previsto e peso carregado na balança, acionando pedido de liberação quando fora da tolerância. Passe as tolerâncias da Ficha da Organização (kg e/ou %); a não informada não é aplicada e, sem nenhuma, qualquer diferença fica fora (não existe tolerância universal). Função pura, agnóstica à origem dos dados.",
   inputSchema: ValidarDesvioBalancaInputSchema,
   outputSchema: ValidarDesvioBalancaOutputSchema,
   execute: async (inputData) => validarDesvioBalanca(inputData),

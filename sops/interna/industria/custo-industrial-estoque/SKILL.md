@@ -94,9 +94,9 @@ O que mais pesou: {1–3 itens com a causa provável}
 Próximo passo: {ação — quem — até quando}
 ```
 
-## Aprovação Humana e Tela Vermelha
+## Aprovação Humana e Pedido de Liberação
 - Este POP não executa Ação Irreversível e não ajusta estoque: mede, explica e propõe.
-- **Tela Vermelha** ao Responsável pela Indústria quando: custo por tonelada `fora` da tolerância em produto com tabela de venda vigente (risco de margem; o Comercial entra no plano); divergência de inventário fora da tolerância; pedido de ajuste de estoque sem inventário confirmado.
+- **Pedido de liberação** ao Responsável pela Indústria quando: custo por tonelada `fora` da tolerância em produto com tabela de venda vigente (risco de margem; o Comercial entra no plano); divergência de inventário fora da tolerância; pedido de ajuste de estoque sem inventário confirmado.
 - O plano só é registrado depois que a pessoa (Nível 2+) confirma quem, o quê, quando e prioridade.
 
 ## Exemplos

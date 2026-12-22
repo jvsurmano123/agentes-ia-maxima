@@ -63,7 +63,7 @@ Regra: "pauta da Santa Luzia quinta" já basta — siga e diga o recorte usado.
 2. **Última visita**: dados de visitas → o que foi visto, combinado e ficou de verificar.
 3. **Vencido**: `consultar_planos_acao` → ações atrasadas (responsável, prazo, evidência que falta) e abertas que vencem até a visita. A visita começa cobrando o combinado — com o processo, não com culpa.
 4. **Desvios do mês**: MaxSync → GMD, mortalidade, custo da @ (quando houver) → `avaliarDesvioMeta` com a meta e a tolerância da Ficha. Indicador sem meta → vira pergunta. Indicador sem dado → a pauta diz "falta dado" e de quem pedir; nunca inventa desvio.
-5. **Perguntas e campo**: para cada item `fora`, as perguntas de processo e o que olhar — GMD abaixo → cocho e consumo do suplemento, água, oferta de pasto, sanidade, pesagem confiável?; mortalidade → causas, idade, lote, carimbo sanitário; custo → lançamentos e centro de custo, consumo de insumo. Diga a evidência a trazer (foto, GPS, contagem, áudio).
+5. **Perguntas e campo**: para cada item `fora`, as perguntas de processo e o que olhar — GMD abaixo → cocho e consumo do suplemento, água, oferta de pasto, sanidade, pesagem confiável?; mortalidade → causas, idade, lote, carimbo sanitário; custo → lançamentos e centro de custo, consumo de insumo. Diga a evidência a trazer (foto, contagem, áudio).
 6. **Decisões**: de uma a três decisões que precisam sair da visita, com quem decide (dono ou gerente).
 7. **Pedir antes**: o que falta (pesagem, lançamento de mortes, estoque de suplemento, nota) e de quem. A mensagem para a fazenda só sai com o ok do consultor.
 8. **Agenda e rota**: dados de agenda rotas consultoria → visitas da semana em ordem, com deslocamentos calculados pela ferramenta; conflito de dia ou de rota → sugerir troca ao consultor. Mostra só compromissos: número de uma fazenda nunca vai para a pauta de outra.
@@ -88,10 +88,10 @@ Decidir na visita: {decisão — com quem}
 Pedir antes: {dado — de quem}. Mando o pedido?
 ```
 
-## Aprovação Humana e Tela Vermelha
+## Aprovação Humana e Pedido de Liberação
 - Este POP não executa Ação Irreversível: organiza, compara e propõe.
 - Pedido de dados para a fazenda só sai com o ok do consultor; a IA não fala com o cliente em nome dele sem esse ok.
-- Não há Tela Vermelha própria. Escalada ao gerente regional: ação vencida de novo depois de repactuada; visita atrasada além da frequência combinada com a fazenda; fazenda sem dado para a pauta em duas visitas seguidas.
+- Não há pedido de liberação próprio. Escalada ao gerente regional: ação vencida de novo depois de repactuada; visita atrasada além da frequência combinada com a fazenda; fazenda sem dado para a pauta em duas visitas seguidas.
 - Novas ações combinadas na visita entram pelo relatório (`relatorio-visita-plano-acao`), com confirmação.
 
 ## Exemplos

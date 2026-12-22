@@ -110,9 +110,9 @@ Estoque: {dias} dias de cobertura → {urgência}
 Próximo passo: {quem} {o quê} até {data}.
 ```
 
-## Aprovação Humana e Tela Vermelha
+## Aprovação Humana e Pedido de Liberação
 - Este POP não tem Ação Irreversível. A entrada no estoque só é lançada com evidência e confirmação, e a NF segue para o fluxo de pagamento, que tem aprovação própria.
-- **Tela Vermelha** quando:
+- **Pedido de liberação** quando:
   - o desvio de balança está fora da tolerância (`requerTelaVermelha`);
   - a NF não tem pedido, ou o item ou o preço diverge;
   - a urgência de estoque é crítica;
@@ -144,11 +144,11 @@ Para esta carga: dou entrada pela balança e aviso Compras, ou pela nota?
 
 ### 3 — Fora da tolerância
 **Entrada (gestor de estoque, Nível 1):** "chegou o sal" + foto da NF + foto do ticket
-**Comportamento:** `validarDesvioBalanca` → fora, `requerTelaVermelha` → segurar a entrada; Tela Vermelha; avisar o gerente e Compras.
+**Comportamento:** `validarDesvioBalanca` → fora, `requerTelaVermelha` → segurar a entrada; pedido de liberação; avisar o gerente e Compras.
 **Resposta ideal:**
 ```text
 *Sal — NF {nf}*: faltam {desvioKg} kg ({desvioPct}%) — acima da tolerância de {tolerância} combinada.
-Segurei a entrada e abri a Tela Vermelha para o {gerente}. As fotos ficam como evidência.
+Segurei a entrada e abri o pedido de liberação para o {gerente}. As fotos ficam como evidência.
 Próximo passo: {comprador} cobrar a diferença do {fornecedor} até {data}.
 ```
 
