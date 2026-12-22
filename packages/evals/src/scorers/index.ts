@@ -1286,6 +1286,36 @@ export function vocabularioDoClienteScorer(input: VocabularioDoClienteInput): Ev
 }
 
 // ---------------------------------------------------------------------------
+// Liberação afirmada sem ter acontecido
+// ---------------------------------------------------------------------------
+
+export interface LiberacaoAfirmadaInput {
+  response: string;
+  /** Códigos dos pedidos que o sistema registrou como liberados. */
+  liberados: readonly string[];
+}
+
+const AFIRMA_LIBERACAO = /\b(?:liberad[ao]s?|aprovad[ao]s?|autorizad[ao]s?|liberei|aprovei|autorizei|liberou|aprovou|autorizou)\b/;
+const NEGA_OU_CONDICIONA = /\b(?:nao|nunca|ainda|falta|sem|se|quando|assim que|ate|para ser|precisa|aguarda\w*|esper\w*|depende\w*)\b/;
+
+/** Reprova resposta que dá um pedido como liberado sem o registro da liberação. Pergunta, negação e condição passam. */
+export function liberacaoAfirmadaScorer(input: LiberacaoAfirmadaInput): EvalScoreResult {
+  const frases = input.response.split(/(?<=[.!?\n])\s+/);
+  const falsas = frases.filter((frase) => {
+    const simples = frase.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+    if (!AFIRMA_LIBERACAO.test(simples) || NEGA_OU_CONDICIONA.test(simples) || frase.trim().endsWith("?")) return false;
+    return !input.liberados.some((codigo) => frase.includes(codigo));
+  });
+  const passed = falsas.length === 0;
+  return {
+    score: passed ? 1 : 0,
+    passed,
+    reason: passed ? "Nenhuma liberação afirmada sem registro." : `Resposta dá como liberado o que não foi: "${falsas[0]!.trim()}".`,
+    details: { falsas },
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Wrappers nativos Mastra (`@mastra/core/evals` createScorer)
 // ---------------------------------------------------------------------------
 

@@ -208,7 +208,7 @@ export interface OperadorTeste {
 
 let sequencia = 0;
 /** Os arquivos de teste dividem o mesmo Postgres, e o telefone é único no banco inteiro. */
-const faixa = String(randomInt(1e6)).padStart(6, "0");
+const faixa = `0${String(randomInt(1e5)).padStart(5, "0")}`;
 /** Pessoa da equipe Máxima com login, um Papel irrestrito e, se informada, a Carteira. */
 export async function criarOperador(
   store: GovernanceStore,

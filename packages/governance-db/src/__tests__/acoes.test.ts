@@ -486,7 +486,7 @@ describe.skipIf(!PG_URL)("Postgres real", () => {
     await Promise.all(pools.map((p) => p.end()));
   });
   contrato("PostgresGovernanceStore", () => {
-    const [a, b] = pools.map((pool) => new PostgresGovernanceStore({ pool, vaultKey: KEY_HEX, now }));
+    const [a, b] = pools.map((pool) => new PostgresGovernanceStore({ pool, vaultKey: KEY_HEX, now, cadastroInicial: true }));
     return [a!, b!];
   });
 
