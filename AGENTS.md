@@ -4,11 +4,11 @@
 
 ### Issue tracker
 
-Issues and specs live as GitHub Issues in `jvsurmano123/agentes-ia-maxima` (managed via `gh` CLI). See `docs/agents/issue-tracker.md`.
+As issues e os briefs ficam no **Linear**, equipe `SAA`: uma issue por missão. Este repositório não usa GitHub Issues. Veja `docs/agents/issue-tracker.md`.
 
-### Triage labels
+### Etiquetas
 
-Default five-role vocabulary (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). See `docs/agents/triage-labels.md`.
+O andamento é o status do Linear, não uma etiqueta. Veja `docs/agents/triage-labels.md`.
 
 ### Domain docs
 

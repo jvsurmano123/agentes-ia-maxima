@@ -24,7 +24,7 @@ Vocabulário em [GLOSSARY.md](../GLOSSARY.md). Visão e regras do produto em [PR
 | [06-deploy-e-operacao.md](06-deploy-e-operacao.md) | Branches, projetos da Vercel e como publicar, conferir e voltar atrás | Manual |
 | [metodologia/](metodologia/) | Metodologia Máxima (núcleo comum dos agentes) e visão do produto | Conteúdo do time |
 | [adr/](adr/) | Registros de decisão de arquitetura | Só se acrescenta |
-| [agents/](agents/) | Instruções para agentes de código: issue tracker, labels de triagem, domínio e referência técnica do Mastra | Manual |
+| [agents/](agents/) | Instruções para agentes de código: issues no Linear, etiquetas, domínio e referência técnica do Mastra | Manual |
 | [../sops/](../sops/) | POPs, um por especialista, em `sops/<frente>/<área>/<pop>/SKILL.md` | Conteúdo do time |
 
 ## Decisões de arquitetura (ADRs)
