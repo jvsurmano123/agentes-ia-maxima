@@ -1,0 +1,104 @@
+/** Prévia e simulação (ADR-0024, SAA-264): o caminho real, sem gravar o texto e sem agir fora do Max. */
+import { InMemoryChannelDriver, InMemoryMessageQueue } from "@maxima/channel-whatsapp";
+import { ToolRegistry } from "@maxima/tool-registry";
+import { expect, it, vi } from "vitest";
+import { createApp } from "../app.js";
+import { createTestConfig } from "../config.js";
+import { bootstrapOrganizations } from "../dev-seed.js";
+import { createScriptedModel, type ScriptedCall } from "../models/scripted-model.js";
+import { createMaximaRuntime } from "../runtime.js";
+import { novoStore } from "./autorizacao-harness.js";
+
+const TEXTO = "Texto unico da rotina 7f3a. Fale com 65999990000.";
+const MOTIVO = "Troca urgente do sal mineral 91cc";
+
+async function montar() {
+  const store = novoStore();
+  const config = createTestConfig({ cronTickMs: 0 });
+  const driver = new InMemoryChannelDriver({ sessions: config.waha.sessions });
+  const chamadas: ScriptedCall[] = [];
+  const modelo = createScriptedModel({
+    modelId: "anthropic/claude-scripted",
+    respond: (call) => {
+      chamadas.push(call);
+      return call.step === 0
+        ? {
+            toolCalls: [
+              {
+                toolName: "registrar_plano_acao",
+                input: { titulo: MOTIVO, problema: MOTIVO, acoes: [{ quem: { nome: "Vitor" }, oQue: MOTIVO, quando: "2099-12-20", prioridade: "alta" }], confirmado: true },
+              },
+            ],
+          }
+        : { text: TEXTO };
+    },
+  });
+  const runtime = await createMaximaRuntime({
+    config,
+    store,
+    modelResolver: { resolve: () => modelo.model, describe: () => ({ modelId: "anthropic/claude-scripted", family: "anthropic" }) },
+    toolRegistry: new ToolRegistry(),
+    channel: { driver, queue: new InMemoryMessageQueue() },
+    enableMemory: false,
+    env: {},
+  });
+  await runtime.initStorage();
+  await bootstrapOrganizations(runtime);
+  const org = (await store.listAllOrganizacoes()).find((o) => o.slug === "fazenda-agua-chapada")!.id;
+  const rotina = await store.createAgendamento(org, { agentId: "fazenda-campo-rotina", cronExpr: "0 9 * * *" });
+  const app = createApp(runtime);
+  const chamar = (acao: string) =>
+    app.request(`/api/admin/organizacoes/${org}/agendamentos/${rotina.id}/${acao}`, { method: "POST", headers: { authorization: "Bearer test-admin-token" } });
+  /** Tudo o que o rastreio gravou. */
+  const rastreio = async () => {
+    await runtime.mastra.observability.getDefaultInstance()?.flush();
+    const dominio = (await runtime.mastra.getStorage()!.getStore("observability"))!;
+    const { spans } = await dominio.listTraces({});
+    return JSON.stringify(await Promise.all(spans.map((s) => dominio.getTrace({ traceId: s.traceId }))));
+  };
+  return { store, runtime, driver, chamadas, org, chamar, rastreio };
+}
+
+it.each(["previa", "simular"])("%s: ferramenta que grava não roda, nada sai e o texto não fica em lugar nenhum", async (acao) => {
+  const consoles = (["log", "info", "warn", "error"] as const).map((n) => vi.spyOn(console, n));
+  const t = await montar();
+  try {
+    const antes = JSON.stringify(await t.store.getOrganizacao(t.org));
+    const res = await t.chamar(acao);
+    const corpo = await res.text();
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(JSON.parse(corpo)).toMatchObject({ ok: true });
+
+    // A prévia mostra o texto com o telefone mascarado; a simulação, só contagens.
+    expect(corpo.includes("Texto unico da rotina 7f3a")).toBe(acao === "previa");
+    expect(corpo).not.toContain("65999990000");
+
+    // O agente pediu para gravar um plano e recebeu a resposta de simulação.
+    expect(t.chamadas.at(-1)!.toolResults).toMatchObject([{ toolName: "registrar_plano_acao", output: { status: "SIMULACAO" } }]);
+    expect(JSON.stringify(await t.store.getOrganizacao(t.org))).toBe(antes);
+    expect(t.driver.getSentMessages()).toEqual([]);
+
+    const guardado = [
+      await t.rastreio(),
+      JSON.stringify(await t.store.listAuditLogs(t.org, { limit: 500 })),
+      JSON.stringify(await t.store.listWhatsappConversas(t.org)),
+      consoles.flatMap((c) => c.mock.calls).join("\n"),
+    ].join("\n");
+    expect(guardado).not.toContain("7f3a");
+    expect(guardado).not.toContain("91cc");
+  } finally {
+    vi.restoreAllMocks();
+    await t.runtime.stop();
+  }
+});
+
+it("controle: a execução de verdade deixa o rastreio completo", async () => {
+  const t = await montar();
+  try {
+    expect((await t.chamar("executar")).status).toBe(200);
+    expect(await t.rastreio()).toContain("7f3a");
+  } finally {
+    await t.runtime.stop();
+  }
+});

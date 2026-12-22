@@ -233,7 +233,17 @@ export class CronDispatcher {
       agora: inicio,
       ...(this.options.areaDoAgente ? { area: await this.options.areaDoAgente(organizationId, agendamento.agentId) } : {}),
     });
-    if (!reserva.ok) return null;
+    if (!reserva.ok) {
+      // Outra instância ou um clique chegou antes, ou a rotina mudou: a tentativa fica explicada.
+      await store.appendAuditLog(organizationId, {
+        correlationId,
+        agentId: agendamento.agentId,
+        sopId: agendamento.sopId,
+        eventType: "rotina.nao_executada",
+        payload: { agendamentoId, origem: "automatica", previstaEm: previstaEm.toISOString(), motivo: reserva.motivo },
+      });
+      return null;
+    }
     const { rotina, execucao } = reserva;
     const base = { organizationId, agendamentoId, agentId: rotina.agentId, modo };
     let saida: CronJobOutput | null = null;
