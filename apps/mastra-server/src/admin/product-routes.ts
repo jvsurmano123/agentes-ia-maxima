@@ -1351,8 +1351,11 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
       candidatos.sort((a, b) => Number(b.org.tipo === "interna") - Number(a.org.tipo === "interna") || a.u.criadoEm.localeCompare(b.u.criadoEm));
       let alvo = candidatos[0]?.u ?? null;
       if (alvo) vinculo = "email";
-      if (!alvo && runtime.config.bootstrapAdminEmail && runtime.config.bootstrapAdminEmail === email) {
-        for (const org of orgs.filter((o) => o.tipo === "interna")) {
+      const internas = orgs.filter((o) => o.tipo === "interna");
+      // O e-mail de partida só abre o primeiro login da equipe; depois, cada um entra pelo e-mail do próprio cadastro.
+      const semLoginNaEquipe = async () => (await Promise.all(internas.map((o) => store.listUsuarios(o.id)))).flat().every((u) => u.authUserId === null);
+      if (!alvo && runtime.config.bootstrapAdminEmail && runtime.config.bootstrapAdminEmail === email && (await semLoginNaEquipe())) {
+        for (const org of internas) {
           const usuarios = (await store.listUsuarios(org.id))
             .filter((u) => u.ativo && u.authUserId === null)
             .sort((a, b) => a.criadoEm.localeCompare(b.criadoEm));
@@ -1372,7 +1375,7 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
       const daEquipe = alvo !== null && orgs.some((o) => o.id === alvo?.organizationId && o.tipo === "interna");
       if (alvo && !daEquipe) usuario = alvo;
       if (alvo && daEquipe) {
-        usuario = await store.updateUsuario(alvo.organizationId, alvo.id, { authUserId: query.authUserId });
+        usuario = await store.updateUsuario(alvo.organizationId, alvo.id, { authUserId: query.authUserId }, { primeiroAcesso: true });
         vinculadoAgora = true;
         await store.appendAuditLog(usuario.organizationId, {
           correlationId: `admin:auth-vinculo:${usuario.id}`,

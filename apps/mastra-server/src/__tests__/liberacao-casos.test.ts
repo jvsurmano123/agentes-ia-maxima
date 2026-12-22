@@ -14,6 +14,21 @@ const ONDE = [
   "packages/evals/src/*.test.ts",
 ];
 const TITULO = /\b(?:it|test|describe)(?:\.\w+(?:\([^)]*\))?)*\(\s*(["'`])(.*?)\1/g;
+/** `skipIf` e `runIf` contam: são a parte do Postgres, que roda no CI. */
+const DESLIGADO = /^(\s*)(?:it|test|describe)(?:\.\w+(?:\([^)]*\))?)*(?:\.(?:skip|todo)\b|\(.*\{[^{}]*\b(?:skip|todo):\s*true)/;
+
+/** Sem os testes desligados e sem o que há dentro deles, que vai até a linha que fecha no mesmo recuo. */
+function semDesligados(fonte: string): string {
+  const linhas = fonte.split("\n");
+  const valem: string[] = [];
+  for (let i = 0; i < linhas.length; i++) {
+    const recuo = DESLIGADO.exec(linhas[i]!)?.[1];
+    if (recuo === undefined) valem.push(linhas[i]!);
+    else if (!/\);?\s*$/.test(linhas[i]!)) while (++i < linhas.length && !(linhas[i]!.startsWith(recuo) && /^[)}\]]/.test(linhas[i]!.slice(recuo.length))));
+  }
+  return valem.join("\n");
+}
+const casosDaFonte = (fonte: string): string[] => [...semDesligados(fonte).matchAll(TITULO)].flatMap(([, , titulo]) => casosDoTitulo(titulo!));
 
 /** `caso:C10`, `K01 e K02` ou `B14 a B16` no nome do teste. Texto da mensagem (`texto:M01`) não conta. */
 function casosDoTitulo(titulo: string): string[] {
@@ -25,14 +40,32 @@ function casosDoTitulo(titulo: string): string[] {
 describe("casos obrigatórios da liberação", () => {
   const provas = new Map<string, Set<string>>(CASOS.map((c) => [c, new Set()]));
   for (const arquivo of ONDE.flatMap((padrao) => globSync(padrao, { cwd: RAIZ }))) {
-    for (const [, , titulo] of readFileSync(`${RAIZ}${arquivo}`, "utf8").matchAll(TITULO)) {
-      for (const caso of casosDoTitulo(titulo!)) provas.get(caso)?.add(arquivo.split("/").at(-1)!);
-    }
+    for (const caso of casosDaFonte(readFileSync(`${RAIZ}${arquivo}`, "utf8"))) provas.get(caso)?.add(arquivo.split("/").at(-1)!);
   }
 
   it("são 132, e cada um tem ao menos um teste", () => {
     expect(CASOS).toHaveLength(132);
     expect(CASOS.filter((c) => provas.get(c)!.size === 0)).toEqual([]);
+  });
+
+  it("teste desligado não conta, nem o que está dentro dele; condicional conta", () => {
+    const fonte = [
+      'it("A01 vale", () => {});',
+      'it.skip("A02", () => {});',
+      'it.todo("A03");',
+      'describe.skip("A04", () => {',
+      '  it("A05", () => {',
+      "  });",
+      '  it.each([1])("A06", () => {});',
+      "});",
+      'it.each([1, 2]).skip("A07", () => {});',
+      'it("A08", { skip: true }, () => {',
+      "});",
+      'describe.skipIf(!PG)("A09", () => {',
+      '  it.runIf(PG)("A10", () => {});',
+      "});",
+    ].join("\n");
+    expect(casosDaFonte(fonte)).toEqual(["A01", "A09", "A10"]);
   });
 
   it("no CI, a parte do Postgres roda de verdade", () => {

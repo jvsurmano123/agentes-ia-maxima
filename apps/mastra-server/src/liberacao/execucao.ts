@@ -2,7 +2,7 @@
  * Execução do que foi liberado (ADR-0019 §7): reserva única no banco, conferência e um só disparo, com o
  * conteúdo gravado no pedido. `falhou` = comprovadamente não aconteceu. Na dúvida, `incerto`. Nada repete.
  */
-import type { AgenteDinamicoRecord, GovernanceStore, Pedido, RefPessoa, ResultadoExecucao, SkillDinamicaRecord } from "@maxima/governance-db";
+import type { AgenteDinamicoRecord, ConfirmacaoNoBanco, GovernanceStore, Pedido, RefPessoa, ResultadoExecucao, SkillDinamicaRecord } from "@maxima/governance-db";
 import type { EscopoRegistro, NivelPermissao, RequestContextData } from "@maxima/shared-types";
 import { hashPayload, type HitlApproval, type HitlApprovalVerifier, type ToolSet } from "@maxima/tool-registry";
 import type { DesfechoDaExecucao, ExecutorDeLiberacao } from "./contrato.js";
@@ -190,12 +190,36 @@ export function lerSaida(saida: unknown): ResultadoExecucao {
     if (NADA_FOI_ENVIADO.has(String(saida.code))) return falhou("a ferramenta recusou antes de enviar");
     return incerto(saida.code === "TIMEOUT" ? "o sistema não respondeu a tempo" : "a conexão com o sistema caiu");
   }
-  if (saida.status === "AGUARDANDO_CONFIRMACAO_NO_BANCO") return incerto(RESULTADO_AGUARDA_BANCO);
+  if (saida.status === "AGUARDANDO_CONFIRMACAO_NO_BANCO") {
+    const confirmacao = lerConfirmacao(saida);
+    return { ...incerto(RESULTADO_AGUARDA_BANCO), ...(confirmacao ? { confirmacao } : {}) };
+  }
   const partes = [saida, saida.dados, saida.structuredContent].filter(ehObjeto);
+  const situacoes = partes.flatMap((p) => [p.status, p.situacao]).filter((s) => s !== undefined && s !== null && s !== "").map(lerSituacao);
+  if (situacoes.includes("recusa") && !situacoes.includes("sucesso")) return falhou("o sistema recusou o pedido");
   if (partes.some(dizQueFalhou)) return incerto("o sistema respondeu com erro");
   if (saida.httpStatus === 202) return incerto("o sistema recebeu, mas ainda não confirmou");
+  if (situacoes.some((s) => s !== "sucesso")) return incerto("o sistema recebeu, mas não disse que concluiu");
   const protocolo = partes.map(lerProtocolo).find((p) => p !== null);
   return { situacao: "concluido", ...(protocolo ? { resultado: protocolo } : {}) };
+}
+
+/** Só palavras sem outra leitura. `erro` e `falhou` podem vir depois de um envio: ficam como desconhecidas. */
+const SUCESSO = /^(?:ok|success|succeeded|successful|sucesso|done|completed?|paid|settled|approved|confirmed|authorized|executed|(?:concluid|confirmad|executad|efetuad|efetivad|realizad|finalizad|aprovad|autorizad|registrad|gravad|salv|pag|liquidad|emitid)[oa])$/;
+const RECUSA = /^(?:refused|rejected|denied|declined|cancell?ed|not_authorized|unauthorized|(?:nao_autorizad|recusad|rejeitad|negad|denegad|cancelad)[oa])$/;
+function lerSituacao(valor: unknown): "sucesso" | "recusa" | "desconhecida" {
+  if (typeof valor === "number") return valor >= 200 && valor < 300 && valor !== 202 ? "sucesso" : recusaClara(valor) ? "recusa" : "desconhecida";
+  if (valor === true) return "sucesso";
+  if (typeof valor !== "string") return "desconhecida";
+  const nome = valor.normalize("NFD").replace(/\p{M}/gu, "").trim().toLowerCase().replace(/[\s-]+/g, "_");
+  if (/^\d{3}$/.test(nome)) return lerSituacao(Number(nome));
+  return SUCESSO.test(nome) ? "sucesso" : RECUSA.test(nome) ? "recusa" : "desconhecida";
+}
+
+function lerConfirmacao({ paymentRequestId: id, paymentUrl: url }: Json): ConfirmacaoNoBanco | null {
+  if (typeof id !== "string" || id === "" || id.length > 200) return null;
+  const seguro = typeof url === "string" && url.length <= 2000 && URL.canParse(url) && new URL(url).protocol === "https:";
+  return { solicitacao: id, endereco: seguro ? url : null };
 }
 
 const dizQueFalhou = (r: Json): boolean =>

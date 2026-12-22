@@ -1,6 +1,8 @@
 /** O caminho inteiro de uma mensagem no servidor: webhook, grupo, pausa, áudio, reação, histórico e disputa entre instâncias. */
+import { RECEBEDOR_SEM_NOME, toolError, ToolRegistry } from "@maxima/tool-registry";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ConfigError, loadConfig } from "../config.js";
+import { PAGAMENTO_SEM_NOME } from "../liberacao/abrir.js";
 import { jpeg } from "./acoes-cenario.js";
 import { emCadaStore } from "./autorizacao-harness.js";
 import { as, codigoEm, mensagemDe, montarSemana, now, ouvido, reacao, SESSAO, type Pessoa, type Saida, type Semana } from "./semana-harness.js";
@@ -88,6 +90,19 @@ emCadaStore(
       expect(s.erp.chamadas).toHaveLength(1);
       expect(await situacao(codigo)).toBe("aprovada");
       expect(await s.diz(s.dono, "Obrigado")).toEqual([]);
+    });
+
+    it("pagamento sem o nome de quem recebe: quem pediu lê o motivo, e nenhum pedido é aberto", async () => {
+      const original = ToolRegistry.prototype.resolveToolsForContext;
+      vi.spyOn(ToolRegistry.prototype, "resolveToolsForContext").mockImplementation(async function (this: ToolRegistry, entrada) {
+        const r = await original.call(this, entrada);
+        const pagar = r.tools.erp_pagar_titulo;
+        if (pagar) pagar.execute = async () => toolError(RECEBEDOR_SEM_NOME, "sem nome");
+        return r;
+      });
+      const saiu = await s.diz(s.escritorio, PEDIR("TIT-1", "900,00"));
+      expect(saiu.map((x) => [x.para, x.texto])).toEqual([[s.escritorio.telefone, PAGAMENTO_SEM_NOME]]);
+      expect(await s.store.liberacao.listarPedidos(s.org)).toEqual([]);
     });
 
     it("áudio, legenda e reação não decidem nem mudam preferência", async () => {

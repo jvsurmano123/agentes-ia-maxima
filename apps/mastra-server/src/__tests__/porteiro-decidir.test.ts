@@ -81,6 +81,53 @@ it.each<[string, object, Contexto, object, string?]>([
   expect(decidir(p, c, agora)).toEqual(esperado);
 });
 
+it.each([
+  [420, 660, 600], [420, 720, 660], [420, 750, 690], [420, 780, 720], [420, 1140, 720], [630, 660, 630], [840, 1140, 840],
+])("só à tarde com horário de %i a %i minutos: abre em %i e sempre sobra janela", (abre, fecha, esperado) => {
+  const horario = { ...HORARIO_PADRAO, abre, fecha };
+  const as = (min: number) => new Date(em("2026-12-21T03:00Z").getTime() + min * 60_000).toISOString();
+  const saida = as(esperado);
+  expect(decidir({}, { ...soTarde, horario }, as(esperado - 1))).toEqual(adiado("preferencia_pessoa", saida));
+  expect(decidir({}, { ...soTarde, horario }, saida)).toEqual(ENVIAR);
+  expect(decidir({}, { ...soTarde, horario }, as(fecha - 1))).toEqual(ENVIAR);
+  expect(decidir({}, { ...soTarde, horario }, as(fecha)).tipo).toBe("adiar");
+});
+
+const REPETIDA: Contexto = { registroAnterior: { id: "r1", modo: "aplicar", decisao: "enviar" } };
+const VENCIDA = adiadoEm("2026-12-14T15:00:00Z");
+const INATIVA: Contexto = { destino: { ...PESSOA, ativo: false } };
+const CHEIO: Contexto = { enviosNaUltimaHora: 10 };
+const MANHA = "2026-12-21T12:00Z";
+const NOITE = "2026-12-21T23:00Z";
+const AMANHA_7H = adiado("fora_do_horario", "2026-12-22T10:00Z");
+const HOJE_12H = adiado("preferencia_pessoa", "2026-12-21T15:00Z");
+
+/** Duas causas vizinhas ao mesmo tempo: trocar a ordem das checagens troca a resposta. */
+it.each<[string, object, Contexto, object, string?]>([
+  ["conteúdo antes de repetida", { conteudo: { texto: " " } }, REPETIDA, bloqueio("conteudo_invalido")],
+  ["operador sem login antes de repetida", manual, REPETIDA, bloqueio("conteudo_invalido")],
+  ["repetida antes do destino", {}, { ...REPETIDA, ...INATIVA }, DUPLICADO],
+  ["vencida antes do destino", {}, { ...VENCIDA, ...INATIVA }, bloqueio("expirado")],
+  ["tipo de destino antes de inativo", {}, { destino: { tipo: "grupo", ativo: false } }, bloqueio("destino_invalido")],
+  ["origem do teste antes de inativo", { ...manual, destino: teste }, { ...operador, destino: { tipo: "teste", ativo: false } }, bloqueio("destino_invalido")],
+  ["inativo antes de sem número", {}, { destino: { ...PESSOA, ativo: false, temNumero: false } }, bloqueio("destino_inativo")],
+  ["sem número antes do nível", { nivelMinimo: 3 }, { destino: { ...PESSOA, temNumero: false } }, bloqueio("destino_invalido")],
+  ["nível antes de sensível em grupo", { nivelMinimo: 3, sensivel: true }, { chatEhGrupo: true }, bloqueio("sem_permissao")],
+  ["inativo antes de sensível em grupo", { destino: grupo, sensivel: true }, { destino: { tipo: "grupo", ativo: false }, chatEhGrupo: true }, bloqueio("destino_inativo")],
+  ["sensível em grupo antes da preferência", { sensivel: true }, { chatEhGrupo: true, ...parou }, bloqueio("sensivel_em_grupo")],
+  ["nível antes da preferência", { nivelMinimo: 3 }, parou, bloqueio("sem_permissao")],
+  ["parou antes de pausou", {}, prefere({ paradoEm: em(MEIO_DIA), pausadoAte: em("2026-12-28T15:00Z") }), bloqueio("pessoa_pediu_parar")],
+  ["pausou antes de só à tarde", {}, prefere({ pausadoAte: em("2026-12-28T15:00Z"), soTarde: true }), bloqueio("pessoa_pausou"), MANHA],
+  ["parou antes do horário", {}, parou, bloqueio("pessoa_pediu_parar"), NOITE],
+  ["pausou antes do horário", {}, pausou, bloqueio("pessoa_pausou"), "2026-12-21T09:00Z"],
+  ["só à tarde antes do horário", {}, soTarde, HOJE_12H, "2026-12-21T09:00Z"],
+  ["parou antes do freio", {}, { ...parou, ...CHEIO }, bloqueio("pessoa_pediu_parar")],
+  ["só à tarde antes do freio", {}, { ...soTarde, ...CHEIO }, HOJE_12H, MANHA],
+  ["horário antes do freio", {}, CHEIO, AMANHA_7H, NOITE],
+])("a primeira causa decide: %s", (_nome, p, c, esperado, agora) => {
+  expect(decidir(p, c, agora)).toEqual(esperado);
+});
+
 it.each(CLASSES_DE_ENVIO)("isenções da classe %s", (classe) => {
   const p = classe === "operador_manual" ? manual : { classe };
   const semHorario = classe === "liberacao" || classe === "operador_manual";

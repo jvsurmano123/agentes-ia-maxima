@@ -221,6 +221,7 @@ export async function criarMundo() {
       ferramenta: "pagar_titulo",
       payload: { valor: 12_400, titulo: randomUUID() },
       campoValor: "valor",
+      referencia: randomUUID(),
       auditorDivergiu: false,
       responsaveis: [vaga(p.dono)],
       apresentacao: { acao: "Pagamento", destino: "Fornecedor Exemplo", origem: "ERP, 02/12/2026" },

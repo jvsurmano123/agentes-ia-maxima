@@ -1,4 +1,5 @@
 /** Cadastro por dois operadores pelas rotas do Admin e pela conversa (SAA-120, SAA-121): A16, K03, K06, K08, M01, M02, M04. */
+import { randomUUID } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -89,6 +90,32 @@ describe("portas laterais do cadastro", () => {
       const r = await a.chamar(a.ana, metodo, rota, corpo, org);
       expect(r, rota).toMatchObject({ status: 409, corpo: { mensagem: expect.stringContaining("outro operador de Nível 4 confirma") } });
     }
+  });
+
+  it("login e e-mail de quem decide não mudam pela edição, e o primeiro acesso segue pelo e-mail do cadastro", async () => {
+    const login = randomUUID();
+    const mudar = (usuarioId: string, corpo: unknown) => a.chamar(a.ana, "PUT", `/usuarios/${usuarioId}`, corpo, a.maxima);
+    for (const corpo of [{ authUserId: login }, { authUserId: null }, { email: null, authUserId: login }]) {
+      const r = await mudar(a.beto.usuarioId, corpo);
+      expect(r).toMatchObject({ status: 409, corpo: { mensagem: expect.stringContaining("não mudam por aqui") } });
+    }
+    const nova = await a.chamar(a.ana, "POST", "/usuarios", { nome: "Nova Operadora", telefoneWhatsapp: NOVO, email: "nova@exemplo.test", authUserId: login }, a.maxima);
+    expect(nova).toMatchObject({ status: 201, corpo: { authUserId: null } });
+    const proposta = await a.chamar(a.ana, "POST", "/mudancas", { tipo: "nivel4", usuarioId: nova.corpo.id, papelId: a.papeis.maxima, justificativa: "Entrou na equipe" }, a.maxima);
+    expect(proposta.corpo.resumo).toContain("E-mail de login: nova@exemplo.test.");
+    expect((await mudar(nova.corpo.id, { email: "outra@exemplo.test" })).status).toBe(409);
+
+    const entrar = async (authUserId: string, email: string) =>
+      (await (await a.app.request(`/api/admin/auth/me?authUserId=${authUserId}&email=${email}`, { headers: { authorization: "Bearer test-admin-token" } })).json()) as { usuario: { id: string } | null };
+    expect((await entrar(login, "outra@exemplo.test")).usuario).toBeNull();
+    expect((await entrar(login, "Nova@exemplo.test")).usuario?.id).toBe(nova.corpo.id);
+    expect((await entrar(randomUUID(), "nova@exemplo.test")).usuario).toBeNull();
+  });
+
+  it("pedido antigo de ativação: a resposta diz que só a decisão foi registrada", async () => {
+    await a.store.abrirTelaVermelha(a.fazenda, { workflowRunId: "run-antiga", agentId: "agente-antigo", motivo: "aprovacao_agente_sandbox", resumo: "Ativar agente", payloadExecutor: {} });
+    const r = await a.chamar(a.ana, "POST", "/agentes-dinamicos/agente-antigo/ativar", {});
+    expect(r).toMatchObject({ status: 200, corpo: { status: "sem_workflow", mensagem: expect.stringContaining("segue em Sandbox") } });
   });
 
   it("K08: a edição da Organização recusa mudar as regras da liberação e o envio, e aceita a Ficha igual", async () => {

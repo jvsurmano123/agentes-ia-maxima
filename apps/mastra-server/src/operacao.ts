@@ -10,7 +10,7 @@ import type { GuardaDeProvas } from "./acoes/guarda.js";
 import type { DuvidaDoModelo } from "./acoes/prova.js";
 import { tratarRecibo } from "./acoes/recibos.js";
 import { acoesDaCitacao } from "./acoes/resposta.js";
-import { avisoPeloPorteiro } from "./acoes/servico.js";
+import { avisoPeloPorteiro, reencaminharPedidos } from "./acoes/servico.js";
 import type { DepsDaConversaDeAcoes } from "./acoes/atender.js";
 import { criarEntrada, type DepsDaEntrada } from "./conversa/entrada.js";
 import type { PessoaDaConversa, RespostaDaConversa } from "./conversa/contrato.js";
@@ -126,29 +126,30 @@ export function criarOperacao(deps: DepsDaOperacao) {
   };
 
   function ligarConversa({ executor, guarda, duvidaDoModelo, escolhaDeFazenda, responderNoPrivado }: LigacaoDaConversa) {
+    const acoes: DepsDaConversaDeAcoes = {
+      store,
+      guarda,
+      baixarMidia: async (msg) => {
+        const midia = await resolveMediaBytes(driver, msg);
+        return midia && { bytes: new Uint8Array(midia.buffer), mimeType: midia.mimeType };
+      },
+      avisar: avisoPeloPorteiro(porteiro),
+      ...(duvidaDoModelo ? { duvidaDoModelo } : {}),
+      responderNoPrivado,
+      acoesDaCitacao: (organizationId, usuarioId, msg) => acoesDaCitacao({ store, now }, organizationId, usuarioId, msg),
+      avisos: {
+        previa: previaDoAviso,
+        responder: ({ pessoa, organizationId, correlationId, agora }, interacao, resposta) =>
+          responderAviso(
+            { store, porteiro },
+            { organizationId: organizationId ?? pessoa!.organizationId, pessoa: pessoa!, interacaoId: interacao.id, resposta, correlationId, agora },
+          ),
+      },
+    };
     const entrada = criarEntrada({
       store,
       leitor: { store, porteiro, avisos, executor, emSegundoPlano },
-      acoes: {
-        store,
-        guarda,
-        baixarMidia: async (msg) => {
-          const midia = await resolveMediaBytes(driver, msg);
-          return midia && { bytes: new Uint8Array(midia.buffer), mimeType: midia.mimeType };
-        },
-        avisar: avisoPeloPorteiro(porteiro),
-        ...(duvidaDoModelo ? { duvidaDoModelo } : {}),
-        responderNoPrivado,
-        acoesDaCitacao: (organizationId, usuarioId, msg) => acoesDaCitacao({ store, now }, organizationId, usuarioId, msg),
-        avisos: {
-          previa: previaDoAviso,
-          responder: ({ pessoa, organizationId, correlationId, agora }, interacao, resposta) =>
-            responderAviso(
-              { store, porteiro },
-              { organizationId: organizationId ?? pessoa!.organizationId, pessoa: pessoa!, interacaoId: interacao.id, resposta, correlationId, agora },
-            ),
-        },
-      },
+      acoes,
       escolhaDeFazenda,
     });
 
@@ -164,7 +165,13 @@ export function criarOperacao(deps: DepsDaOperacao) {
           {
             store,
             porteiro,
-            prazos: (organizationId, tempo) => rodarPrazos({ store, avisos, executor }, organizationId, tempo),
+            prazos: async (organizationId, tempo) => {
+              // Pedido de ação com o gestor inativo passa adiante; falhar aqui não segura os prazos da liberação.
+              await reencaminharPedidos(acoes, { organizationId, correlationId: "relogio:pedidos", agora: now() }).catch((erro: unknown) =>
+                console.error(`[operacao] pedidos sem gestor: ${textoDoErro(erro)}`),
+              );
+              await rodarPrazos({ store, avisos, executor }, organizationId, tempo);
+            },
             now,
             onError: (erro, onde) => console.error(`[operacao] ${JSON.stringify(onde)} ${textoDoErro(erro)}`),
           },

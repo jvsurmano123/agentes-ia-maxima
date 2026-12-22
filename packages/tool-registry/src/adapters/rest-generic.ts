@@ -130,7 +130,7 @@ export type RestAdapterOptions = AdapterBaseOptions & {
   aoRecusar?: (recusa: { organizationId: string; concessaoId: string; toolId: string; code: CodigoDeRecusa }) => void | Promise<void>;
 };
 
-function isWriteOperation(op: RestOperation): boolean {
+export function isWriteOperation(op: RestOperation): boolean {
   return op.method !== "GET" || op.modo === "escrita_hitl";
 }
 

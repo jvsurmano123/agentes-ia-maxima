@@ -36,7 +36,7 @@ import {
   type ToolExecutionRecord,
 } from "../context.js";
 import { getAgentDefinition, requireAgentDefinition, type MaximaAgentDefinition } from "../hierarchy/catalog.js";
-import { abrirPedidosDoTurno } from "../liberacao/abrir.js";
+import { abrirPedidosDoTurno, porQueNaoAbriu } from "../liberacao/abrir.js";
 import type { MaximaMemory } from "../memory/memory.js";
 import type { ModelDescription, ModelResolver } from "../models/model-resolver.js";
 import { roleForAgent } from "../models/model-resolver.js";
@@ -134,6 +134,7 @@ const HitlRequestSchema = z.object({
   acaoIrreversivel: AcaoIrreversivelTipoSchema.nullable(),
   payload: z.unknown(),
   payloadHash: z.string().nullable(),
+  destino: z.string().optional(),
   organizationId: z.string(),
 });
 const ValidationSchema = z.object({
@@ -481,6 +482,12 @@ export function createThreeLayerAuditWorkflow(deps: ThreeLayerAuditDeps) {
       if (inputData.bloqueio) return { ...inputData, decisao: "bloqueado_guardrail" as const, pedidoIds: [] };
       emitStage(inputData.correlationId, "aprovacao_humana", "running");
       const { auditoria, contexto, validacao } = inputData;
+      const naoAbriu = porQueNaoAbriu(inputData.toolLog);
+      if (naoAbriu && validacao.hitlRequests.length === 0) {
+        // Um pedido sem a ação por trás pareceria liberável e não faria nada.
+        emitStage(inputData.correlationId, "aprovacao_humana", "done");
+        return { ...inputData, executorText: naoAbriu, decisao: "bloqueado_guardrail" as const, pedidoIds: [] };
+      }
       const divergente = auditoria.veredito === "DIVERGENTE";
       if (!divergente && validacao.ok && validacao.irreversibleAction === null && validacao.hitlRequests.length === 0) {
         emitStage(inputData.correlationId, "aprovacao_humana", "done");

@@ -30,7 +30,9 @@ export async function levantarEsperas(
       const prazos = await store.liberacao.trabalhoDoRelogio(organizationId);
       // Ligada, pode haver aviso de decisão que caiu no meio: quem confere é o ciclo.
       const { ligada } = await store.liberacao.lerConfiguracao(organizationId);
-      if (ligada || prazos.length + envios.adiadas.length + envios.aRepetir.length > 0) comTrabalho.push(organizationId);
+      // Pedido de ação aberto: o gestor pode ter saído, e quem confere também é o ciclo.
+      const pedidos = await store.acoes.listarPedidos(organizationId, { status: "aberto" });
+      if (ligada || prazos.length + envios.adiadas.length + envios.aRepetir.length + pedidos.length > 0) comTrabalho.push(organizationId);
     } catch (error) {
       onError?.(error, { organizationId });
     }

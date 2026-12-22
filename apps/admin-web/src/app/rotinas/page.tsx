@@ -35,7 +35,7 @@ import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { ErrorAlert, resumoErro } from "@/components/ErrorAlert";
 import { useOrg } from "@/components/OrgContext";
 import { useToast } from "@/components/Toast";
-import { AvisoDestinatarios } from "@/components/rotinas/AvisoDestinatarios";
+import { ConfirmarExecucao } from "@/components/rotinas/ConfirmarExecucao";
 import { Alerta, PreviaRotinaDialog } from "@/components/rotinas/PreviaRotinaDialog";
 import { api } from "@/lib/api";
 import {
@@ -68,7 +68,6 @@ import {
   avisoOcorrencia,
   contarMensagens,
   efeitoNoHorario,
-  quemRecebe,
   resumoContagens,
   situacaoExecucao,
   type ModoLiberavel,
@@ -634,39 +633,18 @@ export default function RotinasPage() {
         />
       ) : null}
 
-      <ConfirmDialog
-        open={confirmandoExecucao !== null}
-        titulo="Executar e enviar agora?"
-        descricao={
-          confirmandoExecucao
-            ? `${nomeAgente.get(confirmandoExecucao.agentId) ?? confirmandoExecucao.agentId} · ${descreverCron(confirmandoExecucao.cronExpr)}`
-            : undefined
-        }
-        rotuloConfirmar="Executar e enviar"
-        icone={<Send size={14} aria-hidden="true" />}
-        focoInicial="cancelar"
-        bloqueado={offline || destinatarios === null}
-        motivoBloqueio={offline ? MOTIVO_OFFLINE : "Conferindo quem pediu para parar."}
+      <ConfirmarExecucao
+        rotina={confirmandoExecucao}
+        agente={confirmandoExecucao ? (nomeAgente.get(confirmandoExecucao.agentId) ?? confirmandoExecucao.agentId) : ""}
+        destino={confirmandoExecucao ? destinoDe(confirmandoExecucao) : null}
+        consulta={destinatarios}
+        motivoOffline={offline ? MOTIVO_OFFLINE : null}
         onClose={() => setConfirmandoExecucao(null)}
-        onConfirmar={async () => ({ ok: true, data: confirmandoExecucao, source: "live" })}
-        onConcluido={(alvo) => {
+        onConfirmar={(alvo) => {
           setConfirmandoExecucao(null);
-          if (alvo) void executar(alvo);
+          void executar(alvo);
         }}
-      >
-        <p>
-          <strong>As mensagens saem de verdade pelo WhatsApp.</strong> Vale mesmo com a rotina pausada, com o envio bloqueado ou com
-          a trava geral desligada.
-        </p>
-        {confirmandoExecucao ? (
-          <dl className="kv">
-            <dt>Quem recebe</dt>
-            <dd>{quemRecebe(confirmandoExecucao, destinoDe(confirmandoExecucao))}</dd>
-          </dl>
-        ) : null}
-        <AvisoDestinatarios consulta={destinatarios} />
-        <p className="text-sm text-2">Para conferir sem enviar, use “Ver prévia” ou “Simular”.</p>
-      </ConfirmDialog>
+      />
 
       <Modal
         open={simulacao !== null}

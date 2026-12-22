@@ -49,6 +49,8 @@ export const LiberacaoDetalheSchema = LiberacaoResumoSchema.extend({
   /** Campos escolhidos pelo servidor, prontos para mostrar. */
   campos: z.array(z.object({ rotulo: z.string(), valor: z.string() })),
   resultado: z.string().nullable(),
+  /** Pagamento que o titular ainda confirma no banco. */
+  confirmacaoNoBanco: z.object({ solicitacao: z.string(), endereco: z.string().nullable() }).nullable().default(null),
   linhaDoTempo: z.array(z.object({ em: Instante, texto: z.string(), quem: z.string().nullable() })),
   /** O que o operador logado pode fazer agora. `motivo` explica quando não pode. */
   acoes: z.object({
@@ -145,10 +147,12 @@ export const EnvioResumoSchema = z.object({
   /** Classe e motivo já em palavras. */
   tipo: z.string(),
   destinatario: z.string(),
-  situacao: z.enum(["enviado", "entregue", "lido", "falhou", "incerto", "adiado", "bloqueado", "cancelado", "so_medido"]),
+  situacao: z.enum(["enviado", "entregue", "lido", "respondido", "falhou", "incerto", "adiado", "bloqueado", "cancelado", "so_medido"]),
   motivo: z.string().nullable(),
-  /** Quando o provedor não confirma: "sem confirmação". */
+  /** Quando o provedor não confirma: "sem confirmação"; respondida sem aviso de leitura: "sem confirmação de leitura". */
   confirmacao: z.string().nullable(),
+  /** Só na cobrança que saiu: quantas das ações dela já tiveram resposta. */
+  respostas: z.object({ respondidas: z.number().int().nonnegative(), total: z.number().int().positive() }).nullable().default(null),
   em: Instante,
   adiadoAte: Instante.nullable(),
   pessoaId: Uuid.nullable(),
@@ -156,12 +160,12 @@ export const EnvioResumoSchema = z.object({
 export type EnvioResumo = z.infer<typeof EnvioResumoSchema>;
 export const EnviosRespostaSchema = z.object({ envios: z.array(EnvioResumoSchema) });
 
-/** Cobrança que não teve para quem ir (item 24). GET /envios?aba=sem_destino */
+/** Cobrança que não teve para quem ir (item 24) ou, com `P` no começo de `acao`, pedido sem gestor para responder. GET /envios?aba=sem_destino */
 export const ExcecaoCobrancaSchema = z.object({
   id: z.string(),
   acao: z.string(),
   responsavel: z.string(),
-  motivo: z.enum(["sem_cadastro", "pediu_parar", "pausou", "sem_superior", "superior_parou", "sem_dono_confirmado"]),
+  motivo: z.enum(["sem_cadastro", "pediu_parar", "pausou", "sem_superior", "superior_parou", "sem_dono_confirmado", "pedido_sem_gestor"]),
   subiuPara: z.string().nullable(),
   em: Instante,
   usuarioId: Uuid.nullable(),

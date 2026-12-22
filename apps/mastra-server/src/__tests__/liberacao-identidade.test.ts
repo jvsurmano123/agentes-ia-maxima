@@ -1,7 +1,7 @@
 /** Pedido de Liberação: quem pode decidir e quem é avisado (SAA-120 A, SAA-121 A15 e A16). */
 import { beforeEach, describe, expect, it } from "vitest";
 import { TEXTOS_DE_LIBERACAO as T } from "../liberacao/textos.js";
-import { TEXTOS_DO_AVISO } from "../liberacao/avisar.js";
+import { TEXTOS_DA_EQUIPE, TEXTOS_DO_AVISO } from "../liberacao/avisar.js";
 import { HORA, type Mundo, criarMundo, ref } from "./liberacao-harness.js";
 
 let m: Mundo;
@@ -137,7 +137,8 @@ describe("quem é avisado", () => {
   it("caso:A10 o porteiro recusou o destino do responsável: quem pediu é avisado", async () => {
     m.porteiro.enviar = async () => ({ tipo: "bloqueado", envioId: null, motivo: "sensivel_em_grupo" });
     const p = await m.abrir();
-    expect(p.resposta).toBe(T.M22());
+    expect(p.resposta).toBe(T.M22({ equipe: "sem_aviso" }));
+    expect(p.resposta).not.toMatch(/avisei a equipe/i);
     expect(await m.status(p)).toBe("aberta");
   });
 
@@ -172,13 +173,26 @@ describe("quem é avisado", () => {
     expect(m.saiu().map(([nome]) => nome)).toEqual(["João Dono"]);
   });
 
-  it("caso:A12 sem responsável, ou com número sem prova de posse: quem pediu sabe, e nada sai", async () => {
+  it("caso:A12 sem responsável, ou com número sem prova de posse: quem pediu sabe, e só a equipe é avisada", async () => {
     const semNinguem = await m.abrir({ responsaveis: [] });
     const semPosse = await m.abrir({ responsaveis: [m.vaga(m.operador)] });
-    expect([semNinguem.resposta, semPosse.resposta]).toEqual([T.M22(), T.M22()]);
+    expect([semNinguem.resposta, semPosse.resposta]).toEqual(Array(2).fill(T.M22({ equipe: "avisada" })));
+    expect(m.porteiro.saidas[0]!.pedido).toMatchObject({ classe: "aviso_sistema", sensivel: true, destino: { usuarioId: m.consultor.usuarioId } });
+    // Um aviso por pedido, sem código.
+    const avisos = m.saiu();
+    expect(avisos).toEqual(Array(2).fill(["Caio Consultor", TEXTOS_DA_EQUIPE.sem_responsavel("Fazenda Exemplo")]));
     await m.ciclo();
     expect(m.saiu()).toEqual([]);
     naoExecutou();
+  });
+
+  it("sem responsável fora do horário de avisos, ou com o canal fora: a resposta não diz que avisou", async () => {
+    m.porteiro.canal.push("falhou");
+    expect((await m.abrir({ responsaveis: [] })).resposta).toBe(T.M22({ equipe: "sem_aviso" }));
+    m.irPara("2026-12-03T02:00:00.000Z");
+    expect((await m.abrir({ responsaveis: [] })).resposta).toBe(T.M22({ equipe: "na_fila" }));
+    expect(m.saiu()).toEqual([]);
+    for (const equipe of ["sem_aviso", "na_fila"] as const) expect(T.M22({ equipe })).not.toMatch(/avisei a equipe/i);
   });
 
   it("canal fora do ar: não diz que chamou, e o relógio avisa depois, uma vez", async () => {
@@ -204,12 +218,16 @@ describe("quem é avisado", () => {
 
   it("chave desligada no caminho entre a decisão e o canal: o veto segura a mensagem", async () => {
     const abertura = await m.abrir({ responsaveis: [] });
+    m.saiu();
     const enviar = m.porteiro.enviar;
     m.porteiro.enviar = async (pedido, ganchos) => {
       await m.chave(false);
       return enviar(pedido, ganchos);
     };
     await m.avisos.confirmacaoCancelada(abertura, ref(m.dono), "MSG");
+    expect(m.saiu()).toEqual([]);
+    await m.chave(true);
+    await m.avisos.codigosErrados(ref(m.dono), [m.org]);
     expect(m.saiu()).toEqual([]);
   });
 
@@ -222,6 +240,19 @@ describe("quem é avisado", () => {
     expect(saidas[1]?.[1]).toContain(`*Pedido de liberação ${novo.codigo}*`);
     expect(saidas).toHaveLength(2);
     expect((await m.escrever(m.dono, `LIBERA ${velho.codigo}`))?.[0]).toContain("já foi substituído");
+  });
+
+  it("duas pessoas pedem a mesma coisa: a segunda ouve que o resultado vai para a primeira", async () => {
+    const igual = { referencia: "titulo-1", payload: { valor: 100 } };
+    const p = await m.abrir(igual);
+    expect(p.resposta).toContain("Te aviso aqui");
+    const outra = await m.abrir({ ...igual, solicitante: ref(m.gerente) });
+    expect(outra).toMatchObject({ id: p.id, resposta: TEXTOS_DO_AVISO.ja_pedido() });
+    expect((await m.abrir(igual)).resposta).toBe(p.resposta);
+    // Trocado pelo pedido de outra pessoa: quem pediu primeiro não fica esperando.
+    m.saiu();
+    await m.abrir({ ...igual, payload: { valor: 120 }, solicitante: ref(m.gerente) });
+    expect(m.saiu()).toContainEqual([m.vaqueiro.nome, TEXTOS_DO_AVISO.peca_de_novo(p)]);
   });
 
   it("caiu sem pedido novo: responsáveis e quem pediu ficam sabendo, uma vez", async () => {

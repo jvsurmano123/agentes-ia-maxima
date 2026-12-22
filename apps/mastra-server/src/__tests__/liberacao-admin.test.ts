@@ -121,6 +121,22 @@ describe("o que a equipe vê", () => {
     expect((await ver(deDuas.id)).situacao).toBe("sem_responsavel");
   });
 
+  it("conferência resolvida de uma escrita sem ação declarada: virou o pedido do cliente, não fica executando", async () => {
+    const p = await a.abrir({ auditorDivergiu: true, acaoIrreversivel: null, motivo: "violacao_regra_deterministica" });
+    expect((await decidir(p.id)).status).toBe(200);
+    expect((await ver(p.id)).situacao).toBe("substituido");
+  });
+
+  it("pagamento criado: a equipe vê a solicitação e onde confirmar", async () => {
+    const p = await a.abrir();
+    await decidir(p.id);
+    await a.store.liberacao.reservarExecucao(a.fazenda, p.id, new Date(a.relogio.agora.getTime() + MIN));
+    const confirmacao = { solicitacao: "pr-1", endereco: "https://banco.test/x" };
+    await a.store.liberacao.finalizarExecucao(a.fazenda, p.id, { situacao: "incerto", resultado: "aguardando_banco", confirmacao });
+    expect(await ver(p.id)).toMatchObject({ situacao: "incerto", resultado: "A solicitação de pagamento foi criada; falta confirmar no aplicativo do banco.", confirmacaoNoBanco: confirmacao });
+    expect(JSON.stringify((await a.chamar(a.ana, "GET", "/liberacoes")).corpo)).not.toContain("banco.test");
+  });
+
   it("G04: execução que passou do prazo sem resposta aparece como incerta", async () => {
     const p = await a.abrir();
     await a.store.liberacao.decidirPeloAdmin(a.fazenda, { pedidoId: p.id, operador: a.ref(a.ana), decisao: "aprovada" });

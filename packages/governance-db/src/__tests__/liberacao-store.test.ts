@@ -8,6 +8,7 @@ import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Livro, Motor } from "../liberacao/livro.js";
 import * as op from "../liberacao/operacoes.js";
+import { lerResultado } from "../liberacao/index.js";
 import type { ConfiguracaoProposta, NovoPedido, Pedido, RefPessoa, Responsavel, ResultadoComando } from "../liberacao/index.js";
 import { runMigrations } from "../migrate.js";
 import { InMemoryGovernanceStore, PostgresGovernanceStore, type GovernanceStore } from "../repository.js";
@@ -113,6 +114,7 @@ function contrato(nome: string, obter: () => GovernanceStore) {
       ferramenta: "pagar_titulo",
       payload: { valor: 12_400, titulo: randomUUID() },
       campoValor: "valor",
+      referencia: randomUUID(),
       auditorDivergiu: false,
       responsaveis: [vaga(m.dono), vaga(m.socio)],
       apresentacao: { acao: "Pagar título", destino: "Fornecedor Exemplo" },
@@ -228,6 +230,61 @@ function contrato(nome: string, obter: () => GovernanceStore) {
         const semReferencia = await abrir({ payload: { valor: 1 } });
         expect(await status(semReferencia)).toBe("aberta");
         expect(await status(r.pedido)).toBe("aberta");
+      });
+
+      it("sem referência: outro pedido da mesma ferramenta, agente e solicitante derruba o aberto", async () => {
+        const sem = { referencia: null };
+        const outros = [
+          await abrir({ ...sem, solicitante: ref(m.gerente) }),
+          await abrir({ ...sem, agentId: "outro-agente" }),
+          await abrir({ ...sem, ferramenta: "lancar_ajuste" }),
+          await abrir({ ...sem, solicitante: null }),
+          await abrir({ referencia: "titulo-1" }),
+        ];
+        const a = await abrir(sem);
+        const r = await store.liberacao.abrirPedido(m.org, novo(sem));
+        expect(r.substituidos.map((p) => p.id)).toEqual([a.id]);
+        expect((await store.liberacao.obterPedido(m.org, a.id))!.pedido).toMatchObject({ status: "substituida", motivoEncerramento: "conteudo_mudou", substituidaPor: r.pedido.id });
+        for (const p of outros) expect(await status(p)).toBe("aberta");
+        // Com referência, dois negócios diferentes convivem, mesmo com tudo igual no resto.
+        await abrir({ referencia: "titulo-2" });
+        expect(await status(outros[4]!)).toBe("aberta");
+        expect(await status(r.pedido)).toBe("aberta");
+        const rotina = { ...sem, solicitante: null, origem: "rotina" as const };
+        const ontem = await abrir(rotina);
+        await abrir(rotina);
+        expect(await status(ontem)).toBe("substituida");
+        expect(await status(outros[3]!)).toBe("aberta");
+      });
+
+      it("texto livre do modelo não faz outro pedido; valor ou recebedor diferente, sim", async () => {
+        const pagar = (valor: number, justificativa: string, recipientId = "rec-1") =>
+          store.liberacao.abrirPedido(m.org, novo({ payload: { valor, recipientId, justificativa }, referencia: recipientId, textosDoModelo: ["justificativa"] }));
+        const a = await pagar(100, "ração do lote 7");
+        expect(await pagar(100, "compra de ração")).toMatchObject({ reutilizado: true, pedido: { id: a.pedido.id, payload: { justificativa: "ração do lote 7" } } });
+        const b = await pagar(120, "compra de ração");
+        expect(b.substituidos.map((p) => p.id)).toEqual([a.pedido.id]);
+        expect((await pagar(120, "compra de ração", "rec-2")).substituidos).toEqual([]);
+        expect(await status(b.pedido)).toBe("aberta");
+      });
+
+      it("pedido igual feito por outra pessoa vem marcado; pela mesma, não", async () => {
+        const entrada = novo();
+        await store.liberacao.abrirPedido(m.org, entrada);
+        expect(await store.liberacao.abrirPedido(m.org, { ...entrada, solicitante: ref(m.gerente) })).toMatchObject({ reutilizado: true, pedidoDeOutro: true });
+        expect(await store.liberacao.abrirPedido(m.org, entrada)).not.toHaveProperty("pedidoDeOutro");
+      });
+
+      it("confirmação no banco fica no resultado, separada do texto e fora da auditoria", async () => {
+        const p = await abrir();
+        await liberar(m.dono, p);
+        await reservar(p);
+        const confirmacao = { solicitacao: randomUUID(), endereco: "https://pay.example/5500012345678" };
+        await store.liberacao.finalizarExecucao(m.org, p.id, { situacao: "incerto", resultado: "aguardando_banco", confirmacao });
+        const { execucao } = (await store.liberacao.obterPedido(m.org, p.id))!;
+        expect(lerResultado(execucao!.resultado)).toEqual({ texto: "aguardando_banco", confirmacao });
+        expect(lerResultado("protocolo 7")).toEqual({ texto: "protocolo 7", confirmacao: null });
+        expect(JSON.stringify(await store.listAuditLogs(m.org))).not.toContain(confirmacao.solicitacao);
       });
 
       it("D04: conteúdo mudou faltando a 2ª pessoa: a 1ª liberação não passa para o novo", async () => {
@@ -1166,6 +1223,7 @@ describe.skipIf(!PG_URL)("Postgres real", () => {
       ferramenta: "pagar_titulo",
       payload: { valor: 60_000, id: randomUUID() },
       campoValor: "valor",
+      referencia: randomUUID(),
       auditorDivergiu: false,
       responsaveis: [m.dono, m.socio].map((p) => ({ ...ref(p), fase: "cliente", nivelMinimo: 4, superior: false })),
       apresentacao: {},
@@ -1289,6 +1347,9 @@ describe.skipIf(!PG_URL)("Postgres real", () => {
     it("D05: conteúdo mudado por fora do sistema não é liberado nem executado", async () => {
       const p = (await a.liberacao.abrirPedido(m.org, novo({ payload: { valor: 10 } }))).pedido;
       const q = (await a.liberacao.abrirPedido(m.org, novo({ payload: { valor: 11 } }))).pedido;
+      // Organização que decide pelo Admin.
+      await a.createCarteira(m.maxima, { usuarioId: m.operador.usuarioId, targetOrganizationId: m.outraOrg, nivelPermissao: 4 });
+      const r = (await a.liberacao.abrirPedido(m.outraOrg, novo({ payload: { valor: 12 }, responsaveis: [], solicitante: null }))).pedido;
       for (const x of [p, q]) await a.liberacao.registrarLibera(cmd(m.dono, x.codigo));
       expect(await a.liberacao.confirmarSim(cmd(m.dono, q.codigo))).toMatchObject({ tipo: "liberado" });
       const c = await pool.connect();
@@ -1296,13 +1357,17 @@ describe.skipIf(!PG_URL)("Postgres real", () => {
         // Só um superusuário consegue: desliga a trigger nesta transação.
         await c.query("begin");
         await c.query("set local session_replication_role = replica");
-        await c.query("update public.telas_vermelhas set payload_executor = '{\"valor\": 999}' where id = any($1)", [[p.id, q.id]]);
+        await c.query("update public.telas_vermelhas set payload_executor = '{\"valor\": 999}' where id = any($1)", [[p.id, q.id, r.id]]);
         await c.query("commit");
       } finally {
         c.release();
       }
       expect(await a.liberacao.confirmarSim(cmd(m.dono, p.codigo))).toMatchObject({ tipo: "encerrado", pedido: { status: "substituida" } });
       expect(await a.liberacao.reservarExecucao(m.org, q.id, lease())).toMatchObject({ tipo: "encerrada", execucao: { resultado: "conteudo_nao_confere" } });
+      expect(await b.liberacao.decidirPeloAdmin(m.outraOrg, { pedidoId: r.id, operador: ref(m.operador), decisao: "aprovada" })).toMatchObject({
+        tipo: "encerrado",
+        pedido: { status: "substituida", motivoEncerramento: "conteudo_mudou" },
+      });
     });
 
     it("L01: RLS forçada, sem DELETE, e outra Organização não lê nem grava nas tabelas novas", async () => {

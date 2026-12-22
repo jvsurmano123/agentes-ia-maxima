@@ -97,6 +97,8 @@ export interface HitlRequiredResult {
   payload: unknown;
   payloadHash: string;
   minNivelAprovador: number;
+  /** Nome de quem recebe, lido pela própria ferramenta na fonte. */
+  destino?: string;
   executado: false;
   mensagemUsuario: string;
 }

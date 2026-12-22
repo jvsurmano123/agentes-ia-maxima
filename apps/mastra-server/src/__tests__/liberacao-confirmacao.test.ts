@@ -1,7 +1,7 @@
 /** Pedido de Liberação: a confirmação `SIM`, o que vem depois dela e o resultado real (SAA-120 C e G). */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { arbitrar, textoDaPergunta } from "../conversa/arbitro.js";
-import { AGUARDANDO_BANCO } from "../liberacao/avisar.js";
+import { AGUARDANDO_BANCO, TEXTOS_DA_EQUIPE } from "../liberacao/avisar.js";
 import { PACIENCIA_MS, TEXTOS_DO_LEITOR, responderConfirmacao } from "../liberacao/leitor.js";
 import { TEXTOS_DE_LIBERACAO as T } from "../liberacao/textos.js";
 import { HORA, MIN, type Mundo, criarMundo, ref } from "./liberacao-harness.js";
@@ -158,7 +158,7 @@ describe("SIM", () => {
 
   it("caso:C12 com outra confirmação aberta o SIM solto pergunta; SIM com o código resolve", async () => {
     const p = await m.abrir();
-    const esperas = { liberacoes: [p.codigo], interacoes: [{ id: "prova", tipo: "confirmacao", referencia: "A17", paraQue: "confirmar a prova da A17" }], escolhaDeFazenda: false } as const;
+    const esperas = { liberacoes: [p.codigo], interacoes: [{ id: "prova", tipo: "confirmacao", referencia: "A17", paraQue: "confirmar a prova da A17", recente: true }], escolhaDeFazenda: false } as const;
     // O integrador liga assim: o árbitro diz de quem é a resposta solta.
     m.deps.arbitrarResposta = async ({ msg }) => {
       const dono = arbitrar(msg.text, esperas);
@@ -253,13 +253,13 @@ describe("duas pessoas e auditor", () => {
 });
 
 describe("depois de liberar, o resultado real", () => {
-  const resultado = async (ferramenta: Mundo["executor"]["estado"]["ferramenta"]) => {
+  const resultado = async (ferramenta: Mundo["executor"]["estado"]["ferramenta"], equipe: string[] = []) => {
     const p = await m.abrir({ apresentacao: { acao: "Pagamento", destino: "Fornecedor Exemplo", origem: "ERP", onde: "no ERP" } });
     m.saiu();
     m.executor.estado.ferramenta = ferramenta;
     expect(await m.liberar(m.dono, p)).toEqual([]);
     const saidas = m.saiu();
-    expect(saidas.map(([nome]) => nome)).toEqual(["João Dono", "Ana Campo"]);
+    expect(saidas.map(([nome]) => nome)).toEqual([...equipe, "João Dono", "Ana Campo"]);
     // Nem o relógio repete a ação ou o aviso.
     await m.ciclo();
     m.avancar(HORA);
@@ -278,13 +278,19 @@ describe("depois de liberar, o resultado real", () => {
     expect(textos[0]).toContain("*não consegui concluir*: o sistema recusou a ação.");
   });
   it("caso:G04 sem resposta: diz que não sabe e não repete", async () => {
-    const { p, textos } = await resultado(async () => ({ situacao: "incerto" }));
-    expect(textos).toEqual(Array(2).fill(T.M08_incerto({ codigo: p.codigo, onde: "no ERP" })));
+    const { p, textos } = await resultado(async () => ({ situacao: "incerto" }), ["Caio Consultor"]);
+    const [equipe, ...pessoas] = textos;
+    expect(equipe).toBe(TEXTOS_DA_EQUIPE.resultado_incerto("Fazenda Exemplo"));
+    expect(equipe).not.toContain(p.codigo);
+    expect(pessoas).toEqual(Array(2).fill(T.M08_incerto({ codigo: p.codigo, onde: "no ERP", equipe: "avisada" })));
     expect(textos.join()).not.toMatch(/concluído/);
   });
   it("aguardando o banco: nunca diz que pagou", async () => {
-    const { p, textos } = await resultado(async () => ({ situacao: "concluido", resultado: AGUARDANDO_BANCO }));
+    const confirmacao = { solicitacao: "pr-1", endereco: "https://banco.test/x" };
+    const { p, textos } = await resultado(async () => ({ situacao: "incerto", resultado: AGUARDANDO_BANCO, confirmacao }));
     expect(textos).toEqual(Array(2).fill(T.aguardando_banco(p)));
+    expect(textos[0]).toContain("a solicitação de pagamento foi criada. *Ainda não foi pago.*\nFalta confirmar no aplicativo do banco.");
+    expect(textos.join()).not.toMatch(/pr-1|banco\.test|enviado/);
   });
 
   it("sem ação automática por trás: diz isso, nunca 'concluído'", async () => {

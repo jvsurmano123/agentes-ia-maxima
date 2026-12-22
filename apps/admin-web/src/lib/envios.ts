@@ -1,5 +1,5 @@
 /** Envios no Admin (SAA-257): textos de exceção, volume, modo e horário. */
-import type { ConfiguracaoEnvioResposta, DestinatariosResposta, ExcecaoCobranca, VolumeResposta } from "@maxima/shared-types";
+import type { ConfiguracaoEnvioResposta, DestinatariosResposta, EnvioResumo, ExcecaoCobranca, VolumeResposta } from "@maxima/shared-types";
 
 export const MOTIVOS_SEM_DESTINO: Record<ExcecaoCobranca["motivo"], string> = {
   sem_cadastro: "Sem cadastro ativo",
@@ -8,7 +8,28 @@ export const MOTIVOS_SEM_DESTINO: Record<ExcecaoCobranca["motivo"], string> = {
   sem_superior: "Sem superior cadastrado",
   superior_parou: "O superior também pediu para parar",
   sem_dono_confirmado: "Responsável não confirmado",
+  pedido_sem_gestor: "Pedido sem gestor para responder",
 };
+
+export const SITUACOES_ENVIO: Record<EnvioResumo["situacao"], { rotulo: string; tom: string }> = {
+  enviado: { rotulo: "Enviada", tom: "" },
+  entregue: { rotulo: "Entregue", tom: "is-accent" },
+  lido: { rotulo: "Lida", tom: "is-accent" },
+  respondido: { rotulo: "Respondida", tom: "is-green" },
+  falhou: { rotulo: "Falhou", tom: "is-red" },
+  incerto: { rotulo: "Entrega incerta", tom: "is-amber" },
+  adiado: { rotulo: "Guardada", tom: "" },
+  bloqueado: { rotulo: "Não enviada", tom: "is-amber" },
+  cancelado: { rotulo: "Cancelada", tom: "" },
+  so_medido: { rotulo: "Só registrada", tom: "" },
+};
+
+/** Quantas ações da cobrança tiveram resposta; nada a dizer quando ninguém respondeu. */
+export function resumoRespostas({ respostas }: Pick<EnvioResumo, "respostas">): string | null {
+  if (!respostas || respostas.respondidas === 0) return null;
+  const { respondidas, total } = respostas;
+  return total === 1 ? "a pessoa respondeu" : `resposta em ${respondidas} de ${total} ações`;
+}
 
 export function plural(total: number, um: string, varios: string): string {
   return `${total} ${total === 1 ? um : varios}`;

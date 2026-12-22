@@ -83,6 +83,12 @@ describe("tick com as rotinas desligadas", () => {
     expect(tick).toHaveBeenCalledOnce();
   });
 
+  it("acorda quando há pedido de ação aberto, para conferir se o gestor ainda responde", async () => {
+    const { store } = await montar(["org-a"]);
+    vi.spyOn(store.acoes, "listarPedidos").mockResolvedValue([{}] as never);
+    expect((await chamar(store)).corpo).toMatchObject({ esperas: 1 });
+  });
+
   it("entrega parada se encerra só com o banco, sem acordar", async () => {
     const { store } = await montar(["org-a"]);
     vi.spyOn(store.envios, "trabalhoDeEnvio").mockResolvedValue(envios({ vencidas: 2 }));

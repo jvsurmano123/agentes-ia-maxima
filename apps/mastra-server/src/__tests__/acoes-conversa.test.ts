@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { InMemoryChannelDriver, InMemoryMessageQueue, WhatsAppChannelAdapter } from "@maxima/channel-whatsapp";
 import { termosProibidosAoCliente } from "@maxima/sop-engine";
 import { TEXTOS_DA_CONVERSA } from "../acoes/atender.js";
-import { avisoPeloPorteiro, concluirComProva, passarAdiante, pedirPrazo } from "../acoes/servico.js";
+import { avisoPeloPorteiro, concluirComProva, passarAdiante, pedirPrazo, type ResultadoDoAviso } from "../acoes/servico.js";
 import type { PedidoDeEnvio } from "../porteiro/contrato.js";
 import { PedidoDeEnvioSchema } from "../porteiro/contrato.js";
 import type { ResultadoDoPorteiro } from "../porteiro/porta.js";
@@ -206,10 +206,10 @@ emCadaStore("ações pela conversa", (novoAmbiente) => {
     });
 
     it("aviso que não sai: a resposta não diz que avisou, e o pedido continua valendo", async () => {
-      c.deps.avisar = async () => false;
+      c.deps.avisar = async () => ({ tipo: "nao_saiu" });
       await c.plano({}, { de: c.carla });
-      expect(await c.manda(c.dudu, "prazo A1 28/12")).toContain("ainda não consegui avisar Carla Souza");
-      expect(await c.manda(c.carla, "ACEITA P1")).toBe("Pedido aceito. Ainda não consegui avisar Dudu Lima.");
+      expect(await c.manda(c.dudu, "prazo A1 28/12")).toContain("Ainda não consegui avisar Carla Souza");
+      expect(await c.manda(c.carla, "ACEITA P1")).toBe("Pedido *P1* aceito. Ainda não consegui avisar Dudu Lima.");
       expect(await c.manda(c.carla, "passar A2 Ana")).toContain("Ainda não consegui avisar");
       c.deps.avisar = async () => Promise.reject(new Error("canal fora"));
       expect(await c.manda(c.dudu, "prazo A1 29/12")).toContain("está registrado");
@@ -263,7 +263,7 @@ emCadaStore("ações pela conversa", (novoAmbiente) => {
       const pergunta = await c.manda(c.carla, "passar A1 Maria");
       expect(pergunta).toContain("1. Maria Alves, Vaqueira\n2. Maria Alves, Tratorista");
       expect((await c.estado(a!.ref)).quem.usuarioId).toBe(c.carla.usuarioId);
-      expect(await c.manda(c.carla, "3")).toBe("Responda um número de 1 a 2.");
+      expect(await c.manda(c.carla, "3")).toBe(pergunta);
       expect(await c.manda(c.carla, "A1")).toBe(pergunta);
       expect(await c.manda(c.carla, "bom dia")).toBeNull();
       expect(await c.manda(c.carla, "2")).toContain("agora é de Maria Alves");
@@ -600,20 +600,21 @@ emCadaStore("ações pela conversa", (novoAmbiente) => {
 
 describe("aviso pelo porteiro", () => {
   const base = { envioId: randomUUID() };
-  it.each<[boolean, ResultadoDoPorteiro]>([
-    [true, { tipo: "enviado", ...base, sessao: "s", providerMessageId: null }],
-    [true, { tipo: "adiado", ...base, ate: AGORA, motivo: "fora_do_horario" }],
-    [true, { tipo: "duplicado", ...base, entrega: "aceita" }],
-    [false, { tipo: "duplicado", ...base, entrega: "falhou" }],
-    [false, { tipo: "bloqueado", ...base, motivo: "pessoa_pediu_parar" }],
-    [false, { tipo: "registrado", ...base }],
-    [false, { tipo: "falhou", ...base, erro: "x" }],
-    [false, { tipo: "incerto", ...base }],
-  ])("%s para %o", async (esperado, resultado) => {
+  it.each<[ResultadoDoAviso, ResultadoDoPorteiro]>([
+    [{ tipo: "enviado" }, { tipo: "enviado", ...base, sessao: "s", providerMessageId: null }],
+    [{ tipo: "adiado", ate: AGORA }, { tipo: "adiado", ...base, ate: AGORA, motivo: "fora_do_horario" }],
+    [{ tipo: "enviado" }, { tipo: "duplicado", ...base, entrega: "aceita" }],
+    [{ tipo: "adiado", ate: null }, { tipo: "duplicado", ...base, entrega: null }],
+    [{ tipo: "nao_saiu" }, { tipo: "duplicado", ...base, entrega: "falhou" }],
+    [{ tipo: "nao_saiu" }, { tipo: "bloqueado", ...base, motivo: "pessoa_pediu_parar" }],
+    [{ tipo: "nao_saiu" }, { tipo: "registrado", ...base }],
+    [{ tipo: "nao_saiu" }, { tipo: "falhou", ...base, erro: "x" }],
+    [{ tipo: "incerto" }, { tipo: "incerto", ...base }],
+  ])("%o para %o", async (esperado, resultado) => {
     const pedidos: PedidoDeEnvio[] = [];
     const avisar = avisoPeloPorteiro({ enviar: async (p) => (pedidos.push(p), resultado) });
     const aviso = { organizationId: randomUUID(), usuarioId: randomUUID(), acao: { planoId: randomUUID(), acaoId: "A1" }, texto: "oi", assunto: "assunto", chave: "k", correlationId: "c" };
-    expect(await avisar(aviso)).toBe(esperado);
+    expect(await avisar(aviso)).toEqual(esperado);
     expect(PedidoDeEnvioSchema.parse(pedidos[0])).toMatchObject({ classe: "aviso_sistema", destino: { tipo: "pessoa", usuarioId: aviso.usuarioId }, chaveIdempotencia: "k" });
   });
 });
@@ -623,7 +624,7 @@ it("textos próprios desta conversa não citam lugar que a pessoa não usa e cab
   const falhas = (["nao_baixou", "nao_guardou", "grande", "formato", "localizacao"] as const).map((m) => T.arquivo_falhou(17, m));
   const textos = [
     ...falhas, T.so_no_privado(), T.privado_falhou(), T.prova_recusada(17), T.sobre_a_acao(17, "x".repeat(400), HOJE), T.ja_e_sua(17), T.ficou_sua(17), T.nomes_iguais(17),
-    T.ou_nome_e_cargo(17), T.pedido_guardado(17, "Ana"), T.passou_sem_aviso(17, "Ana"), T.decidido_sem_aviso(true, "Ana"), T.pergunta_encerrada(), T.opcao_invalida(3),
+    T.ou_nome_e_cargo(17), T.pergunta_encerrada(), T.opcao_invalida(),
   ];
   for (const t of textos) {
     expect(termosProibidosAoCliente(t)).toEqual([]);

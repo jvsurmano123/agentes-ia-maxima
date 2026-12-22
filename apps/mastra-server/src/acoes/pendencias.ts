@@ -15,6 +15,8 @@ const AcaoNoContextoSchema = z.object({ planoId: z.string(), acaoId: z.string(),
 /** O que uma pergunta desta frente guarda. Da mensagem original fica só o que permite achá-la de novo, sem o remetente. */
 export const ContextoDaInteracaoSchema = z.object({
   acao: AcaoNoContextoSchema.optional(),
+  /** Conversa em que a pergunta foi feita: diz se ela ainda é a última mensagem do Max. */
+  correlationId: z.string().optional(),
   /** Quem pode ser escolhido, na ordem mostrada. */
   pessoas: z.array(z.string()).optional(),
   /** Ações que podem ser escolhidas, na ordem mostrada. */
@@ -32,6 +34,9 @@ export const ContextoDaInteracaoSchema = z.object({
 });
 export type ContextoDaInteracao = z.infer<typeof ContextoDaInteracaoSchema>;
 export const lerContexto = (i: InteracaoPendente): ContextoDaInteracao => ContextoDaInteracaoSchema.catch({}).parse(i.contexto);
+
+/** Pergunta repetida em `mostrar`, às vezes junto de outras: o número não diz qual, o código diz. */
+const pedirCodigo = (pergunta: string, referencia: string): string => pergunta.replace(/\n\*1\* .*$/, `\nResponda *SIM ${referencia}* ou *NÃO ${referencia}*.`);
 
 /** Uma coisa a confirmar: `resumo` na lista, `texto` inteiro em `mostrar`. */
 export interface Confirmacao {
@@ -77,10 +82,10 @@ export async function listarPendencias(
   const daAcao = (i: InteracaoPendente) => minhas.find((a) => a.codigo === lerContexto(i).acao?.codigo);
 
   const confirmacoes: Confirmacao[] = interacoes.flatMap((i) => {
-    if (i.tipo === "aviso") return [{ resumo: "Aviso que você pediu para mandar", texto: deps.previaDoAviso(i), desde: i.criadoEm }];
+    if (i.tipo === "aviso") return [{ resumo: "Aviso que você pediu para mandar", texto: pedirCodigo(deps.previaDoAviso(i), "AVISO"), desde: i.criadoEm }];
     const a = daAcao(i);
     if (i.tipo !== "confirmar_prova" || !a) return [];
-    return [{ resumo: `Prova da ${codigoDaAcao(a.codigo)}`, texto: TEXTOS_DE_ACAO.confirmar_prova({ acao: a.codigo, descricao: a.acao.oQue }), desde: i.criadoEm }];
+    return [{ resumo: `Prova da ${codigoDaAcao(a.codigo)}`, texto: pedirCodigo(TEXTOS_DE_ACAO.confirmar_prova({ acao: a.codigo, descricao: a.acao.oQue }), codigoDaAcao(a.codigo)), desde: i.criadoEm }];
   });
   if (nivel >= NIVEL_DE_GESTOR) {
     confirmacoes.push(...(await pedidosParaResponder(store, org, pedidos, abertas, cadastro)), ...semDono(usuarioId, abertas, cadastro));

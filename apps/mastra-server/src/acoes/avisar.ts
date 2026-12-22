@@ -73,7 +73,7 @@ export function criarFerramentaDeAviso({ store, now = () => new Date() }: { stor
             usuarioId: ctx.userId,
             sessao: mensagem.sessao,
             tipo: "aviso",
-            contexto: { paraUsuarioId: achada.id, para: limparTexto(temHomonimo && cargo ? `${nome.split(" ")[0]} (${cargo})` : nome, 60), texto: limparTexto(texto, LIMITE_DO_AVISO) },
+            contexto: { paraUsuarioId: achada.id, para: limparTexto(temHomonimo && cargo ? `${nome.split(" ")[0]} (${cargo})` : nome, 60), texto: limparTexto(texto, LIMITE_DO_AVISO), correlationId: ctx.correlationId },
             expiraEm: new Date(agora.getTime() + VALIDADE_MS),
             // Dois avisos na mesma mensagem: vale o último, e a prévia dele.
             mensagemOrigem: null,
@@ -90,6 +90,12 @@ export function criarFerramentaDeAviso({ store, now = () => new Date() }: { stor
 export function previaDoAviso(interacao: InteracaoPendente): string {
   const aviso = interacao.tipo === "aviso" ? lerAviso(interacao) : null;
   return aviso ? TEXTOS_DE_ACAO.previa_do_aviso(aviso) : "";
+}
+
+/** A pessoa confirma o que leu: se o agente mudou a prévia, vale a gravada. */
+export function comPreviaDoAviso(texto: string, ferramentas: readonly { toolId: string; output: unknown }[]): string {
+  const previa = (ferramentas.filter((f) => f.toolId === PROPOR_AVISO_TOOL_ID).at(-1)?.output as { previa?: unknown } | undefined)?.previa;
+  return typeof previa !== "string" || texto.includes(previa) ? texto : previa;
 }
 
 const responder = (texto: string): RespostaDaConversa => ({ textos: [texto], sigilosa: false });
@@ -129,7 +135,7 @@ export async function responderAviso(
 ): Promise<RespostaDaConversa> {
   const { store, porteiro } = deps;
   const { organizationId: org, pessoa, agora } = p;
-  if (p.resposta === "corrigir" || p.resposta === "invalida") return responder(TEXTOS_DE_ACAO.resposta_invalida());
+  if (p.resposta === "corrigir" || p.resposta === "invalida") return responder(TEXTOS_DE_ACAO.resposta_invalida({ referencia: "AVISO" }));
   const fechada = await store.acoes.fecharInteracao(
     org,
     p.interacaoId,

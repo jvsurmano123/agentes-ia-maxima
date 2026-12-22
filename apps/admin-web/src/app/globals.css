@@ -2372,6 +2372,11 @@ kbd,
 
 @media (max-width: 640px) {
   .modal-footer .btn { flex: 1 1 auto; justify-content: center; }
+  /* Linha com vários botões: eles descem para baixo do texto em vez de vazar da tela. */
+  .card-row.has-acoes { flex-wrap: wrap; }
+  .card-row.has-acoes .card-row-main { flex-basis: calc(100% - 46px); }
+  .card-row.has-acoes .card-row-title { flex-wrap: wrap; }
+  .card-row.has-acoes .card-row-control { flex: 1 1 100%; flex-wrap: wrap; justify-content: flex-end; }
 }
 
 @media (max-width: 500px) {

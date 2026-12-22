@@ -2,6 +2,7 @@
 import type { InboundChannelMessage } from "@maxima/shared-types";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { lerReacao, lerTranscricao } from "../liberacao/leitor.js";
+import { TEXTOS_DA_EQUIPE } from "../liberacao/avisar.js";
 import { TEXTOS_DE_LIBERACAO as T } from "../liberacao/textos.js";
 import { DIA, HORA, MIN, type Mundo, criarMundo } from "./liberacao-harness.js";
 
@@ -83,6 +84,7 @@ describe("comandos e código", () => {
 
   it("caso:B11 caso:B19 força bruta: mesma frase sempre, um alerta na 5ª recusa, e o código certo ainda vale", async () => {
     const p = await m.abrir();
+    m.saiu();
     for (let i = 0; i < 20; i++) {
       const verbo = i % 2 ? "DETALHES" : "LIBERA";
       expect(await m.escrever(m.dono, `${verbo} ZZZZ`)).toEqual([T.M20({ codigo: "ZZZZ" })]);
@@ -91,6 +93,8 @@ describe("comandos e código", () => {
     const recusas = (await m.auditoria()).filter((e) => e.eventType === "liberacao.comando_recusado");
     expect(recusas).toHaveLength(20);
     expect(recusas.filter((e) => (e.payload as { alerta?: boolean }).alerta)).toHaveLength(1);
+    // A equipe recebe um aviso só, sem o que foi digitado; quem errou recebe sempre a mesma frase.
+    expect(m.saiu()).toEqual([["Caio Consultor", TEXTOS_DA_EQUIPE.codigos_errados("Fazenda Exemplo", "João Dono")]]);
     expect((await m.escrever(m.dono, `LIBERA ${p.codigo}`))?.[0]).toContain("Para confirmar, responda *SIM*");
   });
 

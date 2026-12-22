@@ -527,6 +527,20 @@ describe("GET /auth/me — e-mail de bootstrap", () => {
       await h.runtime.stop();
     }
   });
+
+  it("depois do primeiro login da equipe, o e-mail de partida não vincula mais ninguém", async () => {
+    const h = await createHarness({ config: { bootstrapAdminEmail: "operador@maxima.dev" } });
+    try {
+      const renan = (await h.store.listUsuarios(h.orgs.maxima)).find((u) => u.nome.startsWith("Renan"))!;
+      await h.store.updateUsuario(h.orgs.maxima, renan.id, { authUserId: "77777777-7777-4777-8777-777777777771" });
+      const res = AuthMeResponseSchema.parse(
+        (await call(h, "GET", `/api/admin/auth/me?authUserId=55555555-5555-4555-8555-555555555555&email=operador@maxima.dev`)).body,
+      );
+      expect(res).toMatchObject({ usuario: null, vinculadoAgora: false });
+    } finally {
+      await h.runtime.stop();
+    }
+  });
 });
 
 describe("Trava geral das rotinas (SAA-212)", () => {

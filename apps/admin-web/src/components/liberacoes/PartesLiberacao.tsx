@@ -145,6 +145,19 @@ export function CorpoLiberacao({ pedido, agora, children }: { pedido: LiberacaoD
         <section className="lib-secao">
           <h3>Resultado</h3>
           <p>{pedido.resultado}</p>
+          {pedido.confirmacaoNoBanco ? (
+            <p>
+              Solicitação {pedido.confirmacaoNoBanco.solicitacao}
+              {pedido.confirmacaoNoBanco.endereco ? (
+                <>
+                  {" · "}
+                  <a href={pedido.confirmacaoNoBanco.endereco} target="_blank" rel="noopener noreferrer">
+                    Abrir a confirmação no banco
+                  </a>
+                </>
+              ) : null}
+            </p>
+          ) : null}
         </section>
       ) : null}
 

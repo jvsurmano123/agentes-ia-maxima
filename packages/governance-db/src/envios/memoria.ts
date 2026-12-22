@@ -75,7 +75,7 @@ export function criarEnviosMemoria(ctx: ContextoMemoria): EnviosStore {
     async concluirEntrega(org, envioId, resultado, agora) {
       const linha = mudarUm(org, envioId, (atual) => regras.mudancaAoConcluir(atual, resultado, agora));
       if (!linha) return null;
-      ctx.audit(org, regras.auditDaEntrega(linha));
+      ctx.audit(org, regras.auditDaMudanca(linha));
       return copia(linha);
     },
 
@@ -92,11 +92,11 @@ export function criarEnviosMemoria(ctx: ContextoMemoria): EnviosStore {
 
     async prepararSaida(org, { destino, agora, valeAte }, reavaliar, montar) {
       regras.validarDestino(destino);
-      if (configuracao(org).modo !== "aplicar") return null;
+      const { modo } = configuracao(org);
       const { envios } = escrever(org);
       const linhas = [...envios.values()].filter(
         (e) =>
-          e.efetivo && e.decisao === "adiar" && e.destinoTipo === destino.tipo && e.destinoId === destino.id && e.adiadoAte! <= agora,
+          e.efetivo && e.decisao === "adiar" && regras.podeSairNoModo(e.classe, modo) && e.destinoTipo === destino.tipo && e.destinoId === destino.id && e.adiadoAte! <= agora,
       );
       const plano = regras.planejarSaida({
         linhas,
@@ -117,6 +117,17 @@ export function criarEnviosMemoria(ctx: ContextoMemoria): EnviosStore {
       return structuredClone(plano.saida);
     },
 
+    async tirarDaConjunta(org, conjuntaId, filhas, agora) {
+      const { envios } = escrever(org);
+      const conjunta = envios.get(conjuntaId);
+      for (const { id, motivo } of filhas) {
+        const linha = envios.get(id);
+        if (!conjunta || linha?.agrupadaEm !== conjuntaId) continue;
+        ctx.audit(org, regras.auditDaDecisao(mudar(linha, regras.mudancaAoTirar(motivo, agora)), "bloquear"));
+        mudar(conjunta, regras.semAsTiradas(conjunta, [id]));
+      }
+    },
+
     async expirarAdiadas(org, agora) {
       const vencidas = [...ler(org).envios.values()].filter((e) => regras.adiadaVencida(e, agora));
       for (const linha of vencidas) ctx.audit(org, regras.auditDaDecisao(mudar(linha, regras.mudancaDeExpiracao(agora)), "bloquear"));
@@ -126,10 +137,10 @@ export function criarEnviosMemoria(ctx: ContextoMemoria): EnviosStore {
     async trabalhoDeEnvio(org, agora) {
       const linhas = [...ler(org).envios.values()];
       const comTexto = structuredClone(linhas.filter(regras.temConteudo));
-      const aplicando = configuracao(org).modo === "aplicar";
+      const { modo } = configuracao(org);
       return {
         adiadas: comTexto
-          .filter((e) => aplicando && e.decisao === "adiar" && e.adiadoAte! <= agora && !regras.adiadaVencida(e, agora))
+          .filter((e) => regras.podeSairNoModo(e.classe, modo) && e.decisao === "adiar" && e.adiadoAte! <= agora && !regras.adiadaVencida(e, agora))
           .sort(regras.porFila)
           .slice(0, regras.LIMITE_LISTA),
         aRepetir: comTexto
@@ -152,7 +163,7 @@ export function criarEnviosMemoria(ctx: ContextoMemoria): EnviosStore {
       if (comando === "parar") {
         for (const linha of envios.values()) {
           const mudanca = linha.destinoTipo === "pessoa" && linha.destinoId === usuarioId ? regras.mudancaAoParar(linha, em) : null;
-          if (mudanca) ctx.audit(org, regras.auditDaParada(mudar(linha, mudanca)));
+          if (mudanca) ctx.audit(org, regras.auditDaMudanca(mudar(linha, mudanca)));
         }
       }
       return { aplicada: true, preferencia: structuredClone(nova) };

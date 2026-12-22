@@ -6,6 +6,7 @@ export interface AvisoDeConcessao {
   parcial: boolean;
   motivos: string[];
   configInvalida: string | null;
+  liberacaoIncompleta: string[];
 }
 
 export function normalizarAvisoDeConcessao(bruto: unknown): AvisoDeConcessao | null {
@@ -18,13 +19,15 @@ export function normalizarAvisoDeConcessao(bruto: unknown): AvisoDeConcessao | n
     parcial: a.parcial === true,
     motivos: Array.isArray(a.motivos) ? a.motivos.filter((m): m is string => typeof m === "string") : [],
     configInvalida: typeof a.configInvalida === "string" ? a.configInvalida : null,
+    liberacaoIncompleta: Array.isArray(a.liberacaoIncompleta) ? a.liberacaoIncompleta.filter((m): m is string => typeof m === "string") : [],
   };
 }
 
 /** Uma linha por problema: "Recusou 3 chamadas nas últimas 24 h: motivo". */
-export function textosDoAviso({ recusadas, parcial, motivos, configInvalida }: AvisoDeConcessao): string[] {
+export function textosDoAviso({ recusadas, parcial, motivos, configInvalida, liberacaoIncompleta }: AvisoDeConcessao): string[] {
   const linhas: string[] = [];
   if (configInvalida) linhas.push(`Não carrega, configuração inválida: ${configInvalida}`);
+  if (liberacaoIncompleta.length > 0) linhas.push(`Pedido de liberação sai incompleto: ${liberacaoIncompleta.join("; ")}`);
   if (recusadas > 0) {
     const quantas = recusadas === 1 && !parcial ? "1 chamada" : `${recusadas}${parcial ? " ou mais" : ""} chamadas`;
     linhas.push(`Recusou ${quantas} nas últimas 24 h${motivos.length > 0 ? `: ${motivos.join("; ")}` : ""}`);

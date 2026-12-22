@@ -36,6 +36,7 @@ import { ALL_DETERMINISTIC_TOOLS } from "@maxima/deterministic-tools";
 import {
   GovernanceError,
   InMemoryGovernanceStore,
+  lerResultado,
   nivelMaximoDosPapeis,
   PostgresGovernanceStore,
   type AberturaPedido,
@@ -115,7 +116,7 @@ import {
 } from "./scheduler/cron-dispatcher.js";
 import { duvidaPeloAuditor } from "./acoes/duvida.js";
 import { guardaDeProvasDe, type GuardaDeProvas } from "./acoes/guarda.js";
-import { MAXIMA_MENSAGEM_KEY, type MensagemEmAtendimento } from "./acoes/avisar.js";
+import { comPreviaDoAviso, MAXIMA_MENSAGEM_KEY, type MensagemEmAtendimento } from "./acoes/avisar.js";
 import type { DuvidaDoModelo } from "./acoes/prova.js";
 import type { EntradaDaConversa, RespostaDaConversa } from "./conversa/contrato.js";
 import { criarOperacao, pessoaDaConversa, type ConversaLigada } from "./operacao.js";
@@ -124,7 +125,7 @@ import type { OperacaoDoAdmin } from "./admin/liberacao-routes.js";
 import { credencialDoOperador } from "./porteiro/credencial.js";
 import { temDadoSensivel } from "./porteiro/sensivel.js";
 import { guardaDoBanco } from "./porteiro/recibos.js";
-import { abrirPedidosDasFerramentas } from "./liberacao/abrir.js";
+import { abrirPedidosDasFerramentas, porQueNaoAbriu } from "./liberacao/abrir.js";
 import type { AvisosDeLiberacao } from "./liberacao/contrato.js";
 import { criarExecutorDeLiberacao, verificadorDeReserva } from "./liberacao/execucao.js";
 import { criarExecutorDeRotinas } from "./scheduler/executar-rotina.js";
@@ -827,6 +828,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
       ) as unknown as ToolSet;
     },
   });
+  const juntar = (...partes: (string | null)[]): string => partes.filter((p) => p !== null).join("\n\n");
   /** O que quem pediu lê. No Playground ninguém é avisado. */
   async function responderAberturas(organizationId: string, aberturas: readonly AberturaPedido[]): Promise<string> {
     if (turnoDoPlayground.getStore()) return RESPOSTA_DO_TESTE;
@@ -995,7 +997,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
       case "liberado": {
         if (r.proximo) return { ...base, status: "aguardando_aprovacoes", tela: await lerTela() };
         const desfecho = await executorDeLiberacao.executar(input.organizationId, r.pedido.id);
-        const execucao = desfecho && { situacao: desfecho.execucao.situacao, resultado: desfecho.execucao.resultado };
+        const execucao = desfecho && { situacao: desfecho.execucao.situacao, resultado: lerResultado(desfecho.execucao.resultado).texto };
         return { ...base, status: "retomado", tela: await lerTela(), workflowStatus: execucao?.situacao ?? null, workflowResult: execucao };
       }
     }
@@ -2254,7 +2256,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
         if (crit.result?.status === "aguardando") {
           return finish({
             status: "aguardando_aprovacao",
-            resposta: await responderAberturas(effOrg, crit.aberturas),
+            resposta: juntar(await responderAberturas(effOrg, crit.aberturas), porQueNaoAbriu(crit.toolLog)),
             codigos: crit.aberturas.map((a) => a.pedido.codigo),
             organizationId: ctx.organizationId,
             effectiveOrganizationId: effOrg,
@@ -2324,10 +2326,11 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
         toolLog: runState.toolLog,
         ...(teste ? { teste } : {}),
       });
+      const naoAbriu = porQueNaoAbriu(runState.toolLog);
       if (aberturas.length > 0) {
         return finish({
           status: "aguardando_aprovacao",
-          resposta: await responderAberturas(effOrg, aberturas),
+          resposta: juntar(await responderAberturas(effOrg, aberturas), naoAbriu),
           codigos: aberturas.map((a) => a.pedido.codigo),
           organizationId: ctx.organizationId,
           effectiveOrganizationId: effOrg,
@@ -2339,7 +2342,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
       }
       return finish({
         status: "respondido",
-        resposta: safe.text || "Não consegui concluir a demanda agora. Pode reformular?",
+        resposta: comPreviaDoAviso(naoAbriu ?? safe.text, runState.toolLog) || "Não consegui concluir a demanda agora. Pode reformular?",
         organizationId: ctx.organizationId,
         effectiveOrganizationId: effOrg,
         routing,
@@ -2512,7 +2515,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
         executorText: texto,
         toolLog,
       });
-      if (aberturas.length === 0) return texto;
+      if (aberturas.length === 0) return porQueNaoAbriu(toolLog) ?? texto;
       await responderAberturas(effectiveOrganizationId(contexto), aberturas);
       // A rotina fala no grupo ou no privado de outra pessoa: sai só o aviso genérico.
       return RESPOSTA_RETIDA;

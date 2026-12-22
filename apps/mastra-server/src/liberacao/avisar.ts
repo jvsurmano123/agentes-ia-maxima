@@ -9,13 +9,14 @@ import {
   type TipoAviso,
   type TrabalhoDoRelogio,
   ehB2b,
+  lerResultado,
   telefoneCanonico,
 } from "@maxima/governance-db";
-import { formatarDataHora, formatarPrazo } from "../conversa/texto.js";
+import { formatarDataHora, formatarPrazo, limparCampo } from "../conversa/texto.js";
 import { fusoDaOrganizacao } from "../metodologia/plano-acao.js";
 import type { Porteiro } from "../porteiro/porta.js";
 import type { AvisosDeLiberacao, DesfechoDaExecucao } from "./contrato.js";
-import { type MotivoDaTrava, NOME_DA_ACAO, type PedidoNoTexto, TEXTOS_DE_LIBERACAO as T } from "./textos.js";
+import { type EquipeMaxima, type MotivoDaTrava, NOME_DA_ACAO, type PedidoNoTexto, TEXTOS_DE_LIBERACAO as T } from "./textos.js";
 import type { Valor } from "./valor.js";
 
 const MINUTO = 60_000;
@@ -23,7 +24,7 @@ const DIA_MS = 24 * 60 * MINUTO;
 /** Depois disto, quem pediu fica sabendo da negativa mesmo sem o motivo. */
 const ESPERA_DO_MOTIVO_MS = 10 * MINUTO;
 
-/** `execucao.resultado` de um pagamento aceito pelo banco e ainda não pago: nunca é dado como concluído. */
+/** `execucao.resultado` de uma solicitação de pagamento criada e ainda não paga: nunca é dado como concluído. */
 export const AGUARDANDO_BANCO = "aguardando_banco";
 
 /** Textos que a especificação não previa. */
@@ -31,10 +32,23 @@ export const TEXTOS_DO_AVISO = {
   decide_a_equipe: () => "Essa ação precisa da liberação da equipe Máxima antes de seguir. Nada foi feito ainda.",
   ainda_nao_avisei: () =>
     "Essa ação precisa de liberação e ainda não consegui avisar o responsável. Vou tentar de novo. Nada foi feito ainda.",
+  /** Sem código: quem pediu depois pode não ser do mesmo grupo de quem pediu primeiro. */
+  ja_pedido: () =>
+    "Outra pessoa já fez um pedido igual, e ele ainda espera a liberação. Não abri outro, e nada foi feito ainda.\nO resultado vai para quem pediu primeiro.",
   perdeu_a_validade: (d: { codigo: string }) =>
     `O pedido *${d.codigo}* não vale mais, porque algo mudou depois que ele nasceu. Nada foi feito. Você não precisa responder.`,
   peca_de_novo: (d: { codigo: string }) =>
     `O pedido *${d.codigo}* não vale mais, porque algo mudou depois que ele nasceu. Nada foi feito.\nSe ainda for preciso, é só pedir de novo.`,
+};
+
+/** À equipe Máxima, sem código, valor nem telefone. */
+export const TEXTOS_DA_EQUIPE = {
+  sem_responsavel: (organizacao: string) =>
+    `*${organizacao}*: um pedido de liberação ficou sem responsável com número confirmado. Nada foi feito. Confira quem responde pelas liberações.`,
+  resultado_incerto: (organizacao: string) =>
+    `*${organizacao}*: um pedido foi liberado e não sei se a ação concluiu. Não vou repetir. Confira no sistema de origem antes de alguém pedir de novo.`,
+  codigos_errados: (organizacao: string, nome: string) =>
+    `*${organizacao}*: ${nome} mandou 5 códigos de liberação errados em 1 hora. Nenhum deles liberou nada. Confirme com a pessoa se foi ela mesma.`,
 };
 
 /** Resultados internos da execução, ditos em português. */
@@ -62,6 +76,8 @@ export interface AvisosDaConversa extends AvisosDeLiberacao {
   seguinte(organizationId: string, proximo: Pedido): Promise<void>;
   /** M06 fora da resposta: a pessoa mudou de assunto com a confirmação aberta. */
   confirmacaoCancelada(pedido: Pedido, quem: RefPessoa, idDaMensagem: string): Promise<void>;
+  /** Muitos códigos errados seguidos: a equipe Máxima fica sabendo. Quem errou não é avisado disso. */
+  codigosErrados(quem: RefPessoa, organizacoes: string[]): Promise<void>;
   doRelogio(organizationId: string, trabalho: Exclude<TrabalhoDoRelogio, { tipo: "executar" }>): Promise<void>;
   /** Decisões e quedas das últimas horas cujo aviso faltou, e negativas sem motivo há 10 min. */
   decisoesPendentes(organizationId: string, haTempo: () => boolean): Promise<void>;
@@ -279,17 +295,53 @@ export function criarAvisos({ store, porteiro, agora }: DepsDosAvisos): AvisosDa
       await mandar({ pedido: antigo, para, texto, chave: "substituicao", marca: "substituicao" });
     }
     const quemPediu = antigo.solicitante;
-    if (novo || !quemPediu || foiReservado(d, quemPediu, "substituicao")) return;
+    // Quem fez o pedido novo já sabe; quem fez só o antigo espera um resultado que não virá.
+    const jaSabe = novo && (!novo.solicitante || !quemPediu || mesmaPessoa(novo.solicitante, quemPediu));
+    if (jaSabe || !quemPediu || foiReservado(d, quemPediu, "substituicao")) return;
     await mandar({ pedido: antigo, para: quemPediu, texto: TEXTOS_DO_AVISO.peca_de_novo(antigo), chave: "substituicao", marca: "substituicao" });
   }
 
+  // ---- Equipe Máxima
+  /**
+   * Avisa os responsáveis da equipe pela porta, uma vez por assunto e dia. O assunto leva o id do pedido ou da
+   * pessoa, nunca o código. Basta um avisado para dizer que a equipe sabe.
+   */
+  async function avisarEquipe(org: string, assunto: string, texto: string, exceto?: RefPessoa): Promise<EquipeMaxima> {
+    const correlationId = `liberacao:equipe:${assunto}`;
+    let situacao: EquipeMaxima = "sem_aviso";
+    try {
+      const equipe = semRepetir((await liberacao.lerConfiguracao(org)).responsaveis.equipe_maxima ?? []);
+      for (const para of equipe.filter((r) => !exceto || !mesmaPessoa(r, exceto))) {
+        const pedido: Parameters<Porteiro["enviar"]>[0] = {
+          organizationId: org,
+          classe: "aviso_sistema",
+          destino: { tipo: "pessoa", usuarioId: para.usuarioId, organizacaoDaPessoa: para.organizationId },
+          conteudo: { texto, assunto: "Aviso sobre liberações" },
+          sensivel: true,
+          nivelMinimo: 0,
+          chaveIdempotencia: `${correlationId}:${para.usuarioId}:${agora().toISOString().slice(0, 10)}`,
+          origem: correlationId,
+          correlationId,
+        };
+        const r = await porteiro.enviar(pedido, { autorizar: async () => (await liberacao.caminhoDaDecisao(org)) === "whatsapp" });
+        if (r.tipo === "enviado" || (r.tipo === "duplicado" && r.entrega === "aceita")) situacao = "avisada";
+        else if (situacao === "sem_aviso" && (r.tipo === "adiado" || (r.tipo === "duplicado" && r.entrega === "pendente"))) situacao = "na_fila";
+      }
+    } catch (erro) {
+      registrarFalha("aviso à equipe", correlationId, erro);
+    }
+    return situacao;
+  }
+  const nomeDaOrganizacao = async (org: string): Promise<string> => limparCampo((await store.getOrganizacao(org))?.nome ?? "Organização", 60);
+
   // ---- M07, M08 e M09
-  async function textoDoResultado({ pedido: p, execucao }: DesfechoDaExecucao, para: RefPessoa): Promise<string | null> {
-    const { situacao, resultado } = execucao;
+  async function textoDoResultado({ pedido: p, execucao }: DesfechoDaExecucao, para: RefPessoa, equipe: EquipeMaxima): Promise<string | null> {
+    const { situacao } = execucao;
+    const { texto: resultado } = lerResultado(execucao.resultado);
     if (situacao === "executando") return null;
     if (resultado === AGUARDANDO_BANCO && (situacao === "concluido" || situacao === "incerto")) return T.aguardando_banco(p);
     if (situacao === "sem_acao") return T.sem_acao(p);
-    if (situacao === "incerto") return T.M08_incerto({ codigo: p.codigo, onde: p.apresentacao.onde ?? "no sistema de origem" });
+    if (situacao === "incerto") return T.M08_incerto({ codigo: p.codigo, onde: p.apresentacao.onde ?? "no sistema de origem", equipe });
     if (situacao === "falhou") {
       const erro = resultado && (FALHAS[resultado] ?? (SO_CODIGO_TECNICO.test(resultado) ? null : resultado));
       return T.M08_falhou({ codigo: p.codigo, erro: erro || "o sistema recusou a ação" });
@@ -302,10 +354,15 @@ export function criarAvisos({ store, porteiro, agora }: DepsDosAvisos): AvisosDa
   }
 
   async function entregarResultado(desfecho: DesfechoDaExecucao, pessoas: RefPessoa[]): Promise<void> {
-    const d = await detalhe(desfecho.pedido);
+    const { pedido: p, execucao } = desfecho;
+    const d = await detalhe(p);
+    const semResposta = execucao.situacao === "incerto" && lerResultado(execucao.resultado).texto !== AGUARDANDO_BANCO;
+    const equipe = semResposta
+      ? await avisarEquipe(p.organizationId, `resultado:${p.id}`, TEXTOS_DA_EQUIPE.resultado_incerto(await nomeDaOrganizacao(p.organizationId)))
+      : "sem_aviso";
     for (const para of semRepetir(pessoas)) {
       if (foiReservado(d, para, "resultado")) continue;
-      const texto = await textoDoResultado(desfecho, para);
+      const texto = await textoDoResultado(desfecho, para, equipe);
       if (texto) await mandar({ pedido: desfecho.pedido, para, texto, chave: "resultado", marca: "resultado" });
     }
   }
@@ -354,7 +411,7 @@ export function criarAvisos({ store, porteiro, agora }: DepsDosAvisos): AvisosDa
   }
 
   const avisos: AvisosDaConversa = {
-    async abertura(org, { pedido: p, substituidos, aptos }: AberturaPedido) {
+    async abertura(org, { pedido: p, substituidos, aptos, pedidoDeOutro }: AberturaPedido) {
       const config = await ligada(org);
       if (!config) return { respostaAoSolicitante: TEXTOS_DO_AVISO.decide_a_equipe() };
       for (const antigo of substituidos) await avisarQueda(antigo, p, aptos);
@@ -363,8 +420,11 @@ export function criarAvisos({ store, porteiro, agora }: DepsDosAvisos): AvisosDa
       const saidas = await chamar(p, faltam, config);
       const chamados = aptos.filter((r) => !faltam.some((f, i) => mesmaPessoa(f, r) && saidas[i] !== "saiu"));
       if (chamados.length === 0) {
-        return { respostaAoSolicitante: saidas.includes("depois") ? TEXTOS_DO_AVISO.ainda_nao_avisei() : T.M22() };
+        if (saidas.includes("depois")) return { respostaAoSolicitante: TEXTOS_DO_AVISO.ainda_nao_avisei() };
+        const equipe = await avisarEquipe(org, `responsavel:${p.id}`, TEXTOS_DA_EQUIPE.sem_responsavel(await nomeDaOrganizacao(org)));
+        return { respostaAoSolicitante: T.M22({ equipe }) };
       }
+      if (pedidoDeOutro) return { respostaAoSolicitante: TEXTOS_DO_AVISO.ja_pedido() };
       if (p.fase === "auditor") return { respostaAoSolicitante: T.auditor_discordou() };
       if (p.origem !== "privado") return { respostaAoSolicitante: T.M04() };
       const [unico, ...outros] = semRepetir(chamados);
@@ -379,6 +439,14 @@ export function criarAvisos({ store, porteiro, agora }: DepsDosAvisos): AvisosDa
       const para = proximo.solicitante;
       if (!para || aptos.some((r) => mesmaPessoa(r, para))) return;
       await mandar({ pedido: proximo, para, texto, chave: "abertura" });
+    },
+
+    async codigosErrados(quem, organizacoes) {
+      const nome = limparCampo(await nomeDe(quem), 60);
+      for (const org of new Set(organizacoes)) {
+        if (!(await ligada(org))) continue;
+        await avisarEquipe(org, `codigos:${quem.usuarioId}`, TEXTOS_DA_EQUIPE.codigos_errados(await nomeDaOrganizacao(org), nome), quem);
+      }
     },
 
     async decisao(org, pedido, quem) {

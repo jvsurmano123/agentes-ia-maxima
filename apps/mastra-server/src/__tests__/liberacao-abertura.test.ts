@@ -4,7 +4,8 @@ import type { AberturaPedido } from "@maxima/governance-db";
 import type { PlaygroundRunEvent } from "@maxima/shared-types";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { getRunState, registerWorkflowEmitter, type ToolExecutionRecord } from "../context.js";
-import { abrirPedidosDasFerramentas } from "../liberacao/abrir.js";
+import { RECEBEDOR_SEM_NOME } from "@maxima/tool-registry";
+import { abrirPedidosDasFerramentas, PAGAMENTO_SEM_NOME } from "../liberacao/abrir.js";
 import { montarResponsaveis, responsaveisDosAbertos } from "../liberacao/responsaveis.js";
 import { createThreeLayerAuditWorkflow, RESPOSTA_RETIDA, type CriticalWorkflowInput, type CriticalWorkflowOutput } from "../workflows/three-layer-audit.js";
 import { AGENTE, contrato, LANCAR, PAGAR, ref, TITULO, type Cenario } from "./execucao-harness.js";
@@ -90,6 +91,14 @@ contrato("Abertura do pedido", (obter) => {
     expect(abertas[1]!.pedido).toMatchObject({ payload: segundo, referencia: "TIT-2", liberacoesExigidas: 2 });
     expect(abertas[1]!.aptos).toMatchObject([ref(c.dono), ref(c.socio)]);
     expect(c.erp.chamadas).toEqual([]);
+  });
+
+  it("sem referência, no mesmo turno: vale só a última escrita, e só ela é avisada", async () => {
+    const antes = await c.travar({ valor: 1 }, {}, LANCAR);
+    const abertas = await c.abrir([await c.chamarPeloAgente(LANCAR, { valor: 2 }), await c.chamarPeloAgente(LANCAR, { valor: 3 })]);
+    expect(abertas).toMatchObject([{ pedido: { payload: { valor: 3 }, status: "aberta" } }]);
+    expect(abertas[0]!.substituidos.map((p) => p.payload)).toEqual([{ valor: 2 }, { valor: 1 }]);
+    expect((await c.store.liberacao.obterPedido(c.org, antes.id))!.pedido.motivoEncerramento).toBe("conteudo_mudou");
   });
 
   it("trava sem ação automática vira um pedido só, sem ferramenta", async () => {
@@ -225,6 +234,16 @@ contrato("Abertura do pedido", (obter) => {
       const etapas = eventos.flatMap((e) => (e.type === "stage" ? [`${e.stage}:${e.state}`] : []));
       expect(etapas.at(-1)).toBe("aprovacao_humana:running");
       expect(c.erp.chamadas).toEqual([]);
+    });
+
+    it("pagamento sem o nome de quem recebe: nenhum pedido, e a resposta diz por quê", async () => {
+      const registro: ToolExecutionRecord = {
+        agentId: AGENTE, toolId: "pluggy_iniciar_pagamento", input: { recipientId: "rec-1" }, organizationId: c.org, at: "2026-12-01T12:00:00Z",
+        output: { status: "ERRO_FERRAMENTA", code: RECEBEDOR_SEM_NOME },
+      };
+      const { r, abertas } = await rodar([registro], APROVADO, { requestedAction: "pagamento_bancario" });
+      expect(r.result).toMatchObject({ status: "bloqueado_guardrail", resposta: PAGAMENTO_SEM_NOME, pedidoIds: [] });
+      expect(abertas).toEqual([]);
     });
 
     it("auditor discordou de uma ação: um pedido, na fase do auditor", async () => {

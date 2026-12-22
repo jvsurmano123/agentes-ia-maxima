@@ -1,6 +1,7 @@
 /** Operações do Pedido de Liberação sobre um livro carregado. Síncronas: ler, decidir e gravar de uma vez. */
 import { createHash, randomUUID } from "node:crypto";
 import { mascararContato, mascararTexto } from "@maxima/shared-types";
+import { mesmoEmail } from "../cadastro.js";
 import { GovernanceError, assertTexto, assertUuid, isUuid } from "../rules.js";
 import type { Livro } from "./livro.js";
 import {
@@ -18,8 +19,10 @@ import {
   faltaOCliente,
   gerarCodigoDePosse,
   hashDoConteudo,
+  identidadeDoConteudo,
   impedimentos,
   jaContou,
+  juntarResultado,
   liberacaoCompleta,
   liberacoesExigidas,
   limparMotivo,
@@ -145,6 +148,10 @@ function repetir(l: Livro, p: Pedido, campos: Partial<Pedido>): Pedido {
   });
 }
 
+/** Rotina não tem quem pediu, e é a mesma de ontem. Duas pessoas sem cadastro não são a mesma. */
+const mesmoSolicitante = (a: Pick<NovoPedido, "solicitante" | "origem">, b: Pick<NovoPedido, "solicitante" | "origem">): boolean =>
+  a.solicitante && b.solicitante ? mesmaPessoa(a.solicitante, b.solicitante) : !a.solicitante && !b.solicitante && a.origem === "rotina" && b.origem === "rotina";
+
 export function abrirPedido(l: Livro, novo: NovoPedido): AberturaPedido {
   validarNovoPedido(novo);
   exigirOrganizacao(l);
@@ -158,8 +165,16 @@ export function abrirPedido(l: Livro, novo: NovoPedido): AberturaPedido {
     novo.ferramenta === null ? p.ferramenta === null && p.workflowRunId === novo.workflowRunId : p.ferramenta === novo.ferramenta,
   );
   // Um pedido do cliente que nunca passou pelo auditor não serve para quem agora discordou.
-  const igual = daMesmaAcao.find((p) => p.payloadHash === payloadHash && (fase === "cliente" || p.auditorDivergiu));
-  if (igual) return { pedido: igual, reutilizado: true, substituidos: [], aptos: aptosDaFase(l, igual) };
+  const identidade = (conteudo: unknown) => identidadeDoConteudo(conteudo, novo.textosDoModelo);
+  const mesmoConteudo = (p: Pedido) => identidade(p.payload) === identidade(payload);
+  const igual = daMesmaAcao.find((p) => mesmoConteudo(p) && (fase === "cliente" || p.auditorDivergiu));
+  if (igual) {
+    const pedidoDeOutro = !mesmoSolicitante(igual, novo);
+    return { pedido: igual, reutilizado: true, ...(pedidoDeOutro ? { pedidoDeOutro } : {}), substituidos: [], aptos: aptosDaFase(l, igual) };
+  }
+  /** Sem referência dos dois lados, só dá para supor que é o mesmo negócio quando agente e solicitante são os mesmos. */
+  const mesmoNegocio = (p: Pedido) =>
+    referencia !== null ? p.referencia === referencia : novo.ferramenta !== null && p.referencia === null && p.agentId === novo.agentId && mesmoSolicitante(p, novo);
 
   const valor = valorDoPedido({ ...novo, payload });
   const pedido = l.pedidos.incluir({
@@ -194,7 +209,7 @@ export function abrirPedido(l: Livro, novo: NovoPedido): AberturaPedido {
     ...prazos(l.config, l.agora),
   });
   const substituidos = daMesmaAcao
-    .filter((p) => p.payloadHash === payloadHash || (referencia !== null && p.referencia === referencia))
+    .filter((p) => mesmoConteudo(p) || mesmoNegocio(p))
     .map((p) => cair(l, p, "conteudo_mudou", pedido).pedido);
   auditar(l, pedido, "aberta", novo.solicitante?.usuarioId ?? null, {
     motivo: pedido.motivo,
@@ -440,7 +455,8 @@ export function finalizarExecucao(l: Livro, pedidoId: string, r: ResultadoExecuc
 }
 
 function concluir(l: Livro, p: Pedido, e: Execucao, r: ResultadoExecucao): void {
-  const resultado = r.resultado === undefined ? null : mascararTexto(r.resultado).slice(0, 500);
+  const texto = r.resultado === undefined ? null : mascararTexto(r.resultado).slice(0, 500);
+  const resultado = r.confirmacao ? juntarResultado(texto ?? "", r.confirmacao) : texto;
   l.execucoes.mudar(e, { situacao: r.situacao, finalizadaEm: l.agora, resultado });
   auditar(l, p, "execucao", null, { situacao: r.situacao });
 }
@@ -656,8 +672,12 @@ export function confirmarMudanca(l: Livro, mudancaId: string, operador: RefPesso
   if (m.propostaPor === operador.usuarioId) {
     throw new GovernanceError("APROVADOR_DUPLICADO", "Quem propôs não confirma: exige outro operador.");
   }
-  if (!ehOperadorPleno(l.pessoa({ organizationId: operador.organizationId, usuarioId: m.propostaPor }))) {
+  const quemPropos = l.pessoa({ organizationId: operador.organizationId, usuarioId: m.propostaPor });
+  if (!ehOperadorPleno(quemPropos)) {
     throw new GovernanceError("CONFLITO", "Quem propôs não é mais operador de Nível 4. Cancele e proponha de novo.");
+  }
+  if (mesmoEmail(quemPropos?.email, l.pessoa(operador)?.email)) {
+    throw new GovernanceError("APROVADOR_DUPLICADO", "Os dois cadastros têm o mesmo e-mail: exige outra pessoa.");
   }
   const confirmada = { confirmadaPor: operador.usuarioId, confirmadaEm: l.agora };
 

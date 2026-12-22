@@ -2,6 +2,7 @@
  * A pessoa e as próprias ações na conversa, sem modelo: comandos, prova, perguntas em aberto e respostas do gestor.
  * Roda depois da liberação e das preferências, e antes do agente. `null` = não é assunto daqui.
  */
+import type { GovernanceStore } from "@maxima/governance-db";
 import type { AcaoRef, InboundChannelMessage, InteracaoPendente } from "@maxima/shared-types";
 import { InboundChannelMessageSchema } from "@maxima/shared-types";
 import type { DonoDaResposta, InteracaoAberta } from "../conversa/arbitro.js";
@@ -10,7 +11,7 @@ import { diaCurto, limparCampo, relogioDeParede } from "../conversa/texto.js";
 import { codigoDaAcao, lerComandoDeAcao, lerData, type ComandoDeAcao } from "./comandos.js";
 import { lerContexto, listarPendencias, provaCombinada, type ContextoDaInteracao } from "./pendencias.js";
 import { NIVEL_DE_GESTOR, opcoesDePessoa, resolverPessoa } from "./pessoas.js";
-import { idDaMensagem, type FalhaDoArquivo } from "./prova.js";
+import { idDaMensagem, legendaDaProva, numeroCombinado, type FalhaDoArquivo } from "./prova.js";
 import {
   acaoPorCodigo,
   acoesAbertas,
@@ -20,12 +21,14 @@ import {
   nivelNaOrganizacao,
   passarAdiante,
   pedirPrazo,
+  reencaminharPedidos,
   type AcaoDaPessoa,
   type DepsDoServico,
   type PedidoFeito,
   type QuemAge,
 } from "./servico.js";
-import { TEXTOS_DE_ACAO as T } from "./textos.js";
+import { marcarPelaProva } from "./resposta.js";
+import { TEXTOS_DE_ACAO as T, type SituacaoDoAviso } from "./textos.js";
 
 export interface DepsDaConversaDeAcoes extends DepsDoServico {
   /** Resposta imediata no privado de quem escreveu num grupo. `false` = não saiu. */
@@ -43,8 +46,10 @@ type MinhaAcao = AcaoDaPessoa & { dono: string | null };
 type ComAcao = Extract<ComandoDeAcao, { acao: number | null }>;
 
 const VALIDADE_MS = 24 * 60 * 60_000;
-/** Texto solto só conta como prova logo depois do pedido; mais tarde é conversa. */
+/** Texto solto só pode ser prova logo depois do pedido; mais tarde é conversa. */
 const PROVA_ESCRITA_MS = 30 * 60_000;
+/** Resposta sem código ("1", "sim", um número, uma foto solta) só vale logo depois da pergunta. */
+const RESPOSTA_CURTA_MS = 15 * 60_000;
 const MAXIMO_DE_OPCOES = 5;
 
 const FALHA_DO_ARQUIVO: Readonly<Record<FalhaDoArquivo, string>> = {
@@ -78,12 +83,8 @@ export const TEXTOS_DA_CONVERSA = {
   nomes_iguais: (acao: number) =>
     `Há mais de uma pessoa com esse nome e o mesmo cargo no cadastro. A *${codigoDaAcao(acao)}* continua como está. Peça à equipe Máxima para acertar o cadastro.`,
   ou_nome_e_cargo: (acao: number) => `Responda o número, ou *passar ${codigoDaAcao(acao)}* com nome e cargo.`,
-  pedido_guardado: (acao: number, nome: string) =>
-    `Seu pedido na *${codigoDaAcao(acao)}* está registrado, mas ainda não consegui avisar ${limparCampo(nome, 30)}. Até a resposta, nada muda.`,
-  passou_sem_aviso: (acao: number, nome: string) => `A *${codigoDaAcao(acao)}* agora é de ${limparCampo(nome, 30)}. Ainda não consegui avisar: fale com a pessoa.`,
-  decidido_sem_aviso: (aceito: boolean, nome: string) => `Pedido ${aceito ? "aceito" : "recusado"}. Ainda não consegui avisar ${limparCampo(nome, 30)}.`,
   pergunta_encerrada: () => "Essa pergunta já foi respondida ou passou do prazo. Mande *pendências* para ver o que falta.",
-  opcao_invalida: (total: number) => `Responda um número de 1 a ${total}.`,
+  opcao_invalida: () => "Não entendi. Responda só o código da ação, como *A17*.",
 };
 
 const responder = (...textos: string[]): RespostaDaConversa => ({ textos, sigilosa: false });
@@ -107,24 +108,62 @@ export async function atenderAcoes(deps: DepsDaConversaDeAcoes, entrada: Entrada
 /** Perguntas desta pessoa, no formato do árbitro de "1", "sim" e "não". */
 export async function interacoesParaArbitro(
   { store }: Pick<DepsDoServico, "store">,
-  pessoa: Pick<PessoaDaConversa, "organizationId" | "usuarioId">,
-  agora: Date,
+  entrada: EntradaDaConversa & { pessoa: PessoaDaConversa },
 ): Promise<InteracaoAberta[]> {
+  const { pessoa, agora } = entrada;
   const abertas = await store.acoes.interacoesAbertas(pessoa.organizationId, pessoa.usuarioId, agora);
-  return abertas.map((i) => {
+  const ehRecente = await ultimaPergunta(store, entrada, abertas);
+  return abertas.map((i): InteracaoAberta => {
+    const recente = ehRecente(i);
     const contexto = lerContexto(i);
     const acao = contexto.acao ? codigoDaAcao(contexto.acao.codigo) : "";
     switch (i.tipo) {
       case "aviso":
-        return { id: i.id, tipo: "confirmacao", referencia: "AVISO", paraQue: "mandar o aviso" };
+        return { id: i.id, tipo: "confirmacao", referencia: "AVISO", paraQue: "mandar o aviso", recente };
       case "confirmar_prova":
-        return { id: i.id, tipo: "confirmacao", referencia: acao, paraQue: `confirmar a prova da ${acao}` };
+        return { id: i.id, tipo: "confirmacao", referencia: acao, paraQue: `confirmar a prova da ${acao}`, recente };
       case "aguardar_prova":
-        return { id: i.id, tipo: "conteudo", referencia: acao, paraQue: `mandar a prova da ${acao}` };
+        return { id: i.id, tipo: "conteudo", referencia: acao, paraQue: `mandar a prova da ${acao}`, recente };
       case "escolher_acao":
-        return { id: i.id, tipo: "escolha", referencia: "ACAO", paraQue: contexto.pessoas ? `dizer para quem vai a ${acao}` : "escolher a ação" };
+        return { id: i.id, tipo: "escolha", referencia: contexto.pessoas ? acao : "ACAO", paraQue: contexto.pessoas ? `dizer para quem vai a ${acao}` : "escolher a ação", recente };
     }
   });
+}
+
+/**
+ * A pergunta ainda é a última coisa que o Max disse a esta pessoa, há no máximo 15 minutos? O histórico guarda as
+ * respostas e o que saiu pela porta; pedido de liberação fica só no envio. Depois disso, "1" ou "sim" é de outro assunto.
+ */
+async function ultimaPergunta(
+  store: GovernanceStore,
+  { msg, pessoa, organizationId, agora }: EntradaDaConversa & { pessoa: PessoaDaConversa },
+  perguntas: readonly InteracaoPendente[],
+): Promise<(i: InteracaoPendente) => boolean> {
+  const noPrazo = (i: InteracaoPendente) => agora.getTime() - Date.parse(i.criadoEm) <= RESPOSTA_CURTA_MS;
+  const candidatas = perguntas.filter(noPrazo);
+  if (candidatas.length === 0) return () => false;
+  const desde = new Date(Math.min(...candidatas.map((i) => Date.parse(i.criadoEm))));
+  const deLiberacao = await store.liberacao.pedidosDaPessoa({ organizationId: pessoa.organizationId, usuarioId: pessoa.usuarioId }, pessoa.telefone);
+  const conversas = new Set([pessoa.organizationId, organizationId ?? pessoa.organizationId]);
+  const [historicos, envios] = await Promise.all([
+    Promise.all([...conversas].map((org) => store.listMensagensRecentesWhatsapp(org, msg.sessionId, msg.replyChatId ?? msg.chatId, { limit: 50 }))),
+    Promise.all(
+      [...new Set([...conversas, ...deLiberacao.map((p) => p.organizationId)])].map((org) =>
+        store.envios.listarEnvios(org, { pessoaId: pessoa.usuarioId, entregas: ["aceita", "incerta"], limite: 50 }),
+      ),
+    ),
+  ]);
+  const ditas = [
+    ...historicos.flatMap((h) =>
+      h
+        .filter((m) => m.direcao !== "inbound" && m.statusEntrega !== "falha" && m.statusEntrega !== "nao_enviada")
+        .slice(-1)
+        .map((m) => ({ em: Date.parse(m.enviadoEm), conversa: m.correlationId })),
+    ),
+    ...envios.flat().flatMap((e) => (e.enviadoEm ? [{ em: e.enviadoEm.getTime(), conversa: e.correlationId }] : [])),
+  ];
+  const depois = ditas.filter((d) => d.em >= desde.getTime());
+  return (i) => noPrazo(i) && depois.every((d) => d.em < Date.parse(i.criadoEm) || d.conversa === lerContexto(i).correlationId);
 }
 
 /** Resposta curta que o árbitro entregou a uma pergunta desta pessoa. */
@@ -140,12 +179,19 @@ export async function responderInteracao(
   return new Atendimento(deps, entrada, pessoa).responderPergunta(interacao, resposta);
 }
 
+interface OrigemDaPergunta {
+  sessao: string;
+  mensagem: string | null;
+  /** A resposta que leva a pergunta sai com este mesmo id. */
+  correlationId: string;
+}
+
 /** Abre a espera de prova e devolve o que dizer. É só isto que o agente pode fazer para concluir uma ação. */
 export async function pedirProva(
   { store }: Pick<DepsDoServico, "store">,
   pessoa: Pick<PessoaDaConversa, "organizationId" | "usuarioId">,
   acao: AcaoDaPessoa,
-  origem: { sessao: string; mensagem: string | null },
+  origem: OrigemDaPergunta,
   agora: Date,
 ): Promise<string> {
   await abrirPergunta({ store }, pessoa, "aguardar_prova", { acao: { ...acao.ref, codigo: acao.codigo } }, origem, agora);
@@ -158,12 +204,12 @@ async function abrirPergunta(
   { organizationId, usuarioId }: Pick<PessoaDaConversa, "organizationId" | "usuarioId">,
   tipo: "escolher_acao" | "aguardar_prova" | "confirmar_prova",
   contexto: ContextoDaInteracao,
-  origem: { sessao: string; mensagem: string | null },
+  origem: OrigemDaPergunta,
   agora: Date,
 ): Promise<void> {
   const nova = await store.acoes.abrirInteracao(
     organizationId,
-    { usuarioId, sessao: origem.sessao, tipo, contexto, mensagemOrigem: origem.mensagem, expiraEm: new Date(agora.getTime() + VALIDADE_MS) },
+    { usuarioId, sessao: origem.sessao, tipo, contexto: { ...contexto, correlationId: origem.correlationId }, mensagemOrigem: origem.mensagem, expiraEm: new Date(agora.getTime() + VALIDADE_MS) },
     agora,
   );
   // Mensagem reenviada: a pergunta dela já foi respondida e não pode encerrar a de agora.
@@ -224,7 +270,9 @@ class Atendimento {
     }
   }
 
-  private listar() {
+  private async listar() {
+    // Quem herdou o pedido de um gestor que saiu já o vê na lista.
+    await reencaminharPedidos(this.deps, this.quem);
     return listarPendencias({ store: this.deps.store, previaDoAviso: this.deps.avisos.previa }, this.pessoa, this.entrada.agora);
   }
   async pendencias(filtro: "liberar" | "confirmar" | "fazer" | null): Promise<RespostaDaConversa> {
@@ -256,7 +304,10 @@ class Atendimento {
     const citadas = (await this.citadas()).filter((a) => serve(a, false));
     if (citadas.length === 0) {
       const esperada = await this.acaoEsperandoProva();
-      if (esperada && serve(esperada.acao, true)) return this.concluir(esperada.acao, { msg, texto });
+      if (esperada && serve(esperada.acao, true)) {
+        const direta = (await this.citaAPergunta(esperada.pergunta)) || (!msg.quoted && this.logoDepois(esperada.pergunta) && legendaDaProva(texto, esperada.acao));
+        return direta ? this.concluir(esperada.acao, { msg, texto }) : this.perguntarSeEProva(esperada.acao);
+      }
     }
     const candidatas = citadas.length ? citadas : (await this.cobradas()).filter((a) => serve(a, false));
     const [unica, ...outras] = candidatas;
@@ -275,13 +326,19 @@ class Atendimento {
     if (acao && pessoas) {
       const { ficha, usuarios } = await lerCadastro(this.deps.store, this.org);
       const r = resolverPessoa(texto, usuarios, ficha);
-      return r.tipo === "uma" && pessoas.includes(r.id) ? this.passarPara(acao.codigo, r.id) : null;
+      if (r.tipo !== "uma" || !pessoas.includes(r.id)) return null;
+      return (await this.aindaVale(escolha!)) ? this.passarPara(acao.codigo, r.id) : this.perguntarPessoa(acao.codigo, pessoas);
     }
     const esperada = await this.acaoEsperandoProva();
-    if (!esperada || agora.getTime() - Date.parse(esperada.desde) > PROVA_ESCRITA_MS) return null;
-    const { tipoProva } = esperada.acao;
-    if (tipoProva === "numero" && /\d/.test(texto)) return this.concluir(esperada.acao, { msg, texto });
-    return tipoProva === "texto" || tipoProva === "livre" ? this.perguntarSeEProva(esperada.acao) : null;
+    if (!esperada) return null;
+    const { acao: pedida, pergunta } = esperada;
+    const { tipoProva } = pedida;
+    if (tipoProva === "numero" && numeroCombinado(texto, pedida)) {
+      return (await this.aindaVale(pergunta)) || (await this.citaAPergunta(pergunta)) ? this.concluir(pedida, { msg, texto }) : this.perguntarSeEProva(pedida);
+    }
+    if (agora.getTime() - Date.parse(pergunta.criadoEm) > PROVA_ESCRITA_MS) return null;
+    if (tipoProva === "numero" && /\d/.test(texto)) return this.perguntarSeEProva(pedida);
+    return tipoProva === "texto" || tipoProva === "livre" ? this.perguntarSeEProva(pedida) : null;
   }
 
   private async concluir(acao: MinhaAcao, original: { msg: InboundChannelMessage; texto: string | null }): Promise<RespostaDaConversa> {
@@ -294,8 +351,9 @@ class Atendimento {
     }
     await this.encerrarPerguntas(codigo);
     if (r.tipo === "nao_encontrada") return this.naoEncontrada(codigo);
+    await marcarPelaProva(this.deps.store, this.org, this.quem.usuarioId, acao.ref, original.msg.messageId, this.entrada.agora);
     if (r.tipo === "recusada") return responder(TEXTOS_DA_CONVERSA.prova_recusada(codigo));
-    if (r.tipo === "pedido") return this.pedidoFeito(codigo, r, (gestor) => T.prova_em_analise({ acao: codigo, gestor }));
+    if (r.tipo === "pedido") return this.pedidoFeito(codigo, r, (gestor, aviso) => T.prova_em_analise({ acao: codigo, gestor, aviso }));
     return responder(T.concluida({ acao: codigo, descricao: acao.acao.oQue }));
   }
 
@@ -324,7 +382,7 @@ class Atendimento {
     const r = await pedirPrazo(this.deps, this.quem, acao, data.dia);
     if (r.tipo === "nao_encontrada") return this.naoEncontrada(codigo);
     if (r.tipo === "feita") return responder(T.prazo_mudou({ acao: codigo, novoPrazo: data.dia }));
-    return this.pedidoFeito(codigo, r, (gestor) => T.pedido_enviado({ acao: codigo, gestor, mudanca: { tipo: "prazo", novoPrazo: data.dia } }));
+    return this.pedidoFeito(codigo, r, (gestor, aviso) => T.pedido_enviado({ acao: codigo, gestor, aviso, mudanca: { tipo: "prazo", novoPrazo: data.dia } }));
   }
 
   private async passar({ acao: codigo, para }: Extract<ComAcao, { tipo: "passar" }>): Promise<RespostaDaConversa> {
@@ -357,9 +415,8 @@ class Atendimento {
     const r = await passarAdiante(this.deps, this.quem, acao, usuarioId);
     await this.encerrarPerguntas(codigo);
     if (r.tipo === "nao_encontrada") return this.naoEncontrada(codigo);
-    if (r.tipo === "feita" && usuarioId === this.quem.usuarioId) return responder(TEXTOS_DA_CONVERSA.ficou_sua(codigo));
-    if (r.tipo === "feita") return responder(r.avisado ? T.passada_adiante({ acao: codigo, para }) : TEXTOS_DA_CONVERSA.passou_sem_aviso(codigo, para));
-    return this.pedidoFeito(codigo, r, (gestor) => T.pedido_enviado({ acao: codigo, gestor, mudanca: { tipo: "passar", para } }));
+    if (r.tipo === "feita") return responder(r.aviso ? T.passada_adiante({ acao: codigo, para, aviso: r.aviso }) : TEXTOS_DA_CONVERSA.ficou_sua(codigo));
+    return this.pedidoFeito(codigo, r, (gestor, aviso) => T.pedido_enviado({ acao: codigo, gestor, aviso, mudanca: { tipo: "passar", para } }));
   }
 
   // ---- Gestor ---------------------------------------------------------------
@@ -370,15 +427,14 @@ class Atendimento {
       const r = await decidirPedido(this.deps, { ...this.quem, organizationId }, pedido, { aceita, motivo });
       if (r.tipo === "encerrado") return responder(T.pedido_ja_respondido({ pedido }));
       if (r.tipo === "decidido") {
-        return responder(r.avisado ? T.decisao_registrada({ pedido, aceito: aceita, solicitante: r.solicitante }) : TEXTOS_DA_CONVERSA.decidido_sem_aviso(aceita, r.solicitante));
+        return responder(T.decisao_registrada({ pedido, aceito: aceita, solicitante: r.solicitante, aviso: r.aviso }));
       }
     }
     return responder(T.pedido_nao_encontrado({ pedido }));
   }
 
-  private pedidoFeito(codigo: number, r: PedidoFeito, enviado: (gestor: string) => string): RespostaDaConversa {
-    if (r.gestor === null) return responder(T.pedido_sem_gestor({ acao: codigo }));
-    return responder(r.avisado ? enviado(r.gestor) : TEXTOS_DA_CONVERSA.pedido_guardado(codigo, r.gestor));
+  private pedidoFeito(codigo: number, r: PedidoFeito, comGestor: (gestor: string, aviso: SituacaoDoAviso) => string): RespostaDaConversa {
+    return responder(r.gestor === null ? T.pedido_sem_gestor({ acao: codigo, aviso: r.aviso }) : comGestor(r.gestor, r.aviso));
   }
 
   // ---- Perguntas em aberto --------------------------------------------------
@@ -402,7 +458,7 @@ class Atendimento {
     const contexto = lerContexto(i);
     const resposta = "resposta" in r ? r.resposta : null;
     if (i.tipo === "aviso" || i.tipo === "confirmar_prova") {
-      if (resposta !== "confirmar" && resposta !== "descartar") return responder(T.resposta_invalida());
+      if (resposta !== "confirmar" && resposta !== "descartar") return responder(T.resposta_invalida({ referencia: contexto.acao ? codigoDaAcao(contexto.acao.codigo) : "AVISO" }));
       if (i.tipo === "aviso") return this.deps.avisos.responder(this.entrada, i, resposta);
       if (resposta === "descartar") {
         await this.deps.store.acoes.fecharInteracao(this.org, i.id, { usuarioId: this.quem.usuarioId, desfecho: "descartada" }, this.entrada.agora);
@@ -421,14 +477,15 @@ class Atendimento {
     if (acao && pessoa) return this.passarPara(acao.codigo, pessoa);
     const escolhida = acoes[numero - 1];
     if (escolhida !== undefined && numero <= MAXIMO_DE_OPCOES) return this.escolherAcao(escolhida, contexto);
-    return responder(TEXTOS_DA_CONVERSA.opcao_invalida(Math.min((pessoas ?? acoes).length, MAXIMO_DE_OPCOES)));
+    // A lista de novo, para o número seguinte responder à última mensagem.
+    return acao && pessoas ? this.perguntarPessoa(acao.codigo, pessoas) : responder(TEXTOS_DA_CONVERSA.opcao_invalida());
   }
 
   private perguntas(): Promise<InteracaoPendente[]> {
     return this.deps.store.acoes.interacoesAbertas(this.org, this.quem.usuarioId, this.entrada.agora);
   }
   private origem() {
-    return { sessao: this.entrada.msg.sessionId, mensagem: idDaMensagem(this.entrada.msg) };
+    return { sessao: this.entrada.msg.sessionId, mensagem: idDaMensagem(this.entrada.msg), correlationId: this.entrada.correlationId };
   }
   private abrir(tipo: "escolher_acao" | "confirmar_prova", contexto: ContextoDaInteracao): Promise<void> {
     return abrirPergunta(this.deps, this.pessoa, tipo, contexto, this.origem(), this.entrada.agora);
@@ -499,11 +556,29 @@ class Atendimento {
     const citadas = await this.citadas();
     return citadas.length ? citadas : this.cobradas();
   }
-  private async acaoEsperandoProva(): Promise<{ acao: MinhaAcao; desde: string } | null> {
+  private async acaoEsperandoProva(): Promise<{ acao: MinhaAcao; pergunta: InteracaoPendente } | null> {
     const espera = (await this.perguntas()).find((i) => i.tipo === "aguardar_prova");
     const codigo = espera && lerContexto(espera).acao?.codigo;
     const acao = codigo === undefined ? null : await this.minhaAcao(codigo);
-    return espera && acao ? { acao, desde: espera.criadoEm } : null;
+    return espera && acao ? { acao, pergunta: espera } : null;
+  }
+  /** A mesma regra do árbitro, para a resposta curta que ele não lê ("350 kg", um nome). */
+  private async aindaVale(pergunta: InteracaoPendente): Promise<boolean> {
+    return (await ultimaPergunta(this.deps.store, { ...this.entrada, pessoa: this.pessoa }, [pergunta]))(pergunta);
+  }
+  private logoDepois(pergunta: InteracaoPendente): boolean {
+    return this.entrada.agora.getTime() - Date.parse(pergunta.criadoEm) <= RESPOSTA_CURTA_MS;
+  }
+  /** A mensagem cita a resposta em que o Max fez esta pergunta. */
+  private async citaAPergunta(pergunta: InteracaoPendente): Promise<boolean> {
+    const { msg, organizationId } = this.entrada;
+    const { correlationId } = lerContexto(pergunta);
+    if (!msg.quoted || !correlationId) return false;
+    for (const org of new Set([this.org, organizationId ?? this.org])) {
+      const historico = await this.deps.store.listMensagensRecentesWhatsapp(org, msg.sessionId, msg.replyChatId ?? msg.chatId, { limit: 200 });
+      if (historico.some((m) => m.direcao !== "inbound" && m.correlationId === correlationId && m.providerMessageId === msg.quoted?.messageId)) return true;
+    }
+    return false;
   }
   private naoEncontrada(acao: number): RespostaDaConversa {
     return responder(T.acao_nao_encontrada({ acao }));

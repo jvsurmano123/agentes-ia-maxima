@@ -2,7 +2,7 @@
 
 import { useCallback, type ReactNode } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ChartColumn, CircleHelp, RefreshCw, UserX } from "lucide-react";
+import { ChartColumn, CircleHelp, RefreshCw, Send, UserX } from "lucide-react";
 import { useOrg } from "@/components/OrgContext";
 import { Tabs } from "@/components/Tabs";
 import { PageFrame } from "@/components/Topbar";
@@ -11,14 +11,15 @@ import { api } from "@/lib/api";
 import type { StudioResult } from "@/lib/types";
 import { useAtualizacaoPeriodica } from "@/lib/useAtualizacaoPeriodica";
 import { useLeitura } from "@/lib/useLeitura";
-import { ListaIncertos, ListaSemDestino, PainelVolume } from "./PartesEnvios";
+import { ListaIncertos, ListaRecentes, ListaSemDestino, PainelVolume } from "./PartesEnvios";
 
 const CRUMBS = [{ label: "Envios" }] as const;
 const INTERVALO_MS = 60_000;
 
-export type AbaEnvios = "incertos" | "sem_destino" | "volume";
+export type AbaEnvios = "incertos" | "recentes" | "sem_destino" | "volume";
 const ABAS: ReadonlyArray<{ id: AbaEnvios; label: string; icon: ReactNode }> = [
   { id: "incertos", label: "Incertos", icon: <CircleHelp size={13} aria-hidden="true" /> },
+  { id: "recentes", label: "Recentes", icon: <Send size={13} aria-hidden="true" /> },
   { id: "sem_destino", label: "Sem destino", icon: <UserX size={13} aria-hidden="true" /> },
   { id: "volume", label: "Volume", icon: <ChartColumn size={13} aria-hidden="true" /> },
 ];
@@ -51,6 +52,8 @@ export function EnviosView() {
         <div role="tabpanel" id={`tabpanel-${aba}`} aria-labelledby={`tab-${aba}`} className="op-painel">
           {aba === "incertos" ? (
             <Aba key={aba} orgId={orgId} buscar={buscarIncertos} mostrar={(envios) => <ListaIncertos envios={envios} />} />
+          ) : aba === "recentes" ? (
+            <Aba key={aba} orgId={orgId} buscar={buscarRecentes} mostrar={(envios) => <ListaRecentes envios={envios} />} />
           ) : aba === "sem_destino" ? (
             <Aba key={aba} orgId={orgId} buscar={buscarSemDestino} mostrar={(excecoes) => <ListaSemDestino excecoes={excecoes} />} />
           ) : (
@@ -63,6 +66,7 @@ export function EnviosView() {
 }
 
 const buscarIncertos = (orgId: string) => api.listEnviosIncertos(orgId);
+const buscarRecentes = (orgId: string) => api.listEnviosRecentes(orgId);
 const buscarSemDestino = (orgId: string) => api.listEnviosSemDestino(orgId);
 const buscarVolume = (orgId: string) => api.getVolumeEnvios(orgId);
 

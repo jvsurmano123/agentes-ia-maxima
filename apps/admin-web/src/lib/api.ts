@@ -3109,6 +3109,10 @@ export class AdminApiClient {
     return this.mutacao(`${this.orgPath(orgId)}/mudancas/${encodeURIComponent(id)}/cancelar`, "POST", undefined, () => null);
   }
 
+  listEnviosRecentes(orgId: string): Promise<StudioResult<EnvioResumo[]>> {
+    return this.leitura(`${this.orgPath(orgId)}/envios?aba=recentes`, (data) => conforme(EnviosRespostaSchema)(data)?.envios ?? null);
+  }
+
   listEnviosIncertos(orgId: string): Promise<StudioResult<EnvioResumo[]>> {
     return this.leitura(`${this.orgPath(orgId)}/envios?aba=incertos`, (data) => conforme(EnviosRespostaSchema)(data)?.envios ?? null);
   }

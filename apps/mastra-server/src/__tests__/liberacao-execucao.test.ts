@@ -248,9 +248,20 @@ describe("o que a resposta da ferramenta prova", () => {
     for (const e of [{ httpStatus: 408 }, { httpStatus: 500 }, { code: "TIMEOUT" }, { code: "EXECUCAO_FALHOU" }, { code: "OUTRO" }, {}]) expect(erro(e), JSON.stringify(e)).toBe("incerto");
   });
 
+  it("situação que a resposta traz: só sucesso conhecido conclui, recusa conhecida falha e o resto é dúvida", () => {
+    const ler = (status: unknown) => [{ httpStatus: 200, dados: { status } }, { structuredContent: { situacao: status } }].map((s) => lerSaida(s).situacao);
+    for (const s of ["OK", "success", "Concluído", "paga", "APROVADO", "confirmado", 200, "201", true, null, ""]) expect(ler(s), String(s)).toEqual(["concluido", "concluido"]);
+    for (const s of ["RECUSADO", "rejected", "Não autorizado", "negada", "cancelled", 422]) expect(ler(s), String(s)).toEqual(["falhou", "falhou"]);
+    for (const s of ["PENDENTE", "processing", "em análise", "CREATED", "erro", "failed", "XYZ-9", 202, 500, false, {}]) expect(ler(s), JSON.stringify(s)).toEqual(["incerto", "incerto"]);
+    expect(lerSaida({ status: "ok", dados: { status: "recusado" } }).situacao).toBe("incerto");
+  });
+
   it("esperando o banco não é `concluido`, e nenhum endereço chega à pessoa", () => {
     const r = lerSaida({ status: "AGUARDANDO_CONFIRMACAO_NO_BANCO", linkDePagamento: "https://banco.test/x", pagamentoId: "p1" });
     expect(r).toEqual({ situacao: "incerto", resultado: RESULTADO_AGUARDA_BANCO });
+    const pagamento = (paymentUrl: unknown) => lerSaida({ status: "AGUARDANDO_CONFIRMACAO_NO_BANCO", paymentRequestId: "pr-1", paymentUrl });
+    expect(pagamento("https://banco.test/x")).toEqual({ situacao: "incerto", resultado: RESULTADO_AGUARDA_BANCO, confirmacao: { solicitacao: "pr-1", endereco: "https://banco.test/x" } });
+    for (const url of ["javascript:alert(1)", "http://banco.test", "x", null]) expect(pagamento(url).confirmacao).toEqual({ solicitacao: "pr-1", endereco: null });
     expect(lerSaida({ protocolo: "https://erp.test/1", id: "9" })).toEqual({ situacao: "concluido" });
   });
 });
