@@ -777,7 +777,7 @@ describe("playground — Cenários Rápidos e Raio-X", () => {
       "Calcular GMD",
       "Relatório de visita sem citar fazenda (Desambiguação)",
       "Vaqueiro tentando pagamento no grupo (Bloqueio RBAC)",
-      "Proposta abaixo da margem (Tela Vermelha)",
+      "Proposta abaixo da margem (Pedido de liberação)",
     ]);
     expect(escolherPersonaParaCenario("calcular-gmd", personas, orgs)?.nome).toBe("Marcos Tavares");
     expect(escolherPersonaParaCenario("desambiguacao", personas, orgs)?.carteira.length).toBeGreaterThanOrEqual(2);
@@ -859,7 +859,7 @@ describe("playground — Cenários Rápidos e Raio-X", () => {
     expect(raioX.ferramentasDeterministicas.map((item) => item.toolId)).toEqual(["calcularMargemProposta"]);
     expect(raioX.ferramentasExternas.map((item) => item.toolId)).toEqual(["central_maxima_precos"]);
     expect(raioX.telaVermelhaId).toBeTruthy();
-    expect(linkTelaVermelha(raioX.telaVermelhaId ?? "")).toMatch(/^\/telas-vermelhas\?tela=/);
+    expect(linkTelaVermelha(raioX.telaVermelhaId ?? "")).toMatch(/^\/liberacoes\?id=/);
     expect(raioX.trilha[0]).toBe("orquestrador");
 
     const gmd = preview.simularChatPreview({ senderPhone: "5565999220001", text: "GMD do lote 12", channel: "whatsapp_dm" });

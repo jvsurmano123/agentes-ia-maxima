@@ -22,6 +22,7 @@ import {
   DESTINO_ROTINA_LABELS,
   ehRotinaCobranca,
   type AgendamentoResponse,
+  type DestinatariosResposta,
   type EffectiveAgent,
   type ExecutarAgendamentoResponse,
   type GrupoAreaResumo,
@@ -34,6 +35,7 @@ import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { ErrorAlert, resumoErro } from "@/components/ErrorAlert";
 import { useOrg } from "@/components/OrgContext";
 import { useToast } from "@/components/Toast";
+import { AvisoDestinatarios } from "@/components/rotinas/AvisoDestinatarios";
 import { Alerta, PreviaRotinaDialog } from "@/components/rotinas/PreviaRotinaDialog";
 import { api } from "@/lib/api";
 import {
@@ -68,7 +70,7 @@ import {
   quemRecebe,
   type ModoLiberavel,
 } from "@/lib/rotinas-envio";
-import type { ApiErrorInfo } from "@/lib/types";
+import type { ApiErrorInfo, StudioResult } from "@/lib/types";
 
 const CRUMBS = [{ label: "Rotinas" }] as const;
 const TIERS = [0, 1, 2] as const;
@@ -119,6 +121,7 @@ export default function RotinasPage() {
   /** Só o id: a prévia lê a Rotina atual da lista e o texto fica dentro do diálogo. */
   const [previaId, setPreviaId] = useState<string | null>(null);
   const [confirmandoExecucao, setConfirmandoExecucao] = useState<AgendamentoResponse | null>(null);
+  const [destinatarios, setDestinatarios] = useState<StudioResult<DestinatariosResposta> | null>(null);
   const [simulando, setSimulando] = useState<Set<string>>(() => new Set());
   const [bloqueando, setBloqueando] = useState<Set<string>>(() => new Set());
   const [simulacao, setSimulacao] = useState<{ agendamento: AgendamentoResponse; data: SimularAgendamentoResponse } | null>(null);
@@ -178,6 +181,20 @@ export default function RotinasPage() {
       ativo = false;
     };
   }, [orgId]);
+
+  // Relido a cada vez que a janela abre: a pessoa pode ter pedido para parar há um minuto.
+  const execucaoId = confirmandoExecucao?.id ?? null;
+  useEffect(() => {
+    setDestinatarios(null);
+    if (!execucaoId) return;
+    let ativo = true;
+    void api.destinatariosAgendamento(orgId, execucaoId).then((resposta) => {
+      if (ativo) setDestinatarios(resposta);
+    });
+    return () => {
+      ativo = false;
+    };
+  }, [orgId, execucaoId]);
 
   const nomeAgente = useMemo(() => new Map(agentes.map((agente) => [agente.id, agente.nome])), [agentes]);
 
@@ -615,8 +632,8 @@ export default function RotinasPage() {
         rotuloConfirmar="Executar e enviar"
         icone={<Send size={14} aria-hidden="true" />}
         focoInicial="cancelar"
-        bloqueado={offline}
-        motivoBloqueio={MOTIVO_OFFLINE}
+        bloqueado={offline || destinatarios === null}
+        motivoBloqueio={offline ? MOTIVO_OFFLINE : "Conferindo quem pediu para parar."}
         onClose={() => setConfirmandoExecucao(null)}
         onConfirmar={async () => ({ ok: true, data: confirmandoExecucao, source: "live" })}
         onConcluido={(alvo) => {
@@ -634,6 +651,7 @@ export default function RotinasPage() {
             <dd>{quemRecebe(confirmandoExecucao, destinoDe(confirmandoExecucao))}</dd>
           </dl>
         ) : null}
+        <AvisoDestinatarios consulta={destinatarios} />
         <p className="text-sm text-2">Para conferir sem enviar, use “Ver prévia” ou “Simular”.</p>
       </ConfirmDialog>
 
