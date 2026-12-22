@@ -128,6 +128,8 @@ describe("dúvida nunca vira digitada", () => {
     expect(lida(gows({ _data: { message: { conversation: "outro motor" } } })).procedencia).toBe("desconhecida");
     expect(lida(gows({}, { conversation: "x", campoNovo: {} })).procedencia).toBe("desconhecida");
     expect(lida(gows({ replyTo: { body: "citada sem id" } })).procedencia).toBe("desconhecida");
+    // O provedor diz que há mídia, mesmo que o conteúdo pareça só texto.
+    expect(lida(gows({ hasMedia: true })).procedencia).toBe("desconhecida");
   });
 
   it("vídeo, foto e documento com legenda não são texto digitado", async () => {
