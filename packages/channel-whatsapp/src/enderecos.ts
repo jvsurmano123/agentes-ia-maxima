@@ -5,7 +5,12 @@
 import { lookup as dnsLookup } from "node:dns/promises";
 import { isIP } from "node:net";
 
-export type LookupLike = (hostname: string) => Promise<Array<{ address: string; family: number }>>;
+export interface EnderecoResolvido {
+  address: string;
+  family: number;
+}
+
+export type LookupLike = (hostname: string) => Promise<EnderecoResolvido[]>;
 
 export const resolverPeloDns: LookupLike = (hostname) => dnsLookup(hostname, { all: true, verbatim: true });
 
@@ -44,14 +49,23 @@ export type HostResolvido = "ok" | "bloqueado" | "sem_dns";
 
 /** Confere todos os IPs do host: basta um recusado para bloquear. IP escrito na URL não consulta o DNS. */
 export async function conferirHost(hostname: string, recusado: (ip: string) => boolean, lookup: LookupLike = resolverPeloDns): Promise<HostResolvido> {
+  return (await resolverHostConferido(hostname, recusado, lookup)).situacao;
+}
+
+/** Como `conferirHost`, e devolve os IPs conferidos, para a conexão usar exatamente eles. */
+export async function resolverHostConferido(
+  hostname: string,
+  recusado: (ip: string) => boolean,
+  lookup: LookupLike = resolverPeloDns,
+): Promise<{ situacao: "ok"; enderecos: EnderecoResolvido[] } | { situacao: Exclude<HostResolvido, "ok"> }> {
   const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
-  if (isIP(host)) return recusado(host) ? "bloqueado" : "ok";
-  let enderecos: Array<{ address: string }>;
+  let resolvidos: EnderecoResolvido[];
   try {
-    enderecos = await lookup(host);
+    resolvidos = isIP(host) ? [{ address: host, family: isIP(host) }] : await lookup(host);
   } catch {
-    return "sem_dns";
+    return { situacao: "sem_dns" };
   }
-  if (enderecos.length === 0) return "sem_dns";
-  return enderecos.some(({ address }) => recusado(address)) ? "bloqueado" : "ok";
+  if (resolvidos.length === 0) return { situacao: "sem_dns" };
+  const enderecos = resolvidos.map(({ address }) => ({ address, family: isIP(address) }));
+  return enderecos.some(({ address, family }) => family === 0 || recusado(address)) ? { situacao: "bloqueado" } : { situacao: "ok", enderecos };
 }

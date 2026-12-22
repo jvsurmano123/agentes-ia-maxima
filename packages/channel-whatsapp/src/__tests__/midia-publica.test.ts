@@ -15,11 +15,12 @@ const INTERNO = "https://169.254.169.254/latest";
 const PUBLICO = "https://exemplo.com/arquivo.pdf";
 const WAHA = "http://waha.local:3000";
 const sessions = { s1: "farm" } as const;
+const redeDeMidia = { fetch: async () => new Response("arquivo", { headers: { "content-type": "image/png" } }), lookup: async () => [{ address: "93.184.216.34", family: 4 }] };
 const json = () => new Response(JSON.stringify({ key: { id: "M1" }, id: "M1" }), { headers: { "content-type": "application/json" } });
 
 const provedores: Array<[string, (fetch: typeof globalThis.fetch) => ChannelDriver]> = [
-  ["Evolution", (fetch) => new EvolutionApiDriver({ baseUrl: "https://evolution.exemplo.com", apiKey: "k", sessions, fetch: fetch as never })],
-  ["WAHA", (fetch) => new WahaGowsDriver({ baseUrl: WAHA, apiKey: "k", sessions, fetch: fetch as never })],
+  ["Evolution", (fetch) => new EvolutionApiDriver({ baseUrl: "https://evolution.exemplo.com", apiKey: "k", sessions, redeDeMidia, fetch: fetch as never })],
+  ["WAHA", (fetch) => new WahaGowsDriver({ baseUrl: WAHA, apiKey: "k", sessions, redeDeMidia, fetch: fetch as never })],
 ];
 
 describe.each(provedores)("envio de mídia pelo %s", (_nome, criar) => {
@@ -43,7 +44,7 @@ it("o canal recusa antes de pôr na fila", async () => {
 
 it("foto de grupo e de perfil: endereço interno recusado, público e base64 aceitos", async () => {
   const fetch = vi.fn(async () => json());
-  const driver = new EvolutionApiDriver({ baseUrl: "https://evolution.exemplo.com", apiKey: "k", sessions, fetch: fetch as never });
+  const driver = new EvolutionApiDriver({ baseUrl: "https://evolution.exemplo.com", apiKey: "k", sessions, redeDeMidia, fetch: fetch as never });
   await expect(driver.updateGroupPicture("s1", "g1", INTERNO)).rejects.toThrow(RECUSA);
   await expect(driver.updateProfilePicture("s1", "http://exemplo.com/a.png")).rejects.toThrow(RECUSA);
   expect(fetch).not.toHaveBeenCalled();

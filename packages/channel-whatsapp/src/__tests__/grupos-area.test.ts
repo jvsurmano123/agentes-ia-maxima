@@ -56,6 +56,11 @@ function driverEvolution(fetchImpl?: FetchLike): EvolutionApiDriver {
     apiKey: "k",
     webhookUrl: "https://api.example.com/webhooks/whatsapp",
     sessions: { [SESSAO]: "internal" },
+    // A mídia é baixada aqui e vai em bytes (sem rede externa no teste).
+    redeDeMidia: {
+      lookup: async () => [{ address: "93.184.216.34", family: 4 }],
+      fetch: async () => new Response("imagem", { headers: { "content-type": "image/png" } }),
+    },
     ...(fetchImpl ? { fetch: fetchImpl } : {}),
   });
 }
@@ -368,11 +373,11 @@ describe("EvolutionApiDriver — operações de grupo e envio", () => {
     const corpos = chamadas.slice(3).map((c) => c.body);
     expect(corpos).toEqual([
       { groupJid: GRUPO, description: "Nova descrição" },
-      { groupJid: GRUPO, image: "https://cdn.example.com/logo.png" },
+      { groupJid: GRUPO, image: Buffer.from("imagem").toString("base64") },
       { groupJid: GRUPO, subject: "Novo nome" },
       { groupJid: GRUPO, action: "locked" },
       { name: "Max · Máxima" },
-      { picture: "https://cdn.example.com/max.png" },
+      { picture: Buffer.from("imagem").toString("base64") },
       {
         key: { remoteJid: GRUPO, fromMe: false, id: "MSG_G_1", participant: "222222222222222@lid" },
         reaction: "👍",
