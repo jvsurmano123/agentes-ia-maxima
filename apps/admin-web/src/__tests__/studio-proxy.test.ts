@@ -102,6 +102,30 @@ describe("proxy /api/studio/[...path] (server-side)", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["api", "admin", ".", "auth", "me"],
+    ["api", ".", "admin", "auth", "me"],
+    [".", "api", "admin", "auth", "me"],
+    ["api", "admin", "%2e", "auth", "me"],
+    ["api", "admin", "", "auth", "me"],
+    ["api", "admin", "x", "..", "auth", "me"],
+    ["api", "admin", "x", ".%2E", "auth", "me"],
+    ["api", "admin", "organizacoes", "."],
+  ])("só encaminha o caminho exato que conferiu: %s/%s/%s/%s", async (...path) => {
+    fetchMock.mockImplementation(async () => Response.json({ ok: true }));
+    const resposta = await GET(requisicao("http://127.0.0.1:3001/api/studio/x?authUserId=outro"), ctx(...path));
+    // Ou recusa, ou chama exatamente o caminho conferido (o `%` do segmento vira `%25`).
+    if (resposta.status === 404) expect(fetchMock).not.toHaveBeenCalled();
+    else expect(new URL(String(fetchMock.mock.calls[0]![0])).pathname).toBe(`/${path.map(encodeURIComponent).join("/")}`);
+    if (path.some((s) => s === "." || s === ".." || s === "")) expect(resposta.status).toBe(404);
+  });
+
+  it("nome com ponto continua encaminhado", async () => {
+    fetchMock.mockResolvedValue(Response.json({ ok: true }));
+    const resposta = await GET(requisicao("http://127.0.0.1:3001/api/studio/x"), ctx("api", "admin", "organizacoes", "a.b", "agentes"));
+    expect(resposta.status).toBe(200);
+  });
+
   it("repassa NDJSON sem buffer: o primeiro chunk é legível antes do segundo ser produzido", async () => {
     const encoder = new TextEncoder();
     let liberarSegundo: () => void = () => undefined;

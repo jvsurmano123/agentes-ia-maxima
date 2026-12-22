@@ -7,6 +7,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { InMemoryChannelDriver, InMemoryMessageQueue } from "@maxima/channel-whatsapp";
 import { InMemoryGovernanceStore, type SessaoWahaStatus } from "@maxima/governance-db";
+import { mascararContato } from "@maxima/shared-types";
 import type {
   AreaGrupo,
   AtualizarMembrosResultado,
@@ -332,7 +333,7 @@ describe("Admin do WhatsApp — visão geral e configuração", () => {
 
     const audit = await h.store.listAuditLogs(h.fx.agua, { eventType: "whatsapp.grupo_configurado" });
     expect(audit).toHaveLength(1);
-    expect(audit[0]!.payload).toMatchObject({ wahaGroupId: GRUPO_PEC, areas: [area1!.id], nivelNaoCadastrado: 1, por: "Renan (CLC)" });
+    expect(audit[0]!.payload).toMatchObject({ wahaGroupId: mascararContato(GRUPO_PEC), areas: [area1!.id], nivelNaoCadastrado: 1, por: "Renan (CLC)" });
 
     // Mudar a configuração não repete a apresentação.
     const edit = await configurar(h, GRUPO_PEC, { organizationId: h.fx.agua, areas: [area1!.id, area2!.id], unidadeId: h.fx.retiro }, LOGIN.renan);

@@ -940,6 +940,14 @@ export function PlaygroundView() {
                     </div>
                   </div>
                 </div>
+              ) : fontePersonas === "live" && motivoPersonas ? (
+                <div className="alert alert-warn" role="alert">
+                  <AlertTriangle size={14} />
+                  <div className="alert-body">
+                    <div className="alert-title">Sem acesso às personas desta Organização</div>
+                    <div>{motivoPersonas}</div>
+                  </div>
+                </div>
               ) : null}
 
               {turnos.length === 0 ? (

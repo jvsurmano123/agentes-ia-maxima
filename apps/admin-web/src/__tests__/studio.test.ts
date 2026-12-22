@@ -415,6 +415,14 @@ describe("api client — Studio: POPs, personas, Playground e Telas Vermelhas", 
     }
   });
 
+  it("403 em personas e Telas Vermelhas: lista vazia com o motivo do servidor, nunca demonstração", async () => {
+    const mensagem = "Listar personas exige Nível de Permissão 2 (o operador tem Nível 0).";
+    const { client } = cliente(() => json({ error: "NIVEL_INSUFICIENTE", mensagem }, 403));
+    const esperado = { data: [], source: "live", fallbackReason: mensagem };
+    expect(await client.listPersonas(ORG)).toEqual(esperado);
+    expect(await client.listTelasVermelhas(ORG)).toEqual(esperado);
+  });
+
   it("POST /decidir envia o corpo simplificado e expõe NIVEL_INSUFICIENTE", async () => {
     const tela = preview.getPreviewTelasVermelhas(ORG).find((item) => item.status === "aberta");
     expect(tela).toBeDefined();

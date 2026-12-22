@@ -27,7 +27,7 @@ interface Linha {
 }
 type Ids = Record<
   | "orgId" | "outraOrg" | "unidadeId" | "userId" | "usuarioId" | "papelId" | "carteiraId" | "grupoId" | "wahaGroupId" | "sessionName" | "kitId"
-  | "concessaoId" | "conversaId" | "agendamentoId" | "agentId" | "skillName" | "pedidoId" | "funcao" | "tela" | "agenteRegistro" | "conexao",
+  | "concessaoId" | "conversaId" | "agendamentoId" | "agentId" | "skillName" | "pedidoId" | "funcao" | "tela" | "agenteRegistro" | "conexao" | "telefone",
   string
 >;
 
@@ -67,6 +67,20 @@ const MATRIZ: readonly Linha[] = [
   { rota: `POST ${O}/sessoes-waha/:sessionName/desconectar`, regra: "I4" },
   { rota: `POST ${O}/sessoes-waha/:sessionName/reiniciar`, regra: "I4" },
   { rota: `POST ${O}/sessoes-waha/:sessionName/testar-envio`, regra: "I4", corpo: () => ({ destino: "5500099999999", texto: "Teste" }) },
+  // Leituras com telefone ou conversa: o mesmo Nível de quem atende.
+  { rota: `GET ${O}/usuarios`, regra: "O2", naInterna: 2, soNegativas: true },
+  { rota: `GET ${O}/grupos`, regra: "O2", naInterna: 2, soNegativas: true },
+  { rota: `GET ${O}/audit-logs`, regra: "O2", naInterna: 2, soNegativas: true },
+  { rota: `GET ${O}/personas`, regra: "O2", naInterna: 2, soNegativas: true },
+  { rota: `GET ${O}/telas-vermelhas`, regra: "O2", naInterna: 2, soNegativas: true },
+  { rota: `GET ${O}/telas-vermelhas/:id`, regra: "O2", naInterna: 2, soNegativas: true, id: "tela" },
+  { rota: `GET ${O}/pedidos-agente`, regra: "O2", naInterna: 2, soNegativas: true },
+  { rota: `GET ${O}/usuarios/:usuarioId/grupos-whatsapp`, regra: "O2", naInterna: 2, soNegativas: true },
+  { rota: `GET ${O}/whatsapp/grupos`, regra: "O2", naInterna: 2, soNegativas: true },
+  { rota: `GET ${O}/whatsapp/grupos/:grupoId`, regra: "O2", naInterna: 2, soNegativas: true },
+  { rota: `GET ${O}/whatsapp/grupos/:grupoId/convite`, regra: "O2" },
+  // Lista ao vivo todos os grupos do número, também os de outras Organizações.
+  { rota: `GET ${O}/sessoes-waha/:sessionName/grupos-disponiveis`, regra: "O4" },
   // Quem atende conversa é o Nível 2, também na Máxima (Consultor e CLC).
   { rota: `GET ${O}/whatsapp-conversas`, regra: "O2", naInterna: 2, soNegativas: true },
   { rota: `GET ${O}/whatsapp-conversas/:conversaId`, regra: "O2", naInterna: 2, soNegativas: true },
@@ -147,18 +161,26 @@ const ISENTAS: Readonly<Record<string, string>> = {
   [`POST ${O}/skills/:skillName/impacto`]: "prévia de impacto no Modelo Fazenda: só lê",
 };
 
-/** Escritas fora de `/api/admin`: cada uma com o motivo de não ter nível. Rota nova falha até ser declarada. */
-const FORA_DO_ADMIN: Readonly<Record<string, string>> = {
-  "POST /api/chat/simulate": "Playground: conversa de teste, nunca entrega pelo WhatsApp",
-  "POST /api/chat/simulate/stream": "Playground: conversa de teste, nunca entrega pelo WhatsApp",
-  "PATCH /api/chat/conversas/:id": "Playground: cada operador só alcança as próprias conversas de teste",
-  "DELETE /api/chat/conversas/:id": "Playground: cada operador só alcança as próprias conversas de teste",
-  "POST /webhooks/whatsapp": "provedor de WhatsApp: segredo próprio, sem operador",
-  "POST /webhooks/evolution": "provedor de WhatsApp: segredo próprio, sem operador",
-  "POST /webhooks/waha": "provedor de WhatsApp: segredo próprio, sem operador",
+/** Rotas fora de `/api/admin`: o Nível exigido ou o motivo de não ter. Rota nova falha até ser declarada. */
+type ForaDoAdmin = { nivel: NivelPermissao; soNegativas?: true; corpo?: (ids: Ids) => unknown } | { semNivel: string };
+const simular = (ids: Ids) => ({ senderPhone: ids.telefone, text: "Resumo do dia", targetAgentId: ids.agentId });
+const FORA_DO_ADMIN: Readonly<Record<string, ForaDoAdmin>> = {
+  "POST /api/chat/simulate": { nivel: 2, corpo: simular },
+  "POST /api/chat/simulate/stream": { nivel: 2, corpo: simular },
+  "GET /api/chat/conversas": { nivel: 2, soNegativas: true },
+  "GET /api/chat/conversas/:id": { nivel: 2, soNegativas: true },
+  "PATCH /api/chat/conversas/:id": { nivel: 2, corpo: () => ({ titulo: "Título novo" }) },
+  "DELETE /api/chat/conversas/:id": { nivel: 2 },
+  "GET /health": { semNivel: "situação do serviço, sem dado de pessoa" },
+  "POST /webhooks/whatsapp": { semNivel: "provedor de WhatsApp: segredo próprio, sem operador" },
+  "POST /webhooks/evolution": { semNivel: "provedor de WhatsApp: segredo próprio, sem operador" },
+  "POST /webhooks/waha": { semNivel: "provedor de WhatsApp: segredo próprio, sem operador" },
 };
 
-/** Leituras abertas a toda a equipe Máxima. Conteúdo de conversa de pessoas não entra aqui. */
+/**
+ * Leituras abertas a toda a equipe Máxima. Conteúdo de conversa e telefone de pessoas não entram aqui, e
+ * nenhuma grava nem age no provedor: cada uma é chamada abaixo com o operador de menor Nível.
+ */
 const LEITURAS_SEM_NIVEL: readonly string[] = [
   "GET /auth/me",
   "GET /hierarchy",
@@ -169,30 +191,18 @@ const LEITURAS_SEM_NIVEL: readonly string[] = [
   `GET ${O}/agentes`,
   `GET ${O}/agentes-dinamicos`,
   `GET ${O}/agentes/:agentId`,
-  `GET ${O}/audit-logs`,
   `GET ${O}/carteiras`,
   `GET ${O}/concessoes`,
-  `GET ${O}/grupos`,
   `GET ${O}/metricas-auditoria`,
   `GET ${O}/papeis`,
-  `GET ${O}/pedidos-agente`,
-  `GET ${O}/personas`,
   `GET ${O}/sessoes-waha`,
-  `GET ${O}/sessoes-waha/:sessionName/grupos-disponiveis`,
   `GET ${O}/skills`,
   `GET ${O}/skills/:skillName/versoes`,
   `GET ${O}/studio/modelos`,
-  `GET ${O}/telas-vermelhas`,
-  `GET ${O}/telas-vermelhas/:id`,
   `GET ${O}/unidades`,
-  `GET ${O}/usuarios`,
   `GET ${O}/usuarios/:userId/carteira`,
   `GET ${O}/usuarios/:userId/papeis`,
-  `GET ${O}/usuarios/:usuarioId/grupos-whatsapp`,
   `GET ${O}/whatsapp/areas`,
-  `GET ${O}/whatsapp/grupos`,
-  `GET ${O}/whatsapp/grupos/:grupoId`,
-  `GET ${O}/whatsapp/grupos/:grupoId/convite`,
   "GET /pedidos-agente",
   "GET /whatsapp/numero",
   "GET /whatsapp/visao-geral",
@@ -217,16 +227,21 @@ function caminho(l: Linha, ids: Ids): { metodo: string; url: string } {
   return { metodo, url: `${PREFIXO}${url}` };
 }
 
+const leiturasAbertas = (app: Instancia["app"]) =>
+  [...new Set(app.routes.filter((r) => r.method === "GET" && r.path.startsWith(PREFIXO)).map((r) => `GET ${r.path.slice(PREFIXO.length)}`))]
+    .filter((r) => !LEITURAS_COM_NIVEL.has(r))
+    .sort();
+
 it("toda leitura do Admin sem nível está declarada: rota nova falha até alguém decidir", async () => {
   const { app } = await criarInstancia(novoStore());
-  const leituras = app.routes.filter((r) => r.method === "GET" && r.path.startsWith(PREFIXO)).map((r) => `GET ${r.path.slice(PREFIXO.length)}`);
-  const abertas = [...new Set(leituras)].filter((r) => !LEITURAS_COM_NIVEL.has(r));
-  expect(abertas.sort()).toEqual([...LEITURAS_SEM_NIVEL].sort());
+  expect(leiturasAbertas(app)).toEqual([...LEITURAS_SEM_NIVEL].sort());
+  app.get(`${PREFIXO}/organizacoes/:orgId/leitura-nova`, (c) => c.json({ ok: true }));
+  expect(leiturasAbertas(app).filter((r) => !LEITURAS_SEM_NIVEL.includes(r))).toEqual([`GET ${O}/leitura-nova`]);
 });
 
-it("toda escrita fora de /api/admin está declarada com o motivo", async () => {
+it("toda rota fora de /api/admin está declarada com o Nível ou o motivo", async () => {
   const { app } = await criarInstancia(novoStore());
-  const fora = app.routes.filter((r) => VERBOS.has(r.method) && !r.path.startsWith(PREFIXO)).map((r) => `${r.method} ${r.path}`);
+  const fora = app.routes.filter((r) => (VERBOS.has(r.method) || r.method === "GET") && !r.path.startsWith(PREFIXO)).map((r) => `${r.method} ${r.path}`);
   expect([...new Set(fora)].sort()).toEqual(Object.keys(FORA_DO_ADMIN).sort());
 });
 
@@ -310,6 +325,7 @@ emCadaStore("Matriz de níveis das escritas do Admin (ADR-0023)", (novoAmbiente)
       funcao: "executor",
       tela: (await store.listTelasVermelhas(agua))[0]!.id,
       agenteRegistro: (await store.getAgente(agua, "agente-exclusivo"))!.id,
+      telefone: usuario!.telefoneWhatsapp,
       conexao: (await store.createConexaoIa(maxima, { provider: "groq", nome: "Conexão", apiKey: "chave-de-teste-123456" })).id,
     };
 
@@ -456,6 +472,54 @@ emCadaStore("Matriz de níveis das escritas do Admin (ADR-0023)", (novoAmbiente)
         expect(r, JSON.stringify(r.body)).toMatchObject({ status: 404, gravou: false, provedor: [] });
         expect(r.auditoria).toEqual(l.soNegativas ? [] : [expect.objectContaining({ eventType: "admin.autorizacao_nivel" })]);
       });
+    }
+  });
+
+  it.each(Object.entries(FORA_DO_ADMIN).flatMap(([rota, l]) => ("nivel" in l ? [[rota, l] as const] : [])))(
+    "%s: abaixo do Nível recebe 403 sem gravar, com auditoria",
+    async (rota, l) => {
+      const [metodo, caminhoDaRota] = rota.split(" ") as [string, string];
+      const url = `${caminhoDaRota.replace(":id", randomUUID())}?organizationId=${ids.orgId}`;
+      for (const operador of [
+        await criarOperador(store, orgs.maxima, 3, { [orgs.agua]: (l.nivel - 1) as NivelPermissao }),
+        await criarOperador(store, orgs.maxima, 3),
+      ]) {
+        const jaAuditado = new Set((await auditoria()).map((a) => a.id));
+        const antes = await estado();
+        const r = await pedir(instancia.app, operador.login, metodo, url, l.corpo?.(ids));
+        expect(r, JSON.stringify(r.body)).toMatchObject({ status: 403, body: { error: "NIVEL_INSUFICIENTE" } });
+        expect(await estado()).toBe(antes);
+        expect((await auditoria()).filter((a) => !jaAuditado.has(a.id))).toEqual([
+          expect.objectContaining({ organizationId: orgs.agua, userId: operador.id, payload: expect.objectContaining({ decisao: "negado" }) }),
+        ]);
+      }
+    },
+  );
+
+  it.each(LEITURAS_SEM_NIVEL)("%s: o operador de menor Nível lê sem gravar nem agir no provedor", async (rota) => {
+    // Gateway real com situação diferente da guardada: a leitura não pode aproveitar para atualizá-la.
+    const real = await criarInstancia(store, { gatewayReal: "FAILED" });
+    try {
+      const operador = await criarOperador(store, orgs.maxima, 0);
+      const acoes = (["sendMessage", "startSession", "stopSession", "ensureSession", "createGroup", "updateGroupParticipants"] as const)
+        .filter((m) => typeof (real.driver as unknown as Record<string, unknown>)[m] === "function")
+        .map((m) => vi.spyOn(real.driver as unknown as Record<string, () => unknown>, m));
+      const daFazenda = rota === "GET /auth/me" ? `?authUserId=${randomUUID()}&email=vitor@aguachapada.com.br` : "";
+      const url = rota.slice(4).replace(/:(\w+)/g, (_, p: string) => encodeURIComponent(ids[p as keyof Ids]));
+      const jaAuditado = (await auditoria()).length;
+      const antes = await estado();
+      const r = await pedir(real.app, operador.login, "GET", `${PREFIXO}${url}${daFazenda}`);
+      await real.segundoPlano();
+      // A Central de IA confere o Nível 4 por conta própria.
+      expect(r.status, JSON.stringify(r.body)).toBe(rota === "GET /ia" ? 403 : 200);
+      expect(await estado()).toBe(antes);
+      expect((await auditoria()).length).toBe(jaAuditado);
+      expect(acoes.flatMap((a) => a.mock.calls)).toEqual([]);
+      // Nenhum telefone de pessoa nem id de grupo aparece para quem não lê a Organização.
+      expect(JSON.stringify(r.body)).not.toContain(ids.wahaGroupId);
+      if (rota !== "GET /auth/me") expect(JSON.stringify(r.body)).not.toContain(ids.telefone.replace(/\D/g, ""));
+    } finally {
+      await real.runtime.stop();
     }
   });
 
