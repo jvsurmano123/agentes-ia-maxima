@@ -36,6 +36,8 @@ export interface RequireNivelOptions {
    * quem já atende não pode perder o atendimento por causa do recorte.
    */
   readonly regra?: "operador" | "efetivo" | "atendimento";
+  /** Leitura que a tela repete sozinha: audita só a recusa, para a trilha não virar ruído. */
+  readonly soNegativas?: boolean;
   /** Alvo de Unidade/Centro de Custo (ADR-0023); omitido = plataforma/Organização inteira (só Papéis irrestritos). */
   readonly escopo?: EscopoNivel | ((c: Context) => EscopoNivel | undefined);
   /** Nome da ação para a auditoria e a mensagem de 403 (padrão: método + rota). */
@@ -114,6 +116,7 @@ export async function exigirNivel(c: Context, nivel: NivelPermissao, deps: Requi
         ? nivelMaximoDosPapeis(await deps.store.listPapeisDoUsuario(internaId, operador.ref.userId))
         : await deps.manager.nivelDoOperador(operador, organizationId, escopoAlvo);
   const permitido = nivelEfetivo >= nivelExigido;
+  if (permitido && opts.soNegativas) return;
   await auditarDecisaoNivel(deps.store, operador, {
     organizationId,
     nivelExigido,

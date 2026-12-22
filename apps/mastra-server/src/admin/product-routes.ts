@@ -860,7 +860,10 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
     return undefined;
   };
 
-  admin.get("/organizacoes/:orgId/whatsapp-conversas", async (c) => {
+  // Ler e atender conversa é Nível 2 também na Máxima: é o Nível de quem atende (Consultor e CLC).
+  const exigirAtendimento = (acao: string, soNegativas = false) =>
+    requireNivel(2, { store, manager }, { acao, regra: "atendimento", soNegativas, organizationId: (c) => c.req.param("orgId")! });
+  admin.get("/organizacoes/:orgId/whatsapp-conversas", exigirAtendimento("Listar conversas", true), async (c) => {
     const orgId = c.req.param("orgId");
     await requireOrg(orgId);
     const canalRaw = c.req.query("canal")?.trim();
@@ -886,7 +889,7 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
     return c.json(res);
   });
 
-  admin.get("/organizacoes/:orgId/whatsapp-conversas/:conversaId", async (c) => {
+  admin.get("/organizacoes/:orgId/whatsapp-conversas/:conversaId", exigirAtendimento("Ler conversa", true), async (c) => {
     const orgId = c.req.param("orgId");
     const conversaId = c.req.param("conversaId");
     await requireOrg(orgId);
@@ -900,9 +903,6 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
     return c.json(conversa);
   });
 
-  // Atender conversa é Nível 2 também na Máxima: é o Nível de quem atende (Consultor e CLC).
-  const exigirAtendimento = (acao: string) =>
-    requireNivel(2, { store, manager }, { acao, regra: "atendimento", organizationId: (c) => c.req.param("orgId")! });
   admin.patch("/organizacoes/:orgId/whatsapp-conversas/:conversaId", exigirAtendimento("Alterar conversa"), async (c) => {
     const orgId = c.req.param("orgId");
     const conversaId = c.req.param("conversaId");
@@ -989,7 +989,7 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
     }
   });
 
-  admin.get("/organizacoes/:orgId/whatsapp-conversas/:conversaId/exportar", async (c) => {
+  admin.get("/organizacoes/:orgId/whatsapp-conversas/:conversaId/exportar", exigirAtendimento("Exportar conversa"), async (c) => {
     const orgId = c.req.param("orgId");
     const conversaId = c.req.param("conversaId");
     await requireOrg(orgId);
