@@ -12,7 +12,7 @@
  * só é conhecida depois de validar o corpo.
  */
 import { randomUUID } from "node:crypto";
-import { GovernanceError, isUuid, type EscopoNivel, type GovernanceStore } from "@maxima/governance-db";
+import { GovernanceError, isUuid, nivelMaximoDosPapeis, type EscopoNivel, type GovernanceStore } from "@maxima/governance-db";
 import type { NivelPermissao } from "@maxima/shared-types";
 import type { Context, MiddlewareHandler } from "hono";
 import type { DynamicAgentManager, OperadorStudio } from "../agents/dynamic-manager.js";
@@ -20,7 +20,7 @@ import type { DynamicAgentManager, OperadorStudio } from "../agents/dynamic-mana
 type OperadorEquipe = Extract<OperadorStudio, { tipo: "equipe" }>;
 
 export interface RequireNivelDeps {
-  store: Pick<GovernanceStore, "appendAuditLog" | "getOrganizacao" | "resolverNivelEfetivo">;
+  store: Pick<GovernanceStore, "appendAuditLog" | "getOrganizacao" | "resolverNivelEfetivo" | "listPapeisDoUsuario">;
   manager: Pick<DynamicAgentManager, "nivelDoOperador" | "resolverOperador">;
 }
 
@@ -31,9 +31,11 @@ export interface RequireNivelOptions {
   readonly nivelNaInterna?: NivelPermissao;
   /**
    * `operador` (padrão) = `nivelDoOperador`; `efetivo` = `resolverNivelEfetivo` do store, em que o
-   * Nível 4 interno sem Carteira não vale na Organização cliente (`E4` do ADR-0023).
+   * Nível 4 interno sem Carteira não vale na Organização cliente (`E4` do ADR-0023); `atendimento` =
+   * `operador`, mas na Máxima vale também o Papel recortado por Unidade: a conversa não tem Unidade, e
+   * quem já atende não pode perder o atendimento por causa do recorte.
    */
-  readonly regra?: "operador" | "efetivo";
+  readonly regra?: "operador" | "efetivo" | "atendimento";
   /** Alvo de Unidade/Centro de Custo (ADR-0023); omitido = plataforma/Organização inteira (só Papéis irrestritos). */
   readonly escopo?: EscopoNivel | ((c: Context) => EscopoNivel | undefined);
   /** Nome da ação para a auditoria e a mensagem de 403 (padrão: método + rota). */
@@ -108,7 +110,9 @@ export async function exigirNivel(c: Context, nivel: NivelPermissao, deps: Requi
   const nivelEfetivo =
     opts.regra === "efetivo"
       ? ((await deps.store.resolverNivelEfetivo(operador.ref, organizationId, escopoAlvo)) ?? 0)
-      : await deps.manager.nivelDoOperador(operador, organizationId, escopoAlvo);
+      : opts.regra === "atendimento" && organizationId === internaId
+        ? nivelMaximoDosPapeis(await deps.store.listPapeisDoUsuario(internaId, operador.ref.userId))
+        : await deps.manager.nivelDoOperador(operador, organizationId, escopoAlvo);
   const permitido = nivelEfetivo >= nivelExigido;
   await auditarDecisaoNivel(deps.store, operador, {
     organizationId,

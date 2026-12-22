@@ -158,7 +158,7 @@ export function registerWhatsappRoutes(admin: Hono, runtime: MaximaRuntime, body
   function avancarEmSegundoPlano(organizationId: string, kitId: string, orcamentoMs: number): void {
     emSegundoPlano(
       avancarKit(deps, organizationId, kitId, { orcamentoMs }).catch((error) => {
-        console.warn(`[whatsapp] falha ao criar os grupos do kit ${kitId}:`, mensagemSegura(error));
+        console.warn(`[whatsapp] falha ao criar os grupos do kit [correlationId=whatsapp-kit:${kitId}]:`, mensagemSegura(error));
       }),
     );
   }

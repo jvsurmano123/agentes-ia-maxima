@@ -34,6 +34,7 @@ import {
 import { ALL_DETERMINISTIC_TOOLS } from "@maxima/deterministic-tools";
 import {
   GovernanceError,
+  destinoDependeDaArea,
   donoDoChat,
   InMemoryGovernanceStore,
   PostgresGovernanceStore,
@@ -2217,6 +2218,11 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
         "NAO_ENCONTRADO",
         `O agente '${agentId}' não existe (ou está oculto) na equipe desta Organização: a rotina não foi executada.`,
       );
+    }
+    // A área pode mudar entre a reserva e aqui: automático só segue para a área que foi revisada.
+    const { payload, areaLiberada } = job.agendamento;
+    if (job.origem === "automatica" && destinoDependeDaArea(payload) && areaLiberada !== null && (areaDoAgente(def) ?? "") !== areaLiberada) {
+      throw new GovernanceError("CONFLITO", "A área do agente mudou depois da liberação. Nada foi enviado: revise e libere a rotina de novo.");
     }
     // Destino antes de rodar o agente: sem destino, a rotina falha com o motivo (ADR-0015).
     const destino = await destinoDaRotina(job, def);

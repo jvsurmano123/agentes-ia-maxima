@@ -34,16 +34,34 @@ describe("função publicada na Vercel", () => {
     const funcao = pathToFileURL(path.join(app, "api/index.js")).href;
     const script = `const m = await import(${JSON.stringify(funcao)});
       const tipos = Object.fromEntries(${JSON.stringify(METODOS)}.map((k) => [k, typeof m[k]]));
-      const tick = () => m.GET(new Request("https://max.test/internal/agendador/tick", { headers: { authorization: "Bearer errado" } }));
+      const tick = (segredo = "errado") => m.GET(new Request("https://max.test/internal/agendador/tick", { headers: { authorization: "Bearer " + segredo } }));
       const semSegredo = (await tick()).status;
       process.env.CRON_SECRET = "segredo-so-deste-teste";
       const segredoErrado = (await tick()).status;
-      process.stdout.write(JSON.stringify({ ...tipos, fetch: typeof m.default?.fetch, semSegredo, segredoErrado }), () => process.exit(0));`;
+      // Configuração de produção com valores de mentira; nenhum banco atende nesse endereço.
+      Object.assign(process.env, {
+        DATABASE_URL: "postgres://ninguem@127.0.0.1:1/nada",
+        CREDENTIALS_ENCRYPTION_KEY: "0".repeat(64),
+        MASTRA_ADMIN_API_TOKEN: "token-so-deste-teste-automatico",
+        WHATSAPP_WEBHOOK_SECRET: "webhook-so-deste-teste",
+      });
+      const desligado = await tick(process.env.CRON_SECRET);
+      const { modo } = await desligado.json();
+      process.env.MAXIMA_ROTINAS_MODO = "simulacao";
+      const semBanco = await tick(process.env.CRON_SECRET);
+      process.stdout.write("\\n" + JSON.stringify({ ...tipos, fetch: typeof m.default?.fetch, semSegredo, segredoErrado, desligado: [desligado.status, modo], semBanco: semBanco.status }), () => process.exit(0));`;
     const carga = node("--input-type=module", "--eval", script);
     expect(carga.status, carga.stderr).toBe(0);
 
     const esperado = Object.fromEntries([...METODOS, "fetch"].map((nome) => [nome, "function"]));
-    // Sem banco nem chaves no ambiente: o tick recusa o pedido antes de ler qualquer configuração.
-    expect(JSON.parse(carga.stdout)).toEqual({ ...esperado, semSegredo: 503, segredoErrado: 401 });
+    // Sem banco nem chaves no ambiente, o tick recusa o pedido antes de ler qualquer configuração. Com o
+    // segredo certo e tudo desligado, responde sem banco; ligado, é o banco que ele procura primeiro.
+    expect(JSON.parse(carga.stdout.trim().split("\n").at(-1)!)).toEqual({
+      ...esperado,
+      semSegredo: 503,
+      segredoErrado: 401,
+      desligado: [200, "desligado"],
+      semBanco: 500,
+    });
   }, 120_000);
 });

@@ -201,6 +201,15 @@ function contrato(nome: string, obter: () => GovernanceStore) {
         expect(await modo(fixa.id)).toBe("bloqueada");
         expect(await eventos("agendamento.modo_alterado")).toContainEqual(expect.objectContaining({ agendamentoId: fixa.id, motivo: "agente_excluido" }));
       });
+
+      it("remover o ajuste do agente bloqueia as rotinas dele, e só as dele", async () => {
+        const [doAgente, vizinha] = [await criar(), await criar({}, "real", outraOrg)];
+        await store.upsertAgente(org, { definition: { id: AGENTE, nome: "Nome ajustado" }, origin: "canonical_override", identidade: { nome: "Nome ajustado", tier: 2, front: "cliente", parentDirectorId: AREA } });
+        await store.alterarModoEnvioAgendamento(org, doAgente.id, "real", null, { area: AREA });
+        expect((await store.apagarAjusteAgente(org, AGENTE)).removido).toBe(true);
+        expect([await modo(doAgente.id), await modo(vizinha.id, outraOrg)]).toEqual(["bloqueada", "real"]);
+        expect(await eventos("agendamento.modo_alterado")).toContainEqual(expect.objectContaining({ agendamentoId: doAgente.id, motivo: "ajuste_removido" }));
+      });
     });
 
     describe("liberação", () => {

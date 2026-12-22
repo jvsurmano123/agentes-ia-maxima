@@ -289,6 +289,85 @@ function contrato(nome: string, criarStores: () => Promise<[GovernanceStore, Gov
       expect(enviadas()).toEqual([]);
     });
 
+    it("área do agente trocada entre a reserva e o disparo: nada sai", async () => {
+      const rotina = await criar();
+      await liberar(rotina.id, rotina.versao);
+      relogio = as("09:00");
+      const original = a.runtime.agentManager.getDefinition.bind(a.runtime.agentManager);
+      const reservar = stores[0].reservarExecucaoRotina.bind(stores[0]);
+      vi.spyOn(stores[0], "reservarExecucaoRotina").mockImplementation(async (...args) => {
+        const r = await reservar(...args);
+        vi.spyOn(a.runtime.agentManager, "getDefinition").mockImplementation(async (...alvo) => {
+          const def = await original(...alvo);
+          return def && ({ ...def, parentDirectorId: "dir-financeiro" } as typeof def);
+        });
+        return r;
+      });
+      expect((await a.tick()).corpo).toMatchObject({ devidas: 1, executadas: 0, falhas: 1 });
+      expect(enviadas()).toEqual([]);
+      expect(await eventos("cron.execucao")).toMatchObject([{ ok: false, envios: 0, erro: expect.stringContaining("área do agente mudou") }]);
+    });
+
+    it("no privado, telefone não aparece em log nem em evento de rotina, mesmo se o provedor o devolver no erro", async () => {
+      const telefone = `5500${randomInt(1e8, 9e8)}`;
+      await stores[0].createUsuario(org, { nome: "Pessoa de teste", telefoneWhatsapp: `+${telefone}` });
+      const { sessionId } = (await stores[0].listGruposWhatsapp(org))[0]!;
+      const rotina = await criar("0 9 * * *", { sessionId, chatId: `${telefone}@s.whatsapp.net` });
+      const { versao, mensagens } = PreviaAgendamentoResponseSchema.parse((await a.pedir("POST", `/${rotina.id}/previa`)).corpo);
+      expect(JSON.stringify(mensagens)).not.toContain(telefone);
+      await liberar(rotina.id, versao);
+      relogio = as("09:00");
+      const envio = vi.spyOn(a.driver, "sendMessage").mockRejectedValueOnce(new Error(`recusado: ${telefone}@s.whatsapp.net`));
+      expect((await a.tick()).corpo).toMatchObject({ falhas: 1 });
+      expect(envio).toHaveBeenCalledOnce();
+      relogio = as("09:00", 2);
+      expect((await a.tick()).corpo).toMatchObject({ executadas: 1 });
+      expect(enviadas()).toHaveLength(1);
+      const deRotina = (await stores[0].listAuditLogs(org, { limit: 500 })).filter((l) => /^(rotina|cron|agendamento)\./.test(l.eventType));
+      expect(deRotina.length).toBeGreaterThan(0);
+      expect(JSON.stringify(deRotina)).not.toContain(telefone.slice(4));
+      expect(logs.length).toBeGreaterThan(0);
+      expect(logs.join("\n")).not.toContain(telefone.slice(4));
+    });
+
+    it("rotina que muda entre a listagem e a reserva: a tentativa fica explicada", async () => {
+      const rotina = await criar();
+      await liberar(rotina.id, rotina.versao);
+      relogio = as("09:00");
+      const reservar = stores[0].reservarExecucaoRotina.bind(stores[0]);
+      vi.spyOn(stores[0], "reservarExecucaoRotina").mockImplementation(async (...args) => {
+        await stores[1].alterarModoEnvioAgendamento(org, rotina.id, "bloqueada", null);
+        return reservar(...args);
+      });
+      await a.tick();
+      expect(enviadas()).toEqual([]);
+      expect(await eventos("rotina.nao_executada")).toMatchObject([{ agendamentoId: rotina.id, motivo: "bloqueada" }]);
+    });
+
+    it("a faixa das 7h às 19h segue o fuso da Organização", async () => {
+      await stores[0].updateOrganizacao(org, { parametrosMetodologia: { fusoHorario: "America/Manaus" } });
+      // 7h30 em São Paulo são 6h30 em Manaus; 18h30 são 17h30.
+      const cedo = await criar("30 7 * * *");
+      expect((await liberar(cedo.id, (await atual(cedo.id)).versao)).status).toBe(400);
+      const tarde = await criar("30 18 * * *");
+      expect((await liberar(tarde.id, (await atual(tarde.id)).versao)).status).toBe(200);
+      relogio = as("19:05");
+      expect((await a.tick()).corpo).toMatchObject({ executadas: 1 });
+      expect(enviadas()).toHaveLength(1);
+    });
+
+    it("execução que cruza as 19h não envia", async () => {
+      const rotina = await criar("15 18 * * *");
+      await liberar(rotina.id, rotina.versao);
+      relogio = as("18:58");
+      responderModelo = async () => {
+        relogio = as("19:00");
+        return TEXTO;
+      };
+      expect((await a.tick()).corpo).toMatchObject({ devidas: 1, executadas: 0, falhas: 1 });
+      expect(enviadas()).toEqual([]);
+    });
+
     it("bloqueada enquanto o agente escreve: nada sai e a auditoria diz por quê", async () => {
       const rotina = await criar();
       await liberar(rotina.id, rotina.versao);

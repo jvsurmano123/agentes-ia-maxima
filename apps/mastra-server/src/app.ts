@@ -128,6 +128,28 @@ async function registrarRecusaSemOperador(c: Context, store: GovernanceStore): P
   }
 }
 
+/** Escrita pedida por login sem usuário ativo da equipe: a negativa também fica na trilha da Máxima (ADR-0023). */
+async function registrarOperadorRecusado(c: Context, store: GovernanceStore, login: string): Promise<void> {
+  try {
+    const interna = (await store.listAllOrganizacoes()).find((org) => org.tipo === "interna");
+    if (!interna) return;
+    const usuario = await store.findUsuarioByAuthUserId(login);
+    await store.appendAuditLog(interna.id, {
+      correlationId: `admin:autorizacao-nivel:${randomUUID()}`,
+      eventType: "admin.autorizacao_nivel",
+      payload: {
+        decisao: "negado",
+        motivo: usuario ? "operador_inativo_ou_de_fora" : "login_sem_usuario",
+        ...(usuario ? { operadorId: usuario.id } : {}),
+        metodo: c.req.method,
+        rota: c.req.path,
+      },
+    });
+  } catch {
+    // Best-effort: a recusa 403 vale mesmo se a auditoria falhar.
+  }
+}
+
 function exigirOrganizacao(c: Context): string {
   const orgId = c.req.query("organizationId");
   if (!orgId || !isUuid(orgId)) throw new GovernanceError("ENTRADA_INVALIDA", "organizationId inválido.");
@@ -416,7 +438,12 @@ export function createApp(runtime: MaximaRuntime, options: CreateAppOptions = {}
       await next();
       return;
     }
-    const resolvido = await runtime.agentManager.resolverOperador(operador);
+    const resolvido = await runtime.agentManager.resolverOperador(operador).catch(async (error: unknown) => {
+      if (error instanceof GovernanceError && error.code === "NAO_AUTORIZADO" && !["GET", "HEAD"].includes(c.req.method)) {
+        await registrarOperadorRecusado(c, store, operador);
+      }
+      throw error;
+    });
     c.set("operadorResolvido", resolvido);
     await next();
   });

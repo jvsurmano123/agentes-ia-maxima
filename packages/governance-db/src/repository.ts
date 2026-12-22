@@ -3861,6 +3861,7 @@ export class InMemoryGovernanceStore implements GovernanceStore {
       agentId,
       payload: { origin: atual.origin, escopo, campos: camposDoAjuste(atual.definition) },
     });
+    this.rebaixarDoAgente(organizationId, agentId, escopo, "ajuste_removido");
     return { agentId, removido: true };
   }
 
@@ -6894,6 +6895,7 @@ export class PostgresGovernanceStore implements GovernanceStore {
         agentId,
         payload: { origin: apagado.origin, escopo, campos: camposDoAjuste(apagado.definition) },
       });
+      await this.rebaixarDoAgente(tx, organizationId, agentId, escopo, "ajuste_removido");
       return { agentId, removido: true };
     });
   }

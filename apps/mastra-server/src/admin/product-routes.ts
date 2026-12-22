@@ -901,7 +901,9 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
   });
 
   // Atender conversa é Nível 2 também na Máxima: é o Nível de quem atende (Consultor e CLC).
-  admin.patch("/organizacoes/:orgId/whatsapp-conversas/:conversaId", exigirNaOrg(2, "Alterar conversa", 2), async (c) => {
+  const exigirAtendimento = (acao: string) =>
+    requireNivel(2, { store, manager }, { acao, regra: "atendimento", organizationId: (c) => c.req.param("orgId")! });
+  admin.patch("/organizacoes/:orgId/whatsapp-conversas/:conversaId", exigirAtendimento("Alterar conversa"), async (c) => {
     const orgId = c.req.param("orgId");
     const conversaId = c.req.param("conversaId");
     await requireOrg(orgId);
@@ -910,7 +912,7 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
     return c.json(atualizada);
   });
 
-  admin.post("/organizacoes/:orgId/whatsapp-conversas/:conversaId/responder", exigirNaOrg(2, "Responder conversa", 2), async (c) => {
+  admin.post("/organizacoes/:orgId/whatsapp-conversas/:conversaId/responder", exigirAtendimento("Responder conversa"), async (c) => {
     const orgId = c.req.param("orgId");
     const conversaId = c.req.param("conversaId");
     await requireOrg(orgId);
