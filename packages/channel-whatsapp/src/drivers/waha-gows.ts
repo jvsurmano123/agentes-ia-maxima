@@ -940,7 +940,8 @@ export class WahaGowsDriver implements ChannelDriver {
       if (message.replyToMessageId) {
         body.reply_to = message.replyToMessageId;
       }
-      return this.sendRequest("/api/sendImage", body, message, 45_000);
+      // `sendImage` só entende imagem; o resto vai como arquivo.
+      return this.sendRequest(midia.mimeType.startsWith("image/") ? "/api/sendImage" : "/api/sendFile", body, message, 45_000);
     }
 
     const body: Record<string, unknown> = {

@@ -57,6 +57,7 @@ import {
   type ResultadoAdmin,
   type ResultadoComando,
   type ResultadoExecucao,
+  type Responsavel,
   type StatusPedido,
   type TipoAviso,
   type TrabalhoDoRelogio,
@@ -98,7 +99,10 @@ function encerrarEsperas(l: Livro, p: Pedido, soDe?: RefPessoa): void {
 
 function encerrar(l: Livro, p: Pedido, status: StatusPedido, motivo: MotivoEncerramento | null, substituidaPor: string | null = null): void {
   l.pedidos.mudar(p, { status, motivoEncerramento: motivo, substituidaPor });
-  encerrarEsperas(l, p);
+  // Vence em vez de fechar: o `SIM` que chegar logo depois ainda recebe a explicação do que houve com o pedido.
+  for (const e of l.esperas.todas()) {
+    if (e.pedidoId === p.id && !e.encerradaEm && e.tipo === "confirmar" && l.agora < e.expiraEm) l.esperas.mudar(e, { expiraEm: l.agora });
+  }
 }
 
 const vencido = (l: Livro, p: Pedido): boolean => l.agora >= p.expiraEm;
@@ -260,7 +264,11 @@ function incluirEspera(l: Livro, p: Pedido, pessoa: RefPessoa, tipo: "confirmar"
 
 export function confirmarSim(l: Livro, pedidoId: string, c: Comando): ResultadoComando | Recusa {
   const p = receber(l, pedidoId, c);
-  if (!ehPedido(p)) return p;
+  if (!ehPedido(p)) {
+    const encerrado = l.pedidos.obter(pedidoId);
+    if (encerrado && encerrado.status !== "aberta") encerrarEsperas(l, encerrado, c.pessoa);
+    return p;
+  }
   const espera = l.esperas
     .todas()
     .find((e) => e.pedidoId === p.id && e.pessoaId === c.pessoa.usuarioId && e.tipo === "confirmar" && !e.encerradaEm);
@@ -273,6 +281,7 @@ export function confirmarSim(l: Livro, pedidoId: string, c: Comando): ResultadoC
 export function negarPedido(l: Livro, pedidoId: string, c: Comando): ResultadoComando | Recusa {
   const p = receber(l, pedidoId, c);
   if (!ehPedido(p)) return p;
+  encerrarEsperas(l, p, c.pessoa); // quem negou não tem mais o que confirmar
   rejeitar(l, p, l.pessoa(c.pessoa)!, "whatsapp");
   incluirEspera(l, p, c.pessoa, "motivo");
   return { tipo: "negado", pedido: p };
@@ -521,6 +530,7 @@ export function definirChave(
   l: Livro,
   ligada: boolean,
   operador: RefPessoa,
+  responsaveis: ReadonlyMap<string, Responsavel[]> = new Map(),
 ): { ok: true; caidos: PedidoCaido[] } | { ok: false; impedimentos: Impedimento[] } {
   exigirOrganizacao(l);
   exigirOperador(l, operador);
@@ -535,7 +545,9 @@ export function definirChave(
     payload: { campos: ["ligada"], ligada },
   });
   // Mesmo prazo: ligar e desligar não pode esticar um pedido. Aprovação parcial não passa de um caminho ao outro.
-  return { ok: true, caidos: abertos(l).map((p) => cair(l, p, "chave_mudou", repetir(l, p, {}))) };
+  // Quem decide é relido: o cadastro pode ter mudado desde a abertura. Sem leitura nova, vale a do próprio pedido.
+  const relido = (p: Pedido) => structuredClone(responsaveis.get(p.id) ?? p.responsaveis);
+  return { ok: true, caidos: abertos(l).map((p) => cair(l, p, "chave_mudou", repetir(l, p, { responsaveis: relido(p) }))) };
 }
 
 export function invalidarPorPessoa(l: Livro, pessoa: RefPessoa): PedidoCaido[] {
@@ -573,6 +585,7 @@ export function proporMudanca(l: Livro, nova: NovaMudanca): MudancaCadastro {
   exigirOrganizacao(l);
   exigirOperador(l, { organizationId: nova.organizacaoDoOperador, usuarioId: nova.operador });
   assertTexto(nova.justificativa, "justificativa", 5);
+  avancarMudancas(l);
   const usuarioId = nova.tipo === "configuracao" ? null : nova.usuarioId;
   if (l.mudancas.todas().some((m) => !m.encerradaEm && m.tipo === nova.tipo && m.usuarioId === usuarioId)) {
     throw new GovernanceError("CONFLITO", "Já existe uma mudança igual em andamento.");
@@ -643,6 +656,9 @@ export function confirmarMudanca(l: Livro, mudancaId: string, operador: RefPesso
   if (m.propostaPor === operador.usuarioId) {
     throw new GovernanceError("APROVADOR_DUPLICADO", "Quem propôs não confirma: exige outro operador.");
   }
+  if (!ehOperadorPleno(l.pessoa({ organizationId: operador.organizationId, usuarioId: m.propostaPor }))) {
+    throw new GovernanceError("CONFLITO", "Quem propôs não é mais operador de Nível 4. Cancele e proponha de novo.");
+  }
   const confirmada = { confirmadaPor: operador.usuarioId, confirmadaEm: l.agora };
 
   if (m.tipo === "configuracao") {
@@ -682,7 +698,7 @@ export function confirmarMudanca(l: Livro, mudancaId: string, operador: RefPesso
     ok: true,
     mudanca: semSegredo(m),
     codigoDePosse: codigo,
-    telefoneAntigo: m.tipo === "telefone" ? pessoa.telefone : null,
+    telefoneAntigo: m.tipo === "telefone" && telefoneCanonico(pessoa.telefone) !== m.telefoneNovo ? pessoa.telefone : null,
     caidos: invalidarPorPessoa(l, ref),
   };
 }
@@ -695,10 +711,24 @@ export function cancelarMudanca(l: Livro, mudancaId: string, operador: RefPessoa
   return semSegredo(m);
 }
 
+/** O 5º código errado em 1 h encerra a mudança: quem quer continuar propõe outra. */
+function errarPosse(l: Livro, m: Mudanca): void {
+  l.tentativas.incluir({ id: randomUUID(), organizationId: l.organizationId, pessoaId: m.id, criadaEm: l.agora, alertou: 0 });
+  const erros = l.tentativas.todas().filter((t) => t.pessoaId === m.id && l.agora.getTime() - t.criadaEm.getTime() < JANELA_TENTATIVAS_MS);
+  auditarMudanca(l, m, "posse_recusada", null);
+  if (erros.length < TENTATIVAS_ATE_ALERTA) return;
+  l.mudancas.mudar(m, { situacao: "expirada", encerradaEm: l.agora });
+  auditarMudanca(l, m, "mudanca_expirada", null);
+}
+
 export function provarPosse(l: Livro, mudancaId: string, telefone: string, codigo: string): MudancaCadastro | null {
   const m = l.mudancas.obter(mudancaId);
   if (!m?.usuarioId || m.situacao !== "aguardando_posse" || m.telefoneNovo !== telefoneCanonico(telefone)) return null;
-  if (l.agora >= m.codigoExpiraEm! || m.codigoHash !== impressaoDaPosse(m.id, codigo)) return null;
+  if (l.agora >= m.codigoExpiraEm!) return null;
+  if (m.codigoHash !== impressaoDaPosse(m.id, codigo)) {
+    errarPosse(l, m);
+    return null;
+  }
   const pessoa = l.pessoa({ organizationId: l.organizationId, usuarioId: m.usuarioId });
   if (!pessoa?.ativa) return null;
 

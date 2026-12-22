@@ -377,6 +377,44 @@ function contrato(nome: string, obter: () => GovernanceStore) {
       });
     });
 
+    describe("recibo antes do código", () => {
+      const mensagem = { sessao: "numero-teste", providerMessageId: "MSG-CEDO" };
+      const guardar = (estado: "entregue" | "lida" | "falhou", em: Date, agora = AGORA, dona = outra) =>
+        store.envios.guardarRecibo(dona, { ...mensagem, estado, em }, agora);
+      const lidos = async (agora = AGORA, dona = outra, m = mensagem) =>
+        (await store.envios.lerRecibosGuardados(dona, m, agora)).map((r) => [r.estado, r.em.getTime() - AGORA.getTime()]);
+
+      it("fica na Organização dona da sessão, em ordem, e só pela sessão e pela mensagem exatas", async () => {
+        await guardar("lida", apos(2 * MIN));
+        await guardar("entregue", apos(MIN));
+        expect(await store.envios.lerRecibosGuardados(outra, mensagem, AGORA)).toEqual([
+          { ...mensagem, estado: "entregue", em: apos(MIN) },
+          { ...mensagem, estado: "lida", em: apos(2 * MIN) },
+        ]);
+        expect(await lidos(AGORA, org)).toEqual([]);
+        expect(await lidos(AGORA, outra, { ...mensagem, sessao: "outro-numero" })).toEqual([]);
+        expect(await lidos(AGORA, outra, { ...mensagem, providerMessageId: "MSG" })).toEqual([]);
+      });
+
+      it("repetido, mesmo ao mesmo tempo, é um só e vale a primeira hora", async () => {
+        await Promise.all([3, 1, 2].map((m) => guardar("entregue", apos(m * MIN))));
+        await guardar("entregue", apos(9 * MIN), apos(DIA));
+        expect(await lidos()).toEqual([["entregue", MIN]]);
+      });
+
+      it("deixa de ser lido em 7 dias, e a repetição não o renova", async () => {
+        await guardar("lida", AGORA);
+        await guardar("lida", AGORA, apos(6 * DIA));
+        expect(await lidos(apos(7 * DIA - 1))).toEqual([["lida", 0]]);
+        expect(await lidos(apos(7 * DIA))).toEqual([]);
+      });
+
+      it("recusa recibo sem código e Organização que não existe", async () => {
+        await expect(store.envios.guardarRecibo(outra, { ...mensagem, providerMessageId: " ", estado: "lida", em: AGORA }, AGORA)).rejects.toThrow("Recibo sem");
+        await expect(guardar("lida", AGORA, AGORA, randomUUID())).rejects.toThrow();
+      });
+    });
+
     describe("recibo", () => {
       const recibo = (e: { providerMessageId: string | null }, estado: "entregue" | "lida" | "falhou", em: Date, sessao = "numero-teste") =>
         store.envios.registrarRecibo({ sessao, providerMessageId: e.providerMessageId!, estado, em });
@@ -515,11 +553,11 @@ describe.skipIf(!PG_URL)("Postgres real", () => {
   afterAll(async () => {
     await pool?.end();
   });
-  contrato("PostgresGovernanceStore", () => new PostgresGovernanceStore({ pool, vaultKey: KEY_HEX }));
+  contrato("PostgresGovernanceStore", () => new PostgresGovernanceStore({ pool, vaultKey: KEY_HEX, cadastroInicial: true }));
 
   /** Uma linha gravada direto, como dono da tabela. */
   const inserir = async (campos: Record<string, unknown>) => {
-    const store = new PostgresGovernanceStore({ pool, vaultKey: KEY_HEX });
+    const store = new PostgresGovernanceStore({ pool, vaultKey: KEY_HEX, cadastroInicial: true });
     const org = await store.createOrganizacao({ slug: `envio-sql-${randomBytes(4).toString("hex")}`, nome: "SQL", tipo: "cliente" });
     const linha = {
       organization_id: org.id, chave_idempotencia: "k", classe: "rotina", origem: "o", correlation_id: "c", destino_tipo: "grupo",
@@ -565,7 +603,7 @@ describe.skipIf(!PG_URL)("Postgres real", () => {
       expect(await ver("outra", "MSG-RLS")).toEqual([]);
       expect(await ver(sessao, "MSG-RLS")).toEqual([dona]);
       expect((await c.query("update public.envios_porteiro set motivo = 'x'")).rowCount).toBe(0);
-      for (const tabela of ["envios_porteiro", "preferencias_envio"]) {
+      for (const tabela of ["envios_porteiro", "preferencias_envio", "recibos_canal"]) {
         await c.query("savepoint s");
         await expect(c.query(`delete from public.${tabela}`)).rejects.toMatchObject({ code: "42501" });
         await c.query("rollback to savepoint s");

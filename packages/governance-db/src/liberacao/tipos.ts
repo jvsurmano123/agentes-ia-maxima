@@ -158,7 +158,7 @@ export interface NovoPedido {
   campoValor: string | null;
   referencia?: string | null;
   auditorDivergiu: boolean;
-  /** Todas as fases e os superiores: a lista não muda depois que o pedido nasce. */
+  /** Todas as fases e os superiores: a lista não muda depois que o pedido nasce; mudar a chave abre outro, com a lista relida. */
   responsaveis: Responsavel[];
   apresentacao: Record<string, string>;
   solicitante: RefPessoa | null;
@@ -277,6 +277,8 @@ export interface LiberacaoStore {
   confirmarSim(comando: Omit<ComandoDaPessoa, "codigo"> & { codigo: string | null }): Promise<ResultadoComando>;
   negar(comando: ComandoDaPessoa): Promise<ResultadoComando>;
   consultarDetalhes(comando: ComandoDaPessoa): Promise<ResultadoComando>;
+  /** Códigos com LIBERA feito e ainda no prazo de confirmar, da mais antiga à mais nova. */
+  esperasDaPessoa(pessoa: RefPessoa): Promise<string[]>;
   /** `NÃO` ou outra mensagem: cancela só as confirmações abertas; os pedidos continuam. */
   cancelarConfirmacoes(pessoa: RefPessoa): Promise<Pedido[]>;
   /** Texto seguinte à negativa, em até 10 min. `null` = nada esperava motivo. */
@@ -302,10 +304,13 @@ export interface LiberacaoStore {
   /** Único lugar que diz quem decide. Consulte antes de qualquer rota ou comando. */
   caminhoDaDecisao(organizationId: string): Promise<"whatsapp" | "admin">;
   impedimentosParaLigar(organizationId: string): Promise<Impedimento[]>;
-  /** Liga ou desliga. Os abertos são trocados por iguais, com código novo e o prazo original. */
+  /**
+   * Liga ou desliga. Os abertos são trocados por iguais, com código novo e o prazo original. `responsaveis`: por id
+   * do pedido aberto, quem decide relido agora do cadastro.
+   */
   definirChave(
     organizationId: string,
-    entrada: { ligada: boolean; operador: RefPessoa },
+    entrada: { ligada: boolean; operador: RefPessoa; responsaveis?: ReadonlyMap<string, Responsavel[]> },
   ): Promise<{ ok: true; caidos: PedidoCaido[] } | { ok: false; impedimentos: Impedimento[] }>;
 
   // ---- Cadastro
@@ -317,7 +322,7 @@ export interface LiberacaoStore {
   provarPosse(entrada: { telefone: string; codigo: string }): Promise<MudancaCadastro | null>;
   /**
    * Derruba na hora os pedidos abertos em que a pessoa é responsável ou já aprovou. Chame ao desativar, excluir
-   * ou baixar o nível. `organizacoes`: as que saíram da Carteira na mesma mudança.
+   * ou baixar o nível. `organizacoes`: as que saíram da Carteira na mesma mudança; `soEssas` não toca nas demais.
    */
-  invalidarPorPessoa(pessoa: RefPessoa, organizacoes?: string[]): Promise<PedidoCaido[]>;
+  invalidarPorPessoa(pessoa: RefPessoa, organizacoes?: string[], soEssas?: boolean): Promise<PedidoCaido[]>;
 }

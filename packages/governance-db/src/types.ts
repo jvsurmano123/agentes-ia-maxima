@@ -327,8 +327,7 @@ export interface TelaVermelhaRecord {
   resumo: string;
   payloadExecutor: unknown;
   parecerAuditor: string | null;
-  /** `substituida`: Pedido de Liberação que caiu porque o conteúdo, o responsável ou a regra mudou. */
-  status: TelaVermelhaStatus | "substituida";
+  status: TelaVermelhaStatus;
   requiredApprovers: number;
   minNivelAprovador: NivelPermissao;
   aprovacoes: AprovacaoRecord[];

@@ -366,6 +366,10 @@ export function validarRecibo(recibo: ReciboDeEnvio): ReciboDeEnvio {
   return { ...recibo, providerMessageId };
 }
 
+/** Recibo guardado antes disto já não é lido: `maxima_app` não apaga linhas. */
+export const reciboValeDesde = (agora: Date) => mais(agora, -SEMANA_MS);
+export const porOcorrencia = (a: ReciboDeEnvio, b: ReciboDeEnvio) => a.em.getTime() - b.em.getTime() || (a.estado < b.estado ? -1 : 1);
+
 export const limiteDaLista = (limite = 50) => Math.max(1, Math.min(LIMITE_LISTA, Math.trunc(limite)));
 
 // ---------------------------------------------------------------------------

@@ -157,7 +157,8 @@ export interface ProcessedInboundMedia {
   summary: string;
 }
 
-async function resolveMediaBytes(
+/** Bytes da mídia recebida. Endereço de fora do provedor só com o destino real conferido. */
+export async function resolveMediaBytes(
   driver: ChannelDriver,
   message: InboundChannelMessage,
   busca?: BuscaDeMidia,

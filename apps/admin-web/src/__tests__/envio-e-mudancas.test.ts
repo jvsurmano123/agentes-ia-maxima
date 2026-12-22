@@ -86,7 +86,7 @@ describe("Governança · duas chaves", () => {
     expect(html.match(/<button[^>]*disabled=""[^>]*aria-describedby="bloqueio-liberacao"/g)).toHaveLength(2);
     expect(html).toContain("número verificado");
     expect(html).toContain("Ninguém definido");
-    expect(html).toContain("Lembra em 1 h, sobe em 2 h, vence em 4 h");
+    expect(html).toContain("Lembra em 1 h, sobe em 3 h, vence em 12 h");
   });
   it("mudar a chave conta os abertos, o prazo e a aprovação parcial, e separa do envio", () => {
     const texto = efeitoDaChave(true, 5).join(" ");
@@ -181,11 +181,10 @@ describe("Usuários · dois operadores", () => {
     for (const texto of [codigoDePosse, "Aparece uma única vez.", "Já anotei, fechar", "pelo número novo", "nunca pelo número antigo"]) expect(html).toContain(texto);
     expect(d.mudancas.map((_, n) => item(n)).join()).not.toContain(codigoDePosse);
   });
-  it("número novo: DDI e DDD, diferente do atual; motivo com 5 letras", () => {
-    expect(lerTelefoneNovo("+55 (00) 00000-0199", "***0101")).toEqual({ ok: true, telefone: "5500000000199" });
-    expect(lerTelefoneNovo("999", "***0101").ok).toBe(false);
-    expect(lerTelefoneNovo("5500000000101", "5500000000101").ok).toBe(false);
-    expect([erroJustificativa("  ok "), erroJustificativa("Trocou")]).toEqual(["Escreva o motivo (mínimo de 5 caracteres).", null]);
+  it("número com DDI e DDD, inclusive o atual, para só verificar; motivo com 5 letras", () => {
+    expect(lerTelefoneNovo("+55 (00) 00000-0199")).toEqual({ ok: true, telefone: "5500000000199" });
+    expect(lerTelefoneNovo("999").ok).toBe(false);
+        expect([erroJustificativa("  ok "), erroJustificativa("Trocou")]).toEqual(["Escreva o motivo (mínimo de 5 caracteres).", null]);
   });
   it("cada pedido abre com os seus campos", () => {
     const pessoa = { id: uuid(101), nome: "Pessoa Exemplo Um" };
@@ -193,7 +192,7 @@ describe("Usuários · dois operadores", () => {
       renderToStaticMarkup(h(PedirMudancaModal, { pedido, orgId: ORG, offline: false, onClose: nada, onPedida: nada }));
     expect(modal(null)).toBe("");
     const troca = modal({ tipo: "telefone", pessoa, telefoneAtual: "5500000000101" });
-    expect(troca).toContain("Pedir troca de número");
+    expect(troca).toContain("Verificar ou trocar número");
     expect(troca).toContain("***0101");
     expect(troca).not.toContain("5500000000101");
     expect(modal({ tipo: "nivel4", pessoa, papeis: d.papeis.slice(0, 1) as never })).toContain("Diretoria");

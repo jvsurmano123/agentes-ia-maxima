@@ -5,18 +5,20 @@
 import { InMemoryChannelDriver, InMemoryMessageQueue } from "@maxima/channel-whatsapp";
 import {
   AgendamentoResponseSchema,
+  ExecutarAgendamentoResponseSchema,
   PreviaAgendamentoResponseSchema,
   ROTINA_COBRANCA_PLANO_ACAO,
   SimularAgendamentoResponseSchema,
 } from "@maxima/shared-types";
 import { ToolRegistry } from "@maxima/tool-registry";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import { createApp } from "../app.js";
 import { createTestConfig } from "../config.js";
 import { criarPlano, listarPlanos } from "../metodologia/index.js";
 import { createMaximaRuntime } from "../runtime.js";
 import { criarTickHandler, ROTA_TICK } from "../scheduler/tick.js";
-import { novoStore } from "./autorizacao-harness.js";
+import { criarOperador, novoStore } from "./autorizacao-harness.js";
 
 const SEGREDO = "segredo-do-agendador-de-teste";
 const SESSAO = "sessao-cobranca";
@@ -27,6 +29,7 @@ const ACOES_DA_PRIMEIRA = 7;
 const ACOES_POR_MENSAGEM = 5;
 const doisDigitos = (n: number) => String(n).padStart(2, "0");
 const pessoas = Array.from({ length: TOTAL }, (_, i) => ({ nome: `Pessoa${doisDigitos(i + 1)}`, telefone: `55659000002${doisDigitos(i)}` }));
+const ListaSchema = z.object({ agendamentos: z.array(AgendamentoResponseSchema) });
 /** Telefone escrito dentro do texto de uma ação. */
 const TELEFONE_NO_TEXTO = "65999990000";
 
@@ -38,8 +41,13 @@ async function montar() {
   const now = () => relogio;
   const store = novoStore();
   const { id: org } = await store.createOrganizacao({ slug: "fazenda-cobranca", nome: "Fazenda Cobrança", tipo: "cliente" });
-  await store.registrarSessaoWaha(org, { sessionName: SESSAO, riskProfile: "farm" });
-  for (const { nome, telefone } of pessoas) await store.createUsuario(org, { nome, telefoneWhatsapp: telefone });
+  // O privado sai sempre pelo Número da Máxima, que é da Organização interna.
+  const interna = await store.createOrganizacao({ slug: "equipe", nome: "Equipe", tipo: "interna" });
+  await store.registrarSessaoWaha(interna.id, { sessionName: SESSAO, riskProfile: "internal" });
+  const operador = await criarOperador(store, interna.id, 4, { [org]: 4 });
+  const usuarios: string[] = [];
+  for (const { nome, telefone } of pessoas) usuarios.push((await store.createUsuario(org, { nome, telefoneWhatsapp: telefone })).id);
+  await store.envios.definirConfiguracaoEnvio(org, { modo: "aplicar" }, operador.id);
   await criarPlano(
     store,
     org,
@@ -49,7 +57,7 @@ async function montar() {
       acoes: pessoas.flatMap(({ nome }, i) =>
         Array.from({ length: i === 0 ? ACOES_DA_PRIMEIRA : 1 }, (_, n) => ({
           oQue: `Tarefa ${doisDigitos(i + 1)}-${n + 1}, dúvidas no ${TELEFONE_NO_TEXTO}`,
-          quem: { nome },
+          quem: { nome, usuarioId: usuarios[i]! },
           quando: "2099-12-17",
           prioridade: "media" as const,
         })),
@@ -59,7 +67,7 @@ async function montar() {
     now(),
   );
   const config = createTestConfig({ cronTickMs: 0, rotinasModo: "real" });
-  const driver = new InMemoryChannelDriver({ sessions: { [SESSAO]: "farm" } });
+  const driver = new InMemoryChannelDriver({ sessions: { [SESSAO]: "internal" } });
   const runtime = await createMaximaRuntime({
     config,
     store,
@@ -69,13 +77,12 @@ async function montar() {
     enableMemory: false,
     enableObservability: false,
     env: {},
-    porteiroDasRotinas: { aplicando: () => true },
   });
   const app = createApp(runtime, { now });
-  const pedir = async (metodo: string, caminho: string, corpo?: unknown) => {
+  const pedir = async (metodo: string, caminho: string, corpo?: unknown, login: string | null = operador.login) => {
     const res = await app.request(`/api/admin/organizacoes/${org}/agendamentos${caminho}`, {
       method: metodo,
-      headers: { authorization: "Bearer test-admin-token", "content-type": "application/json" },
+      headers: { authorization: "Bearer test-admin-token", "content-type": "application/json", ...(login ? { "x-operator-id": login } : {}) },
       ...(corpo !== undefined ? { body: JSON.stringify(corpo) } : {}),
     });
     return { status: res.status, cache: res.headers.get("cache-control"), texto: await res.text() };
@@ -93,6 +100,7 @@ async function montar() {
     store,
     org,
     ensaiar: (acao: "previa" | "simular" | "executar", versao = rotina.versao) => pedir("POST", `/${rotina.id}/${acao}`, acao === "executar" ? { versao } : undefined),
+    executarSemOperador: () => pedir("POST", `/${rotina.id}/executar`, { versao: rotina.versao }, null),
     /** Libera a rotina no modo pedido e dispara o agendador na hora marcada. */
     dispararNaHora: async (modoEnvio: "real" | "simulacao") => {
       expect((await pedir("PUT", `/${rotina.id}/modo-envio`, { modoEnvio, versao: rotina.versao })).status).toBe(200);
@@ -100,6 +108,17 @@ async function montar() {
       const res = await tick(new Request(`https://max.test${ROTA_TICK}`, { headers: { authorization: `Bearer ${SEGREDO}` } }));
       return (await res.json()) as Record<string, unknown>;
     },
+    avancar: (hora: string) => void (relogio = as(hora)),
+    /** O provedor recusa (`401`) ou não responde a quem estiver na lista. */
+    comFalha: (falhas: Record<string, "recusa" | "sem_resposta">) => {
+      const enviar = driver.sendMessage.bind(driver);
+      vi.spyOn(driver, "sendMessage").mockImplementation(async (m) => {
+        const falha = Object.entries(falhas).find(([telefone]) => m.chatId.startsWith(telefone))?.[1];
+        if (falha) throw Object.assign(new Error("falha do provedor"), falha === "recusa" ? { status: 401 } : {});
+        return enviar(m);
+      });
+    },
+    naLista: async () => ListaSchema.parse(JSON.parse((await pedir("GET", "")).texto)).agendamentos.find((a) => a.id === rotina.id)!,
     enviadas: () => driver.getSentMessages(),
     /** Ações com cobrança registrada no plano. */
     cobradas: async () =>
@@ -173,33 +192,72 @@ describe("rotina de cobrança pelo Admin e pelo agendador", () => {
     expect(await t.cobradas()).toEqual(listadas);
   });
 
-  it("grupo com número que não atende a Organização: só quem seria cobrado nele fica sem, na prévia e no envio", async () => {
+  it("pessoa em grupo da Organização, mesmo de número que não a atende: recebe no privado, na prévia e no envio", async () => {
     const outra = await t.store.createOrganizacao({ slug: "outra", nome: "Outra", tipo: "cliente" });
     await t.store.registrarSessaoWaha(outra.id, { sessionName: "numero-b", riskProfile: "farm" });
     const grupo = await t.store.registrarGrupoWhatsapp(t.org, { wahaGroupId: "1203630001@g.us", nome: "Grupo do Retiro", sessionId: "numero-b", todasAreas: true });
-    const [semNumero, ...outras] = pessoas;
-    await t.store.substituirParticipantesGrupo(t.org, grupo.id, [
-      { participante: `${semNumero!.telefone}@s.whatsapp.net`, telefone: semNumero!.telefone, nome: semNumero!.nome },
-    ]);
-    const aviso = expect.stringMatching(/Pessoa01.*Grupo do Retiro/);
+    const primeira = pessoas[0]!;
+    await t.store.substituirParticipantesGrupo(t.org, grupo.id, [{ participante: `${primeira.telefone}@s.whatsapp.net`, telefone: primeira.telefone, nome: primeira.nome }]);
 
     const previa = PreviaAgendamentoResponseSchema.parse(JSON.parse((await t.ensaiar("previa")).texto));
-    expect(previa).toMatchObject({ ok: true, avisos: [aviso] });
-    expect(previa.mensagens.length).toBeGreaterThan(0);
-    expect(previa.mensagens.some((m) => m.texto.includes("Tarefa 01-"))).toBe(false);
+    expect(previa.mensagens.some((m) => m.texto.includes("Tarefa 01-"))).toBe(true);
+    expect(previa.mensagens.every((m) => m.canal === "privado")).toBe(true);
     await nadaAconteceu();
 
     const r = await t.ensaiar("executar", previa.versao);
     expect(r.status).toBe(200);
-    expect(r.texto).toContain("Grupo do Retiro");
-    expect(r.texto).not.toContain("numero-b");
-    expect(t.enviadas().map((m) => m.chatId.split("@")[0]).sort()).toEqual(outras.map((p) => p.telefone).sort());
-    const dela = (await listarPlanos(t.store, t.org)).flatMap((p) => p.acoes).filter((a) => a.quem.nome === semNumero!.nome).flatMap((a) => a.cobrancas);
-    expect(new Set(dela.map((c) => c.resultado))).toEqual(new Set(["falhou"]));
+    expect(r.texto).not.toContain("Grupo do Retiro");
+    expect(t.enviadas().map((m) => m.chatId.split("@")[0]).sort()).toEqual(pessoas.map((p) => p.telefone).sort());
   });
 
   it("controle: o limite é da execução automática; o clique em executar cobra todos", async () => {
     expect((await t.ensaiar("executar")).status).toBe(200);
     expect(t.enviadas()).toHaveLength(TOTAL);
+    const [execucao] = await t.eventos("agendamento.execucao_manual");
+    expect(execucao).toMatchObject({ ok: true, mensagens: TOTAL });
+  });
+
+  const PARCIAL = { [pessoas[1]!.telefone]: "recusa", [pessoas[2]!.telefone]: "sem_resposta" } as const;
+
+  it("agendador com parte das mensagens sem sair: conta como falha e aparece na lista de Rotinas", async () => {
+    t.comFalha(PARCIAL);
+    expect(await t.dispararNaHora("real")).toMatchObject({ ok: false, devidas: 1, executadas: 0, falhas: 1 });
+    const contagens = { enviadas: LIMITE - 2, falhas: 1, incertas: 1, adiadas: TOTAL - LIMITE, excecoes: 0 };
+    expect(await t.eventos("cron.execucao")).toMatchObject([{ ok: false, ...contagens }]);
+    expect((await t.naLista()).ultimaOcorrencia).toEqual({ em: as("09:00").toISOString(), origem: "automatica", situacao: "com_falhas", motivo: null, contagens });
+  });
+
+  it("clique com parte das mensagens sem sair: a resposta traz as contagens e não diz que deu certo", async () => {
+    t.comFalha(PARCIAL);
+    const r = ExecutarAgendamentoResponseSchema.parse(JSON.parse((await t.ensaiar("executar")).texto));
+    const contagens = { enviadas: TOTAL - 2, falhas: 1, incertas: 1, adiadas: 0, excecoes: 0 };
+    expect(r).toMatchObject({ ok: false, contagens, texto: expect.stringContaining("1 mensagem(ns) sem confirmação") });
+    expect(r.erro).toBeUndefined();
+    expect(await t.eventos("agendamento.execucao_manual")).toMatchObject([{ ok: false, ...contagens }]);
+    expect((await t.naLista()).ultimaOcorrencia).toMatchObject({ origem: "manual", situacao: "com_falhas" });
+  });
+
+  it("segundo clique no mesmo dia: diz o que já foi cobrado e não repete", async () => {
+    t.comFalha({ [pessoas[2]!.telefone]: "sem_resposta" });
+    await t.ensaiar("executar");
+    t.avancar("10:00");
+    const antes = t.enviadas().length;
+    const r = ExecutarAgendamentoResponseSchema.parse(JSON.parse((await t.ensaiar("executar")).texto));
+    // As duas ações que não couberam na primeira mensagem saem agora: o texto conta o envio novo.
+    expect(t.enviadas()).toHaveLength(antes + 1);
+    expect(r).toMatchObject({ ok: true, contagens: { enviadas: 1 } });
+    t.avancar("11:00");
+    const terceiro = ExecutarAgendamentoResponseSchema.parse(JSON.parse((await t.ensaiar("executar")).texto));
+    expect(terceiro).toMatchObject({ ok: true, contagens: { enviadas: 0 } });
+    expect(terceiro.texto).toContain("hoje já foi cobrado: 12 aceitas, 1 sem confirmação. Não se repete hoje.");
+    expect(terceiro.texto).not.toContain("nenhuma ação");
+    expect(t.enviadas()).toHaveLength(antes + 1);
+  });
+
+  it("executar sem operador identificado é recusado e nada sai", async () => {
+    const r = await t.executarSemOperador();
+    expect(r.status).toBe(403);
+    expect(r.texto).toContain("operador identificado");
+    await nadaAconteceu();
   });
 });

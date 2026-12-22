@@ -1,7 +1,7 @@
 /**
  * Plano de Ação (ACT do PDCA): quem, o quê, quando e prioridade — com evidências e cobranças.
  *
- * Persistência por eventos no audit log (append-only, ADR-0008: sem tabela de negócio).
+ * O retrato fica em eventos no audit log (append-only); prova, pedido, cobrança e código ficam em `store.acoes`.
  * Cada evento `plano_acao.evento` carrega o delta (`tipo`, `acaoId`, `detalhe`) E o
  * retrato completo do plano após o evento (`plano`, `versao`). Quem lê o último retrato e
  * grava o próximo, com a Organização travada, é `store.acoes`.
@@ -20,6 +20,7 @@ import {
   situacaoAcao,
   type AcaoPlano,
   type NovoPlanoAcao,
+  type PlanoAcao,
   type ResponsavelAcao,
   type StatusAcao,
 } from "@maxima/shared-types";
@@ -91,8 +92,10 @@ export async function criarPlano(
   novo: NovoPlanoAcao,
   autor: AutorEvento,
   agora: Date = new Date(),
+  /** Quem criou disse de quem é cada ação: o homônimo que existir ou surgir depois não tira o dono. */
+  { confirmarDonos = false }: { confirmarDonos?: boolean } = {},
 ): Promise<PlanoAcaoVersionado> {
-  const plano = {
+  const plano: PlanoAcao = {
     id: randomUUID(),
     organizationId,
     titulo: novo.titulo,
@@ -104,7 +107,13 @@ export async function criarPlano(
     criadoEm: agora.toISOString(),
     acoes: novo.acoes.map((a, i) => ({ ...a, id: `A${i + 1}`, status: "aberta" as const, evidencias: [], cobrancas: [] })),
   };
-  return store.acoes.mutar(organizationId, { autor, agora, planoIds: [plano.id] }, (e) => e.gravarPlano(plano, { tipo: "plano_criado" }));
+  return store.acoes.mutar(organizationId, { autor, agora, planoIds: [plano.id] }, (e) => {
+    const gravado = e.gravarPlano(plano, { tipo: "plano_criado" });
+    for (const { id: acaoId, quem } of confirmarDonos ? gravado.acoes : []) {
+      if (quem.usuarioId && autor.userId) e.confirmarDono({ planoId: plano.id, acaoId }, quem.usuarioId, autor.userId);
+    }
+    return gravado;
+  });
 }
 
 export interface AtualizacaoAcao {
@@ -113,13 +122,13 @@ export interface AtualizacaoAcao {
   quando?: string;
   /** Novo responsável (férias, saída, mudança de função) — já completado pelo organograma/cadastro. */
   quem?: ResponsavelAcao;
-  /** Evidência entregue (foto, áudio, GPS, documento — descreva o que comprova). */
+  /** Uma linha sobre a prova já conferida em `store.acoes`. Nunca escrita pelo modelo. */
   evidencia?: string;
   observacao?: string;
 }
 
 function mesmaPessoa(a: ResponsavelAcao, b: ResponsavelAcao): boolean {
-  if (a.usuarioId && b.usuarioId) return a.usuarioId === b.usuarioId;
+  if (a.usuarioId || b.usuarioId) return a.usuarioId === b.usuarioId;
   return a.nome.trim().toLowerCase() === b.nome.trim().toLowerCase();
 }
 

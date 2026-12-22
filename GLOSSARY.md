@@ -77,12 +77,28 @@ Qualquer operação com efeito financeiro, fiscal ou contratual definitivo (como
 _Avoid_: Execução direta, ação crítica vaga
 
 **Aprovação Humana**:
-O aceite explícito e auditável de uma pessoa com **Nível de Permissão** autorizado, obrigatório para liberar uma **Ação Irreversível** ou resolver um **Pedido de Liberação** — realizado 100% no privado do WhatsApp, sem tela externa para o usuário.
+O aceite explícito e auditável de uma pessoa com **Nível de Permissão** autorizado, obrigatório para liberar uma **Ação Irreversível** ou resolver um **Pedido de Liberação**. Acontece no privado do WhatsApp quando a **Chave da Liberação** está ligada; desligada, a equipe Máxima decide no **Painel Admin Interno**.
 _Avoid_: OK informal, confirmação implícita, aprovação por link externo
 
 **Pedido de Liberação**:
-A trava automática acionada quando uma **Ação Irreversível**, **Ferramenta Determinística** ou auditoria independente exige revisão e **Aprovação Humana**. Para o usuário, acontece 100% no privado do WhatsApp (mensagem ao responsável autorizado com código do pedido, opção de ver o PDF "Detalhes do pedido" e confirmação em 2 passos; silêncio nunca libera). É também o termo dos POPs, das instruções dos agentes e dos nomes de arquivo, porque a resposta do modelo repete o que lê. O termo legado *Tela Vermelha* fica restrito a identificadores internos do código e ao título de seção de POP personalizado antigo, que o validador ainda aceita.
+A trava automática acionada quando uma **Ação Irreversível**, **Ferramenta Determinística** ou auditoria independente exige revisão e **Aprovação Humana**. Para o usuário, acontece 100% no privado do WhatsApp (mensagem ao responsável com o **Código do Pedido**, opção de ver o PDF "Detalhes do pedido" e confirmação em 2 passos, `LIBERA` e depois `SIM`; silêncio nunca libera). É também o termo dos POPs, das instruções dos agentes e dos nomes de arquivo, porque a resposta do modelo repete o que lê. O termo legado *Tela Vermelha* fica restrito a identificadores internos do código e ao título de seção de POP personalizado antigo, que o validador ainda aceita.
 _Avoid_: Tela Vermelha (em qualquer texto), erro genérico, alerta comum, página de aprovação
+
+**Chave da Liberação**:
+A configuração por **Organização** que diz quem decide os **Pedidos de Liberação**: ligada, o responsável, pelo WhatsApp; desligada, como nasce, a equipe Máxima, pelo **Painel Admin Interno**. Nunca os dois.
+_Avoid_: Modo de aprovação, flag
+
+**Código do Pedido**:
+Os 4 caracteres, como `K7Q2`, que identificam um **Pedido de Liberação** aberto na conversa. Acha o pedido, mas não autoriza ninguém.
+_Avoid_: Senha, token, PIN
+
+**Dupla Liberação**:
+A exigência de duas pessoas diferentes para um **Pedido de Liberação** acima do limite da **Organização** ou com valor ilegível. Entre fazenda e Máxima vale sempre, com uma pessoa de cada lado.
+_Avoid_: Aprovação em dobro, segunda via
+
+**Resultado Incerto**:
+A situação em que o sistema externo ou o WhatsApp não confirmou se a ação ou a mensagem saiu. Nunca é repetida sozinha; uma pessoa confere.
+_Avoid_: Erro, falha, pendente
 
 ## Equipes de Agentes
 
@@ -131,8 +147,16 @@ Um grupo de WhatsApp de uma **Organização** (e, se escolhida, de uma **Unidade
 _Avoid_: Grupo da fazenda, grupo do bot
 
 **Porteiro de Envio**:
-O ponto único pelo qual toda mensagem ativa do Max no WhatsApp (rotinas, **Cobrança Ativa**, alertas e avisos) passa para checar permissão, regras anti-transbordamento configuráveis por Organização e Agente (sem cota fixa por papel), horário permitido e registro na auditoria. O volume por pessoa é medido e gera alerta no Admin quando alguém silencia ou pede "parar"; o aviso e as respostas do **Pedido de Liberação** nunca são barrados por volume, horário ou pausa.
+O ponto único pelo qual toda mensagem ativa do Max no WhatsApp (rotinas, **Cobrança Ativa**, alertas e avisos) passa para checar destino, permissão, **Preferência de Envio** e horário da **Organização**, com registro na auditoria e sem cota fixa por papel. Dado sensível nunca vai a grupo. O volume por pessoa é medido e gera alerta no Admin; o aviso e as respostas do **Pedido de Liberação** nunca são barrados por volume, horário ou preferência.
 _Avoid_: Disparo direto, fila solta de rotina, cota fixa por papel
+
+**Preferência de Envio**:
+A escolha da pessoa sobre as mensagens que o Max manda por conta própria: `parar`, `pausar` (7 dias), `só à tarde` ou `voltar`. Não barra **Pedido de Liberação** nem resposta ao que ela perguntar.
+_Avoid_: Descadastro, opt-out, bloqueio
+
+**Mensagem Adiada**:
+A mensagem ativa que espera o horário permitido e é conferida de novo antes de sair, junto com as outras da mesma pessoa.
+_Avoid_: Mensagem agendada, fila
 
 ## Metodologia Máxima
 
@@ -168,8 +192,12 @@ O registro, por **Organização**, das suas **Metas** e tolerâncias, do seu **O
 _Avoid_: Cadastro da fazenda, memória do agente
 
 **Plano de Ação**:
-O conjunto de ações que fecha um desvio do **PDCA**, cada uma com quem (pessoa real do **Organograma**), o quê, quando, prioridade e a evidência que comprova a execução.
+O conjunto de ações que fecha um desvio do **PDCA**, cada uma com quem (pessoa real do **Organograma**), o quê, quando, prioridade e a **Prova da Ação** combinada. Cada ação tem um código fixo na **Organização**, como `A17`.
 _Avoid_: Tarefa solta, to-do, combinado verbal
+
+**Prova da Ação**:
+A foto, documento, áudio, número ou texto que comprova uma ação do **Plano de Ação**, ligado à mensagem original e à data dela. Prova duvidosa vai ao gestor; o Max nunca reprova sozinho.
+_Avoid_: Anexo, comprovante solto
 
 **Cobrança Ativa**:
 O acompanhamento em que a IA envia cada ação do **Plano de Ação** ao responsável e cobra no prazo e nos atrasos, escalando a quem está acima no **Organograma** quando a ação não anda.

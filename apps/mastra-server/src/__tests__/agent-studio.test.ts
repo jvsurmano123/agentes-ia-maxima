@@ -189,7 +189,7 @@ async function seed(store: InMemoryGovernanceStore): Promise<Fixture> {
     tipo: "rest_api",
     modo: "leitura",
     capabilities: ["maxsync_confinamento_tratos"],
-    config: rest("/tratos", { params: { curral: { type: "string" } } }),
+    config: rest("/tratos", { params: { curral: { type: "string" } }, camposDoModelo: ["curral"] }),
   });
   await store.createConcessao(agua.id, {
     agentId: CUSTOM_ID,
@@ -198,7 +198,7 @@ async function seed(store: InMemoryGovernanceStore): Promise<Fixture> {
     tipo: "rest_api",
     modo: "leitura",
     capabilities: ["maxsync_sanidade_leitura"],
-    config: rest("/sanidade", { params: { lote: { type: "string" } } }),
+    config: rest("/sanidade", { params: { lote: { type: "string" } }, camposDoModelo: ["lote"] }),
   });
   await store.createConcessao(agua.id, {
     agentId: "ponte-reposicao-pedido",
@@ -214,6 +214,7 @@ async function seed(store: InMemoryGovernanceStore): Promise<Fixture> {
       path: "/pedidos",
       acaoIrreversivel: "confirmacao_pedido_b2b",
       params: { toneladas: { type: "number", required: true }, produto: { type: "string" } },
+      camposDoModelo: ["produto"],
     },
   });
   return {
@@ -871,7 +872,7 @@ describe("Máxima Agent Studio", () => {
       expect(h.fetchCalls).toHaveLength(0);
     });
 
-    it("Tela Vermelha devolve telaVermelhaId e `decidir` aceita o corpo simplificado", async () => {
+    it("pedido de liberação devolve telaVermelhaId; `decidir` aceita o corpo simplificado e recusa quem não pode", async () => {
       const r = await simulate(h, { senderPhone: PHONES.vitor, text: "Quero repor o núcleo: confirmar o pré-pedido de 10 toneladas" });
       expect(r.status).toBe("aguardando_aprovacao");
       expect(r.telaVermelhaId).toBeTruthy();
@@ -879,19 +880,13 @@ describe("Máxima Agent Studio", () => {
       expect(h.fetchCalls.filter((c) => c.method === "POST")).toHaveLength(0);
 
       const url = orgPath(h.fx.aguaChapada, `/telas-vermelhas/${r.telaVermelhaId}/decidir`);
-      const primeira = await call<{ status: string; tela: { aprovacoes: Array<{ userId: string }> } }>(h, "POST", url, { decisao: "aprovada" });
-      expect(primeira.status).toBe(200);
-      expect(primeira.body.status).toBe("aguardando_aprovacoes");
-      expect(primeira.body.tela.aprovacoes[0]!.userId).toBe(h.fx.users.vitor);
-
-      const segunda = await call<{ status: string; workflowStatus: string }>(h, "POST", url, {
-        decisao: "aprovada",
-        aprovadorUserId: h.fx.users.marcelo,
-        justificativa: "Estoque confere.",
-      });
-      expect(segunda.status).toBe(200);
-      expect(segunda.body).toMatchObject({ status: "retomado", workflowStatus: "success" });
-      expect(h.fetchCalls.filter((c) => c.method === "POST")).toHaveLength(1);
+      // Pelo Admin só decide a Máxima: quem é da fazenda é recusado.
+      expect((await call(h, "POST", url, { decisao: "aprovada", aprovadorUserId: h.fx.users.vitor })).status).toBe(403);
+      // Sem aprovador informado, vale um operador da Máxima. Entre fazenda e Máxima, com a chave desligada, um lado só não decide.
+      expect((await call(h, "POST", url, { decisao: "aprovada" })).status).toBe(409);
+      const daMaxima = await call(h, "POST", url, { decisao: "aprovada", aprovadorUserId: h.fx.users.marcelo, justificativa: "Estoque confere." });
+      expect(daMaxima.status).toBe(409);
+      expect(h.fetchCalls.filter((c) => c.method === "POST")).toHaveLength(0);
     });
   });
 

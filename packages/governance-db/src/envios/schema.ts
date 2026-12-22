@@ -5,7 +5,7 @@
 import { sql } from "drizzle-orm";
 import { boolean, check, foreignKey, index, integer, jsonb, numeric, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 import { organizacoes, usuarios } from "../schema.js";
-import { CLASSES_ENVIO, DECISOES_ENVIO, ENTREGAS_ENVIO, MODOS_ENVIO, TIPOS_DESTINO_ENVIO, type ConteudoDoEnvio, type PessoaRef } from "./tipos.js";
+import { CLASSES_ENVIO, DECISOES_ENVIO, ENTREGAS_ENVIO, ESTADOS_RECIBO, MODOS_ENVIO, TIPOS_DESTINO_ENVIO, type ConteudoDoEnvio, type PessoaRef } from "./tipos.js";
 
 const tstz = (nome: string) => timestamp(nome, { withTimezone: true, mode: "date" });
 
@@ -108,5 +108,23 @@ export const preferenciasEnvio = pgTable(
   ],
 );
 
-export const tabelasEnvios = { enviosPorteiro, preferenciasEnvio };
-export const NOMES_ENVIOS = ["envios_porteiro", "preferencias_envio"] as const;
+/** Recibo que chegou antes do código da mensagem. A Organização é a dona da sessão, não a do envio. */
+export const recibosCanal = pgTable(
+  "recibos_canal",
+  {
+    organizationId: uuid("organization_id").notNull(),
+    sessao: text("sessao").notNull(),
+    providerMessageId: text("provider_message_id").notNull(),
+    estado: text("estado", { enum: ESTADOS_RECIBO }).notNull(),
+    em: tstz("em").notNull(),
+    recebidoEm: tstz("recebido_em").notNull(),
+  },
+  (t) => [
+    primaryKey({ name: "recibos_canal_pkey", columns: [t.organizationId, t.sessao, t.providerMessageId, t.estado] }),
+    foreignKey({ name: "recibos_canal_org_fk", columns: [t.organizationId], foreignColumns: [organizacoes.id] }).onDelete("cascade"),
+    check("recibos_canal_estado_check", sql`${t.estado} in ('entregue', 'lida', 'falhou')`),
+  ],
+);
+
+export const tabelasEnvios = { enviosPorteiro, preferenciasEnvio, recibosCanal };
+export const NOMES_ENVIOS = ["envios_porteiro", "preferencias_envio", "recibos_canal"] as const;

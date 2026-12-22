@@ -4,6 +4,7 @@ import { InMemoryGovernanceStore } from "@maxima/governance-db";
 import { describe, expect, it, vi } from "vitest";
 import { executarCobrancaPlanos } from "../metodologia/cobranca.js";
 import { acoesParaCobrar, atualizarAcao, criarPlano, listarPlanos, obterPlano, registrarCobrancas, PLANO_ACAO_EVENT_TYPE } from "../metodologia/plano-acao.js";
+import { portaDeTeste } from "./cobranca-porta.js";
 
 const AGORA = new Date("2026-12-18T12:00:00Z");
 const autor = { correlationId: "t", userId: null, agentId: null, nome: "Teste" };
@@ -11,11 +12,11 @@ const autor = { correlationId: "t", userId: null, agentId: null, nome: "Teste" }
 async function cenario() {
   const store = new InMemoryGovernanceStore({ vaultKey: randomBytes(32).toString("hex"), now: () => AGORA });
   const org = (await store.createOrganizacao({ slug: "sem-teto", nome: "Fazenda Teste", tipo: "cliente" })).id;
-  const criar = (titulo: string) =>
+  const criar = (titulo: string, quem: { nome: string; usuarioId?: string } = { nome: "Dudu" }) =>
     criarPlano(
       store,
       org,
-      { titulo, problema: "Desvio de teste", acoes: [{ oQue: "Lavar os bebedouros", quem: { nome: "Dudu" }, quando: "2026-12-18", prioridade: "alta" }] },
+      { titulo, problema: "Desvio de teste", acoes: [{ oQue: "Lavar os bebedouros", quem, quando: "2026-12-18", prioridade: "alta" }] },
       autor,
       AGORA,
     );
@@ -57,20 +58,29 @@ describe("planos sem teto de leitura", () => {
 
   it("sem conseguir gravar a cobrança, a mensagem não sai", async () => {
     const { store, org, criar } = await cenario();
-    await store.createUsuario(org, { nome: "Dudu", telefoneWhatsapp: "55000900000102" });
-    await criar("Plano novo");
-    vi.spyOn(store.acoes, "mutar").mockRejectedValue(new Error("banco fora do ar"));
+    const { id: usuarioId } = await store.createUsuario(org, { nome: "Dudu", telefoneWhatsapp: "55000900000102" });
+    await criar("Plano novo", { nome: "Dudu", usuarioId });
     let saiu = false;
-    const r = await executarCobrancaPlanos(
-      {
-        store,
-        send: async (_m, antesDeSair) => {
-          await antesDeSair();
-          saiu = true;
-        },
+    const porta = await portaDeTeste(store, {
+      agora: () => AGORA,
+      canal: () => {
+        saiu = true;
       },
-      { organizationId: org, correlationId: "t", userId: "00000000-0000-4000-8000-00000000c120", agentId: "fazenda-pdca-resultado", agora: AGORA, sessionId: "s" },
-    );
+    });
+    await store.envios.definirConfiguracaoEnvio(org, { modo: "aplicar" }, usuarioId);
+    const cobrar = () =>
+      executarCobrancaPlanos(
+        { store, porteiro: porta.porteiro },
+        {
+          organizationId: org, correlationId: "t", userId: "00000000-0000-4000-8000-00000000c120", agentId: "fazenda-pdca-resultado",
+          agora: AGORA, sessionId: "s", origem: "cobranca:teste",
+        },
+      );
+    const banco = vi.spyOn(store.acoes, "reservarCobranca").mockRejectedValue(new Error("banco fora do ar"));
+    const r = await cobrar();
     expect([saiu, r.mensagens, r.falhas.length]).toEqual([false, 0, 1]);
+    banco.mockRestore();
+    await cobrar();
+    expect(saiu).toBe(true);
   });
 });

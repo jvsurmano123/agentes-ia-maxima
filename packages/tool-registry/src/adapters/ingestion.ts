@@ -933,7 +933,7 @@ const FACTORIES: Record<IngestionToolId, () => AnyTool> = {
   [INGESTION_TOOL_IDS.MIDIA_CAMPO]: createPrepararMidiaCampoTool,
 };
 
-const IngestionGrantConfigSchema = z.object({
+export const IngestionGrantConfigSchema = z.object({
   tools: z.array(z.enum([INGESTION_TOOL_IDS.XML_NFE, INGESTION_TOOL_IDS.EXTRATO_CSV_OFX, INGESTION_TOOL_IDS.MIDIA_CAMPO])).optional(),
 });
 

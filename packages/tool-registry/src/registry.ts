@@ -13,7 +13,7 @@ import { z } from "zod";
 import { createIngestionTools } from "./adapters/ingestion.js";
 import { createPluggyTools, type PluggyClient } from "./adapters/pluggy.js";
 import { buildAuthMaterial, createRestToolFromGrant, RestAuthSchema } from "./adapters/rest-generic.js";
-import { comEscopoDoServidor, EscopoDaConcessaoSchema } from "./escopo-servidor.js";
+import { comEscopoDoServidor, EscopoDaConcessaoSchema, type CodigoDeRecusa } from "./escopo-servidor.js";
 import { withHitlGuard } from "./hitl.js";
 import { fingerprintDefinition, McpClientPool } from "./mcp-pool.js";
 import {
@@ -87,9 +87,18 @@ export interface ToolRegistryOptions {
   now?: () => Date;
   /** Injeta o cliente Pluggy (testes / SDK próprio). */
   pluggyClientFactory?: (args: { grant: ConcessaoFerramenta; secrets: Record<string, string> }) => PluggyClient;
+  /** Chamado a cada recusa por escopo, antes de responder ao modelo. Leva o código, nunca o conteúdo da chamada. */
+  aoRecusar?: (recusa: RecusaDaConcessao) => void | Promise<void>;
 }
 
-const McpGrantConfigSchema = z.object({
+export interface RecusaDaConcessao {
+  organizationId: string;
+  concessaoId: string;
+  toolId: string;
+  code: CodigoDeRecusa;
+}
+
+export const McpGrantConfigSchema = z.object({
   auth: RestAuthSchema.default({ tipo: "none" }),
   headersFromSecrets: z.record(z.string(), z.string()).default({}),
   envFromSecrets: z.record(z.string(), z.string()).default({}),
@@ -182,6 +191,7 @@ export class ToolRegistry {
   private readonly hitlVerifier: HitlApprovalVerifier | undefined;
   private readonly now: () => Date;
   private readonly pluggyClientFactory: ToolRegistryOptions["pluggyClientFactory"];
+  private readonly aoRecusar: ToolRegistryOptions["aoRecusar"];
   /** Tokens HITL já consumidos — garante uso único entre resoluções. */
   private readonly consumedTokens = new Set<string>();
 
@@ -191,6 +201,7 @@ export class ToolRegistry {
     this.hitlVerifier = options.hitlVerifier;
     this.now = options.now ?? (() => new Date());
     this.pluggyClientFactory = options.pluggyClientFactory;
+    this.aoRecusar = options.aoRecusar;
   }
 
   /** Libera recursos próprios (pool MCP criado internamente). */
@@ -458,6 +469,7 @@ export class ToolRegistry {
           hitl,
           now: this.now,
           ...(this.fetchImpl ? { fetch: this.fetchImpl } : {}),
+          ...(this.aoRecusar ? { aoRecusar: this.aoRecusar } : {}),
         });
       case "ingestion_pipeline":
         return createIngestionTools({ grant });
@@ -622,7 +634,13 @@ export class ToolRegistry {
             { toolId, toolKey: grant.toolKey, acaoIrreversivel: acao, descricaoAcao: `${grant.nome}: ${rawName}` },
             hitl,
           );
-      result.tools[toolId] = comEscopoDoServidor(finalTool, { grant, escopo: config, recurso: rawName, nomesFixos: [...Object.keys(config.headersFromSecrets), ...Object.keys(config.envFromSecrets)] });
+      result.tools[toolId] = comEscopoDoServidor(finalTool, {
+        grant,
+        escopo: config,
+        recurso: rawName,
+        nomesFixos: [...Object.keys(config.headersFromSecrets), ...Object.keys(config.envFromSecrets)],
+        aoRecusar: (code) => this.aoRecusar?.({ organizationId: grant.organizationId, concessaoId: grant.id, toolId, code }),
+      });
       result.meta[toolId] = {
         toolId,
         grantId: grant.id,

@@ -87,7 +87,7 @@ const fakeLookup: LookupLike = async (host) => {
 const enviadasPeloProvedor = (h: Harness) => (h.runtime.driver as InMemoryChannelDriver).getSentMessages();
 
 async function createHarness(opts: HarnessOptions = {}): Promise<Harness> {
-  const store = opts.store ?? new InMemoryGovernanceStore({ vaultKey: randomBytes(32).toString("hex") });
+  const store = opts.store ?? new InMemoryGovernanceStore({ vaultKey: randomBytes(32).toString("hex"), cadastroInicial: true });
   const config = createTestConfig({ cronTickMs: 0, ...(opts.config ?? {}) });
   const queue = new InMemoryMessageQueue();
   const runtime = await createMaximaRuntime({
@@ -397,7 +397,7 @@ describe("API de Administração completa", () => {
 
     // C3: "Executar agora" na rotina bloqueada, sem MAXIMA_ROTINAS_MODO, envia uma vez.
     const enviadas = enviadasPeloProvedor(h).length;
-    const exec = await call(h, "POST", org(h.orgs.agua, `/agendamentos/${ag.id}/executar`), { versao: AgendamentoResponseSchema.parse(upd.body).versao });
+    const exec = await call(h, "POST", org(h.orgs.agua, `/agendamentos/${ag.id}/executar`), { versao: AgendamentoResponseSchema.parse(upd.body).versao }, await loginDoOperador(h));
     expect(exec.status).toBe(200);
     expect(enviadasPeloProvedor(h).length - enviadas).toBe(1);
     const out = ExecutarAgendamentoResponseSchema.parse(exec.body);
@@ -408,7 +408,7 @@ describe("API de Administração completa", () => {
     expect(audit[0]!.payload).toMatchObject({ agendamentoId: ag.id, ok: true });
 
     expect(await call(h, "DELETE", org(h.orgs.agua, `/agendamentos/${ag.id}`))).toEqual({ status: 200, body: { ok: true } });
-    expect((await call(h, "POST", org(h.orgs.agua, `/agendamentos/${ag.id}/executar`))).status).toBe(404);
+    expect((await call(h, "POST", org(h.orgs.agua, `/agendamentos/${ag.id}/executar`), undefined, await loginDoOperador(h))).status).toBe(404);
     expect((await call(h, "DELETE", org(h.orgs.agua, `/agendamentos/${ag.id}`))).status).toBe(404);
   });
 
@@ -561,6 +561,16 @@ describe("Trava geral das rotinas (SAA-212)", () => {
   );
 });
 
+/** "Executar agora" exige um operador da equipe de Nível 4 identificado: aqui, o Renan da semente. */
+async function loginDoOperador(h: Harness): Promise<string> {
+  const login = "33333333-3333-4333-8333-333333333333";
+  const renan = (await h.store.listUsuarios(h.orgs.maxima)).find((x) => x.nome.startsWith("Renan"))!;
+  await h.store.updateUsuario(h.orgs.maxima, renan.id, { authUserId: login });
+  const carteira = (await h.store.listCarteirasDaOrg(h.orgs.maxima)).find((c) => c.usuarioId === renan.id && c.targetOrganizationId === h.orgs.agua)!;
+  await h.store.updateCarteira(h.orgs.maxima, carteira.id, 4);
+  return login;
+}
+
 const versaoDe = async (h: Harness, id: string): Promise<string> =>
   ((await call(h, "GET", org(h.orgs.agua, "/agendamentos"))).body as { agendamentos: Array<{ id: string; versao: string }> }).agendamentos.find((a) => a.id === id)!.versao;
 
@@ -574,7 +584,7 @@ describe("Rotina com falha de LLM", () => {
     try {
       const ag = (await h.store.listAgendamentos(h.orgs.agua))[0]!;
       const versao = await versaoDe(h, ag.id);
-      const res = await call(h, "POST", org(h.orgs.agua, `/agendamentos/${ag.id}/executar`), { versao });
+      const res = await call(h, "POST", org(h.orgs.agua, `/agendamentos/${ag.id}/executar`), { versao }, await loginDoOperador(h));
       expect(res.status).toBe(200);
       const out = ExecutarAgendamentoResponseSchema.parse(res.body);
       expect(out.ok).toBe(false);
@@ -741,6 +751,7 @@ describe("SAA-100 · Nível 4 nas escritas de usuários, papéis, concessões e 
     h.setFetch(async () => new Response("{}", { status: 200 }));
     const config = {
       auth: {
+        tipo: "oauth2",
         authorizationEndpoint: "https://auth.maxima.example/authorize",
         tokenEndpoint: "https://auth.maxima.example/token",
         clientId: "cid-saa100",

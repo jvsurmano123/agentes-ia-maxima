@@ -37,10 +37,22 @@ export const mesmaPessoa = (a: RefPessoa, b: RefPessoa): boolean =>
 // ---- Código ----------------------------------------------------------------
 const ALFABETO = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
 const sortear = (n: number): string => Array.from({ length: n }, () => ALFABETO[randomInt(ALFABETO.length)]).join("");
+/** Só letras, só números, ação (`A234`) ou pedido ao gestor (`P234`): a leitura da conversa não os toma por código. */
+const CONFUNDE = /^(?:\D+|\d+|[AP]\d+)$/;
 /** Código do pedido: 4 caracteres. */
-export const gerarCodigo = (): string => sortear(4);
-/** Código de posse: 6 caracteres, para nunca ser confundido com o de um pedido. */
-export const gerarCodigoDePosse = (): string => sortear(6);
+export function gerarCodigo(): string {
+  for (;;) {
+    const codigo = sortear(4);
+    if (!CONFUNDE.test(codigo)) return codigo;
+  }
+}
+/** Código de posse: 6 caracteres, com letra e número, para não ser confundido com o de um pedido nem com uma palavra. */
+export function gerarCodigoDePosse(): string {
+  for (;;) {
+    const codigo = sortear(6);
+    if (/\d/.test(codigo) && /\D/.test(codigo)) return codigo;
+  }
+}
 export const normalizarCodigo = (codigo: string): string => codigo.trim().toUpperCase();
 
 // ---- Conteúdo --------------------------------------------------------------
@@ -64,7 +76,7 @@ export const comoJson = (payload: unknown): unknown => JSON.parse(JSON.stringify
 // ---- Valor -----------------------------------------------------------------
 /**
  * Valor em reais do payload, em centavos inteiros e sem ponto flutuante. Só aceita número com até 2 casas:
- * ausente, texto, negativo ou fração de centavo é `ilegivel`, que pede 2 pessoas.
+ * ausente, texto, zero, negativo ou fração de centavo é `ilegivel`, que pede 2 pessoas.
  */
 export function lerValorCentavos(payload: unknown, campo: string | null): Valor {
   const ilegivel: Valor = { situacao: "ilegivel", centavos: null };
@@ -74,7 +86,7 @@ export function lerValorCentavos(payload: unknown, campo: string | null): Valor 
     if (atual === null || typeof atual !== "object" || !Object.hasOwn(atual, parte)) return ilegivel;
     atual = (atual as Record<string, unknown>)[parte];
   }
-  if (typeof atual !== "number") return ilegivel;
+  if (typeof atual !== "number" || atual === 0) return ilegivel;
   const partes = /^(\d+)(?:\.(\d{1,2}))?$/.exec(String(atual));
   if (!partes) return ilegivel;
   const centavos = Number(partes[1]) * 100 + Number((partes[2] ?? "").padEnd(2, "0"));
@@ -100,9 +112,9 @@ export function liberacoesExigidas(valor: Valor, b2b: boolean, limiteCentavos: n
 export const ehB2b = (p: Pick<Pedido, "motivo" | "acaoIrreversivel">): boolean =>
   p.motivo === "dupla_aprovacao_b2b" || p.acaoIrreversivel === "confirmacao_pedido_b2b";
 
-/** Discordância do auditor em ação irreversível: liberada pela Máxima, ainda falta o cliente. */
-export const faltaOCliente = (p: Pick<Pedido, "fase" | "acaoIrreversivel">): boolean =>
-  p.fase === "auditor" && p.acaoIrreversivel !== null;
+/** Discordância do auditor num pedido que age, com ação irreversível ou ferramenta: liberada pela Máxima, ainda falta o cliente. */
+export const faltaOCliente = (p: Pick<Pedido, "fase" | "acaoIrreversivel" | "ferramenta">): boolean =>
+  p.fase === "auditor" && (p.acaoIrreversivel !== null || p.ferramenta !== null);
 
 // ---- Quem decide -------------------------------------------------------------
 /** Uma forma por número: celular do Brasil sempre com o 9º dígito. */
@@ -213,6 +225,16 @@ export function limparMotivo(texto: string): string {
 }
 
 // ---- Entrada -----------------------------------------------------------------------
+export function validarResponsaveis(responsaveis: readonly Responsavel[]): void {
+  for (const r of responsaveis) {
+    assertUuid(r.organizationId, "responsavel.organizationId");
+    assertUuid(r.usuarioId, "responsavel.usuarioId");
+    if (![2, 3, 4].includes(r.nivelMinimo) || !["auditor", "cliente"].includes(r.fase)) {
+      throw new GovernanceError("ENTRADA_INVALIDA", "Responsável exige fase e nível mínimo entre 2 e 4.");
+    }
+  }
+}
+
 export function validarNovoPedido(n: NovoPedido): void {
   assertTexto(n.workflowRunId, "workflowRunId");
   assertTexto(n.agentId, "agentId", 2);
@@ -229,13 +251,7 @@ export function validarNovoPedido(n: NovoPedido): void {
     assertUuid(n.solicitante.organizationId, "solicitante.organizationId");
     assertUuid(n.solicitante.usuarioId, "solicitante.usuarioId");
   }
-  for (const r of n.responsaveis) {
-    assertUuid(r.organizationId, "responsavel.organizationId");
-    assertUuid(r.usuarioId, "responsavel.usuarioId");
-    if (![2, 3, 4].includes(r.nivelMinimo) || !["auditor", "cliente"].includes(r.fase)) {
-      throw new GovernanceError("ENTRADA_INVALIDA", "Responsável exige fase e nível mínimo entre 2 e 4.");
-    }
-  }
+  validarResponsaveis(n.responsaveis);
   for (const v of Object.values(n.apresentacao)) {
     if (typeof v !== "string" || v.length > 500) {
       throw new GovernanceError("ENTRADA_INVALIDA", "Cada campo da apresentação é um texto de até 500 caracteres.");
