@@ -1,6 +1,7 @@
 /** O que liga as ações ao servidor: guarda pela configuração, dúvida do modelo e o que o agente alcança (SAA-257). */
 import { randomBytes } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { InMemoryChannelDriver } from "@maxima/channel-whatsapp";
 import { CHAVES_RESERVADAS_DA_FICHA, InMemoryGovernanceStore } from "@maxima/governance-db";
 import type { RequestContextData } from "@maxima/shared-types";
 import { loadCanonicalSkills } from "@maxima/sop-engine";
@@ -15,7 +16,8 @@ import { buildMastraRequestContext } from "../context.js";
 import { getAgentDefinition } from "../hierarchy/catalog.js";
 import type { ModelResolver } from "../models/model-resolver.js";
 import { createScriptedModel, type ScriptedCall } from "../models/scripted-model.js";
-import { AGORA, cenario, jpeg, type Cenario, type Pessoa } from "./acoes-cenario.js";
+import { criarOperacao } from "../operacao.js";
+import { AGORA, cenario, depois, jpeg, type Cenario, type Pessoa } from "./acoes-cenario.js";
 
 const novoCenario = () => cenario(new InMemoryGovernanceStore({ vaultKey: randomBytes(32).toString("hex") }));
 const COMPLETA = { endereco: "https://exemplo.supabase.co", chave: "chave-de-teste", bucket: "provas" };
@@ -183,5 +185,23 @@ describe("o que o agente alcança", () => {
     const { buildSpecialist } = await import("../agents/factory.js");
     const instrucoes = await buildSpecialist(deps, { def }).getInstructions({ requestContext: rc });
     for (const texto of [pops, JSON.stringify(lida), JSON.stringify(instrucoes)]) expect(texto).not.toContain("reservado-");
+  });
+});
+
+describe("relógio", () => {
+  it("o pedido cujo gestor saiu passa a quem está acima, no ciclo, sem ninguém escrever", async () => {
+    const c = await novoCenario();
+    await c.plano({});
+    await c.manda(c.dudu, "prazo A1 28/12");
+    await c.store.updateUsuario(c.org, c.carla.usuarioId, { ativo: false });
+    await c.organograma(c.linha(c.dudu, "Vaqueiro", "Dono"), c.linha(c.rui, "Dono"));
+    const driver = new InMemoryChannelDriver({ sessions: [] });
+    const operacao = criarOperacao({
+      store: c.store, canal: driver as never, driver, now: () => depois(5), espacar: false, rotinasLigadas: () => false, chaveDoCofre: "ab".repeat(32),
+      chatPrivado: (t) => `${t}@c.us`, recibos: { guardar: async () => undefined, retirar: async () => [] } as never,
+    });
+    const conversa = operacao.ligarConversa({ executor: { executar: async () => null }, guarda: c.deps.guarda, escolhaDeFazenda: undefined as never, responderNoPrivado: async () => true });
+    await conversa.antesDasRotinas([c.org], () => true);
+    expect((await c.pedidos())[0]).toMatchObject({ status: "aberto", gestorId: c.rui.usuarioId });
   });
 });
