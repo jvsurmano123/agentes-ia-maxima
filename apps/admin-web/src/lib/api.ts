@@ -94,6 +94,7 @@ import {
   getPreviewUnidades,
 } from "./preview-data";
 import { CODIGO_SESSAO_EXPIRADA } from "./auth/config";
+import { normalizarAvisoDeConcessao, type AvisoDeConcessao } from "./avisos-concessao";
 import { urlLogin } from "./auth/redirect";
 import {
   normalizarAreaGrupo,
@@ -1536,6 +1537,13 @@ export class AdminApiClient {
       return previewResult(getPreviewConcessoes(orgId), "Concessões em formato inesperado");
     }
     return liveResult(concessoes);
+  }
+
+  /** Chamadas recusadas nas últimas 24 h e configuração inválida, por concessão. Sem resposta, nenhum aviso. */
+  async listAvisosDeConcessao(orgId: string): Promise<AvisoDeConcessao[]> {
+    const res = await this.rawRequest(`${this.orgPath(orgId)}/concessoes/avisos`);
+    const lista = res.ok ? extrairArray<unknown>(res.data, ["avisos"]) : null;
+    return (lista ?? []).map(normalizarAvisoDeConcessao).filter((aviso): aviso is AvisoDeConcessao => aviso !== null);
   }
 
   /** Mutação: o segredo segue só na criação e nunca volta (apenas `hasSecret`). */
@@ -3099,6 +3107,10 @@ export class AdminApiClient {
 
   cancelarMudanca(orgId: string, id: string): Promise<StudioResult<null>> {
     return this.mutacao(`${this.orgPath(orgId)}/mudancas/${encodeURIComponent(id)}/cancelar`, "POST", undefined, () => null);
+  }
+
+  listEnviosRecentes(orgId: string): Promise<StudioResult<EnvioResumo[]>> {
+    return this.leitura(`${this.orgPath(orgId)}/envios?aba=recentes`, (data) => conforme(EnviosRespostaSchema)(data)?.envios ?? null);
   }
 
   listEnviosIncertos(orgId: string): Promise<StudioResult<EnvioResumo[]>> {

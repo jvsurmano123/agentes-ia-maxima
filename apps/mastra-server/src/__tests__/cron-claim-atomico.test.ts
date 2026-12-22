@@ -125,7 +125,7 @@ contrato(
       await pool.end();
     }
     // Um pool de conexões por instância, como em dois processos.
-    const nova = () => new PostgresGovernanceStore({ connectionString: PG_URL!, vaultKey: KEY });
+    const nova = () => new PostgresGovernanceStore({ connectionString: PG_URL!, vaultKey: KEY, cadastroInicial: true });
     abertos.push(nova(), nova());
     return [abertos[0]!, abertos[1]!];
   },

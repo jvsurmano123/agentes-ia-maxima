@@ -137,7 +137,7 @@ async function seed(store: InMemoryGovernanceStore): Promise<Fixture> {
     tipo: "rest_api",
     modo: "leitura",
     capabilities: ["maxsync_confinamento_tratos"],
-    config: { baseUrl: "https://maxsync.test/api", description: "Tratos", method: "GET", path: "/tratos", params: { curral: { type: "string" } } },
+    config: { baseUrl: "https://maxsync.test/api", description: "Tratos", method: "GET", path: "/tratos", params: { curral: { type: "string" } }, camposDoModelo: ["curral"] },
   });
   return { maxima: maxima.id, agua: agua.id, luzia: luzia.id, users: { marcelo, renan, vitor } };
 }
@@ -153,7 +153,7 @@ interface Harness {
 
 async function createHarness(): Promise<Harness> {
   const config = createTestConfig({ cronTickMs: 0 });
-  const store = new InMemoryGovernanceStore({ vaultKey: config.encryptionKey });
+  const store = new InMemoryGovernanceStore({ vaultKey: config.encryptionKey, cadastroInicial: true });
   const fx = await seed(store);
   const toolRegistry = new ToolRegistry({
     fetch: async () => new Response(JSON.stringify({ curral: "C3", consumoKgMs: 1200 }), { status: 200, headers: { "content-type": "application/json" } }),

@@ -212,6 +212,8 @@ emCadaStore("porta de envio", (novoAmbiente) => {
       expect(await chatErrado.enviar(f.pedido(sensivel))).toMatchObject(recusado);
       expect(await chatErrado.enviar(liberacao())).toMatchObject(recusado);
       expect(f.enviadas()).toEqual([]);
+      // Quem chama esqueceu de marcar: a porta reconhece pelo texto.
+      expect(await f.porta.enviar(f.pedido({ destino, conteudo: { texto: "A senha: porteira do sistema de balança." } }))).toMatchObject(recusado);
       // Sem ser sensível, o grupo recebe.
       expect((await f.porta.enviar(f.pedido({ destino }))).tipo).toBe("enviado");
     });

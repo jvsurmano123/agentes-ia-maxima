@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createApiClient } from "../lib/api";
+import { textosDoAviso } from "../lib/avisos-concessao";
 import { descreverCron, normalizarCron, presetDaExpressao, validarCron, PRESETS_ROTINA, fusoValido } from "../lib/cron";
 import type { ConexaoIa, IaFuncaoEstado } from "@maxima/shared-types";
 import {
@@ -629,5 +630,30 @@ describe("normalizarAuthMe", () => {
     expect(perfil?.organizacoes).toHaveLength(1);
     expect(perfil?.vinculadoAgora).toBe(false);
     expect(normalizarAuthMe({ email: "x" })).toBeNull();
+  });
+});
+
+describe("avisos das concessões", () => {
+  it("lê a lista e mostra quantas chamadas foram recusadas e por quê", async () => {
+    const bruto = { concessaoId: "c1", recusadas: 3, parcial: false, motivos: ["campo sem declaração"], configInvalida: null };
+    const mock = async () => new Response(JSON.stringify({ avisos: [bruto, { semId: true }] }), { status: 200, headers: { "content-type": "application/json" } });
+    const client = createApiClient({ baseUrl: BASE, adminToken: "t", fetchImpl: mock as unknown as FetchLike, now: () => AGORA });
+    const avisos = await client.listAvisosDeConcessao("org-1");
+    expect(avisos).toEqual([bruto]);
+    expect(textosDoAviso(avisos[0]!)).toEqual(["Recusou 3 chamadas nas últimas 24 h: campo sem declaração"]);
+  });
+
+  it("uma chamada, contagem no teto, configuração inválida e nenhum aviso", () => {
+    const base = { concessaoId: "c1", recusadas: 0, parcial: false, motivos: [], configInvalida: null };
+    expect(textosDoAviso(base)).toEqual([]);
+    expect(textosDoAviso({ ...base, recusadas: 1 })).toEqual(["Recusou 1 chamada nas últimas 24 h"]);
+    expect(textosDoAviso({ ...base, recusadas: 500, parcial: true, motivos: ["a", "b"] })).toEqual(["Recusou 500 ou mais chamadas nas últimas 24 h: a; b"]);
+    expect(textosDoAviso({ ...base, configInvalida: "config.x: errado" })).toEqual(["Não carrega, configuração inválida: config.x: errado"]);
+  });
+
+  it("servidor sem resposta: nenhum aviso", async () => {
+    const fora = async () => { throw new Error("fora"); };
+    const client = createApiClient({ baseUrl: BASE, adminToken: "t", fetchImpl: fora as unknown as FetchLike, now: () => AGORA });
+    expect(await client.listAvisosDeConcessao("org-1")).toEqual([]);
   });
 });

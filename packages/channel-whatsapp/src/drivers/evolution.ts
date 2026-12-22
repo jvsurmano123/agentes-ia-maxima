@@ -204,8 +204,8 @@ function matchesBotIdentity(candidate: string, botIds: readonly string[]): boole
 }
 
 /** Tipo e nome que a Evolution espera. O nome só traz o que veio no caminho do endereço. */
-function descreverMidia(url: string, mimeType: string): { mediatype: "image" | "document" | "audio"; mimetype: string; fileName: string } {
-  const mediatype = mimeType.startsWith("image/") ? "image" : mimeType.startsWith("audio/") ? "audio" : "document";
+function descreverMidia(url: string, mimeType: string): { mediatype: "image" | "document" | "audio" | "video"; mimetype: string; fileName: string } {
+  const mediatype = mimeType.startsWith("image/") ? "image" : mimeType.startsWith("audio/") ? "audio" : mimeType.startsWith("video/") ? "video" : "document";
   const fileName = (url.split(/[?#]/)[0] ?? "").split("/").pop()?.toLowerCase() || "file";
   return { mediatype, mimetype: mimeType, fileName: mediatype === "image" && !fileName.includes(".") ? "image.jpg" : fileName };
 }

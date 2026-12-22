@@ -21,8 +21,9 @@ import type { Context, Hono } from "hono";
 import { fusoDaOrganizacao } from "../metodologia/plano-acao.js";
 import { credencialDoOperador } from "../porteiro/credencial.js";
 import type { MaximaRuntime } from "../runtime.js";
-import { CronParseError, erroSeguro, parseCron, type MensagemDaRotina } from "../scheduler/cron-dispatcher.js";
+import { CronParseError, erroSeguro, parseCron, terminouBem, type CronJobOutput, type MensagemDaRotina } from "../scheduler/cron-dispatcher.js";
 import { horarioForaDaFaixaLiberavel, ocorrenciaDoClique, planejarRotina } from "../scheduler/ocorrencias.js";
+import { ultimasOcorrencias } from "../scheduler/ultima-ocorrencia.js";
 import type { BodyReader } from "./product-routes.js";
 import { requireLeitura, requireNivel } from "./require-nivel.js";
 
@@ -84,9 +85,15 @@ export function registerRotinasRoutes(
   /** Respostas com a versão de cada rotina, a partir de uma única leitura de grupos e pessoas. */
   async function responder(orgId: string, rotinas: readonly AgendamentoOrgRecord[]): Promise<AgendamentoResponse[]> {
     if (rotinas.length === 0) return [];
-    const [grupos, usuarios] = await Promise.all([store.listGruposWhatsapp(orgId), store.listUsuarios(orgId)]);
+    const [grupos, usuarios, ocorrencias] = await Promise.all([store.listGruposWhatsapp(orgId), store.listUsuarios(orgId), ultimasOcorrencias(store, orgId)]);
     const areas = new Map<string, string>();
     for (const { agentId } of rotinas) if (!areas.has(agentId)) areas.set(agentId, await runtime.areaParaRotina(orgId, agentId));
+    /** Recusada ou bloqueada pelo sistema, a rotina fica bloqueada: liberada de novo, o aviso já foi tratado. */
+    const ocorrenciaDe = ({ id, modoEnvio }: AgendamentoOrgRecord) => {
+      const ultima = ocorrencias.get(id);
+      const tratada = modoEnvio !== "bloqueada" && (ultima?.situacao === "bloqueada" || ultima?.situacao === "nao_executada");
+      return ultima && !tratada ? { ultimaOcorrencia: ultima } : {};
+    };
     return rotinas.map((a) => ({
       id: a.id,
       organizationId: a.organizationId,
@@ -99,6 +106,7 @@ export function registerRotinasRoutes(
       modoEnvio: a.modoEnvio,
       ultimaExecucaoEm: a.ultimaExecucaoEm,
       versao: versaoDaRotina(a, { grupos, usuarios }, areas.get(a.agentId)!),
+      ...ocorrenciaDe(a),
     }));
   }
   const responderUma = async (rotina: AgendamentoOrgRecord) => (await responder(rotina.organizationId, [rotina]))[0]!;
@@ -127,7 +135,7 @@ export function registerRotinasRoutes(
         aoSimular: (m) => mensagens.push(m),
       });
       resumo = saida.text;
-      adiadas = saida.adiadas ?? 0;
+      adiadas = saida.contagens?.adiadas ?? 0;
       avisos = saida.avisos ?? [];
     } catch (error) {
       erro = erroSeguro(error);
@@ -253,6 +261,7 @@ export function registerRotinasRoutes(
     const { perdidas } = planejarRotina(ag, executadoEm, fusoDaOrganizacao(org.parametrosMetodologia));
     if (perdidas) await store.registrarOcorrenciasPerdidas(orgId, ag.id, perdidas);
     // A mesma reserva do agendador: um clique e um disparo automático nunca saem juntos.
+    const area = await runtime.areaParaRotina(orgId, ag.agentId);
     const reserva = await store.reservarExecucaoRotina(orgId, ag.id, {
       origem: "manual",
       modo: "real",
@@ -261,7 +270,7 @@ export function registerRotinasRoutes(
       agora: executadoEm,
       pedidoEm,
       versao,
-      area: await runtime.areaParaRotina(orgId, ag.agentId),
+      area,
     });
     if (!reserva.ok) {
       if (reserva.motivo === "inexistente") throw new GovernanceError("NAO_ENCONTRADO", "Rotina (agendamento) não encontrada nesta Organização.");
@@ -276,19 +285,19 @@ export function registerRotinasRoutes(
     }
     const { rotina, execucao, grupos } = reserva;
     const comecou = Date.now();
-    let texto = "";
-    let mensagens = 0;
+    let saida: CronJobOutput | null = null;
     let envios = 0;
     let erro: string | undefined;
     try {
       const atual = (await runtime.cron.buildCronContext(rotina, pedidoEm)) ?? ctx;
-      const saida = await runtime.runScheduledJob({
+      saida = await runtime.runScheduledJob({
         agendamento: rotina,
         requestContext: { ...atual, correlationId },
         firedAt: executadoEm,
         origem: "manual",
         modo: "real",
         credencial,
+        area,
         grupos,
         autorizarEnvio: async () => {
           const pode = await store.autorizarEnvioRotina(orgId, execucao.id, now());
@@ -296,13 +305,14 @@ export function registerRotinasRoutes(
           return pode;
         },
       });
-      texto = saida.text;
-      mensagens = saida.mensagens?.total ?? 0;
+      if (saida.erro !== undefined) erro = erroSeguro(saida.erro);
     } catch (error) {
       erro = erroSeguro(error);
     }
+    const ok = terminouBem({ ...saida, ...(erro !== undefined ? { erro } : {}) });
+    const contagens = saida?.contagens;
     const latencyMs = Math.max(0, Date.now() - comecou);
-    const emDia = await store.finalizarExecucaoRotina(orgId, execucao.id, erro === undefined ? "concluida" : "falhou", now());
+    const emDia = await store.finalizarExecucaoRotina(orgId, execucao.id, ok ? "concluida" : "falhou", now());
     await store.appendAuditLog(orgId, {
       correlationId,
       agentId: rotina.agentId,
@@ -311,19 +321,20 @@ export function registerRotinasRoutes(
       payload: {
         agendamentoId: ag.id,
         execucaoId: execucao.id,
-        ok: erro === undefined,
+        ok,
         latencyMs,
         // Parou no meio: quantos envios já tinham sido autorizados.
-        ...(erro === undefined ? { mensagens } : { envios }),
+        ...(saida ? { mensagens: saida.mensagens?.total ?? 0, ...contagens } : { envios }),
         ...(erro !== undefined ? { erro } : {}),
         ...(emDia ? {} : { reservaVencida: true }),
       },
     });
     const resposta: ExecutarAgendamentoResponse = {
-      ok: erro === undefined,
+      ok,
+      ...(contagens ? { contagens } : {}),
       agendamento: await responderUma((await store.getAgendamento(orgId, ag.id)) ?? rotina),
       correlationId,
-      texto,
+      texto: saida?.text ?? "",
       latencyMs,
       executadoEm: executadoEm.toISOString(),
       ...(erro !== undefined ? { erro } : {}),

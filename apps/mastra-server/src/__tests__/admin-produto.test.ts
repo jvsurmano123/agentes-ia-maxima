@@ -751,6 +751,7 @@ describe("SAA-100 · Nível 4 nas escritas de usuários, papéis, concessões e 
     h.setFetch(async () => new Response("{}", { status: 200 }));
     const config = {
       auth: {
+        tipo: "oauth2",
         authorizationEndpoint: "https://auth.maxima.example/authorize",
         tokenEndpoint: "https://auth.maxima.example/token",
         clientId: "cid-saa100",

@@ -147,7 +147,7 @@ export async function pediuSilencio(deps: DepsDoContexto, pessoa: PessoaRef): Pr
  * guardado com o texto; quem pediu para parar aparece só pelo nome, sem ser avisado.
  */
 export const marcar = (usuarioId: string): string => `@{${usuarioId}}`;
-const RE_MARCA = /@\{([0-9a-f-]{36})\}/gi;
+export const RE_MARCA = /@\{([0-9a-f-]{36})\}/gi;
 
 export interface TextoMarcado {
   texto: string;

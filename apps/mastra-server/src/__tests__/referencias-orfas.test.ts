@@ -178,7 +178,7 @@ contrato("Postgres real", async () => {
   const pool = new Pool({ connectionString: PG_URL });
   const cliente = await pool.connect();
   try { await runMigrations(cliente as unknown as Parameters<typeof runMigrations>[0]); } finally { cliente.release(); await pool.end(); }
-  storePg = new PostgresGovernanceStore({ connectionString: PG_URL, vaultKey: KEY });
+  storePg = new PostgresGovernanceStore({ connectionString: PG_URL, vaultKey: KEY, cadastroInicial: true });
   return storePg;
 }, !PG_URL);
 afterAll(async () => { await storePg?.close(); });

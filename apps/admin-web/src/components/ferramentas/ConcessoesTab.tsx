@@ -19,6 +19,7 @@ import {
   Plus,
   ShieldCheck,
   Trash2,
+  AlertTriangle,
   Wallet,
   Workflow,
   XCircle,
@@ -40,6 +41,7 @@ import { useOrg } from "@/components/OrgContext";
 import { useToast } from "@/components/Toast";
 import { TagInput } from "@/components/studio/TagInput";
 import { api } from "@/lib/api";
+import { textosDoAviso } from "@/lib/avisos-concessao";
 import { FERRAMENTAS_DETERMINISTICAS } from "@/lib/deterministic-tools";
 import { agentesDaConsultoria } from "@/lib/equipes";
 import {
@@ -321,6 +323,7 @@ export function ConcessoesTab({
   const internaId = activeOrg.tipo === "cliente" ? (organizacoes.find((org) => org.tipo === "interna")?.id ?? null) : null;
 
   const [concessoes, setConcessoes] = useState<ConcessaoFerramentaView[]>([]);
+  const [avisos, setAvisos] = useState<Map<string, string[]>>(() => new Map());
   const [fonte, setFonte] = useState<ApiSource | null>(null);
   const [carregando, setCarregando] = useState(true);
   const [recarregar, setRecarregar] = useState(0);
@@ -364,6 +367,10 @@ export function ConcessoesTab({
       setFonte(resposta.source);
       setCarregando(false);
       onContagem(resposta.data.length, resposta.source);
+    });
+    setAvisos(new Map());
+    void api.listAvisosDeConcessao(orgId).then((lista) => {
+      if (ativo) setAvisos(new Map(lista.map((aviso) => [aviso.concessaoId, textosDoAviso(aviso)])));
     });
     return () => {
       ativo = false;
@@ -603,6 +610,12 @@ export function ConcessoesTab({
                         {detalhes.join(" · ")}
                       </div>
                     ) : null}
+                    {(avisos.get(concessao.id) ?? []).map((texto) => (
+                      <div className="test-result" key={texto}>
+                        <AlertTriangle size={13} className="text-amber" aria-hidden="true" />
+                        <span>{texto}</span>
+                      </div>
+                    ))}
                     {teste ? <LinhaResultadoTeste resultado={teste} /> : null}
                   </div>
                   <div className="card-row-control">

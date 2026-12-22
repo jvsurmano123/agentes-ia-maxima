@@ -55,14 +55,19 @@ O modelo não vê nem escolhe a fazenda ou a Organização de uma integração. 
 | :--- | :--- |
 | `escopoServidor` | valores fixos, com o nome do campo na integração |
 | `usarIdDaOrganizacao` | `true` só quando a integração usa o mesmo id de Organização do Max: preenche `organization_id`, `tenant_id` e afins |
-| `camposDoModelo` | lista de nomes exatos que parecem escolher a fazenda ou a empresa e não escolhem (`area_da_fazenda`, `cliente_id` de quem compra). Só eles o modelo pode preencher. Aceita `campo` (vale na concessão inteira) ou `ferramenta.campo` (só nela; prefira). `fazenda_id`, `fazenda_atual` e semelhantes não são aceitos aqui |
+| `camposDoModelo` | lista de nomes exatos que o modelo pode preencher: todo campo de texto ou de caminho (`produto`, `observacao`) e o que parece escolher a fazenda ou a empresa e não escolhe (`area_da_fazenda`, `cliente_id` de quem compra). Aceita `campo` (vale na concessão inteira) ou `ferramenta.campo` (só nela; prefira). `fazenda_id`, `fazenda_atual` e semelhantes não são aceitos aqui |
 | `credencialRestrita` | `true` só quando a credencial já enxerga apenas aquela fazenda; sem isso, ferramenta de SQL ou GraphQL livre não roda (`CREDENCIAL_NAO_RESTRITA`) |
 
-Exemplo fictício:
+Exemplo fictício, de uma ferramenta `consultar_estoque` que recebe a fazenda, o produto e uma data:
 
 ```json
-{ "escopoServidor": { "fazenda_id": "fazenda-exemplo-001" } }
+{
+  "escopoServidor": { "fazenda_id": "fazenda-exemplo-001" },
+  "camposDoModelo": ["consultar_estoque.produto"]
+}
 ```
+
+**Todo campo da integração precisa estar declarado.** Campo de texto ou trecho do caminho que o modelo preenche fica em `camposDoModelo`; o que escolhe a fazenda fica em `escopoServidor`, com o valor. Isso vale em REST e em MCP. Seguem sem declaração: data (`2026-12-01`), número em campo numérico fora do caminho, sim ou não e `unidade` com medida. Sem declaração, a resposta é `ESCOPO_NAO_RESOLVIDO`, com os nomes a declarar, e nada é enviado.
 
 O valor segue exatamente como foi escrito. Na Central planejada, com PostgREST, a leitura de tabela usa filtro e a função usa o valor puro, por isso a concessão leva os dois:
 
@@ -70,15 +75,23 @@ O valor segue exatamente como foi escrito. Na Central planejada, com PostgREST, 
 { "escopoServidor": { "fazenda_id": "eq.fazenda-exemplo-001", "p_fazenda_id": "fazenda-exemplo-001" } }
 ```
 
-`fazenda_id` atende `/rest/v1/documento_versao`; `p_fazenda_id` atende as funções em `/rest/v1/rpc/`.
+`fazenda_id` atende `/rest/v1/documento_versao`; `p_fazenda_id` atende as funções em `/rest/v1/rpc/`. Faltam os campos do modelo de cada operação, pelo id que ela tem na concessão. Para `registrar_acao`, que recebe `chave`, `id` e a ação dentro de `comando`:
 
-Em ferramenta que não recebe nenhum valor de `escopoServidor`, todo identificador que o modelo preenche (`id`, `lote_id`, `codigo`, `cnpj`...) precisa estar em `camposDoModelo`, ou a concessão declara `credencialRestrita`. Em ferramenta que busca fazendas ou Organizações, isso vale para qualquer campo de texto. Também conta o identificador escrito num filtro dentro do texto (`lote_id = 22`, `lote_id.eq.22`). Campo `unidade` com medida (`kg`, `kg/ha`, `R$/@`, `frasco`) segue sem declaração; com outro valor, precisa dela. O texto de uma chamada tem limite de 120 mil caracteres (`TEXTO_LONGO_DEMAIS`).
+```json
+{ "camposDoModelo": ["registrar_acao.chave", "registrar_acao.id", "registrar_acao.tipo", "registrar_acao.descricao", "registrar_acao.responsavel"] }
+```
+
+Campo dentro de um objeto é declarado pelo próprio nome (`descricao`), não pelo do objeto. Num objeto sem formato definido, declare também os numéricos.
+
+Em ferramenta que não recebe nenhum valor de `escopoServidor`, também o identificador numérico (`lote_id: 22`) e o escrito num campo de consulta (`lote_id = 22`, `lote_id.eq.22`) precisam estar em `camposDoModelo`, ou a concessão declara `credencialRestrita`. Um campo de consulta (`filtro`, `query`) só vai para `camposDoModelo` quando não serve para escolher a fazenda. Campo `unidade` com medida (`kg`, `kg/ha`, `R$/@`, `frasco`) segue sem declaração; com outro valor, precisa dela. O texto de uma chamada tem limite de 120 mil caracteres (`TEXTO_LONGO_DEMAIS`).
 
 Campo com nome suspeito e sem valor é recusado com `ESCOPO_NAO_RESOLVIDO`, e a mensagem diz o nome a declarar. Em ferramenta com escopo, campo fora do schema dela é recusado com `CAMPO_NAO_DECLARADO`. O valor de um campo de nome incomum precisa do nome exato em `escopoServidor`.
 
 Para levantar, procure campos como `fazenda_id`, `organization_id` ou `tenant`, ferramentas de fazenda que recebem só `id`, e ferramentas de SQL. Uma concessão atende uma fazenda: para várias, crie uma concessão em cada Organização.
 
-A tela de Concessões mantém o `config`, mas ainda não tem campo para o escopo. Um Nível 4 da Máxima preenche pela API: `GET /api/admin/organizacoes/:orgId/concessoes`, acrescente o campo ao `config` devolvido e envie o `config` **inteiro** em `PUT /api/admin/organizacoes/:orgId/concessoes/:concessaoId`, porque ele substitui o anterior.
+A tela de Concessões mantém o `config`, mas ainda não tem campo para o escopo. Um Nível 4 da Máxima preenche pela API: `GET /api/admin/organizacoes/:orgId/concessoes`, acrescente o campo ao `config` devolvido e envie o `config` **inteiro** em `PUT /api/admin/organizacoes/:orgId/concessoes/:concessaoId`, porque ele substitui o anterior. `config` inválido responde 400 com o motivo e não é gravado.
+
+A lista de Concessões avisa quando uma recusou chamadas nas últimas 24 horas, com o motivo, e quando o `config` gravado não carrega. Cada recusa fica na auditoria (`concessao.chamada_recusada`), sem o valor pedido.
 
 ## Publicar
 
@@ -160,11 +173,13 @@ Faltando uma delas, o servidor sobe e registra no log qual falta, mas não guard
 
 ## Rotinas agendadas (ADR-0024)
 
-O agendamento está em `apps/mastra-server/vercel.json` e **nasce ativo no primeiro deploy de produção que o contém**. Quem segura o envio é a trava geral: com `MAXIMA_ROTINAS_MODO` ausente, a chamada responde e não faz nada.
+O agendamento está em `apps/mastra-server/vercel.json` e **nasce ativo no primeiro deploy de produção que o contém**. É o relógio externo: a Vercel chama `GET /internal/agendador/tick` a cada 15 minutos, das 7h às 20h45 de Brasília. Cada chamada trata, nesta ordem, os prazos da liberação, os envios recusados a repetir, as mensagens adiadas e as rotinas.
+
+`MAXIMA_ROTINAS_MODO` segura só rotina, cobrança e follow-up. Prazos da liberação e avisos adiados andam com qualquer valor.
 
 | Variável (projeto da API) | Para que serve | Sem ela |
 | :--- | :--- | :--- |
-| `CRON_SECRET` | segredo aleatório de 32 caracteres ou mais, só do agendador (`openssl rand -hex 32`) | o tick responde 503 e nada dispara |
+| `CRON_SECRET` | segredo aleatório de 32 caracteres ou mais, só do agendador (`openssl rand -hex 32`) | o tick responde 503: nada dispara, e lembrete, subida e aviso de expiração não saem |
 | `MAXIMA_ROTINAS_MODO` | `desligado`, `simulacao` ou `real` | vale `desligado` |
 
 Mudar variável na Vercel só vale depois de um novo deploy.
@@ -187,11 +202,39 @@ Os passos 2 e 3 não alcançam o botão **Executar agora**, que envia de verdade
 curl -s -o /dev/null -w '%{http_code}\n' https://<api>/internal/agendador/tick   # 401 = protegido; 503 = falta o segredo
 ```
 
-Cada chamada deixa uma linha `[agendador]` no log com `devidas`, `executadas`, `falhas`, `duracaoMs` e `instanciaNova`. No Admin, em Auditoria, procure `rotina.` e `cron.execucao`.
+Cada chamada deixa uma linha `[agendador]` no log com `devidas`, `esperas`, `executadas`, `falhas`, `duracaoMs` e `instanciaNova`. No Admin, em Auditoria, procure `rotina.` e `cron.execucao`.
 
-**Consumo:** são 56 chamadas por dia, 1.736 em 31 dias, de um limite de 5.000 no plano atual. Some a CPU e a memória de todos os projetos da conta na página Usage. Com 50% do limite, avise o Boss; com 75%, use o passo 2.
+**Consumo:** são 56 chamadas por dia, 1.736 em 31 dias, de um limite de 5.000 no plano atual. Com a liberação ligada em alguma Organização, toda chamada sobe o servidor completo. Some a CPU e a memória de todos os projetos da conta na página Usage. Com 50% do limite, avise o Boss; com 75%, use o passo 2.
 
 **Voltar um deploy:** a Vercel restaura o agendamento daquele deploy. Anterior a este recurso, nada dispara sozinho. A migration `0013` pode ficar no banco.
+
+## Ligar o Max que conversa, libera e cobra
+
+Tudo nasce desligado. Ligue uma Organização por vez, nesta ordem (ADR-0019, ADR-0020 e ADR-0011):
+
+1. **Banco:** `pnpm db:migrate` aplica `0014_porteiro_envio`, `0015_liberacao` e `0016_acoes`, que só acrescentam. Rode antes de publicar a API.
+2. **Variáveis no projeto da API:** `CRON_SECRET`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` e `PROVAS_BUCKET` (bucket privado). Deixe `MAXIMA_ROTINAS_MODO` como está. Publique a API e depois o Admin.
+3. **Relógio:** confira que o tick responde 401 sem segredo e que o log `[agendador]` aparece a cada 15 minutos.
+4. **Operadores:** pelo menos dois da equipe Máxima, com login e Nível 4. Um propõe e o outro confirma as mudanças de cadastro.
+5. **Ferramentas de escrita:** preencha `config.liberacao` na concessão, com o campo do valor. Sem isso, toda escrita pede duas pessoas.
+6. **Responsáveis:** cada um precisa de número verificado. Em Governança, use **Verificar ou trocar número**; para só verificar, digite o número atual. Outro operador confirma, a pessoa manda o código pelo próprio WhatsApp, e o número decide 24 h depois.
+7. **Liberação:** ligue a chave da Organização. O Admin lista o que falta e recusa enquanto faltar. A partir daí o Admin não decide mais, e os pedidos abertos são trocados por outros com o mesmo prazo.
+8. **Porteiro:** confira em Envios o que seria adiado ou bloqueado e passe a Organização de `registrar` para `aplicar`.
+9. **Cobrança:** veja a prévia, libere a rotina para `simulacao` e depois para `real`, com `MAXIMA_ROTINAS_MODO=real` e novo deploy.
+
+Os passos 7 e 9 mandam mensagem a pessoas: só com OK do dono.
+
+**Desligar:**
+
+| O quê | Como | Efeito |
+| :--- | :--- | :--- |
+| Liberação pelo WhatsApp | desligar a chave da Organização | nenhum aviso sai, a equipe Máxima decide no Admin e o pedido entre fazenda e Máxima fica parado |
+| Cobrança de uma Organização | bloquear a rotina | para já no próximo envio |
+| Cobrança, rotina e follow-up de uma Organização | voltar o porteiro para `registrar` | ficam só registrados; avisos do produto continuam |
+| Rotinas de todas | `MAXIMA_ROTINAS_MODO=desligado` e novo deploy | prazos da liberação e avisos continuam |
+| Relógio inteiro | `vercel schedules disable agendador-de-rotinas` | também param lembrete, subida, avisos adiados e repetições; o prazo do pedido continua valendo na decisão |
+
+Resultado ou envio `incerto` não se repete sozinho: confira no sistema de origem ou com a pessoa.
 
 ## Gateway WhatsApp (Evolution API v2 na VPS)
 

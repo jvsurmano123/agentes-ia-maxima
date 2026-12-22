@@ -17,7 +17,9 @@ import {
   isUuid,
   type GovernanceErrorCode,
   type GovernanceStore,
+  type ConcessaoFerramentaRecord,
   type PlaygroundConversaRecord,
+  type TelaVermelhaRecord,
 } from "@maxima/governance-db";
 import {
   AtorRefSchema,
@@ -27,6 +29,7 @@ import {
   ConcessaoTipoSchema,
   CreateAgentRequestSchema,
   EscopoRegistroSchema,
+  mascararTexto,
   NIVEL_MINIMO_STUDIO,
   NivelPermissaoSchema,
   PedidoAgenteStatusSchema,
@@ -49,6 +52,8 @@ import { registerCentralIaRoutes } from "./admin/central-ia-routes.js";
 import { exigirNivel, leituraPermitida, requireLeitura, requireNivel, rotaParaAuditoria } from "./admin/require-nivel.js";
 import { registerWhatsappRoutes, type WhatsappRoutesOptions } from "./admin/whatsapp-routes.js";
 import { exigirDecisaoPeloAdmin } from "./admin/liberacao-routes.js";
+import { exigirConfigValido } from "./admin/avisos-concessao.js";
+import { operadorSemLogin } from "./liberacao/operador-sem-login.js";
 import { registerProductAdminRoutes, type ProductAdminOptions } from "./admin/product-routes.js";
 import { SkillValidationError, type OperadorStudio } from "./agents/dynamic-manager.js";
 import { atualizarPedido, listarPedidosDaFazenda, listarPedidosDasFazendas, reenviarAviso } from "./agents/pedidos-agente.js";
@@ -109,6 +114,14 @@ function operadorDe(c: Context): string | null {
   const valor = c.req.header(OPERATOR_HEADER)?.trim();
   return valor && OPERADOR_RE.test(valor) ? valor : null;
 }
+
+/** Quem não edita a concessão vê o que ela é e se está ativa, sem endereço, capacidades nem `config`. */
+const concessaoParaLeitura = ({ id, organizationId, agentId, toolKey, nome, tipo, modo, minNivelPermissao, ativa }: ConcessaoFerramentaRecord) => ({
+  id, organizationId, agentId, toolKey, nome, tipo, modo, minNivelPermissao, ativa,
+});
+
+/** O conteúdo da ação fica no servidor: quem decide lê o resumo e os campos de `/liberacoes`. */
+const telaSemConteudo = ({ payloadExecutor: _conteudo, payloadHash: _hash, ...tela }: TelaVermelhaRecord) => tela;
 
 function exigirOperador(c: Context): string {
   const operador = operadorDe(c);
@@ -276,7 +289,7 @@ const AprovadorSchema = z.object({ userId: z.string().uuid(), organizationId: z.
 
 /**
  * Decisão de Tela Vermelha: `{ aprovador, decisao, justificativa? }` OU a forma simplificada
- * `{ decisao, justificativa?, aprovadorUserId? }` (resolve o aprovador Nível 4 da Organização).
+ * `{ decisao, justificativa?, aprovadorUserId? }` (sem login, resolve um operador da Máxima com Nível 4 na Organização).
  */
 const DecisaoSchema = z.object({
   aprovador: AprovadorSchema.optional(),
@@ -346,13 +359,12 @@ export function createApp(runtime: MaximaRuntime, options: CreateAppOptions = {}
       driver: driverKind,
     };
     if (checkWhatsapp && runtime.driver.checkHealth) {
-      const probe = await runtime.driver.checkHealth().catch((err) => ({
-        ok: false,
-        detail: err instanceof Error ? err.message : String(err),
-      }));
+      const probe = await runtime.driver.checkHealth().catch((err: unknown) => ({ ok: false, detail: textoDoErro(err) }));
+      // A rota é pública: o motivo do provedor fica só no registro do servidor.
+      if (!probe.ok) console.warn("[health] o provedor de WhatsApp não respondeu:", mascararTexto(probe.detail));
       whatsappHealth = {
         status: probe.ok ? "ok" : "offline",
-        detalhe: probe.detail,
+        detalhe: probe.ok ? "WhatsApp respondeu à verificação." : "WhatsApp não respondeu à verificação.",
         driver: driverKind,
       };
     }
@@ -368,7 +380,6 @@ export function createApp(runtime: MaximaRuntime, options: CreateAppOptions = {}
         kind: runtime.storageStatus.kind,
         schema: runtime.storageStatus.schema,
         inicializado: runtime.storageStatus.inicializado,
-        ...(runtime.storageStatus.erro ? { erro: runtime.storageStatus.erro } : {}),
       },
       whatsappDriver: driverKind,
       whisperConfigurado: Boolean(runtime.config.whisper.baseUrl),
@@ -766,7 +777,11 @@ export function createApp(runtime: MaximaRuntime, options: CreateAppOptions = {}
   // Concessões de Ferramenta (segredos nunca retornam)
   admin.get("/organizacoes/:orgId/concessoes", async (c) => {
     const agentId = c.req.query("agentId");
-    return c.json({ concessoes: await store.listConcessoes(c.req.param("orgId"), agentId ? { agentId } : {}) });
+    const orgId = c.req.param("orgId");
+    const concessoes = await store.listConcessoes(orgId, agentId ? { agentId } : {});
+    const operador = await manager.resolverOperador(operadorDe(c));
+    const edita = operador.tipo === "dev" || (await manager.nivelDoOperador(operador, orgId)) >= 4;
+    return c.json({ concessoes: edita ? concessoes : concessoes.map(concessaoParaLeitura) });
   });
   admin.post("/organizacoes/:orgId/concessoes", requireNivel(4, { store, manager }, { acao: "Criar concessão" }), async (c) => {
     const input = await body(
@@ -785,6 +800,7 @@ export function createApp(runtime: MaximaRuntime, options: CreateAppOptions = {}
       }),
     );
     await manager.assertAgenteAtendeOrganizacao(c.req.param("orgId"), input.agentId);
+    exigirConfigValido(input);
     // O segredo é cifrado pelo store e nunca volta na resposta (apenas `hasSecret`).
     return c.json(await store.createConcessao(c.req.param("orgId"), input), 201);
   });
@@ -793,12 +809,13 @@ export function createApp(runtime: MaximaRuntime, options: CreateAppOptions = {}
   admin.get("/organizacoes/:orgId/telas-vermelhas", lerPessoas("Listar Telas Vermelhas"), async (c) => {
     const status = c.req.query("status");
     const filtro = status === "aberta" || status === "aprovada" || status === "rejeitada" ? { status } : {};
-    return c.json({ telasVermelhas: await store.listTelasVermelhas(c.req.param("orgId"), filtro as never) });
+    const telas = await store.listTelasVermelhas(c.req.param("orgId"), filtro as never);
+    return c.json({ telasVermelhas: telas.map(telaSemConteudo) });
   });
   admin.get("/organizacoes/:orgId/telas-vermelhas/:id", lerPessoas("Ler Tela Vermelha"), async (c) => {
     const tela = await store.getTelaVermelha(c.req.param("orgId"), c.req.param("id"));
     if (!tela) throw new GovernanceError("NAO_ENCONTRADO", "Tela Vermelha não encontrada.");
-    return c.json(tela);
+    return c.json(telaSemConteudo(tela));
   });
   admin.post("/organizacoes/:orgId/telas-vermelhas/:id/decidir", exigirEfetivo("Decidir Tela Vermelha"), async (c) => {
     const input = await body(c, DecisaoSchema);
@@ -806,13 +823,17 @@ export function createApp(runtime: MaximaRuntime, options: CreateAppOptions = {}
     await exigirDecisaoPeloAdmin(store, orgId);
     // Com login, quem decide é o operador (o Nível dele é conferido no store); sem login (dev), o informado ou o automático.
     const operador = await manager.resolverOperador(operadorDe(c));
+    // Com login, Pedido de Liberação tem uma rota só, que também avisa quem espera. Aqui ficam as Telas anteriores a ele.
+    if (operador.tipo === "equipe" && (await store.liberacao.obterPedido(orgId, c.req.param("id")))) {
+      throw new GovernanceError("CONFLITO", "Este pedido é decidido em Liberações.");
+    }
     const aprovador =
       operador.tipo === "equipe"
         ? operador.ref
         : (input.aprovador ??
-          (input.aprovadorUserId ? await manager.resolveUserRef(orgId, input.aprovadorUserId) : await manager.resolveAtor(orgId)));
+          (input.aprovadorUserId ? await manager.resolveUserRef(orgId, input.aprovadorUserId) : await operadorSemLogin(store, orgId)));
     if (!aprovador) {
-      throw new GovernanceError("NIVEL_INSUFICIENTE", "Nenhum aprovador Nível 4 disponível para esta Organização.");
+      throw new GovernanceError("NIVEL_INSUFICIENTE", "Nenhum operador da Máxima com Nível 4 nesta Organização para decidir.");
     }
     const out = await runtime.resumeCriticalWorkflow({
       organizationId: orgId,
@@ -854,8 +875,8 @@ export function createApp(runtime: MaximaRuntime, options: CreateAppOptions = {}
     await exigirDecisaoPeloAdmin(store, orgId);
     // Com login, quem aprova é o operador; sem login (dev), o informado ou o automático.
     const operador = await manager.resolverOperador(operadorDe(c));
-    const aprovador = operador.tipo === "equipe" ? operador.ref : (input.aprovador ?? (await manager.resolveAtor(orgId)));
-    if (!aprovador) throw new GovernanceError("NIVEL_INSUFICIENTE", "Nenhum aprovador Nível 4 disponível para esta Organização.");
+    const aprovador = operador.tipo === "equipe" ? operador.ref : (input.aprovador ?? (await operadorSemLogin(store, orgId)));
+    if (!aprovador) throw new GovernanceError("NIVEL_INSUFICIENTE", "Nenhum operador da Máxima com Nível 4 nesta Organização para decidir.");
     const out = await runtime.activateAgent({
       organizationId: orgId,
       agentId: c.req.param("id"),

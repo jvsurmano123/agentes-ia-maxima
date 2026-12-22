@@ -28,7 +28,7 @@ describe("valor e quantas pessoas", () => {
     expect(pessoasPara(49_999.995)).toBe(2);
   });
 
-  it.each([undefined, null, "50", "R$ 50 mil", Number.NaN, Number.POSITIVE_INFINITY, -1, 1e21, [10], { valor: 1 }])(
+  it.each([undefined, null, "50", "R$ 50 mil", Number.NaN, Number.POSITIVE_INFINITY, 0, -1, 1e21, [10], { valor: 1 }])(
     "F13: valor ilegível (%s) pede 2 pessoas",
     (valor) => {
       expect(lerValorCentavos({ valor }, "valor")).toEqual({ situacao: "ilegivel", centavos: null });

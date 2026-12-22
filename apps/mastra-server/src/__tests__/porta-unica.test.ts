@@ -30,10 +30,6 @@ const PERMITIDOS: Excecao[] = [
   { arquivo: "runtime.ts", trecho: "async function reagir(", vezes: 2 },
 ];
 
-/** TEMPORÁRIO: envios de antes da porta. Cada linha sai quando o envio passar por ela. Não acrescente. */
-const A_LIGAR_NA_PORTA: Excecao[] = [
-];
-
 // ---------------------------------------------------------------------------
 // Leitura do código
 // ---------------------------------------------------------------------------
@@ -166,16 +162,15 @@ function arquivosDeProducao(): string[] {
 
 const ARQUIVOS = arquivosDeProducao();
 const ler = (arquivo: string) => readFileSync(join(RAIZ, arquivo), "utf8");
-const TODAS = [...PERMITIDOS, ...A_LIGAR_NA_PORTA];
 
 describe("porta única", () => {
   it("nenhum envio direto fora do canal, da porta e da resposta imediata", () => {
     expect(ARQUIVOS.length).toBeGreaterThan(200);
     const problemas = ARQUIVOS.filter((a) => !ENCANAMENTO.test(a)).flatMap((a) =>
-      enviosDiretos(a, ler(a), TODAS.filter((e) => SERVIDOR + e.arquivo === a)),
+      enviosDiretos(a, ler(a), PERMITIDOS.filter((e) => SERVIDOR + e.arquivo === a)),
     );
     expect(problemas, "Mande pelo porteiro (porteiro/porta.ts) em vez de chamar o canal.").toEqual([]);
-    expect(TODAS.filter((e) => !ARQUIVOS.includes(SERVIDOR + e.arquivo))).toEqual([]);
+    expect(PERMITIDOS.filter((e) => !ARQUIVOS.includes(SERVIDOR + e.arquivo))).toEqual([]);
   });
 
   it("endereço de envio do provedor só nos drivers", () => {
@@ -184,8 +179,12 @@ describe("porta única", () => {
   });
 
   it("credencial de operador só nasce nas rotas do Admin", () => {
-    const usa = ARQUIVOS.filter((a) => /credencialDoOperador/.test(limpar(ler(a)).texto)).map((a) => a.replace(SERVIDOR, ""));
-    expect(usa.filter((a) => a !== "porteiro/credencial.ts" && a !== "app.ts" && !a.startsWith("admin/"))).toEqual([]);
+    const usa = (padrao: RegExp) => ARQUIVOS.filter((a) => padrao.test(limpar(ler(a)).texto)).map((a) => a.replace(SERVIDOR, ""));
+    const foraDasRotas = (arquivos: string[]) => arquivos.filter((a) => a !== "porteiro/credencial.ts" && !a.startsWith("admin/"));
+    // O runtime só entrega a função às rotas; quem emite é a rota, com o pedido do operador na mão.
+    expect(foraDasRotas(usa(/credencialDoOperador/))).toEqual(["runtime.ts"]);
+    expect(foraDasRotas(usa(/credencialDoOperador\s*\(/))).toEqual([]);
+    expect(foraDasRotas(usa(/(?<![\w$])credencial\s*(?:\?\.)?\(/))).toEqual([]);
   });
 
   it.each([

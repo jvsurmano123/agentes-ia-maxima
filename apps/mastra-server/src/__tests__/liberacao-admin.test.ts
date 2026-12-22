@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Execucao } from "@maxima/governance-db";
 import { LiberacaoDetalheSchema, LiberacoesRespostaSchema, ConfiguracaoLiberacaoRespostaSchema } from "@maxima/shared-types";
+import { operadorSemLogin } from "../liberacao/operador-sem-login.js";
 import { HORA, MIN, montar } from "./liberacao-ambiente.js";
 
 let a: Awaited<ReturnType<typeof montar>>;
@@ -26,7 +27,8 @@ describe("quem decide", () => {
     expect(a.operacao.executor.executar).not.toHaveBeenCalled();
   });
 
-  it("K02: a rota antiga também não decide o pedido", async () => {
+  it("K02: ligada, a rota antiga também não decide o pedido", async () => {
+    await a.ligar();
     const p = await a.abrir();
     const r = await a.chamar(a.ana, "POST", `/telas-vermelhas/${p.id}/decidir`, { decisao: "aprovada" });
     expect(r.status).toBeGreaterThanOrEqual(400);
@@ -112,6 +114,11 @@ describe("o que a equipe vê", () => {
     const p = await a.abrir({ responsaveis: [{ ...a.ref(a.gerente), fase: "cliente", nivelMinimo: 2, superior: false }] });
     expect(await ver(p.id)).toMatchObject({ situacao: "sem_responsavel", acoes: { reenviar: { pode: false } } });
     expect((await ver((await a.abrir()).id)).situacao).toBe("aguardando");
+    // Precisa de duas pessoas e só uma pode: falta gente, e o Admin mostra.
+    const vaga = (p: typeof a.dono) => ({ ...a.ref(p), fase: "cliente" as const, nivelMinimo: 2 as const, superior: false });
+    const deDuas = await a.abrir({ payload: { valor: 50_000.01 }, responsaveis: [vaga(a.dono), vaga(a.gerente)] });
+    expect(deDuas.liberacoesExigidas).toBe(2);
+    expect((await ver(deDuas.id)).situacao).toBe("sem_responsavel");
   });
 
   it("G04: execução que passou do prazo sem resposta aparece como incerta", async () => {
@@ -160,6 +167,29 @@ describe("reenvio e chave", () => {
     );
     expect((await a.chamar(a.ana, "PUT", "/liberacao/chave", { ligada: false })).corpo.ligada).toBe(false);
     expect(a.operacao.avisos.caidos).toHaveBeenCalledWith(a.fazenda, [expect.objectContaining({ pedido: expect.objectContaining({ id: p.id }), novo: expect.anything() })]);
+  });
+});
+
+describe("chave e responsáveis", () => {
+  it("mudar a chave relê quem decide: pedido aberto sem responsável passa a ter o indicado", async () => {
+    await a.ligar();
+    const p = await a.abrir({ responsaveis: [] });
+    await a.chamar(a.ana, "PUT", "/liberacao/chave", { ligada: false });
+    const abertos = (await a.store.liberacao.listarPedidos(a.fazenda, { status: "aberta" })).map((d) => d.pedido);
+    expect(abertos).toHaveLength(1);
+    expect(abertos[0]!.id).not.toBe(p.id);
+    expect(abertos[0]!.responsaveis.map((r) => r.usuarioId)).toContain(a.dono.usuarioId);
+  });
+});
+
+describe("sem login (desenvolvimento)", () => {
+  it("quem decide sozinho é um operador da Máxima com Nível 4 na Organização, nunca alguém da fazenda", async () => {
+    expect(await operadorSemLogin(a.store, a.fazenda)).toEqual({ userId: a.ana.usuarioId, organizationId: a.maxima });
+    const semCarteira = (await a.store.createOrganizacao({ slug: "sem-carteira", nome: "Fazenda sem Carteira", tipo: "cliente" })).id;
+    const papel = (await a.store.createPapel(semCarteira, { nome: "Dono", nivelPermissao: 4 })).id;
+    const { id } = await a.store.createUsuario(semCarteira, { nome: "Dono", telefoneWhatsapp: "5500099990001" });
+    await a.store.atribuirPapel(semCarteira, id, papel);
+    expect((await operadorSemLogin(a.store, semCarteira))?.organizationId).not.toBe(semCarteira);
   });
 });
 

@@ -106,7 +106,7 @@ interface Harness {
 async function criarHarness(opcoes: { semNumero?: boolean; status?: SessaoWahaStatus; logoUrl?: string } = {}): Promise<Harness> {
   const base = createTestConfig();
   const config = createTestConfig({ cronTickMs: 0, whatsapp: { ...base.whatsapp, logoUrl: opcoes.logoUrl ?? LOGO } });
-  const store = new InMemoryGovernanceStore({ vaultKey: config.encryptionKey });
+  const store = new InMemoryGovernanceStore({ vaultKey: config.encryptionKey, cadastroInicial: true });
   const fx = await semear(store);
   const driver = new InMemoryChannelDriver({ sessions: config.waha.sessions, botPhone: BOT });
   const runtime = await createMaximaRuntime({
@@ -565,6 +565,13 @@ describe("Admin do WhatsApp — membros, convite e saída dos grupos", () => {
     expect(saida.body).toMatchObject({ removidos: [], falhas: [{ grupoId: pec.body.id, erro: expect.stringContaining("não atende esta Organização") }] });
     expect(h.driver.getGroupOperations()).toHaveLength(antes);
     expect(leitura).not.toHaveBeenCalled();
+
+    // Reconfigurar salva, e a resposta diz que falta corrigir o número.
+    const salvo = await configurar(h, GRUPO_PEC, { organizationId: h.fx.agua, todasAreas: true, nome: "Pecuária", apresentar: true });
+    expect(salvo).toMatchObject({ status: 200, body: { nome: "Pecuária", aviso: expect.stringContaining("não atende esta Organização") } });
+    expect(pec.body).not.toHaveProperty("aviso");
+    expect(leitura).not.toHaveBeenCalled();
+    expect(h.driver.getSentMessages()).toEqual([]);
 
     expect((await call(h, "GET", caminho)).status).toBe(200);
     expect((await call(h, "PATCH", caminho, { ativo: false })).status).toBe(200);

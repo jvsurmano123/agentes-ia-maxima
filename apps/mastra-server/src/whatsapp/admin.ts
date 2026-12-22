@@ -52,7 +52,6 @@ import { textoDoErro } from "../env.js";
 import type { MaximaAgentDefinition } from "../hierarchy/catalog.js";
 import type { PedidoDeEnvio } from "../porteiro/contrato.js";
 import type { CredencialOperador, Porteiro, ResultadoDoPorteiro } from "../porteiro/porta.js";
-import { temDadoSensivel } from "../porteiro/sensivel.js";
 import { dadosDoNumeroInformados, numeroDaMaxima, recusaDoNumeroDoGrupo, rotuloDaArea, sincronizarParticipantesDoGrupo } from "./grupos.js";
 
 export { rotuloDaArea };
@@ -598,7 +597,8 @@ async function apresentarNoGrupo(
     organizationId: grupo.organizationId,
     destino: { tipo: "grupo", grupoId: grupo.id },
     conteudo: { texto },
-    sensivel: temDadoSensivel(texto),
+    // Texto fixo do Max: `temDadoSensivel` tomaria o "@Max" por e-mail.
+    sensivel: false,
     nivelMinimo: 0,
     chaveIdempotencia: `apresentacao:${grupo.id}`,
     correlationId: `${PREFIXO_CORRELACAO_APRESENTACAO}${grupo.id}`,
@@ -691,7 +691,9 @@ export async function configurarGrupo(
       },
     })
     .catch(() => undefined);
-  if (!(await numeroAtende(deps.store, grupo))) return (await detalheDe(deps, org, grupo)).grupo;
+  if (!(await numeroAtende(deps.store, grupo))) {
+    return { ...(await detalheDe(deps, org, grupo)).grupo, aviso: `Configuração salva, mas o Max não atende neste grupo. ${recusaDoNumeroDoGrupo(grupo.nome)}` };
+  }
   // Participantes ao vivo e se o número é administrador (melhor esforço: o número pode estar fora).
   grupo = await sincronizarParticipantesDoGrupo(deps, grupo).catch(() => grupo);
   if (input.apresentar && primeira && grupo.apresentacaoEnviadaEm === null && grupo.ativo) {

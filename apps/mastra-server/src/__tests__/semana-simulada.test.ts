@@ -63,13 +63,15 @@ emCadaStore(
       as("2027-03-01", "08:00");
       let saiu = await s.diz(s.escritorio, PEDIR("TIT-1", "50.000,01"));
       expect(linhas(saiu)).toEqual([
-        "Marta: Essa ação precisa de liberação. Chamei Otto Prado e Sílvia Prado no privado.",
+        "Marta: Essa ação precisa de liberação. Chamei os responsáveis no privado.",
         "Otto: Pedido de liberação ####",
         "Sílvia: Pedido de liberação ####",
       ]);
       const primeiro = codigoEm(para(saiu, "Otto"));
       expect(para(saiu, "Otto")!.texto).toContain("R$ 50.000,01");
       expect(linhas(await s.diz(s.dono, `DETALHES ${primeiro}`))).toEqual([expect.stringMatching(/^Otto: .*\.pdf\|Detalhes do pedido/)]);
+      // Quem não decide recebe a resposta genérica.
+      expect(linhas(await s.diz(s.vaqueiro, `LIBERA ${primeiro}`))).toEqual([expect.stringMatching(/^Bento: Não achei pedido aberto/)]);
       expect(linhas(await s.diz(s.dono, `LIBERA ${primeiro}`))).toEqual(["Otto: Você vai liberar o pedido ####:"]);
       expect(linhas(await s.diz(s.socia, `LIBERA ${primeiro}`, { em: s.b }))).toEqual(["Sílvia: Você vai liberar o pedido ####:"]);
       expect(s.erp.chamadas).toEqual([]);
@@ -82,10 +84,10 @@ emCadaStore(
       as("2027-03-01", "10:00");
       saiu = await s.diz(s.escritorio, PEDIR("TIT-2", "900,00"));
       expect(linhas(saiu)).toEqual(["Marta: Essa ação precisa de liberação. Chamei Otto Prado no privado.", "Otto: Pedido de liberação ####"]);
-      expect(linhas(await s.diz(s.dono, `NEGA ${codigoEm(para(saiu, "Otto"))}`, { em: s.b }))).toEqual([
-        "Marta: Otto Prado negou o pedido ####. Nada foi feito.",
-        "Otto: Pedido #### negado. Nada foi feito.",
-      ]);
+      expect(linhas(await s.diz(s.dono, `NEGA ${codigoEm(para(saiu, "Otto"))}`, { em: s.b }))).toEqual(["Otto: Pedido #### negado. Nada foi feito."]);
+      saiu = await s.diz(s.dono, "Fornecedor errado", { em: s.b });
+      expect(para(saiu, "Marta")!.texto).toContain("Motivo: Fornecedor errado");
+      expect(linhas(saiu)).toEqual(["Marta: Otto Prado negou o pedido ####. Nada foi feito.", "Otto: Anotado. Passei o motivo para Marta Reis."]);
 
       // ---- Segunda, 14h: o conteúdo muda depois do primeiro LIBERA. O código velho não vale.
       as("2027-03-01", "14:00");
@@ -105,6 +107,9 @@ emCadaStore(
       linhas(await s.diz(s.dono, `SIM ${velho}`));
       expect(s.erp.chamadas).toHaveLength(1);
       linhas(await s.diz(s.dono, `NEGA ${novo}`));
+      // Sem motivo: o relógio avisa quem pediu, uma vez.
+      as("2027-03-01", "14:30");
+      expect(linhas(await durante(s.ticks))).toEqual(["Marta: Otto Prado negou o pedido ####. Nada foi feito."]);
 
       // ---- Terça, 7h: cobrança ao vaqueiro, entregue e lida. Ele manda a foto citando.
       as("2027-03-02", "06:30");
@@ -135,9 +140,10 @@ emCadaStore(
       const listados = (await s.ok(s.a.admin(s.operador1, "GET", s.naOrg("/envios")))).envios as { destinatario: string; situacao: string }[];
       expect(listados.find((e) => e.destinatario === s.vaqueiro.nome)?.situacao).toBe("lido");
       as("2027-03-02", "09:00");
-      expect(linhas(await s.diz(s.vaqueiro, "", { foto: jpeg("bebedouro"), citando: cobranca.id }))).toEqual(["Bento: Isso é a prova da A1 (Lavar os bebedouros)?"]);
-      expect(linhas(await s.diz(s.vaqueiro, "1", { em: s.b }))).toEqual(["Bento: A1 concluída: Lavar os bebedouros."]);
+      expect(linhas(await s.diz(s.vaqueiro, "", { foto: jpeg("bebedouro"), citando: cobranca.id }))).toEqual(["Bento: A1 concluída: Lavar os bebedouros."]);
       expect((await acoes()).map((a) => a.status)).toEqual(["concluida", "aberta", "aberta"]);
+      const depoisDaFoto = (await s.ok(s.b.admin(s.operador1, "GET", s.naOrg("/envios?aba=recentes")))).envios as { destinatario: string }[];
+      expect(depoisDaFoto.find((e) => e.destinatario === s.vaqueiro.nome)).toMatchObject({ situacao: "respondido", confirmacao: null, respostas: { respondidas: 1, total: 1 } });
 
       // ---- Terça, 15h: pede prazo em outra ação. Só muda quando a gerente aceita.
       as("2027-03-02", "15:00");
@@ -165,8 +171,10 @@ emCadaStore(
 
       // ---- Quarta, 20h: fora do horário. Sai às 7h de quinta, uma vez, com as duas instâncias no ar.
       as("2027-03-03", "20:00");
-      const recado = { organizationId: s.org, classe: "aviso_sistema" as const, destino: { tipo: "pessoa" as const, usuarioId: s.vaqueiro.id }, conteudo: { texto: "O caminhão de sal chega na quinta cedo." }, sensivel: false, nivelMinimo: 0 as const, chaveIdempotencia: "semana:recado", origem: "sistema:semana", correlationId: "semana-recado" };
+      const recado = { organizationId: s.org, classe: "aviso_sistema" as const, destino: { tipo: "pessoa" as const, usuarioId: s.vaqueiro.id }, conteudo: { texto: "O caminhão de sal chega na quinta cedo." }, sensivel: false, nivelMinimo: 0 as const, chaveIdempotencia: "semana:recado", origem: "aviso:semana", correlationId: "semana-recado" };
       expect(await durante(async () => expect((await s.a.runtime.operacao.porteiro.enviar(recado)).tipo).toBe("adiado"))).toEqual([]);
+      const paraQuemParou = { ...recado, destino: { tipo: "pessoa" as const, usuarioId: s.tratador.id }, chaveIdempotencia: "semana:parado", correlationId: "semana-parado" };
+      expect(await durante(async () => expect((await s.b.runtime.operacao.porteiro.enviar(paraQuemParou)).tipo).toBe("bloqueado"))).toEqual([]);
       expect(await durante(s.ticks)).toEqual([]);
       as("2027-03-04", "07:01");
       saiu = await durante(s.ticks);
@@ -174,7 +182,7 @@ emCadaStore(
       expect(sal.map(quem)).toEqual(["Bento"]);
       linhas(saiu);
 
-      // ---- Quinta, 13h: ninguém responde. Lembrete e subida no horário; vence de madrugada; aviso só às 7h.
+      // ---- Quinta, 13h: ninguém responde. Lembrete em 1 h e em 3 h (o dono não tem superior); vence de madrugada; aviso só às 7h.
       as("2027-03-04", "13:00");
       saiu = await s.diz(s.escritorio, PEDIR("TIT-4", "3.000,00"));
       linhas(saiu);
@@ -182,7 +190,7 @@ emCadaStore(
       as("2027-03-04", "14:01");
       expect(linhas(await durante(s.ticks))).toEqual([expect.stringMatching(/^Otto: Lembrete: o pedido ####/)]);
       as("2027-03-04", "16:01");
-      expect(linhas(await durante(s.ticks))).toEqual([expect.stringMatching(/^Otto: Também enviei|^Sílvia: Pedido/), expect.stringMatching(/^Sílvia: Pedido de liberação ####/)]);
+      expect(linhas(await durante(s.ticks))).toEqual([expect.stringMatching(/^Otto: Lembrete: o pedido ####/)]);
 
       // ---- Quinta, 19h30: vence às 7h30 de sexta. O SIM das 7h31 não vale, mesmo sem o relógio ter rodado.
       as("2027-03-04", "19:30");
@@ -193,7 +201,7 @@ emCadaStore(
       expect(await durante(s.ticks)).toEqual([]);
       as("2027-03-05", "07:00");
       saiu = await durante(s.ticks);
-      expect(saiu.filter((x) => x.texto.includes(calado) && x.texto.includes("expirou")).map(quem).sort()).toEqual(["Marta", "Otto", "Sílvia"]);
+      expect(saiu.filter((x) => x.texto.includes(calado) && x.texto.includes("expirou")).map(quem).sort()).toEqual(["Marta", "Otto"]);
       linhas(saiu);
       linhas(await s.diz(s.dono, `LIBERA ${tarde}`));
       as("2027-03-05", "07:31");
@@ -220,6 +228,7 @@ emCadaStore(
       expect(pedidos).toHaveLength(1);
       expect((await s.a.admin(s.operador1, "POST", s.naOrg(`/liberacoes/${aberto!.id}/decidir`), { decisao: "aprovada" })).status).toBe(409);
       expect((await s.a.admin(s.operador1, "GET", `/organizacoes/${s.alheia}/liberacoes/${aberto!.id}`)).status).toBe(404);
+      as("2027-03-05", "10:20");
       saiu = await durante(() => Promise.all([s.a, s.b].map((x) => x.admin(s.operador1, "POST", s.naOrg(`/liberacoes/${aberto!.id}/reenviar-aviso`)))));
       expect(saiu.map(quem)).toEqual(["Otto"]);
       linhas(saiu);
@@ -229,12 +238,25 @@ emCadaStore(
       expect(s.livro.filter((x) => !explicadas.includes(x)).map((x) => `${x.em} ${quem(x)}: ${x.texto}`)).toEqual([]);
       expect(s.livro.map(quem)).not.toContain("número solto");
       // Nenhum texto igual para a mesma pessoa no mesmo instante.
-      const chaves = s.livro.map((x) => `${x.em}|${x.para}|${x.tipo}|${x.texto}`);
-      expect(new Set(chaves).size).toBe(chaves.length);
+      const chaves = s.livro.map((x) => `${x.em}|${quem(x)}|${x.tipo}|${x.texto}`);
+      expect(chaves.filter((c, i) => chaves.indexOf(c) !== i)).toEqual([]);
       expect(s.erp.chamadas).toHaveLength(1);
       expect(s.provedor.proibidas).toEqual([]);
       expect(await s.store.envios.trabalhoDeEnvio(s.org, now())).toEqual({ vencidas: 0, adiadas: [], aRepetir: [] });
-      expect((await eventos("liberacao.recusada")).every((p) => typeof (p as { motivo?: unknown }).motivo === "string")).toBe(true);
+      // Toda recusa está explicada: a de quem escreveu, a da porta e o fim de cada pedido.
+      expect((await eventos("liberacao.comando_recusado")).map((p) => (p as { motivo?: unknown }).motivo)).toEqual(["nao_responsavel"]);
+      const barrados = (await s.store.envios.listarEnvios(s.org, {})).filter((e) => e.decisao === "bloquear");
+      expect(barrados.map((e) => `${e.classe}: ${e.motivo}`).sort()).toEqual(["aviso_sistema: pessoa_pediu_parar"]);
+      const encerrados = (await s.store.liberacao.listarPedidos(s.org)).map(({ pedido }) => `${pedido.status}: ${pedido.motivoEncerramento ?? "decidido"}`).sort();
+      expect(encerrados).toEqual([
+        "aprovada: decidido",
+        "expirada: prazo",
+        "expirada: prazo",
+        "rejeitada: decidido",
+        "rejeitada: decidido",
+        "rejeitada: decidido",
+        "substituida: conteudo_mudou",
+      ]);
 
       const codigos = [...new Set(s.livro.flatMap((x) => x.texto.match(/(?<=LIBERA )[2-9A-Z]{4}/g) ?? []))];
       expect(codigos.length).toBeGreaterThanOrEqual(7);

@@ -113,13 +113,16 @@ import {
   type CronJobContext,
   type CronJobOutput,
 } from "./scheduler/cron-dispatcher.js";
-import { criarGuardaMemoria, type GuardaDeProvas } from "./acoes/guarda.js";
-import { MAXIMA_MENSAGEM_KEY, type MensagemEmAtendimento } from "./acoes/avisar.js";
+import { duvidaPeloAuditor } from "./acoes/duvida.js";
+import { guardaDeProvasDe, type GuardaDeProvas } from "./acoes/guarda.js";
+import { comPreviaDoAviso, MAXIMA_MENSAGEM_KEY, type MensagemEmAtendimento } from "./acoes/avisar.js";
 import type { DuvidaDoModelo } from "./acoes/prova.js";
 import type { EntradaDaConversa, RespostaDaConversa } from "./conversa/contrato.js";
 import { criarOperacao, pessoaDaConversa, type ConversaLigada } from "./operacao.js";
+import { registrarRecusa } from "./admin/avisos-concessao.js";
 import type { OperacaoDoAdmin } from "./admin/liberacao-routes.js";
 import { credencialDoOperador } from "./porteiro/credencial.js";
+import { temDadoSensivel } from "./porteiro/sensivel.js";
 import { guardaDoBanco } from "./porteiro/recibos.js";
 import { abrirPedidosDasFerramentas } from "./liberacao/abrir.js";
 import type { AvisosDeLiberacao } from "./liberacao/contrato.js";
@@ -169,6 +172,7 @@ import {
   RESPOSTA_DESCONHECIDO_PRIVADO,
   RESPOSTA_SEM_CADASTRO_ACAO,
   respostaDadoPessoal,
+  respostaSensivelNoGrupo,
   respostaForaDoTema,
   rotuloDaArea,
   soChamouOMax,
@@ -505,7 +509,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
   /** Chave das referências da auditoria: a mesma em todas as instâncias. */
   const chaveDasReferencias = config.encryptionKeyEphemeral ? config.adminToken : config.encryptionKey;
 
-  const toolRegistry = options.toolRegistry ?? new ToolRegistry({ hitlVerifier: verificadorDeReserva(store, now) });
+  const toolRegistry = options.toolRegistry ?? new ToolRegistry({ hitlVerifier: verificadorDeReserva(store, now), aoRecusar: registrarRecusa(store) });
   const centralIa =
     options.centralIa ??
     new CentralIa({
@@ -599,6 +603,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     memory,
     deterministicTools: ALL_DETERMINISTIC_TOOLS,
     architectTools,
+    now,
   };
   const agents = createHierarchyAgents(factoryDeps);
   const getAgent = (id: string): Agent => {
@@ -1319,8 +1324,22 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
         skipOutboundHistory?: boolean;
         /** Mensagens separadas, na ordem. Ausente = a `resposta` numa só. */
         textos?: readonly string[];
+        /** Códigos de pedido na `resposta`: quem recebe lê, o histórico não guarda. */
+        codigos?: readonly string[];
       };
-    const finish = async (partial: Partial0): Promise<InboundHandlingResult> => {
+    /** Resposta com dado sensível não vai ao grupo: segue no privado de quem tem cadastro ali. */
+    const semSensivelNoGrupo = async (partial: Partial0): Promise<Partial0> => {
+      const textos = partial.textos ?? [partial.resposta];
+      if (!msg.isGroup || !textos.some(temDadoSensivel)) return partial;
+      guard("dadoSensivelNoGrupo", targetAgentId, "resposta_retida");
+      const pessoa = shouldDeliver ? await store.findUsuarioByTelefone(msg.senderPhone) : null;
+      const cadastrado = pessoa?.ativo === true && pessoa.organizationId === partial.organizationId;
+      const { textos: _textos, ...resto } = partial;
+      const enviada = cadastrado && (await responderNoPrivadoDe(msg, textos, correlationId).catch(() => false));
+      return { ...resto, resposta: respostaSensivelNoGrupo(enviada) };
+    };
+    const finish = async (recebido: Partial0): Promise<InboundHandlingResult> => {
+      const partial = await semSensivelNoGrupo(recebido);
       const kind = (toolId: string) => (deterministicIds.has(toolId) ? ("deterministica" as const) : ("externa" as const));
       const toolLog = xr.toolLog.map((r) => ({
         agentId: r.agentId,
@@ -1399,6 +1418,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
               result.routing?.specialistId ??
               result.routing?.directorId ??
               result.targetAgentId;
+            const resposta = (partial.codigos ?? []).reduce((texto, codigo) => texto.replaceAll(codigo, "••••"), result.resposta);
             try {
               await store.registrarMensagemWhatsapp(persistOrg, {
                 sessionName: msg.sessionId,
@@ -1414,14 +1434,14 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
                 // Id da 1ª bolha: responder a ela (citação) chama o Max no grupo.
                 ...(providerMessageIds[0] ? { providerMessageId: providerMessageIds[0] } : {}),
                 correlationId,
-                texto: result.resposta,
+                texto: resposta,
                 statusExecucao: result.status,
                 statusEntrega,
                 erroEntrega: deliveryError,
                 agenteId: agentePrincipal,
                 modeloUsado: result.modelUsed,
                 latenciaMs: latencyMs,
-                raioX: fullResult,
+                raioX: { ...fullResult, resposta },
                 eventos: recordedEvents,
               });
             } catch (err) {
@@ -2235,6 +2255,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
           return finish({
             status: "aguardando_aprovacao",
             resposta: await responderAberturas(effOrg, crit.aberturas),
+            codigos: crit.aberturas.map((a) => a.pedido.codigo),
             organizationId: ctx.organizationId,
             effectiveOrganizationId: effOrg,
             routing,
@@ -2307,6 +2328,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
         return finish({
           status: "aguardando_aprovacao",
           resposta: await responderAberturas(effOrg, aberturas),
+          codigos: aberturas.map((a) => a.pedido.codigo),
           organizationId: ctx.organizationId,
           effectiveOrganizationId: effOrg,
           routing,
@@ -2317,7 +2339,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
       }
       return finish({
         status: "respondido",
-        resposta: safe.text || "Não consegui concluir a demanda agora. Pode reformular?",
+        resposta: comPreviaDoAviso(safe.text, runState.toolLog) || "Não consegui concluir a demanda agora. Pode reformular?",
         organizationId: ctx.organizationId,
         effectiveOrganizationId: effOrg,
         routing,
@@ -2498,10 +2520,16 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     ...(options.limiteEnvioRotinasMs !== undefined ? { limiteEnvioMs: options.limiteEnvioRotinasMs } : {}),
   });
 
+  // Modelo injetado (testes e simulador) só opina sobre a prova quando a dúvida também vem injetada.
+  const lerPeloAuditor = duvidaPeloAuditor(modelResolver);
+  const duvidaDoModelo: DuvidaDoModelo | undefined =
+    options.duvidaDoModelo ??
+    (options.modelResolver ? undefined : async (prova) => (await centralIa.temModelo("auditor")) && lerPeloAuditor(prova));
+
   const conversa: ConversaLigada = operacao.ligarConversa({
     executor: executorDeLiberacao,
-    guarda: options.guardaDeProvas ?? criarGuardaMemoria(),
-    ...(options.duvidaDoModelo ? { duvidaDoModelo: options.duvidaDoModelo } : {}),
+    guarda: options.guardaDeProvas ?? guardaDeProvasDe(config),
+    ...(duvidaDoModelo ? { duvidaDoModelo } : {}),
     escolhaDeFazenda: async ({ msg, pessoa }) =>
       !msg.isGroup && pessoa !== null && (await perguntaDeFazenda(pessoa.organizationId, [pessoa.organizationId, pessoa.usuarioId, msg.chatId].join(":"))) !== null,
     responderNoPrivado: ({ msg, correlationId }, textos) => responderNoPrivadoDe(msg, textos, correlationId),

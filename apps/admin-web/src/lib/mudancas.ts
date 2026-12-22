@@ -38,10 +38,10 @@ export function erroJustificativa(texto: string): string | null {
 
 const soDigitos = (texto: string) => texto.replace(/\D/g, "");
 
-export function lerTelefoneNovo(texto: string, atual: string): { ok: true; telefone: string } | { ok: false; erro: string } {
+/** O número atual também vale: é assim que se verifica quem não vai trocar. */
+export function lerTelefoneNovo(texto: string): { ok: true; telefone: string } | { ok: false; erro: string } {
   const telefone = soDigitos(texto);
   if (telefone.length < 10 || telefone.length > 15) return { ok: false, erro: "Informe o WhatsApp com DDI e DDD." };
-  if (telefone === soDigitos(atual)) return { ok: false, erro: "Este já é o número cadastrado." };
   return { ok: true, telefone };
 }
 

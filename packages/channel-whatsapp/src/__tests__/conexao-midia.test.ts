@@ -34,6 +34,7 @@ describe("conexão no IP conferido", () => {
   let ca: string;
   let servidor: Server;
   let porta: number;
+  let agente: string | undefined;
   const pedidos: Array<{ url: string; host: string | undefined; sni: string | false | null }> = [];
 
   beforeAll(async () => {
@@ -45,6 +46,7 @@ describe("conexão no IP conferido", () => {
       "-addext", "subjectAltName=DNS:midia.invalid", "-keyout", chave, "-out", certificado], { stdio: "ignore" });
     ca = readFileSync(certificado, "utf8");
     servidor = createServer({ key: readFileSync(chave), cert: ca }, (req, res) => {
+      agente = req.headers["user-agent"];
       pedidos.push({ url: req.url ?? "", host: req.headers.host, sni: (req.socket as TLSSocket & { servername?: string }).servername ?? null });
       if (req.url === "/ir") return void res.writeHead(302, { location: "https://outro.invalid/x" }).end();
       if (req.url === "/vazio") return void res.writeHead(204).end();
@@ -69,6 +71,7 @@ describe("conexão no IP conferido", () => {
     expect(await resposta.text()).toBe("bytes do arquivo");
     expect(resposta.headers.get("content-type")).toBe("image/png");
     expect(pedidos.at(-1)).toEqual({ url: "/a?x=1", host: `midia.invalid:${porta}`, sni: "midia.invalid" });
+    expect(agente, "há site que recusa pedido sem ele").toBe("Mozilla/5.0 (compatible)");
   });
 
   it("recusa certificado de outro nome e certificado desconhecido", async () => {
@@ -173,6 +176,31 @@ describe.each(provedores)("mídia enviada pelo %s", (_nome, criar) => {
   ])("%s não chega ao provedor", async (_caso, resposta, mensagem) => {
     const { provedor, enviar } = preparar(async () => resposta());
     await expect(enviar()).rejects.toThrow(mensagem);
+    expect(provedor).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["image/pjpeg", "image/jpeg", "image", "sendImage"],
+    ["audio/aac", "audio/aac", "audio", "sendFile"],
+    ["video/mp4", "video/mp4", "video", "sendFile"],
+    ["application/x-pdf", "application/pdf", "document", "sendFile"],
+    ["application/msword", "application/msword", "document", "sendFile"],
+    ["application/vnd.ms-excel", "application/vnd.ms-excel", "document", "sendFile"],
+  ])("%s sai como %s nos dois provedores", async (informado, mimetype, mediatype, rota) => {
+    const redeDeMidia = { lookup: publico, fetch: async () => arquivo("x", { "content-type": informado }) };
+    const fetch = vi.fn(async (_url: string, _init?: RequestInit) => new Response("{}"));
+    const base = { baseUrl: "https://provedor.exemplo.com", apiKey: "k", sessions, redeDeMidia, fetch };
+    const mensagem = { sessionId: "s1", chatId: "c1", text: "oi", mediaUrl: "https://exemplo.com/arquivo" };
+    for (const driver of [new EvolutionApiDriver(base), new WahaGowsDriver(base)]) await driver.sendMessage(mensagem).catch(() => undefined);
+    const [evolution, waha] = fetch.mock.calls.map(([url, init]) => ({ url, corpo: JSON.parse(String(init?.body)) as Record<string, unknown> }));
+    expect(evolution?.corpo).toMatchObject({ mediatype, mimetype });
+    expect(waha?.url).toContain(`/api/${rota}`);
+    expect(waha?.corpo).toMatchObject({ file: { mimetype } });
+  });
+
+  it.each(["image/heic", "image/avif", "video/quicktime"])("%s, que o WhatsApp não aceita, é recusado", async (tipo) => {
+    const { provedor, enviar } = preparar(async () => arquivo("x", { "content-type": tipo }));
+    await expect(enviar()).rejects.toThrow("tipo aceito");
     expect(provedor).not.toHaveBeenCalled();
   });
 

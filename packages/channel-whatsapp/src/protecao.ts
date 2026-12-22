@@ -12,34 +12,64 @@ import { buscarNoEnderecoConferido, type BuscaDeMidia } from "./conexao-midia.js
 import { resolverHostConferido, type LookupLike } from "./enderecos.js";
 
 /**
- * Mascara telefone, conversa e id de mensagem num erro (mensagem, pilha, campos de texto e causa),
- * sem trocar o objeto: quem trata continua reconhecendo a classe. Com `correlationId` informado, o
- * erro passa a levá-lo; sem ele, ganha um novo, para o erro poder ser investigado.
+ * Mascara telefone, conversa e id de mensagem em tudo que o erro carrega: mensagem, pilha, campos, causa,
+ * erros agrupados e objetos dentro dele. O erro continua o mesmo objeto, para quem trata reconhecer a classe;
+ * só o congelado vira uma cópia da mesma classe. Com `correlationId` informado, o erro passa a levá-lo; sem
+ * ele, ganha um novo, para poder ser investigado.
  */
 export function mascararErro(error: unknown, correlationId?: string | null): unknown {
-  if (!(error instanceof Error)) return typeof error === "string" ? mascararTexto(error) : error;
-  mascararCampos(error, 0);
-  if (correlationId !== null && !("correlationId" in error)) {
-    definir(error, "correlationId", correlationId ?? randomUUID(), true);
+  const limpo = limparValor(error, new Map(), 0);
+  if (limpo instanceof Error && correlationId !== null && !("correlationId" in limpo)) {
+    if (!Object.isExtensible(limpo)) return limparErro(limpo, new Map(), 0, { correlationId: correlationId ?? randomUUID() });
+    definir(limpo, "correlationId", correlationId ?? randomUUID(), true);
   }
-  return error;
+  return limpo;
 }
 
-const INTACTOS = new Set(["name", "code", "correlationId"]);
+const INTACTOS = new Set<PropertyKey>(["name", "code", "correlationId"]);
+const MAX_NIVEL = 6;
+/** Telefone brasileiro gravado como número. */
+const ehTelefoneNumerico = (valor: number) => /^55\d{10,11}$/.test(String(valor));
 
-function mascararCampos(error: Error, nivel: number): void {
-  for (const campo of new Set(["message", "stack", ...Object.keys(error)])) {
-    const valor = (error as unknown as Record<string, unknown>)[campo];
-    if (INTACTOS.has(campo) || typeof valor !== "string") continue;
-    const limpo = mascararTexto(valor);
-    if (limpo !== valor) definir(error, campo, limpo, Object.keys(error).includes(campo));
+/** Objetos comuns e listas saem como cópia limpa, sem tocar no original, que pode estar em uso. */
+function limparValor(valor: unknown, vistos: Map<object, unknown>, nivel: number): unknown {
+  if (typeof valor === "string") return mascararTexto(valor);
+  if (typeof valor === "number") return ehTelefoneNumerico(valor) ? mascararTexto(String(valor)) : valor;
+  if (typeof valor !== "object" || valor === null) return valor;
+  if (vistos.has(valor)) return vistos.get(valor);
+  if (nivel > MAX_NIVEL) return "[omitido]";
+  if (valor instanceof Error) return limparErro(valor, vistos, nivel);
+  if (Array.isArray(valor)) {
+    const lista: unknown[] = [];
+    vistos.set(valor, lista);
+    for (const item of valor) lista.push(limparValor(item, vistos, nivel + 1));
+    return lista;
   }
-  if (error.cause instanceof Error && nivel < 5) mascararCampos(error.cause, nivel + 1);
+  const prototipo: unknown = Object.getPrototypeOf(valor);
+  if (prototipo !== Object.prototype && prototipo !== null) return valor;
+  const copia: Record<string, unknown> = {};
+  vistos.set(valor, copia);
+  for (const [chave, item] of Object.entries(valor)) definir(copia, mascararTexto(chave), limparValor(item, vistos, nivel + 1), true);
+  return copia;
+}
+
+function limparErro(error: Error, vistos: Map<object, unknown>, nivel: number, extras: Record<string, unknown> = {}): Error {
+  const campos = new Set<string>(["message", "stack", ...Object.getOwnPropertyNames(error)]);
+  const mudaNoLugar = Object.isExtensible(error) && Object.values(Object.getOwnPropertyDescriptors(error)).every((d) => d.configurable);
+  const alvo = mudaNoLugar ? error : (Object.create(Object.getPrototypeOf(error) as object) as Error);
+  vistos.set(error, alvo);
+  for (const campo of campos) {
+    const valor = (error as unknown as Record<string, unknown>)[campo];
+    const limpo = INTACTOS.has(campo) ? valor : limparValor(valor, vistos, nivel + 1);
+    if (alvo !== error || limpo !== valor) definir(alvo, campo, limpo, Object.prototype.propertyIsEnumerable.call(error, campo));
+  }
+  for (const [campo, valor] of Object.entries(extras)) definir(alvo, campo, valor, true);
+  return alvo;
 }
 
 /** `defineProperty`: a mensagem de `DOMException` (tempo esgotado) não aceita atribuição. */
-function definir(error: Error, campo: string, value: string, enumerable: boolean): void {
-  Object.defineProperty(error, campo, { value, enumerable, configurable: true, writable: true });
+function definir(alvo: object, campo: string, value: unknown, enumerable: boolean): void {
+  Object.defineProperty(alvo, campo, { value, enumerable, configurable: true, writable: true });
 }
 
 /** Foto de perfil ou de grupo: base64 vai como está; endereço só se for público. */
@@ -117,7 +147,12 @@ const PRAZO_ENVIO_MS = 20_000;
 const MENSAGEM_MIDIA_GRANDE = "A mídia passa do tamanho permitido.";
 
 const PLANILHA = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
-/** Tipos que saem pelo WhatsApp e o tamanho máximo de cada um. */
+const OFFICE = "application/vnd.openxmlformats-officedocument";
+/**
+ * Tipos que saem pelo WhatsApp e o tamanho máximo de cada um. A lista é a da Meta
+ * (developers.facebook.com/docs/whatsapp/cloud-api/reference/media), mais GIF e CSV, que já saíam.
+ * HEIC, HEIF e AVIF não estão nela: a foto precisa vir em JPEG ou PNG.
+ */
 const TIPOS_DE_ENVIO: Readonly<Record<string, number>> = {
   "image/jpeg": 5 * MB,
   "image/png": 5 * MB,
@@ -126,12 +161,27 @@ const TIPOS_DE_ENVIO: Readonly<Record<string, number>> = {
   "audio/ogg": 15 * MB,
   "audio/mpeg": 15 * MB,
   "audio/mp4": 15 * MB,
+  "audio/aac": 15 * MB,
+  "audio/amr": 15 * MB,
+  "video/mp4": 15 * MB,
+  "video/3gpp": 15 * MB,
   "application/pdf": 8 * MB,
   "text/csv": 8 * MB,
+  "text/plain": 8 * MB,
   [PLANILHA]: 8 * MB,
+  [`${OFFICE}.wordprocessingml.document`]: 8 * MB,
+  [`${OFFICE}.presentationml.presentation`]: 8 * MB,
+  "application/msword": 8 * MB,
+  "application/vnd.ms-excel": 8 * MB,
+  "application/vnd.ms-powerpoint": 8 * MB,
 };
 const OUTROS_NOMES: Readonly<Record<string, string>> = {
   "image/jpg": "image/jpeg",
+  "image/pjpeg": "image/jpeg",
+  "image/x-png": "image/png",
+  "application/x-pdf": "application/pdf",
+  "audio/x-aac": "audio/aac",
+  "video/3gp": "video/3gpp",
   "audio/mp3": "audio/mpeg",
   "audio/m4a": "audio/mp4",
   "audio/x-m4a": "audio/mp4",
@@ -147,7 +197,17 @@ const TIPO_DA_EXTENSAO: Readonly<Record<string, string>> = {
   ogg: "audio/ogg",
   mp3: "audio/mpeg",
   m4a: "audio/mp4",
+  aac: "audio/aac",
+  amr: "audio/amr",
+  mp4: "video/mp4",
+  "3gp": "video/3gpp",
   pdf: "application/pdf",
+  txt: "text/plain",
+  doc: "application/msword",
+  docx: `${OFFICE}.wordprocessingml.document`,
+  xls: "application/vnd.ms-excel",
+  ppt: "application/vnd.ms-powerpoint",
+  pptx: `${OFFICE}.presentationml.presentation`,
   csv: "text/csv",
   xlsx: PLANILHA,
 };

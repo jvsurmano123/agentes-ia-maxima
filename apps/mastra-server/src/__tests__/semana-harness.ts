@@ -3,7 +3,7 @@
  * em duas instâncias do servidor que só dividem o banco e o provedor falso. Nada sai para a rede; telefones
  * fictícios. O provedor anota cada mensagem num livro único.
  */
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomInt, randomUUID } from "node:crypto";
 import type { MastraModelConfig } from "@mastra/core/llm";
 import { EvolutionApiDriver, InMemoryMessageQueue, type FetchLike } from "@maxima/channel-whatsapp";
 import type { GovernanceStore } from "@maxima/governance-db";
@@ -29,6 +29,9 @@ export const AGENTE = "fazenda-controladoria-matricial";
 export const relogio = { agora: new Date("2027-02-25T09:00:00-03:00") };
 export const now = (): Date => relogio.agora;
 export const as = (dia: string, hora: string): Date => (relogio.agora = new Date(`${dia}T${hora}:00-03:00`));
+
+/** O que o transcritor falso ouve em qualquer áudio. */
+export const ouvido = { texto: "" };
 
 export interface Pessoa {
   id: string;
@@ -101,7 +104,7 @@ export function criarErp() {
 const texto = (saida: unknown): string =>
   typeof saida === "string" ? saida : typeof (saida as { text?: unknown } | null)?.text === "string" ? (saida as { text: string }).text : JSON.stringify(saida);
 
-/** O agente entende "pagar o título X de R$ Y para Z" e chama a ferramenta; o resto só conversa. */
+/** O agente entende "pagar o título X de R$ Y para Z" e "avisa o Fulano que ..." e chama a ferramenta; o resto só conversa. */
 function responder(chamada: ScriptedCall): ScriptedReply {
   const { system, toolResults, toolNames, lastUserText } = chamada;
   const ultima = toolResults.at(-1);
@@ -115,7 +118,13 @@ function responder(chamada: ScriptedCall): ScriptedReply {
     return { toolCalls: [{ toolName: ferramenta, input: { titulo, valor: Number(`${inteiro!.replaceAll(".", "")}.${centavos}`), favorecido: favorecido!.trim() } }] };
   }
   const alvo = /Diretor de Nível 1 "/.test(system) ? rota?.[2] : system.includes("Você é o `orquestrador`") ? rota?.[1] : undefined;
+  if (ultima?.toolName === "propor_aviso") {
+    const { previa, mensagem } = ultima.output as { previa?: string; mensagem?: string };
+    return { text: (lastUserText.includes("resumindo") ? previa?.replace("14h", "15h") : previa) ?? mensagem ?? "" };
+  }
   if (ultima) return { text: texto(ultima.output) };
+  const aviso = /avisa [oa] (.+?) que (.+)/i.exec(lastUserText);
+  if (aviso && toolNames.includes("propor_aviso")) return { toolCalls: [{ toolName: "propor_aviso", input: { para: aviso[1], texto: aviso[2] } }] };
   return alvo && toolNames.includes(`agent-${alvo}`) ? { toolCalls: [{ toolName: `agent-${alvo}`, input: { prompt: lastUserText } }] } : { text: "Certo. Pode detalhar melhor?" };
 }
 
@@ -124,6 +133,8 @@ export interface Instancia {
   /** Rota do Admin, com o login do operador. */
   admin(quem: { login: string }, metodo: string, caminho: string, corpo?: unknown): Promise<{ status: number; corpo: Record<string, unknown> }>;
   webhook(payload: unknown): Promise<void>;
+  /** O mesmo endereço, com o segredo que quem chama quiser (`null` = nenhum). Devolve o status. */
+  bater(payload: unknown, segredo: string | null): Promise<number>;
   tick(): Promise<Record<string, unknown>>;
 }
 
@@ -173,7 +184,7 @@ export async function subir(store: GovernanceStore, provedor: Provedor, erp: Ret
       queue: new InMemoryMessageQueue({ autoProcess: true }),
     },
     guardaDeProvas: guarda,
-    transcriber: null,
+    transcriber: { transcribe: async () => ouvido.texto },
     enableMemory: false,
     enableObservability: false,
     esperaRajadaMs: null,
@@ -181,6 +192,13 @@ export async function subir(store: GovernanceStore, provedor: Provedor, erp: Ret
   });
   await runtime.channel.start();
   const trabalhos: Promise<unknown>[] = [];
+  // O que a função publicada termina depois de responder ao provedor.
+  const processar = runtime.processWebhookAsync;
+  runtime.processWebhookAsync = async (...entrada) => {
+    const saida = await processar(...entrada);
+    if (saida.backgroundWork) trabalhos.push(saida.backgroundWork);
+    return saida;
+  };
   const app = createApp(runtime, { now, fetch: provedor.fetch as never, whatsapp: { emSegundoPlano: (t) => void trabalhos.push(t) } });
   const terminar = async () => {
     while (trabalhos.length > 0) await Promise.all(trabalhos.splice(0));
@@ -202,6 +220,15 @@ export async function subir(store: GovernanceStore, provedor: Provedor, erp: Ret
       });
       await terminar();
       return { status: res.status, corpo: (await res.json()) as Record<string, unknown> };
+    },
+    async bater(payload, segredo) {
+      const res = await app.request("/webhooks/whatsapp", {
+        method: "POST",
+        headers: { "content-type": "application/json", ...(segredo === null ? {} : { "x-webhook-secret": segredo }) },
+        body: JSON.stringify(payload),
+      });
+      await terminar();
+      return res.status;
     },
     async webhook(payload) {
       const res = await app.request("/webhooks/whatsapp", {
@@ -226,6 +253,7 @@ export interface OpcoesDaFala {
   /** Reenvio do provedor: a mesma mensagem com o mesmo código. */
   id?: string;
   foto?: Uint8Array;
+  audio?: boolean;
   /** Código da mensagem do Max que a pessoa citou. */
   citando?: string;
   /** Grupo em que foi escrita. */
@@ -234,7 +262,7 @@ export interface OpcoesDaFala {
 }
 
 /** O que a Evolution manda quando alguém escreve. */
-export function mensagemDe(p: Pessoa, escrito: string, { id = `entrada_${++fala}`, foto, citando, grupo, ha = 1 }: OpcoesDaFala = {}) {
+export function mensagemDe(p: Pessoa, escrito: string, { id = `entrada_${++fala}`, foto, audio, citando, grupo, ha = 1 }: OpcoesDaFala = {}) {
   const jid = `${p.telefone}@s.whatsapp.net`;
   const contextInfo = citando ? { stanzaId: citando, participant: `${NUMERO}@s.whatsapp.net`, quotedMessage: { conversation: "mensagem citada" } } : undefined;
   return {
@@ -247,8 +275,10 @@ export function mensagemDe(p: Pessoa, escrito: string, { id = `entrada_${++fala}
         key: { id, fromMe: false, remoteJid: grupo ?? jid, ...(grupo ? { participant: jid } : {}) },
         pushName: "Contato",
         messageTimestamp: Math.floor(now().getTime() / 1000) - ha,
-        messageType: foto ? "imageMessage" : contextInfo ? "extendedTextMessage" : "conversation",
-        message: foto
+        messageType: audio ? "audioMessage" : foto ? "imageMessage" : contextInfo ? "extendedTextMessage" : "conversation",
+        message: audio
+          ? { audioMessage: { mimetype: "audio/ogg", seconds: 3, ptt: true } }
+          : foto
           ? { imageMessage: { mimetype: "image/jpeg", ...(escrito ? { caption: escrito } : {}), ...(contextInfo ? { contextInfo } : {}) } }
           : contextInfo
             ? { extendedTextMessage: { text: escrito, contextInfo } }
@@ -259,6 +289,19 @@ export function mensagemDe(p: Pessoa, escrito: string, { id = `entrada_${++fala}
   };
 }
 
+/** 👍 numa mensagem do Max. */
+export const reacao = (p: Pessoa, saida: Saida, emoji: string) => ({
+  event: "messages.upsert",
+  instance: SESSAO,
+  sender: `${NUMERO}@s.whatsapp.net`,
+  data: {
+    key: { id: `reacao_${++fala}`, fromMe: false, remoteJid: `${p.telefone}@s.whatsapp.net` },
+    messageTimestamp: Math.floor(now().getTime() / 1000) - 1,
+    messageType: "reactionMessage",
+    message: { reactionMessage: { key: { id: saida.id, fromMe: true, remoteJid: `${p.telefone}@s.whatsapp.net` }, text: emoji } },
+  },
+});
+
 /** Confirmação de entrega ou leitura. */
 export const recibo = (saida: Saida, status: "DELIVERY_ACK" | "READ" | "ERROR") => ({
   event: "messages.update",
@@ -267,6 +310,8 @@ export const recibo = (saida: Saida, status: "DELIVERY_ACK" | "READ" | "ERROR") 
 });
 
 let fone = 0;
+/** O banco de teste é dividido com outros arquivos, e o telefone é único nele inteiro. */
+const FAIXA = `55000${String(randomInt(1e5)).padStart(5, "0")}`;
 /** Cadastro inicial da fazenda e da equipe Máxima. O que é da liberação e do envio vai pelas rotas do Admin. */
 export async function semear(store: GovernanceStore) {
   const s = randomBytes(4).toString("hex");
@@ -276,7 +321,7 @@ export async function semear(store: GovernanceStore) {
   await store.registrarSessaoWaha(maxima, { sessionName: SESSAO, riskProfile: "internal", driver: "evolution" });
   const papeis = new Map<string, string>();
   const pessoa = async (naOrg: string, nome: string, nivel: NivelPermissao): Promise<Pessoa> => {
-    const telefone = `55000${String(++fone).padStart(8, "0")}`;
+    const telefone = `${FAIXA}${String(++fone).padStart(3, "0")}`;
     const { id } = await store.createUsuario(naOrg, { nome, telefoneWhatsapp: telefone });
     const chave = `${naOrg}:${nivel}`;
     const papel = papeis.get(chave) ?? (await store.createPapel(naOrg, { nome: `Nível ${nivel}`, nivelPermissao: nivel })).id;
@@ -297,8 +342,8 @@ export async function semear(store: GovernanceStore) {
     escritorio: await pessoa(org, "Marta Reis", 3),
     vaqueiro: await pessoa(org, "Bento Lima", 1),
     tratador: await pessoa(org, "Nico Alves", 1),
-    operador1: await operador("Operador Um", `login-1-${s}`),
-    operador2: await operador("Operador Dois", `login-2-${s}`),
+    operador1: await operador("Operador Um", randomUUID()),
+    operador2: await operador("Operador Dois", randomUUID()),
   };
   const linha = (p: Pessoa, cargo: string, reportaA?: string) => ({ nome: p.nome, cargo, usuarioId: p.id, ...(reportaA ? { reportaA } : {}) });
   await store.updateOrganizacao(org, {
@@ -315,6 +360,7 @@ export async function semear(store: GovernanceStore) {
     capabilities: ["open_finance_iniciacao_pagamento"],
     config: {
       baseUrl: "https://erp.test/api",
+      camposDoModelo: ["titulo", "favorecido"],
       operations: [
         {
           id: "pagar_titulo",
@@ -347,6 +393,7 @@ export async function montarSemana(stores: readonly [GovernanceStore, Governance
   const diz = async (p: Pessoa, escrito: string, { em = a, ...opcoes }: OpcoesDaFala & { em?: Instancia } = {}): Promise<Saida[]> => {
     const antes = livro.length;
     const { id, payload } = mensagemDe(p, escrito, opcoes);
+    if (opcoes.audio) provedor.midias.set(id, new TextEncoder().encode("OggS audio de teste"));
     if (opcoes.foto) provedor.midias.set(id, opcoes.foto);
     await em.webhook(payload);
     return livro.slice(antes);
@@ -401,6 +448,7 @@ export async function montarSemana(stores: readonly [GovernanceStore, Governance
     diz,
     ok,
     naOrg,
+    mudar,
     verificar,
     configurarResponsaveis,
     ligarLiberacao,

@@ -95,7 +95,7 @@ export async function criarPlano(
   /** Quem criou disse de quem é cada ação: o homônimo que existir ou surgir depois não tira o dono. */
   { confirmarDonos = false }: { confirmarDonos?: boolean } = {},
 ): Promise<PlanoAcaoVersionado> {
-  const plano = semTelefone({
+  const plano: PlanoAcao = {
     id: randomUUID(),
     organizationId,
     titulo: novo.titulo,
@@ -106,7 +106,7 @@ export async function criarPlano(
     agentId: autor.agentId,
     criadoEm: agora.toISOString(),
     acoes: novo.acoes.map((a, i) => ({ ...a, id: `A${i + 1}`, status: "aberta" as const, evidencias: [], cobrancas: [] })),
-  });
+  };
   return store.acoes.mutar(organizationId, { autor, agora, planoIds: [plano.id] }, (e) => {
     const gravado = e.gravarPlano(plano, { tipo: "plano_criado" });
     for (const { id: acaoId, quem } of confirmarDonos ? gravado.acoes : []) {
@@ -114,11 +114,6 @@ export async function criarPlano(
     }
     return gravado;
   });
-}
-
-/** O telefone vem sempre do cadastro: evento novo não o repete. */
-function semTelefone(plano: PlanoAcao): PlanoAcao {
-  return { ...plano, acoes: plano.acoes.map(({ quem: { telefone: _telefone, ...quem }, ...acao }) => ({ ...acao, quem })) };
 }
 
 export interface AtualizacaoAcao {
@@ -179,7 +174,7 @@ export function atualizarAcaoNaEdicao(
     ...(quem ? { quem: quem.nome } : {}),
   };
   const acoes = plano.acoes.map((a) => (a === atual ? acao : a));
-  return { plano: edicao.gravarPlano(semTelefone({ ...plano, acoes }), { tipo: "acao_atualizada", acaoId: acao.id, detalhe }), acao };
+  return { plano: edicao.gravarPlano({ ...plano, acoes }, { tipo: "acao_atualizada", acaoId: acao.id, detalhe }), acao };
 }
 
 export function atualizarAcao(
@@ -225,7 +220,7 @@ export async function registrarCobrancas(
       });
       const tipo: TipoEventoPlano = resultado === "enviada" ? "cobranca_registrada" : "cobranca_nao_confirmada";
       const detalhe = { para, resultado, acoes: [...doPlano].map(([acaoId, escalada]) => ({ acaoId, escalada })) };
-      e.gravarPlano(semTelefone({ ...plano, acoes }), { tipo, detalhe });
+      e.gravarPlano({ ...plano, acoes }, { tipo, detalhe });
     }
   });
 }

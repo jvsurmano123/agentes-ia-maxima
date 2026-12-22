@@ -145,10 +145,12 @@ export const EnvioResumoSchema = z.object({
   /** Classe e motivo já em palavras. */
   tipo: z.string(),
   destinatario: z.string(),
-  situacao: z.enum(["enviado", "entregue", "lido", "falhou", "incerto", "adiado", "bloqueado", "cancelado", "so_medido"]),
+  situacao: z.enum(["enviado", "entregue", "lido", "respondido", "falhou", "incerto", "adiado", "bloqueado", "cancelado", "so_medido"]),
   motivo: z.string().nullable(),
-  /** Quando o provedor não confirma: "sem confirmação". */
+  /** Quando o provedor não confirma: "sem confirmação"; respondida sem aviso de leitura: "sem confirmação de leitura". */
   confirmacao: z.string().nullable(),
+  /** Só na cobrança que saiu: quantas das ações dela já tiveram resposta. */
+  respostas: z.object({ respondidas: z.number().int().nonnegative(), total: z.number().int().positive() }).nullable().default(null),
   em: Instante,
   adiadoAte: Instante.nullable(),
   pessoaId: Uuid.nullable(),

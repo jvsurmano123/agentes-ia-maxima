@@ -107,6 +107,18 @@ function contrato(nome: string, duas: () => [GovernanceStore, GovernanceStore]) 
         expect((await store.acoes.listarRetratos(org, { planoId: antigo.id }))[0]).toEqual(alterado);
       }, 120_000);
 
+      it("plano antigo com telefone continua legível, e o retrato novo não o repete", async () => {
+        const p = await criar();
+        const comTelefone = { ...p, acoes: p.acoes.map((a) => ({ ...a, quem: { ...a.quem, telefone: "5500099990000" } })) };
+        await evento(p.id, 2, comTelefone);
+        expect((await store.acoes.listarRetratos(org))[0]!.acoes[0]!.quem.telefone).toBe("5500099990000");
+        const novo = await store.acoes.mutar(org, { autor, agora: AGORA, planoIds: [p.id] }, (e) => e.gravarPlano(e.plano(p.id)!, { tipo: "acao_atualizada" }));
+        expect(novo).toMatchObject({ versao: 3, titulo: p.titulo });
+        const [ultimo] = (await store.listAuditLogs(org, { eventType: "plano_acao.evento", limit: 50 })).filter((l) => l.payload.versao === 3);
+        expect(ultimo).toBeDefined();
+        expect(JSON.stringify([ultimo, novo])).not.toContain("5500099990000");
+      });
+
       it("retrato que não vale no topo cai no anterior, mesmo com muitos deles", async () => {
         const p = await criar();
         for (let v = 2; v <= 60; v += 1) await evento(p.id, v, { ...p, acoes: [{ ...p.acoes[0], status: "status_futuro" }] });
@@ -486,7 +498,7 @@ describe.skipIf(!PG_URL)("Postgres real", () => {
     await Promise.all(pools.map((p) => p.end()));
   });
   contrato("PostgresGovernanceStore", () => {
-    const [a, b] = pools.map((pool) => new PostgresGovernanceStore({ pool, vaultKey: KEY_HEX, now }));
+    const [a, b] = pools.map((pool) => new PostgresGovernanceStore({ pool, vaultKey: KEY_HEX, now, cadastroInicial: true }));
     return [a!, b!];
   });
 

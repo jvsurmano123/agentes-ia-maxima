@@ -30,6 +30,7 @@ import {
 import type { Context, Hono } from "hono";
 import { avisarCaidos } from "../liberacao/cadastro.js";
 import type { AvisosDeLiberacao, ExecutorDeLiberacao } from "../liberacao/contrato.js";
+import { responsaveisDosAbertos } from "../liberacao/responsaveis.js";
 import { NOME_DA_ACAO, type MotivoDaTrava } from "../liberacao/textos.js";
 import type { CredencialOperador, Porteiro } from "../porteiro/porta.js";
 import type { MaximaRuntime } from "../runtime.js";
@@ -179,14 +180,17 @@ export function registerLiberacaoRoutes(
   const ler = (acao: string) => requireLeitura(nivelDeps, acao);
   type Pessoas = ReturnType<typeof leitorDePessoas>;
 
+  /** Falta mais de uma liberação: precisa haver gente apta, e diferente, para todas. */
   async function temQuemDecida(pessoas: Pessoas, p: Pedido, agora: Date): Promise<boolean> {
+    const jaLiberou = new Set(aprovadas(p).map((a) => a.userId));
+    const aptas = new Set<string>();
     for (const r of p.responsaveis.filter((x) => x.fase === p.fase)) {
       const u = await pessoas.usuario(r);
       if (!u?.ativo || !numeroVerificado(u) || !u.elegivelEm || agora < new Date(u.elegivelEm)) continue;
       const nivel = await store.resolverNivelEfetivo({ userId: r.usuarioId, organizationId: r.organizationId }, p.organizationId);
-      if ((nivel ?? 0) >= r.nivelMinimo) return true;
+      if ((nivel ?? 0) >= r.nivelMinimo && !jaLiberou.has(r.usuarioId)) aptas.add(r.usuarioId);
     }
-    return false;
+    return aptas.size >= Math.max(1, p.liberacoesExigidas - jaLiberou.size);
   }
 
   async function situacaoDe(pessoas: Pessoas, { pedido: p, execucao }: PedidoDetalhado, ligada: boolean, agora: Date): Promise<SituacaoLiberacao> {
@@ -430,7 +434,7 @@ export function registerLiberacaoRoutes(
     const operador = operadorIdentificado(c);
     const { ligada } = await body(c, ChaveLiberacaoSchema);
     await requireOrg(orgId);
-    const r = await liberacao.definirChave(orgId, { ligada, operador });
+    const r = await liberacao.definirChave(orgId, { ligada, operador, responsaveis: await responsaveisDosAbertos(store, orgId) });
     if (!r.ok) {
       const impedimentos = await descreverImpedimentos(leitorDePessoas(store), r.impedimentos);
       return c.json({ error: "CONFLITO", mensagem: "Ainda não dá para ligar a liberação pelo WhatsApp.", impedimentos }, 409);
