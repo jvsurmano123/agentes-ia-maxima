@@ -6,15 +6,25 @@ import type { InMemoryChannelDriver } from "@maxima/channel-whatsapp";
 import { GovernanceError, type GovernanceStore } from "@maxima/governance-db";
 import { ehChatDeGrupo } from "@maxima/shared-types";
 import { randomUUID } from "node:crypto";
-import { vi } from "vitest";
+import { type Mock, vi } from "vitest";
 import type { OperacaoDoAdmin } from "../admin/liberacao-routes.js";
 import type { AvisosDeLiberacao, ExecutorDeLiberacao } from "../liberacao/contrato.js";
 import { PedidoDeEnvioSchema, type PedidoDeEnvio } from "../porteiro/contrato.js";
-import type { CredencialOperador, ResultadoDoPorteiro } from "../porteiro/porta.js";
+import type { CredencialOperador, Porteiro, ResultadoDoPorteiro } from "../porteiro/porta.js";
 
 type Canal = Pick<InMemoryChannelDriver, "sendMessage">;
 
-export function operacaoFalsa(store: GovernanceStore, canal: Canal, { semOperador = false }: { /** Suítes antigas, que chamam o Admin só com o token. */ semOperador?: boolean } = {}) {
+type Espionado<T> = { [K in keyof T]: T[K] extends (...args: never[]) => unknown ? Mock<T[K]> : T[K] };
+export interface OperacaoFalsa extends OperacaoDoAdmin {
+  porteiro: Espionado<Porteiro>;
+  executor: Espionado<ExecutorDeLiberacao>;
+  avisos: Espionado<AvisosDeLiberacao>;
+  /** Tudo que chegou ao porteiro, na ordem. */
+  pedidos: PedidoDeEnvio[];
+}
+
+/** `semOperador`: suítes antigas, que chamam o Admin só com o token. */
+export function operacaoFalsa(store: GovernanceStore, canal: Canal, { semOperador = false }: { semOperador?: boolean } = {}): OperacaoFalsa {
   const pedidos: PedidoDeEnvio[] = [];
 
   async function destinoDe(p: PedidoDeEnvio): Promise<{ sessao: string; chatId: string } | null> {
@@ -55,14 +65,15 @@ export function operacaoFalsa(store: GovernanceStore, canal: Canal, { semOperado
     return { tipo: "enviado", envioId, sessao: destino.sessao, providerMessageId: providerMessageId ?? null };
   }
 
-  const porteiro = {
-    enviar: vi.fn((p: PedidoDeEnvio) => processar(p)),
-    enviarComoOperador: vi.fn((_credencial: CredencialOperador, p: PedidoDeEnvio) => processar(p)),
-    podeReceber: vi.fn(async () => true),
-    sairAdiadas: vi.fn(),
-    repetirRecusadas: vi.fn(),
-    aplicando: vi.fn(async () => true),
-  } satisfies OperacaoDoAdmin["porteiro"];
+  const contagem = { enviadas: 0, falhas: 0, bloqueadas: 0, restantes: 0 };
+  const porteiro: OperacaoFalsa["porteiro"] = {
+    enviar: vi.fn<Porteiro["enviar"]>((p) => processar(p)),
+    enviarComoOperador: vi.fn<Porteiro["enviarComoOperador"]>((_credencial, p) => processar(p)),
+    podeReceber: vi.fn<Porteiro["podeReceber"]>(async () => true),
+    sairAdiadas: vi.fn<Porteiro["sairAdiadas"]>(async () => contagem),
+    repetirRecusadas: vi.fn<Porteiro["repetirRecusadas"]>(async () => contagem),
+    aplicando: vi.fn<Porteiro["aplicando"]>(async () => true),
+  };
   const executor = { executar: vi.fn<ExecutorDeLiberacao["executar"]>(async () => null) };
   const avisos = {
     abertura: vi.fn<AvisosDeLiberacao["abertura"]>(async () => ({ respostaAoSolicitante: "" })),

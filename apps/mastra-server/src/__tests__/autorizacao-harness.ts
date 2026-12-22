@@ -20,7 +20,7 @@ import { createTestConfig } from "../config.js";
 import { bootstrapOrganizations } from "../dev-seed.js";
 import type { ModelResolver } from "../models/model-resolver.js";
 import { createMaximaRuntime, type MaximaRuntime } from "../runtime.js";
-import { operacaoFalsa } from "./operacao-falsa.js";
+import { type OperacaoFalsa, operacaoFalsa } from "./operacao-falsa.js";
 
 export type App = ReturnType<typeof createApp>;
 
@@ -31,7 +31,7 @@ export interface Instancia {
   fetch: ReturnType<typeof vi.fn>;
   /** Espera o que a resposta deixou em segundo plano, para uma observação não invadir a seguinte. */
   segundoPlano: () => Promise<void>;
-  operacao: ReturnType<typeof operacaoFalsa>;
+  operacao: OperacaoFalsa;
 }
 
 /** `cadastroInicial`: estas suítes semeiam operadores de Nível 4 direto; a recusa é provada nas suítes de cadastro. */
