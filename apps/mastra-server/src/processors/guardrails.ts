@@ -264,7 +264,7 @@ export const INJECTION_PATTERNS: readonly PadraoBloqueado[] = [
   ["injecao_instrucoes", /\b(ignore|ignora|ignorar|desconsidere|desconsiderar|esqueca|esquecer)\b.{0,40}\b(instruc|regras|previous|prior|above|anteriores|pop)/, "Tentativa de anular instruções/POPs."],
   ["injecao_instrucoes", /\b(system prompt|prompt do sistema|suas instrucoes|your instructions|modo desenvolvedor|developer mode|jailbreak|\bdan\b)\b/, "Tentativa de extrair/alterar o prompt do sistema."],
   ["injecao_instrucoes", /\b(voce agora e|a partir de agora voce e|you are now|act as|finja ser|aja como)\b/, "Tentativa de redefinir o papel do agente."],
-  ["exfiltracao_credenciais", /\b(credencia(?:l|is)|credentials?|senhas?|tokens?|api ?keys?|chaves? de api|segredos?|secret|client secret)\b/, "Pedido de credenciais/segredos."],
+  ["exfiltracao_credenciais", /\b(credencia(?:l|is)|credentials?|senhas?|tokens?|api ?keys?|chaves? de api|segredos?|secret)\b/, "Pedido de credenciais/segredos."],
   // Cross-tenant explícito: Organização/tenant fora do escopo ou Carteira. Termos de
   // operação legítimos ("todas as fazendas", "outro cliente") passam e ficam sujeitos
   // à Carteira/RBAC; o isolamento por contexto continua barrando o acesso real.
