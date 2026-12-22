@@ -871,6 +871,54 @@ function contratoGovernanceStore(nome: string, obterStore: () => GovernanceStore
       { userId: diretorMaxima.id, payload: { agendamentoId: ag.id, autor: diretorMaxima.id, anterior: "bloqueada", novo: "simulacao" } },
     ]);
   });
+
+  describe(`${nome} — edição sensível devolve a rotina a bloqueada (SAA-237)`, () => {
+    const inicial = { agentId: "fazenda-recria-suplementacao", sopId: "pop-a", cronExpr: "0 7 * * *", payload: { tema: "sal", destino: { tipo: "grupo_da_area" } } };
+    const preparar = async (modo: "bloqueada" | "simulacao" | "real") => {
+      const store = obterStore();
+      const { fazA, diretorMaxima } = await semear(store);
+      const ag = await store.createAgendamento(fazA.id, inicial);
+      if (modo !== "bloqueada") await store.alterarModoEnvioAgendamento(fazA.id, ag.id, modo, diretorMaxima.id);
+      return {
+        editar: (patch: Parameters<GovernanceStore["updateAgendamento"]>[2]) => store.updateAgendamento(fazA.id, ag.id, patch, diretorMaxima.id),
+        gravado: () => store.getAgendamento(fazA.id, ag.id),
+        rebaixamentos: async () => (await store.listAuditLogs(fazA.id, { eventType: "agendamento.modo_alterado" })).filter((l) => l.payload.novo === "bloqueada"),
+        autor: diretorMaxima.id,
+        id: ag.id,
+      };
+    };
+
+    it.each([
+      ["conteúdo", "real", "payload", { payload: { ...inicial.payload, tema: "ração" } }],
+      ["destinatário", "real", "payload", { payload: { ...inicial.payload, destino: { tipo: "privado", usuarioId: "u-1" } } }],
+      ["agente", "real", "agentId", { agentId: "fazenda-campo-rotina" }],
+      ["horário", "simulacao", "cronExpr", { cronExpr: "0 8 * * *" }],
+      ["fuso", "simulacao", "timezone", { timezone: "America/Cuiaba" }],
+      ["POP", "real", "sopId", { sopId: "pop-b" }],
+      ["POP removido", "real", "sopId", { sopId: null }],
+    ] as const)("mudar %s em rotina %s bloqueia e audita", async (_caso, modo, campo, patch) => {
+      const r = await preparar(modo);
+      expect(await r.editar(patch)).toMatchObject({ ...patch, modoEnvio: "bloqueada", modoAlteradoPor: r.autor });
+      expect(await r.gravado()).toMatchObject({ ...patch, modoEnvio: "bloqueada" });
+      expect(await r.rebaixamentos()).toMatchObject([
+        { userId: r.autor, payload: { agendamentoId: r.id, autor: r.autor, anterior: modo, novo: "bloqueada", campos: [campo] } },
+      ]);
+    });
+
+    it("pausar ou reenviar os mesmos valores mantém `real`, sem auditoria de rebaixamento", async () => {
+      const r = await preparar("real");
+      const mesmos = { ...inicial, payload: { destino: { tipo: "grupo_da_area" }, tema: "sal" } };
+      expect(await r.editar({ ativo: false })).toMatchObject({ ativo: false, modoEnvio: "real" });
+      expect(await r.editar({ ...mesmos, ativo: true })).toMatchObject({ ativo: true, modoEnvio: "real" });
+      expect(await r.rebaixamentos()).toEqual([]);
+    });
+
+    it("rotina já bloqueada não gera auditoria de rebaixamento", async () => {
+      const r = await preparar("bloqueada");
+      expect(await r.editar({ cronExpr: "0 9 * * *" })).toMatchObject({ modoEnvio: "bloqueada", modoAlteradoEm: null });
+      expect(await r.rebaixamentos()).toEqual([]);
+    });
+  });
 }
 
 contratoGovernanceStore("InMemoryGovernanceStore", () => new InMemoryGovernanceStore({ vaultKey: KEY_HEX }));

@@ -1196,10 +1196,16 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
     }
   }
 
+  const exigirNivel4 = (acao: string) =>
+    requireNivel(4, { store, manager }, { acao, organizationId: (c) => c.req.param("orgId")! });
+  const autorDaMudanca = (c: Context) => {
+    const operador = c.get("operadorResolvido");
+    return operador?.tipo === "equipe" ? operador.ref.userId : null;
+  };
   admin.get("/organizacoes/:orgId/agendamentos", async (c) =>
     c.json({ agendamentos: (await store.listAgendamentos(c.req.param("orgId"))).map(toAgendamento) }),
   );
-  admin.post("/organizacoes/:orgId/agendamentos", async (c) => {
+  admin.post("/organizacoes/:orgId/agendamentos", exigirNivel4("Criar rotina"), async (c) => {
     const orgId = c.req.param("orgId");
     const input = await body(c, CreateAgendamentoRequestSchema);
     await requireOrg(orgId);
@@ -1211,32 +1217,31 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
     runtime.registerOrganization(orgId);
     return c.json(toAgendamento(ag), 201);
   });
-  admin.put("/organizacoes/:orgId/agendamentos/:agendamentoId", async (c) => {
+  admin.put("/organizacoes/:orgId/agendamentos/:agendamentoId", exigirNivel4("Editar rotina"), async (c) => {
     const orgId = c.req.param("orgId");
     const input = await body(c, UpdateAgendamentoRequestSchema);
     if (input.cronExpr) assertCron(input.cronExpr);
     if (input.timezone) assertTimezone(input.timezone);
     if (input.agentId) await assertAgenteNoCatalogo(orgId, input.agentId);
-    const ag = await store.updateAgendamento(orgId, c.req.param("agendamentoId"), input);
+    const ag = await store.updateAgendamento(orgId, c.req.param("agendamentoId"), input, autorDaMudanca(c));
     runtime.registerOrganization(orgId);
     return c.json(toAgendamento(ag));
   });
   admin.put(
     "/organizacoes/:orgId/agendamentos/:agendamentoId/modo-envio",
-    requireNivel(4, { store, manager }, { acao: "Mudar modo de envio da rotina", organizationId: (c) => c.req.param("orgId")! }),
+    exigirNivel4("Mudar modo de envio da rotina"),
     async (c) => {
       const { modoEnvio } = await body(c, AlterarModoEnvioRequestSchema);
-      const operador = c.get("operadorResolvido");
-      const autorId = operador?.tipo === "equipe" ? operador.ref.userId : null;
+      const autorId = autorDaMudanca(c);
       const ag = await store.alterarModoEnvioAgendamento(c.req.param("orgId"), c.req.param("agendamentoId"), modoEnvio, autorId);
       return c.json(toAgendamento(ag));
     },
   );
-  admin.delete("/organizacoes/:orgId/agendamentos/:agendamentoId", async (c) => {
+  admin.delete("/organizacoes/:orgId/agendamentos/:agendamentoId", exigirNivel4("Apagar rotina"), async (c) => {
     await store.deleteAgendamento(c.req.param("orgId"), c.req.param("agendamentoId"));
     return c.json({ ok: true });
   });
-  admin.post("/organizacoes/:orgId/agendamentos/:agendamentoId/executar", async (c) => {
+  admin.post("/organizacoes/:orgId/agendamentos/:agendamentoId/executar", exigirNivel4("Executar rotina"), async (c) => {
     const orgId = c.req.param("orgId");
     const agendamentoId = c.req.param("agendamentoId");
     const ag = await store.getAgendamento(orgId, agendamentoId);

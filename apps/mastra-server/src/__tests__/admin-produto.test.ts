@@ -793,3 +793,78 @@ describe("SAA-226 · modo de envio da rotina só com Nível 4", () => {
     }
   });
 });
+
+describe("SAA-237 · criar, editar, apagar e executar rotina só com Nível 4 na Organização da rota", () => {
+  const OPERADOR = "33333333-3333-4333-8333-333333333333";
+  const NOVA = { agentId: "fazenda-campo-rotina", cronExpr: "0 7 * * *" };
+  const ROTAS = [
+    ["criar", "POST", "", NOVA, 201],
+    ["editar", "PUT", "/:id", { cronExpr: "0 9 * * *" }, 200],
+    ["apagar", "DELETE", "/:id", undefined, 200],
+    ["executar", "POST", "/:id/executar", undefined, 200],
+  ] as const;
+  let h: Harness;
+  let renanId: string;
+  let agId: string;
+
+  beforeEach(async () => {
+    h = await createHarness();
+    renanId = (await h.store.listUsuarios(h.orgs.maxima)).find((x) => x.nome.startsWith("Renan"))!.id;
+    await h.store.updateUsuario(h.orgs.maxima, renanId, { authUserId: OPERADOR });
+    const ag = await h.store.createAgendamento(h.orgs.agua, NOVA);
+    agId = ag.id;
+    await h.store.alterarModoEnvioAgendamento(h.orgs.agua, agId, "real", null);
+  });
+  afterEach(async () => {
+    await h.runtime.stop();
+  });
+
+  const nivelNaFazenda = async (nivel: 0 | 1 | 2 | 3 | 4) => {
+    const carteira = (await h.store.listCarteirasDaOrg(h.orgs.maxima)).find((c) => c.usuarioId === renanId && c.targetOrganizationId === h.orgs.agua)!;
+    await h.store.updateCarteira(h.orgs.maxima, carteira.id, nivel);
+  };
+  const chamar = (orgId: string, metodo: string, sufixo: string, payload: unknown) =>
+    call(h, metodo, org(orgId, `/agendamentos${sufixo.replace(":id", agId)}`), payload, OPERADOR);
+
+  describe.each(ROTAS)("%s", (_acao, metodo, sufixo, payload, sucesso) => {
+    it.each([0, 1, 2, 3] as const)("Nível %i recebe 403 e nada é gravado ou executado", async (nivel) => {
+      await nivelNaFazenda(nivel);
+      const antes = await h.store.listAgendamentos(h.orgs.agua);
+      const enviadas = h.queue.getOutboundJobs().length;
+      expect(await chamar(h.orgs.agua, metodo, sufixo, payload)).toMatchObject({ status: 403, body: { error: "NIVEL_INSUFICIENTE" } });
+      expect(await h.store.listAgendamentos(h.orgs.agua)).toEqual(antes);
+      expect(h.queue.getOutboundJobs()).toHaveLength(enviadas);
+    });
+
+    it("Nível 4 passa", async () => {
+      await nivelNaFazenda(4);
+      expect((await chamar(h.orgs.agua, metodo, sufixo, payload)).status).toBe(sucesso);
+    });
+  });
+
+  it("editar pela API bloqueia a rotina e audita quem editou", async () => {
+    await nivelNaFazenda(4);
+    expect((await chamar(h.orgs.agua, "PUT", "/:id", { cronExpr: "0 9 * * *" })).body).toMatchObject({ modoEnvio: "bloqueada" });
+    const [log] = await h.store.listAuditLogs(h.orgs.agua, { eventType: "agendamento.modo_alterado", limit: 1 });
+    expect(log).toMatchObject({ userId: renanId, payload: { anterior: "real", novo: "bloqueada", campos: ["cronExpr"] } });
+  });
+
+  it("religar rotina já liberada exige Nível 4, mantém `real` e audita quem religou", async () => {
+    await h.store.updateAgendamento(h.orgs.agua, agId, { ativo: false });
+    await nivelNaFazenda(3);
+    expect(await chamar(h.orgs.agua, "PUT", "/:id", { ativo: true })).toMatchObject({ status: 403, body: { error: "NIVEL_INSUFICIENTE" } });
+    expect(await h.store.getAgendamento(h.orgs.agua, agId)).toMatchObject({ ativo: false });
+    await nivelNaFazenda(4);
+    expect(await chamar(h.orgs.agua, "PUT", "/:id", { ativo: true })).toMatchObject({ status: 200, body: { ativo: true, modoEnvio: "real" } });
+    const [log] = await h.store.listAuditLogs(h.orgs.agua, { eventType: "agendamento.atualizado", limit: 1 });
+    expect(log).toMatchObject({ userId: renanId, payload: { agendamentoId: agId, campos: ["ativo"], ativo: true } });
+  });
+
+  it.each(ROTAS.slice(1))("%s rotina de outra Organização responde 404", async (_acao, metodo, sufixo, payload) => {
+    await nivelNaFazenda(4);
+    const outra = await h.store.createAgendamento(h.orgs.luzia, NOVA);
+    agId = outra.id;
+    expect((await chamar(h.orgs.agua, metodo, sufixo, payload)).status).toBe(404);
+    expect(await h.store.getAgendamento(h.orgs.luzia, outra.id)).toEqual(outra);
+  });
+});
