@@ -50,6 +50,9 @@ import {
 } from "@maxima/shared-types";
 import { textoDoErro } from "../env.js";
 import type { MaximaAgentDefinition } from "../hierarchy/catalog.js";
+import type { PedidoDeEnvio } from "../porteiro/contrato.js";
+import type { CredencialOperador, Porteiro, ResultadoDoPorteiro } from "../porteiro/porta.js";
+import { temDadoSensivel } from "../porteiro/sensivel.js";
 import { dadosDoNumeroInformados, numeroDaMaxima, recusaDoNumeroDoGrupo, rotuloDaArea, sincronizarParticipantesDoGrupo } from "./grupos.js";
 
 export { rotuloDaArea };
@@ -60,6 +63,7 @@ export { rotuloDaArea };
 export interface WhatsappAdminDeps {
   store: GovernanceStore;
   driver: ChannelDriver;
+  porteiro: Pick<Porteiro, "enviar" | "enviarComoOperador">;
   /** Equipe efetiva da Organização: os Diretores são as Áreas. */
   catalogo: (organizationId: string) => Promise<{ definitions: readonly MaximaAgentDefinition[] }>;
   now: () => Date;
@@ -582,40 +586,29 @@ export function descricaoDoGrupo(organizacaoNome: string): string {
   );
 }
 
+/** O correlationId faz a resposta à apresentação chamar o Max sem contar como chamada. */
 async function apresentarNoGrupo(
   deps: WhatsappAdminDeps,
-  org: OrganizacaoRecord,
   grupo: GrupoWhatsappRecord,
   areas: readonly AreaGrupo[],
-): Promise<GrupoWhatsappRecord> {
-  const nomes = grupo.todasAreas ? null : grupo.areas.map((id) => areas.find((a) => a.id === id)?.nome ?? id);
-  const texto = textoApresentacao(nomes);
-  const correlationId = `${PREFIXO_CORRELACAO_APRESENTACAO}${grupo.id}`;
-  const enviado = await deps.driver.sendMessage({
-    sessionId: grupo.sessionId,
-    chatId: grupo.wahaGroupId,
-    text: texto,
-    correlationId,
-  });
-  const sessao = await deps.store.findSessaoWahaByName(grupo.sessionId).catch(() => null);
-  // Guardada como mensagem do Max: responder a ela também chama o Max.
-  await deps.store
-    .registrarMensagemWhatsapp(org.id, {
-      sessionName: grupo.sessionId,
-      chatId: grupo.wahaGroupId,
-      canal: "whatsapp_group",
-      titulo: grupo.nome,
-      grupoId: grupo.id,
-      ...(sessao ? { riskProfile: sessao.riskProfile } : {}),
-      direcao: "outbound_agente",
-      providerMessageId: enviado?.providerMessageId ?? null,
-      correlationId,
-      texto,
-      statusEntrega: "enviada",
-      enviadoEm: deps.now().toISOString(),
-    })
-    .catch(() => null);
-  return deps.store.updateGrupoWhatsapp(org.id, grupo.id, { apresentacaoEnviadaEm: deps.now().toISOString() });
+  credencial: CredencialOperador | null,
+): Promise<{ grupo: GrupoWhatsappRecord; resultado: ResultadoDoPorteiro["tipo"] }> {
+  const texto = textoApresentacao(grupo.todasAreas ? null : grupo.areas.map((id) => areas.find((a) => a.id === id)?.nome ?? id));
+  const comum = {
+    organizationId: grupo.organizationId,
+    destino: { tipo: "grupo", grupoId: grupo.id },
+    conteudo: { texto },
+    sensivel: temDadoSensivel(texto),
+    nivelMinimo: 0,
+    chaveIdempotencia: `apresentacao:${grupo.id}`,
+    correlationId: `${PREFIXO_CORRELACAO_APRESENTACAO}${grupo.id}`,
+  } satisfies Partial<PedidoDeEnvio>;
+  const resultado = credencial
+    ? await deps.porteiro.enviarComoOperador(credencial, { ...comum, classe: "operador_manual", origem: "admin:whatsapp-apresentacao" })
+    : await deps.porteiro.enviar({ ...comum, classe: "aviso_sistema", origem: "aviso:apresentacao" });
+  if (resultado.tipo !== "enviado") return { grupo, resultado: resultado.tipo };
+  const apresentado = await deps.store.updateGrupoWhatsapp(grupo.organizationId, grupo.id, { apresentacaoEnviadaEm: deps.now().toISOString() });
+  return { grupo: apresentado, resultado: "enviado" };
 }
 
 function validarAreas(areas: readonly string[], todasAreas: boolean, validas: readonly AreaGrupo[]): string[] {
@@ -636,6 +629,8 @@ export async function configurarGrupo(
   wahaGroupId: string,
   input: ConfigurarGrupoInput,
   ator: string,
+  /** De quem configura. `null` = sem operador identificado (desenvolvimento). */
+  credencial: CredencialOperador | null,
 ): Promise<GrupoAreaResumo> {
   if (!WAHA_GROUP_RE.test(wahaGroupId)) {
     throw new GovernanceError("ENTRADA_INVALIDA", "Grupo do WhatsApp inválido (esperado o id terminado em @g.us).");
@@ -700,7 +695,7 @@ export async function configurarGrupo(
   // Participantes ao vivo e se o número é administrador (melhor esforço: o número pode estar fora).
   grupo = await sincronizarParticipantesDoGrupo(deps, grupo).catch(() => grupo);
   if (input.apresentar && primeira && grupo.apresentacaoEnviadaEm === null && grupo.ativo) {
-    grupo = await apresentarNoGrupo(deps, org, grupo, validas).catch(() => grupo);
+    grupo = (await apresentarNoGrupo(deps, grupo, validas, credencial).catch(() => null))?.grupo ?? grupo;
   }
   return (await detalheDe(deps, org, grupo)).grupo;
 }
@@ -1152,11 +1147,10 @@ async function processarItem(deps: WhatsappAdminDeps, kit: KitWhatsappRecord, in
   }
   if (grupo.apresentacaoEnviadaEm === null) {
     const areas = await areasDaOrganizacao(deps, kit.organizationId).catch(() => []);
-    const atual = grupo;
-    grupo = await apresentarNoGrupo(deps, org, atual, areas).catch(() => {
-      avisos.push("a apresentação do Max");
-      return atual;
-    });
+    const apresentacao = await apresentarNoGrupo(deps, grupo, areas, null).catch(() => null);
+    if (apresentacao) grupo = apresentacao.grupo;
+    // Fora do horário permitido ela sai sozinha depois.
+    if (apresentacao?.resultado !== "enviado" && apresentacao?.resultado !== "adiado") avisos.push("a apresentação do Max");
   }
   return {
     ...item,

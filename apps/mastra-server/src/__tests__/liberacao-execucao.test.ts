@@ -125,6 +125,14 @@ contrato("Execução do pedido liberado", (obter) => {
     let soltar!: () => void;
     const espera = new Promise<void>((r) => (soltar = r));
     let terminou: Promise<unknown> | null = null;
+    // A ferramenta chega entre o fim do limite e a gravação do resultado, com a reserva ainda valendo.
+    const finalizar = c.store.liberacao.finalizarExecucao.bind(c.store.liberacao);
+    const espiao = vi.spyOn(c.store.liberacao, "finalizarExecucao").mockImplementation(async (...args) => {
+      soltar();
+      await vi.waitFor(() => expect(terminou).not.toBeNull());
+      expect(await terminou).toMatchObject({ status: "HITL_REQUIRED" });
+      return finalizar(...args);
+    });
     const r = await c.executar(pedido, {
       limiteMs: 20,
       ferramentas: async ({ agentId, contexto, aprovacao }) => {
@@ -135,9 +143,8 @@ contrato("Execução do pedido liberado", (obter) => {
       },
     });
     expect(r!.execucao).toMatchObject({ situacao: "falhou", resultado: "a ferramenta não ficou disponível a tempo" });
-    soltar();
-    await vi.waitFor(() => expect(terminou).not.toBeNull());
-    expect(await terminou).toMatchObject({ status: "HITL_REQUIRED" });
+    expect(espiao).toHaveBeenCalledOnce();
+    espiao.mockRestore();
     expect(c.erp.chamadas).toEqual([]);
   });
 

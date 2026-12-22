@@ -16,7 +16,7 @@ import { createTestConfig } from "../config.js";
 import { criarPlano, listarPlanos } from "../metodologia/index.js";
 import { createMaximaRuntime } from "../runtime.js";
 import { criarTickHandler, ROTA_TICK } from "../scheduler/tick.js";
-import { novoStore } from "./autorizacao-harness.js";
+import { criarOperador, novoStore } from "./autorizacao-harness.js";
 
 const SEGREDO = "segredo-do-agendador-de-teste";
 const SESSAO = "sessao-cobranca";
@@ -38,10 +38,13 @@ async function montar() {
   const now = () => relogio;
   const store = novoStore();
   const { id: org } = await store.createOrganizacao({ slug: "fazenda-cobranca", nome: "Fazenda Cobrança", tipo: "cliente" });
-  await store.registrarSessaoWaha(org, { sessionName: SESSAO, riskProfile: "farm" });
+  // O privado sai sempre pelo Número da Máxima, que é da Organização interna.
+  const interna = await store.createOrganizacao({ slug: "equipe", nome: "Equipe", tipo: "interna" });
+  await store.registrarSessaoWaha(interna.id, { sessionName: SESSAO, riskProfile: "internal" });
+  const operador = await criarOperador(store, interna.id, 4, { [org]: 4 });
   const usuarios: string[] = [];
   for (const { nome, telefone } of pessoas) usuarios.push((await store.createUsuario(org, { nome, telefoneWhatsapp: telefone })).id);
-  await store.envios.definirConfiguracaoEnvio(org, { modo: "aplicar" }, usuarios[0]!);
+  await store.envios.definirConfiguracaoEnvio(org, { modo: "aplicar" }, operador.id);
   await criarPlano(
     store,
     org,
@@ -61,7 +64,7 @@ async function montar() {
     now(),
   );
   const config = createTestConfig({ cronTickMs: 0, rotinasModo: "real" });
-  const driver = new InMemoryChannelDriver({ sessions: { [SESSAO]: "farm" } });
+  const driver = new InMemoryChannelDriver({ sessions: { [SESSAO]: "internal" } });
   const runtime = await createMaximaRuntime({
     config,
     store,
@@ -71,13 +74,12 @@ async function montar() {
     enableMemory: false,
     enableObservability: false,
     env: {},
-    porteiroDasRotinas: { aplicando: () => true },
   });
   const app = createApp(runtime, { now });
-  const pedir = async (metodo: string, caminho: string, corpo?: unknown) => {
+  const pedir = async (metodo: string, caminho: string, corpo?: unknown, login: string | null = operador.login) => {
     const res = await app.request(`/api/admin/organizacoes/${org}/agendamentos${caminho}`, {
       method: metodo,
-      headers: { authorization: "Bearer test-admin-token", "content-type": "application/json" },
+      headers: { authorization: "Bearer test-admin-token", "content-type": "application/json", ...(login ? { "x-operator-id": login } : {}) },
       ...(corpo !== undefined ? { body: JSON.stringify(corpo) } : {}),
     });
     return { status: res.status, cache: res.headers.get("cache-control"), texto: await res.text() };
@@ -95,6 +97,7 @@ async function montar() {
     store,
     org,
     ensaiar: (acao: "previa" | "simular" | "executar", versao = rotina.versao) => pedir("POST", `/${rotina.id}/${acao}`, acao === "executar" ? { versao } : undefined),
+    executarSemOperador: () => pedir("POST", `/${rotina.id}/executar`, { versao: rotina.versao }, null),
     /** Libera a rotina no modo pedido e dispara o agendador na hora marcada. */
     dispararNaHora: async (modoEnvio: "real" | "simulacao") => {
       expect((await pedir("PUT", `/${rotina.id}/modo-envio`, { modoEnvio, versao: rotina.versao })).status).toBe(200);
@@ -196,5 +199,14 @@ describe("rotina de cobrança pelo Admin e pelo agendador", () => {
   it("controle: o limite é da execução automática; o clique em executar cobra todos", async () => {
     expect((await t.ensaiar("executar")).status).toBe(200);
     expect(t.enviadas()).toHaveLength(TOTAL);
+    const [execucao] = await t.eventos("agendamento.execucao_manual");
+    expect(execucao).toMatchObject({ ok: true, mensagens: TOTAL });
+  });
+
+  it("executar sem operador identificado é recusado e nada sai", async () => {
+    const r = await t.executarSemOperador();
+    expect(r.status).toBe(403);
+    expect(r.texto).toContain("operador identificado");
+    await nadaAconteceu();
   });
 });

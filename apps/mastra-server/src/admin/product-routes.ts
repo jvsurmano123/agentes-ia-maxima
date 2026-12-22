@@ -78,9 +78,9 @@ import { avisandoCaidos, registerLiberacaoRoutes, type OperacaoDoAdmin } from ".
 import { registerMudancasRoutes } from "./mudancas-routes.js";
 import { cuidaDoNumero, leituraPermitida, requireLeitura, requireNivel } from "./require-nivel.js";
 import { probeConcessao, type FetchLike, type LookupLike } from "./probes.js";
-import { limparCampo, limparTexto } from "../conversa/texto.js";
 import type { PedidoDeEnvio } from "../porteiro/contrato.js";
 import type { ResultadoDoPorteiro } from "../porteiro/porta.js";
+import { temDadoSensivel } from "../porteiro/sensivel.js";
 import { dadosDoNumeroInformados } from "../whatsapp/grupos.js";
 
 export interface ProductAdminOptions {
@@ -232,9 +232,6 @@ function matchesQuery(log: AuditLogRecord, q: string): boolean {
   const hay = `${log.eventType} ${log.agentId ?? ""} ${log.correlationId} ${log.sopId ?? ""} ${JSON.stringify(log.payload ?? {})}`.toLowerCase();
   return hay.includes(q);
 }
-
-/** Senha, documento, conta, chave, e-mail ou telefone no texto: o porteiro não deixa ir a grupo. */
-export const temDadoSensivel = (texto: string): boolean => limparCampo(texto, texto.length + 1) !== limparTexto(texto, texto.length + 1);
 
 /** Por que o envio do operador não saiu. `duvida`: pode ter saído, então ninguém deve repetir sem conferir. */
 function envioNaoSaiu(r: Exclude<ResultadoDoPorteiro, { tipo: "enviado" }>): { status: 409 | 502; mensagem: string; duvida?: true } {

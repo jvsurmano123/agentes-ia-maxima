@@ -76,7 +76,8 @@ const pedir = async (caminho: string, operador: OperadorTeste | null = leitor, c
 const ler = async <T extends z.ZodType>(caminho: string, schema: T): Promise<z.infer<T>> => {
   const res = await pedir(caminho);
   expect(res.status, res.texto).toBe(200);
-  expect(res.texto).not.toMatch(/\d{10,}/);
+  // Identificador pode ter dez algarismos seguidos; fora dele, seria telefone.
+  expect(res.texto.replace(/"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"/g, '""')).not.toMatch(/\d{10,}/);
   return schema.parse(res.body);
 };
 const semMascara = (texto: string) => expect(texto).not.toMatch(/55000\d{8}/);
