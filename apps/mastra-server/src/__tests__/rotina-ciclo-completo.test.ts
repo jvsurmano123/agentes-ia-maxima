@@ -503,7 +503,7 @@ function contrato(nome: string, criarStores: () => Promise<[GovernanceStore, Gov
       expect((await a.tick()).corpo).toMatchObject({ devidas: 1, executadas: 1, falhas: 0 });
       expect(enviadas()).toEqual([]);
       expect(await eventos("cron.execucao")).toMatchObject([{ ok: true, mensagens: 0 }]);
-      expect((await stores[0].envios.listarEnvios(org)).envios).toMatchObject([{ status: "adiado", adiadoAte: as("07:00", 2) }]);
+      expect(await stores[0].envios.listarEnvios(org)).toMatchObject([{ status: "adiado", adiadoAte: as("07:00", 2) }]);
     });
 
     it("bloqueada enquanto o agente escreve: nada sai e a auditoria diz por quê", async () => {
