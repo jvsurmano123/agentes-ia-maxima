@@ -70,6 +70,8 @@ emCadaStore(
       const primeiro = codigoEm(para(saiu, "Otto"));
       expect(para(saiu, "Otto")!.texto).toContain("R$ 50.000,01");
       expect(linhas(await s.diz(s.dono, `DETALHES ${primeiro}`))).toEqual([expect.stringMatching(/^Otto: .*\.pdf\|Detalhes do pedido/)]);
+      // Quem não decide recebe a resposta genérica.
+      expect(linhas(await s.diz(s.vaqueiro, `LIBERA ${primeiro}`))).toEqual([expect.stringMatching(/^Bento: Não achei pedido aberto/)]);
       expect(linhas(await s.diz(s.dono, `LIBERA ${primeiro}`))).toEqual(["Otto: Você vai liberar o pedido ####:"]);
       expect(linhas(await s.diz(s.socia, `LIBERA ${primeiro}`, { em: s.b }))).toEqual(["Sílvia: Você vai liberar o pedido ####:"]);
       expect(s.erp.chamadas).toEqual([]);
@@ -171,6 +173,8 @@ emCadaStore(
       as("2027-03-03", "20:00");
       const recado = { organizationId: s.org, classe: "aviso_sistema" as const, destino: { tipo: "pessoa" as const, usuarioId: s.vaqueiro.id }, conteudo: { texto: "O caminhão de sal chega na quinta cedo." }, sensivel: false, nivelMinimo: 0 as const, chaveIdempotencia: "semana:recado", origem: "aviso:semana", correlationId: "semana-recado" };
       expect(await durante(async () => expect((await s.a.runtime.operacao.porteiro.enviar(recado)).tipo).toBe("adiado"))).toEqual([]);
+      const paraQuemParou = { ...recado, destino: { tipo: "pessoa" as const, usuarioId: s.tratador.id }, chaveIdempotencia: "semana:parado", correlationId: "semana-parado" };
+      expect(await durante(async () => expect((await s.b.runtime.operacao.porteiro.enviar(paraQuemParou)).tipo).toBe("bloqueado"))).toEqual([]);
       expect(await durante(s.ticks)).toEqual([]);
       as("2027-03-04", "07:01");
       saiu = await durante(s.ticks);
@@ -239,7 +243,20 @@ emCadaStore(
       expect(s.erp.chamadas).toHaveLength(1);
       expect(s.provedor.proibidas).toEqual([]);
       expect(await s.store.envios.trabalhoDeEnvio(s.org, now())).toEqual({ vencidas: 0, adiadas: [], aRepetir: [] });
-      expect((await eventos("liberacao.recusada")).every((p) => typeof (p as { motivo?: unknown }).motivo === "string")).toBe(true);
+      // Toda recusa está explicada: a de quem escreveu, a da porta e o fim de cada pedido.
+      expect((await eventos("liberacao.comando_recusado")).map((p) => (p as { motivo?: unknown }).motivo)).toEqual(["nao_responsavel"]);
+      const barrados = (await s.store.envios.listarEnvios(s.org, {})).filter((e) => e.decisao === "bloquear");
+      expect(barrados.map((e) => `${e.classe}: ${e.motivo}`).sort()).toEqual(["aviso_sistema: pessoa_pediu_parar"]);
+      const encerrados = (await s.store.liberacao.listarPedidos(s.org)).map(({ pedido }) => `${pedido.status}: ${pedido.motivoEncerramento ?? "decidido"}`).sort();
+      expect(encerrados).toEqual([
+        "aprovada: decidido",
+        "expirada: prazo",
+        "expirada: prazo",
+        "rejeitada: decidido",
+        "rejeitada: decidido",
+        "rejeitada: decidido",
+        "substituida: conteudo_mudou",
+      ]);
 
       const codigos = [...new Set(s.livro.flatMap((x) => x.texto.match(/(?<=LIBERA )[2-9A-Z]{4}/g) ?? []))];
       expect(codigos.length).toBeGreaterThanOrEqual(7);

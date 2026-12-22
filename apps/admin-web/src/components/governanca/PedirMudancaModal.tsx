@@ -17,7 +17,7 @@ export type PedidoMudanca =
   | { tipo: "carteira4"; pessoa: Pessoa; carteiraDe: string; organizacao: string };
 
 const TITULOS: Record<PedidoMudanca["tipo"], string> = {
-  telefone: "Pedir troca de número",
+  telefone: "Verificar ou trocar número",
   nivel4: "Pedir Nível 4",
   carteira4: "Pedir Nível 4 na Carteira",
 };
@@ -59,7 +59,7 @@ export function PedirMudancaModal({
     let alvo: string | undefined;
     let entrada: NovaMudancaEntrada | null = null;
     if (pedido.tipo === "telefone") {
-      const lido = lerTelefoneNovo(telefone, pedido.telefoneAtual);
+      const lido = lerTelefoneNovo(telefone);
       if (lido.ok) entrada = { tipo: "telefone", ...base, telefoneNovo: lido.telefone };
       else alvo = lido.erro;
     } else if (pedido.tipo === "nivel4") {
@@ -114,7 +114,7 @@ export function PedirMudancaModal({
             </p>
             <div className="field">
               <label className="field-label" htmlFor="mudanca-alvo">
-                Número novo
+                Número
               </label>
               <input
                 id="mudanca-alvo"
@@ -129,7 +129,7 @@ export function PedirMudancaModal({
               />
               {erros.alvo ? null : (
                 <p className="field-hint" id="mudanca-alvo-dica">
-                  Com DDI (55) e DDD.
+                  Com DDI (55) e DDD. Para só verificar, digite o número atual.
                 </p>
               )}
             </div>

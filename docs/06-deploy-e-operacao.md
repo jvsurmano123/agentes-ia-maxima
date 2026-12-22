@@ -217,7 +217,7 @@ Tudo nasce desligado. Ligue uma Organização por vez, nesta ordem (ADR-0019, AD
 3. **Relógio:** confira que o tick responde 401 sem segredo e que o log `[agendador]` aparece a cada 15 minutos.
 4. **Operadores:** pelo menos dois da equipe Máxima, com login e Nível 4. Um propõe e o outro confirma as mudanças de cadastro.
 5. **Ferramentas de escrita:** preencha `config.liberacao` na concessão, com o campo do valor. Sem isso, toda escrita pede duas pessoas.
-6. **Responsáveis:** cada um precisa de número verificado. Para número novo, use **Pedir troca de número**, em Governança. Para quem mantém o número, o formulário não serve: peça por `POST /api/admin/organizacoes/:orgId/mudancas`, com `tipo: "telefone"` e o próprio número. Outro operador confirma, a pessoa manda o código ao Max, e o número vale 24 horas depois. Depois indique dono, segunda pessoa, gerente, equipe e gestor da Máxima.
+6. **Responsáveis:** cada um precisa de número verificado. Em Governança, use **Verificar ou trocar número**; para só verificar, digite o número atual. Outro operador confirma, a pessoa manda o código pelo próprio WhatsApp, e o número decide 24 h depois.
 7. **Liberação:** ligue a chave da Organização. O Admin lista o que falta e recusa enquanto faltar. A partir daí o Admin não decide mais, e os pedidos abertos são trocados por outros com o mesmo prazo.
 8. **Porteiro:** confira em Envios o que seria adiado ou bloqueado e passe a Organização de `registrar` para `aplicar`.
 9. **Cobrança:** veja a prévia, libere a rotina para `simulacao` e depois para `real`, com `MAXIMA_ROTINAS_MODO=real` e novo deploy.
