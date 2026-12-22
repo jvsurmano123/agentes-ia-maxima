@@ -214,13 +214,17 @@ describe.skipIf(!PG_URL)("prova do validador, 2ª rodada — Postgres", { timeou
 
   it("tirar o número no meio: reserva e envio recusam, sem travar nem ficar pela metade", async () => {
     const store = new Novo({ pool, vaultKey: KEY });
-    const { org, rotina, numero } = await cenario(store);
+    const { org, grupo, rotina, numero } = await cenario(store);
+    // Número escrito na própria rotina e fora de uso por grupos: só assim o cadastro deixa apagar.
+    await store.registrarSessaoWaha(org, { sessionName: numero("avulso"), riskProfile: "farm" });
+    await store.updateAgendamento(org, rotina.id, { payload: { sessionId: numero("avulso"), chatId: grupo.wahaGroupId } });
+    await expect(store.deleteSessaoWaha(org, numero("s0"))).rejects.toMatchObject({ code: "CONFLITO" });
     const agora = new Date();
     const clique = () => store.reservarExecucaoRotina(org, rotina.id, { origem: "manual", modo: "real", previstaEm: null, correlationId: "n", agora, pedidoEm: agora, area: AREA });
     const r = await clique();
     expect(r.ok).toBe(true);
     const id = (r as Extract<typeof r, { ok: true }>).execucao.id;
-    await store.deleteSessaoWaha(org, numero("s0"));
+    await store.deleteSessaoWaha(org, numero("avulso"));
     expect(await store.autorizarEnvioRotina(org, id, agora)).toBe(false);
     await store.finalizarExecucaoRotina(org, id, "falhou", agora);
     const depois = new Date(agora.getTime() + 1000);
