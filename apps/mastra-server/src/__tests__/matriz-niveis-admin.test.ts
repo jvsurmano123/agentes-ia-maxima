@@ -82,6 +82,8 @@ const MATRIZ: readonly Linha[] = [
   { rota: `PUT ${O}/agendamentos/:agendamentoId/modo-envio`, regra: "O4", corpo: () => ({ modoEnvio: "bloqueada" }) },
   { rota: `DELETE ${O}/agendamentos/:agendamentoId`, regra: "O4" },
   { rota: `POST ${O}/agendamentos/:agendamentoId/executar`, regra: "O4" },
+  { rota: `POST ${O}/agendamentos/:agendamentoId/previa`, regra: "O4" },
+  { rota: `POST ${O}/agendamentos/:agendamentoId/simular`, regra: "O4" },
   // central-ia-routes.ts
   { rota: "POST /ia/conexoes", regra: "I4", corpo: () => ({ provider: "groq", nome: "Conexão nova", apiKey: "chave-de-teste-123456" }) },
   { rota: "PUT /ia/conexoes/:id", regra: "I4", id: "conexao", corpo: nome },

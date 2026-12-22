@@ -98,11 +98,50 @@ export function erroSeguro(error: unknown): string {
   return mascararTexto(redactSecrets(error instanceof Error ? error.message : String(error))).slice(0, 500) || "Falha sem mensagem.";
 }
 
-interface Devida {
+export interface RotinaDevida {
   agendamento: AgendamentoOrgRecord;
   previstaEm: Date;
   modo: "real" | "simulacao";
   fuso: string;
+}
+
+/**
+ * O que precisa sair agora, em todas as Organizações ativas. Só usa o banco (nem Mastra, nem catálogo): a
+ * função agendada decide com isto se vale subir o runtime. De passagem, encerra execuções que caíram e
+ * registra o que perdeu a janela. Uma Organização ou rotina com erro não atrapalha as outras.
+ */
+export async function levantarDevidas(
+  { store, modoEnvio, onError }: Pick<CronDispatcherOptions, "store" | "modoEnvio" | "onError">,
+  organizationIds: readonly string[],
+  agora: () => Date,
+): Promise<RotinaDevida[]> {
+  const devidas: RotinaDevida[] = [];
+  for (const orgId of organizationIds) {
+    try {
+      const org = await store.getOrganizacao(orgId);
+      if (!org?.ativa) continue;
+      const instante = agora();
+      await store.interromperExecucoesVencidas(orgId, instante);
+      const fuso = fusoDaOrganizacao(org.parametrosMetodologia);
+      for (const agendamento of await store.listAgendamentos(orgId, { somenteAtivos: true })) {
+        // Defesa em profundidade contra vazamento entre tenants.
+        if (agendamento.organizationId !== orgId) continue;
+        try {
+          // Trava antes de tudo: rotina travada não executa nem ocupa o horário.
+          const modo = await modoEnvio(agendamento);
+          if (modo === "desligado") continue;
+          const plano = planejarRotina(agendamento, instante, fuso);
+          if (plano.perdidas) await store.registrarOcorrenciasPerdidas(orgId, agendamento.id, plano.perdidas);
+          if (plano.enviar) devidas.push({ agendamento, previstaEm: plano.enviar, modo, fuso });
+        } catch (error) {
+          onError?.(error, { organizationId: orgId, agendamentoId: agendamento.id });
+        }
+      }
+    } catch (error) {
+      onError?.(error, { organizationId: orgId });
+    }
+  }
+  return devidas;
 }
 
 export class CronDispatcher {
@@ -157,14 +196,7 @@ export class CronDispatcher {
     const agora = () => new Date(at.getTime() + Math.max(0, this.now().getTime() - inicio));
     const results: CronJobResult[] = [];
     try {
-      const devidas: Devida[] = [];
-      for (const orgId of await this.options.listOrganizationIds()) {
-        try {
-          devidas.push(...(await this.devidasDaOrganizacao(orgId, agora())));
-        } catch (error) {
-          this.options.onError?.(error, { organizationId: orgId });
-        }
-      }
+      const devidas = await levantarDevidas(this.options, await this.options.listOrganizationIds(), agora);
       // A que espera há mais tempo sai primeiro: se o ciclo acabar, o resto ainda está na janela.
       devidas.sort((a, b) => a.previstaEm.getTime() - b.previstaEm.getTime());
       for (const devida of devidas) {
@@ -183,32 +215,8 @@ export class CronDispatcher {
     return results;
   }
 
-  private async devidasDaOrganizacao(orgId: string, agora: Date): Promise<Devida[]> {
-    const { store } = this.options;
-    const org = await store.getOrganizacao(orgId);
-    if (!org?.ativa) return [];
-    await store.interromperExecucoesVencidas(orgId, agora);
-    const fuso = fusoDaOrganizacao(org.parametrosMetodologia);
-    const devidas: Devida[] = [];
-    for (const agendamento of await store.listAgendamentos(orgId, { somenteAtivos: true })) {
-      // Defesa em profundidade contra vazamento entre tenants.
-      if (agendamento.organizationId !== orgId) continue;
-      try {
-        // Trava antes de tudo: rotina travada não executa nem ocupa o horário.
-        const modo = await this.options.modoEnvio(agendamento);
-        if (modo === "desligado") continue;
-        const plano = planejarRotina(agendamento, agora, fuso);
-        if (plano.perdidas) await store.registrarOcorrenciasPerdidas(orgId, agendamento.id, plano.perdidas);
-        if (plano.enviar) devidas.push({ agendamento, previstaEm: plano.enviar, modo, fuso });
-      } catch (error) {
-        this.options.onError?.(error, { organizationId: orgId, agendamentoId: agendamento.id });
-      }
-    }
-    return devidas;
-  }
-
   /** `null` = nada foi executado aqui (outra instância reservou, a rotina mudou ou o horário passou). */
-  private async fire({ agendamento, previstaEm, modo, fuso }: Devida, agora: () => Date): Promise<CronJobResult | null> {
+  private async fire({ agendamento, previstaEm, modo, fuso }: RotinaDevida, agora: () => Date): Promise<CronJobResult | null> {
     const { store } = this.options;
     const { organizationId, id: agendamentoId } = agendamento;
     const inicio = agora();

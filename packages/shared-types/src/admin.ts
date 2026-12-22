@@ -722,8 +722,16 @@ export type UpdateAgendamentoRequest = z.input<typeof UpdateAgendamentoRequestSc
 export const ModoEnvioRotinaSchema = z.enum(["bloqueada", "simulacao", "real"]);
 export type ModoEnvioRotina = z.infer<typeof ModoEnvioRotinaSchema>;
 
-/** Rota própria, só Nível 4: a edição comum da rotina não muda o modo de envio. */
-export const AlterarModoEnvioRequestSchema = z.strictObject({ modoEnvio: ModoEnvioRotinaSchema });
+/**
+ * Rota própria, só Nível 4: a edição comum da rotina não muda o modo de envio. Liberar exige a `versao`
+ * que a pessoa revisou (a mesma da lista e da prévia); se a rotina ou o destino mudou, o servidor responde 409.
+ */
+export const AlterarModoEnvioRequestSchema = z
+  .strictObject({ modoEnvio: ModoEnvioRotinaSchema, versao: z.string().min(1).optional() })
+  .refine((v) => v.modoEnvio === "bloqueada" || v.versao !== undefined, {
+    path: ["versao"],
+    message: "Informe a versão revisada da rotina para liberar.",
+  });
 export type AlterarModoEnvioRequest = z.input<typeof AlterarModoEnvioRequestSchema>;
 
 export const AgendamentoResponseSchema = z.object({
@@ -737,6 +745,8 @@ export const AgendamentoResponseSchema = z.object({
   ativo: z.boolean(),
   modoEnvio: ModoEnvioRotinaSchema,
   ultimaExecucaoEm: IsoDate.nullable(),
+  /** Impressão do conteúdo, do horário e do destino: muda quando qualquer um deles muda. */
+  versao: z.string(),
 });
 export type AgendamentoResponse = z.infer<typeof AgendamentoResponseSchema>;
 
@@ -750,6 +760,38 @@ export const ExecutarAgendamentoResponseSchema = z.object({
   erro: z.string().optional(),
 });
 export type ExecutarAgendamentoResponse = z.infer<typeof ExecutarAgendamentoResponseSchema>;
+
+/** Prévia: monta as mensagens com dados reais, sem enviar nem gravar o texto. */
+export const PreviaAgendamentoResponseSchema = z.object({
+  ok: z.boolean(),
+  /** Versão da rotina que gerou esta prévia: é ela que a liberação confere. */
+  versao: z.string(),
+  correlationId: z.string(),
+  mensagens: z.array(
+    z.object({
+      /** Contato mascarado (`***1234`, `grupo:***1234`). */
+      para: z.string(),
+      titulo: z.string().nullable(),
+      canal: z.enum(["grupo", "privado"]),
+      texto: z.string(),
+    }),
+  ),
+  /** O que a rotina disse ao terminar, quando nenhuma mensagem sairia. */
+  resumo: z.string().nullable(),
+  erro: z.string().optional(),
+});
+export type PreviaAgendamentoResponse = z.infer<typeof PreviaAgendamentoResponseSchema>;
+
+/** Simulação: o caminho inteiro com envio falso. Só contagens, sem texto nem contato. */
+export const SimularAgendamentoResponseSchema = z.object({
+  ok: z.boolean(),
+  versao: z.string(),
+  correlationId: z.string(),
+  mensagens: z.number().int().nonnegative(),
+  caracteres: z.number().int().nonnegative(),
+  erro: z.string().optional(),
+});
+export type SimularAgendamentoResponse = z.infer<typeof SimularAgendamentoResponseSchema>;
 
 // ---------------------------------------------------------------------------
 // Auditoria — métricas

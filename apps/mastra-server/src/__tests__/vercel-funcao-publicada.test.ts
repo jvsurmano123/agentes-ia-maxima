@@ -24,7 +24,7 @@ function node(...args: string[]) {
 }
 
 describe("função publicada na Vercel", () => {
-  it("o build gera o bundle que api/index.js importa, com todos os métodos HTTP", () => {
+  it("o build gera o bundle que api/index.js importa, com todos os métodos HTTP e o tick fechado", () => {
     // Um bundle antigo esconderia o build que grava em outro lugar.
     rmSync(path.join(app, "dist/vercel-entry.mjs"), { force: true });
 
@@ -34,11 +34,16 @@ describe("função publicada na Vercel", () => {
     const funcao = pathToFileURL(path.join(app, "api/index.js")).href;
     const script = `const m = await import(${JSON.stringify(funcao)});
       const tipos = Object.fromEntries(${JSON.stringify(METODOS)}.map((k) => [k, typeof m[k]]));
-      process.stdout.write(JSON.stringify({ ...tipos, fetch: typeof m.default?.fetch }), () => process.exit(0));`;
+      const tick = () => m.GET(new Request("https://max.test/internal/agendador/tick", { headers: { authorization: "Bearer errado" } }));
+      const semSegredo = (await tick()).status;
+      process.env.CRON_SECRET = "segredo-so-deste-teste";
+      const segredoErrado = (await tick()).status;
+      process.stdout.write(JSON.stringify({ ...tipos, fetch: typeof m.default?.fetch, semSegredo, segredoErrado }), () => process.exit(0));`;
     const carga = node("--input-type=module", "--eval", script);
     expect(carga.status, carga.stderr).toBe(0);
 
     const esperado = Object.fromEntries([...METODOS, "fetch"].map((nome) => [nome, "function"]));
-    expect(JSON.parse(carga.stdout)).toEqual(esperado);
+    // Sem banco nem chaves no ambiente: o tick recusa o pedido antes de ler qualquer configuração.
+    expect(JSON.parse(carga.stdout)).toEqual({ ...esperado, semSegredo: 503, segredoErrado: 401 });
   }, 120_000);
 });

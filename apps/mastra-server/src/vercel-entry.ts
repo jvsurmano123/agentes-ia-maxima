@@ -4,11 +4,13 @@
 import { existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { PostgresGovernanceStore, type GovernanceStore } from "@maxima/governance-db";
 import type { Hono } from "hono";
 import { createApp } from "./app.js";
 import { loadConfig } from "./config.js";
 import { bootstrapOrganizations } from "./dev-seed.js";
-import { createMaximaRuntime } from "./runtime.js";
+import { createMaximaRuntime, type MaximaRuntime } from "./runtime.js";
+import { criarTickHandler, ROTA_TICK } from "./scheduler/tick.js";
 
 function resolveSopsDir(): string {
   const roots = [process.cwd(), dirname(fileURLToPath(import.meta.url))];
@@ -25,9 +27,12 @@ function resolveSopsDir(): string {
   return resolve(process.cwd(), "sops");
 }
 
-let appPromise: Promise<Hono> | null = null;
+/** Tempo do ciclo de rotinas antes de deixar o resto para o próximo; a função dura até 300 s (vercel.json). */
+const LIMITE_CICLO_ROTINAS_MS = 180_000;
 
-async function getApp(): Promise<Hono> {
+let appPromise: Promise<{ app: Hono; runtime: MaximaRuntime }> | null = null;
+
+async function getApp(): Promise<{ app: Hono; runtime: MaximaRuntime }> {
   if (!appPromise) {
     appPromise = (async () => {
       const config = loadConfig();
@@ -38,12 +43,13 @@ async function getApp(): Promise<Hono> {
       const runtime = await createMaximaRuntime({
         config,
         sopsDir: resolveSopsDir(),
+        limiteCicloRotinasMs: LIMITE_CICLO_ROTINAS_MS,
       });
       await runtime.initStorage();
       await bootstrapOrganizations(runtime);
       // Liga os consumidores do canal (fila direta em memória) sem iniciar o loop de CronDispatcher.
       await runtime.channel.start();
-      return createApp(runtime);
+      return { app: createApp(runtime), runtime };
     })().catch((err) => {
       appPromise = null;
       throw err;
@@ -52,9 +58,23 @@ async function getApp(): Promise<Hono> {
   return appPromise;
 }
 
+let storeDoTick: GovernanceStore | null = null;
+
+/** Disparo agendado: autentica e confere o banco antes de decidir se precisa do runtime. */
+const tick = criarTickHandler({
+  segredo: () => process.env.CRON_SECRET,
+  config: loadConfig,
+  store: (config) => {
+    if (!config.databaseUrl) throw new Error("DATABASE_URL ausente: o agendador não tem de onde ler as rotinas.");
+    return (storeDoTick ??= new PostgresGovernanceStore({ connectionString: config.databaseUrl, vaultKey: config.encryptionKey }));
+  },
+  runtime: async () => (await getApp()).runtime,
+});
+
 async function dispatch(request: Request): Promise<Response> {
-  const inner = await getApp();
-  return inner.fetch(request);
+  if (request.method === "GET" && new URL(request.url).pathname === ROTA_TICK) return tick(request);
+  const { app } = await getApp();
+  return app.fetch(request);
 }
 
 export const GET = dispatch;

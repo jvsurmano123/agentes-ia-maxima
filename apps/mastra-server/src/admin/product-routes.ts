@@ -26,11 +26,9 @@ import {
   type UsuarioRecord,
 } from "@maxima/governance-db";
 import {
-  AlterarModoEnvioRequestSchema,
   AtribuirPapelRequestSchema,
   AtualizarWhatsappConversaRequestSchema,
   AuthMeQuerySchema,
-  CreateAgendamentoRequestSchema,
   CreateCarteiraRequestSchema,
   CreateGrupoWhatsappRequestSchema,
   CreatePapelRequestSchema,
@@ -42,7 +40,6 @@ import {
   ResponderWhatsappConversaRequestSchema,
   TestarEnvioWhatsappRequestSchema,
   UnidadeTipoSchema,
-  UpdateAgendamentoRequestSchema,
   UpdateCarteiraRequestSchema,
   UpdateConcessaoRequestSchema,
   UpdateGrupoWhatsappRequestSchema,
@@ -54,7 +51,6 @@ import {
   type AgendamentoResponse,
   type AuthMeResponse,
   type CarteiraDetalhada,
-  type ExecutarAgendamentoResponse,
   type MetricasAuditoriaResponse,
   type NivelPermissao,
   type UsuarioComPapeis,
@@ -62,6 +58,7 @@ import {
 } from "@maxima/shared-types";
 import { z } from "zod";
 import { redactSecrets } from "../env.js";
+import { registerRotinasRoutes } from "./rotinas-routes.js";
 import {
   completeMcpOAuthCallback,
   disconnectMcpOAuth,
@@ -69,7 +66,6 @@ import {
   startMcpOAuthFlow,
 } from "./mcp-oauth.js";
 import type { MaximaRuntime } from "../runtime.js";
-import { CronParseError, parseCron } from "../scheduler/cron-dispatcher.js";
 import { requireNivel } from "./require-nivel.js";
 import { probeConcessao, type FetchLike, type LookupLike } from "./probes.js";
 import { dadosDoNumeroInformados } from "../whatsapp/grupos.js";
@@ -82,7 +78,7 @@ export interface ProductAdminOptions {
   now?: () => Date;
 }
 
-type BodyReader = <T extends z.ZodType>(c: Context, schema: T) => Promise<z.infer<T>>;
+export type BodyReader = <T extends z.ZodType>(c: Context, schema: T) => Promise<z.infer<T>>;
 
 const ADMIN_TZ = "America/Sao_Paulo";
 const AUDIT_LIMIT_DEFAULT = 100;
@@ -179,21 +175,6 @@ function toCarteiraBasica(c: CarteiraRecord) {
     usuarioId: c.usuarioId,
     targetOrganizationId: c.targetOrganizationId,
     nivelPermissao: c.nivelPermissao,
-  };
-}
-
-function toAgendamento(a: AgendamentoOrgRecord): AgendamentoResponse {
-  return {
-    id: a.id,
-    organizationId: a.organizationId,
-    agentId: a.agentId,
-    sopId: a.sopId,
-    cronExpr: a.cronExpr,
-    timezone: a.timezone,
-    payload: a.payload ?? {},
-    ativo: a.ativo,
-    modoEnvio: a.modoEnvio,
-    ultimaExecucaoEm: a.ultimaExecucaoEm,
   };
 }
 
@@ -1178,115 +1159,7 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
     return c.json(res);
   });
 
-  // -------------------------------------------------------------------------
-  // Rotinas (agendamentos_org)
-  // -------------------------------------------------------------------------
-  async function assertAgenteNoCatalogo(orgId: string, agentId: string): Promise<void> {
-    const catalog = await manager.getCatalog(orgId);
-    if (!catalog.byId.has(agentId)) {
-      throw new GovernanceError("ENTRADA_INVALIDA", `O agente '${agentId}' não existe no catálogo efetivo desta Organização.`);
-    }
-  }
-  function assertCron(expr: string): void {
-    try {
-      parseCron(expr);
-    } catch (error) {
-      if (error instanceof CronParseError) throw new GovernanceError("ENTRADA_INVALIDA", `Expressão cron inválida: ${error.message}`);
-      throw error;
-    }
-  }
-  function assertTimezone(tz: string): void {
-    try {
-      new Intl.DateTimeFormat("en-US", { timeZone: tz });
-    } catch {
-      throw new GovernanceError("ENTRADA_INVALIDA", `Fuso horário inválido: '${tz}'.`);
-    }
-  }
-
-  const exigirNivel4 = (acao: string) =>
-    requireNivel(4, { store, manager }, { acao, organizationId: (c) => c.req.param("orgId")! });
-  const autorDaMudanca = (c: Context) => {
-    const operador = c.get("operadorResolvido");
-    return operador?.tipo === "equipe" ? operador.ref.userId : null;
-  };
-  admin.get("/organizacoes/:orgId/agendamentos", async (c) =>
-    c.json({ agendamentos: (await store.listAgendamentos(c.req.param("orgId"))).map(toAgendamento) }),
-  );
-  admin.post("/organizacoes/:orgId/agendamentos", exigirNivel4("Criar rotina"), async (c) => {
-    const orgId = c.req.param("orgId");
-    const input = await body(c, CreateAgendamentoRequestSchema);
-    await requireOrg(orgId);
-    assertCron(input.cronExpr);
-    assertTimezone(input.timezone);
-    await assertAgenteNoCatalogo(orgId, input.agentId);
-    const ag = await store.createAgendamento(orgId, input);
-    // O CronDispatcher relê os agendamentos a cada tick: basta a Organização estar registrada.
-    runtime.registerOrganization(orgId);
-    return c.json(toAgendamento(ag), 201);
-  });
-  admin.put("/organizacoes/:orgId/agendamentos/:agendamentoId", exigirNivel4("Editar rotina"), async (c) => {
-    const orgId = c.req.param("orgId");
-    const input = await body(c, UpdateAgendamentoRequestSchema);
-    if (input.cronExpr) assertCron(input.cronExpr);
-    if (input.timezone) assertTimezone(input.timezone);
-    if (input.agentId) await assertAgenteNoCatalogo(orgId, input.agentId);
-    const ag = await store.updateAgendamento(orgId, c.req.param("agendamentoId"), input, autorDaMudanca(c));
-    runtime.registerOrganization(orgId);
-    return c.json(toAgendamento(ag));
-  });
-  admin.put(
-    "/organizacoes/:orgId/agendamentos/:agendamentoId/modo-envio",
-    exigirNivel4("Mudar modo de envio da rotina"),
-    async (c) => {
-      const { modoEnvio } = await body(c, AlterarModoEnvioRequestSchema);
-      const autorId = autorDaMudanca(c);
-      const ag = await store.alterarModoEnvioAgendamento(c.req.param("orgId"), c.req.param("agendamentoId"), modoEnvio, autorId);
-      return c.json(toAgendamento(ag));
-    },
-  );
-  admin.delete("/organizacoes/:orgId/agendamentos/:agendamentoId", exigirNivel4("Apagar rotina"), async (c) => {
-    await store.deleteAgendamento(c.req.param("orgId"), c.req.param("agendamentoId"));
-    return c.json({ ok: true });
-  });
-  admin.post("/organizacoes/:orgId/agendamentos/:agendamentoId/executar", exigirNivel4("Executar rotina"), async (c) => {
-    const orgId = c.req.param("orgId");
-    const agendamentoId = c.req.param("agendamentoId");
-    const ag = await store.getAgendamento(orgId, agendamentoId);
-    if (!ag) throw new GovernanceError("NAO_ENCONTRADO", "Rotina (agendamento) não encontrada nesta Organização.");
-    const executadoEm = now();
-    const ctx = await runtime.cron.buildCronContext(ag, executadoEm);
-    if (!ctx) throw new GovernanceError("NAO_ENCONTRADO", "Organização da rotina não encontrada.");
-    const correlationId = ctx.correlationId.replace(/^cron:/, "cron-manual:");
-    const started = Date.now();
-    let texto = "";
-    let erro: string | undefined;
-    try {
-      const out = await runtime.runScheduledJob({ agendamento: ag, requestContext: { ...ctx, correlationId }, firedAt: executadoEm, origem: "manual" });
-      texto = out.text;
-    } catch (error) {
-      erro = redactSecrets(error instanceof Error ? error.message : String(error)).slice(0, 500) || "Falha ao executar a rotina.";
-    }
-    const latencyMs = Math.max(0, Date.now() - started);
-    await store.registrarExecucaoAgendamento(orgId, agendamentoId, executadoEm);
-    await store.appendAuditLog(orgId, {
-      correlationId,
-      agentId: ag.agentId,
-      sopId: ag.sopId,
-      eventType: "agendamento.execucao_manual",
-      payload: { agendamentoId, ok: erro === undefined, latencyMs, ...(erro ? { erro } : {}) },
-    });
-    const atualizado = (await store.getAgendamento(orgId, agendamentoId)) ?? ag;
-    const resposta: ExecutarAgendamentoResponse = {
-      ok: erro === undefined,
-      agendamento: toAgendamento(atualizado),
-      correlationId,
-      texto,
-      latencyMs,
-      executadoEm: executadoEm.toISOString(),
-      ...(erro ? { erro } : {}),
-    };
-    return c.json(resposta);
-  });
+  registerRotinasRoutes(admin, runtime, body, { now, requireOrg });
 
   // -------------------------------------------------------------------------
   // Auditoria
