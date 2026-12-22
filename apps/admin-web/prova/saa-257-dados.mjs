@@ -28,7 +28,7 @@ export function dados(agora = new Date()) {
     autoliberacao: false,
     b2b: false,
     criadoEm: em(-90),
-    expiraEm: em(200),
+    expiraEm: em(630),
     ...extra,
   });
   const pedidos = [
@@ -41,17 +41,18 @@ export function dados(agora = new Date()) {
       liberacoes: 1,
       liberacoesExigidas: 2,
       responsaveis: [dono, segunda],
+      criadoEm: em(-675),
       expiraEm: em(45),
     }),
     pedido(3, { acao: "Fechar pedido de núcleo entre fazenda e fábrica", valorCentavos: 3_100_000, b2b: true, liberacoesExigidas: 2, responsaveis: [dono, segunda] }),
     pedido(4, { acao: "Cancelar nota fiscal", valorCentavos: null, valorSituacao: "ilegivel", situacao: "sem_responsavel", responsaveis: [] }),
     pedido(5, { acao: "Enviar proposta comercial", fase: "auditor", responsaveis: [equipe], solicitante: null }),
-    pedido(6, { acao: "Lançar compra no sistema", situacao: "incerto", liberacoes: 1, criadoEm: em(-600), expiraEm: em(-360) }),
-    pedido(7, { acao: "Trocar receita do cocho", valorCentavos: null, valorSituacao: "nao_se_aplica", situacao: "executado", liberacoes: 1, solicitante: dono, autoliberacao: true, criadoEm: em(-1500), expiraEm: em(-1260) }),
-    pedido(8, { situacao: "vencido", criadoEm: em(-700), expiraEm: em(-460) }),
-    pedido(9, { situacao: "negado", criadoEm: em(-3000), expiraEm: em(-2760) }),
-    pedido(10, { acao: "Emitir cobrança", situacao: "falhou", liberacoes: 1, criadoEm: em(-4000), expiraEm: em(-3760) }),
-    pedido(11, { situacao: "substituido", criadoEm: em(-5000), expiraEm: em(-4760) }),
+    pedido(6, { acao: "Lançar compra no sistema", situacao: "incerto", liberacoes: 1, criadoEm: em(-900), expiraEm: em(-180) }),
+    pedido(7, { acao: "Trocar receita do cocho", valorCentavos: null, valorSituacao: "nao_se_aplica", situacao: "executado", liberacoes: 1, solicitante: dono, autoliberacao: true, criadoEm: em(-1500), expiraEm: em(-780) }),
+    pedido(8, { situacao: "vencido", criadoEm: em(-1400), expiraEm: em(-680) }),
+    pedido(9, { situacao: "negado", criadoEm: em(-3000), expiraEm: em(-2280) }),
+    pedido(10, { acao: "Emitir cobrança", situacao: "falhou", liberacoes: 1, criadoEm: em(-4000), expiraEm: em(-3280) }),
+    pedido(11, { situacao: "substituido", criadoEm: em(-5000), expiraEm: em(-4280) }),
   ];
   const contagens = {};
   for (const { situacao } of pedidos) contagens[situacao] = (contagens[situacao] ?? 0) + 1;
@@ -100,7 +101,7 @@ export function dados(agora = new Date()) {
       { pessoa: equipe, organizationId: uuid(900), interna: true, nivel: 4, verificado: true },
     ],
     limiteCentavos: 5_000_000,
-    prazos: { lembreteMin: 60, subidaMin: 120, expiracaoMin: 240 },
+    prazos: { lembreteMin: 60, subidaMin: 180, expiracaoMin: 720 },
     impedimentos,
     abertos: 5,
   });
