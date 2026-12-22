@@ -1,12 +1,15 @@
 /** A pessoa e as próprias ações pela conversa, sem modelo (SAA-257, itens 19 a 23). Memória e, no CI, Postgres. */
 import { randomUUID } from "node:crypto";
 import { beforeEach, describe, expect, it } from "vitest";
+import { InMemoryChannelDriver, InMemoryMessageQueue, WhatsAppChannelAdapter } from "@maxima/channel-whatsapp";
 import { termosProibidosAoCliente } from "@maxima/sop-engine";
 import { TEXTOS_DA_CONVERSA } from "../acoes/atender.js";
 import { avisoPeloPorteiro, concluirComProva, passarAdiante, pedirPrazo } from "../acoes/servico.js";
 import type { PedidoDeEnvio } from "../porteiro/contrato.js";
 import { PedidoDeEnvioSchema } from "../porteiro/contrato.js";
 import type { ResultadoDoPorteiro } from "../porteiro/porta.js";
+import { segredoDeTesteDe } from "../porteiro/contexto.js";
+import { criarPorteiro } from "../porteiro/porteiro.js";
 import { AGORA, cenario, depois, HOJE, jpeg, type Cenario } from "./acoes-cenario.js";
 import { emCadaStore } from "./autorizacao-harness.js";
 
@@ -556,6 +559,29 @@ emCadaStore("ações pela conversa", (novoAmbiente) => {
     });
   });
 
+  it("pela porta de verdade, os três avisos saem para a pessoa certa", async () => {
+    const sessao = `numero-${randomUUID().slice(0, 8)}`;
+    const sessions = { [sessao]: "internal" as const };
+    await c.store.registrarSessaoWaha(c.maxima, { sessionName: sessao, riskProfile: "internal" });
+    const driver = new InMemoryChannelDriver({ sessions });
+    c.deps.avisar = avisoPeloPorteiro(
+      criarPorteiro({
+        store: c.store,
+        canal: new WhatsAppChannelAdapter({ driver, queue: new InMemoryMessageQueue(), sessions }),
+        now: () => AGORA,
+        espacar: false,
+        rotinasLigadas: () => false,
+        registrarNoHistorico: async () => undefined,
+        enderecoPrivado: async (_, telefone) => ({ sessao, chatId: `${telefone}@c.us` }),
+        segredoDeTeste: segredoDeTesteDe("ab".repeat(32)),
+      }),
+    );
+    await c.plano({});
+    expect(await c.manda(c.dudu, "passar A1 Ana")).toContain("Pedi para Carla Souza");
+    expect(await c.manda(c.carla, "ACEITA P1")).toContain("Já avisei Dudu Lima");
+    expect(driver.getSentMessages().map((m) => m.chatId)).toEqual([c.carla, c.dudu, c.ana].map((p) => `${p.telefone}@c.us`));
+  });
+
   it("outra Organização não alcança a ação nem o pedido pelo mesmo código", async () => {
     await c.plano({});
     await c.manda(c.dudu, "prazo A1 28/12");
@@ -586,7 +612,7 @@ describe("aviso pelo porteiro", () => {
   ])("%s para %o", async (esperado, resultado) => {
     const pedidos: PedidoDeEnvio[] = [];
     const avisar = avisoPeloPorteiro({ enviar: async (p) => (pedidos.push(p), resultado) });
-    const aviso = { organizationId: randomUUID(), usuarioId: randomUUID(), texto: "oi", assunto: "assunto", chave: "k", correlationId: "c" };
+    const aviso = { organizationId: randomUUID(), usuarioId: randomUUID(), acao: { planoId: randomUUID(), acaoId: "A1" }, texto: "oi", assunto: "assunto", chave: "k", correlationId: "c" };
     expect(await avisar(aviso)).toBe(esperado);
     expect(PedidoDeEnvioSchema.parse(pedidos[0])).toMatchObject({ classe: "aviso_sistema", destino: { tipo: "pessoa", usuarioId: aviso.usuarioId }, chaveIdempotencia: "k" });
   });

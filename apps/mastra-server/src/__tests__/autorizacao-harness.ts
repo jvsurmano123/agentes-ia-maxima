@@ -35,7 +35,8 @@ export interface Instancia {
 }
 
 /** `cadastroInicial`: estas suítes semeiam operadores de Nível 4 direto; a recusa é provada nas suítes de cadastro. */
-export const novoStore = () => new InMemoryGovernanceStore({ vaultKey: randomBytes(32).toString("hex"), cadastroInicial: true });
+export const novoStore = (now?: () => Date) =>
+  new InMemoryGovernanceStore({ vaultKey: randomBytes(32).toString("hex"), cadastroInicial: true, ...(now ? { now } : {}) });
 
 /** Um conjunto de dados vazio, com dois acessos a ele: em memória, o próprio store nas duas pontas. */
 export interface Ambiente {
@@ -44,8 +45,8 @@ export interface Ambiente {
   estado: () => Promise<string>;
 }
 
-async function ambienteEmMemoria(): Promise<Ambiente> {
-  const store = novoStore();
+async function ambienteEmMemoria(now?: () => Date): Promise<Ambiente> {
+  const store = novoStore(now);
   const estado = async () => {
     const { orgs, buckets } = store as unknown as { orgs: Map<string, unknown>; buckets: Map<string, Record<string, unknown>> };
     const semAuditoria = [...buckets].map(([org, { audit: _audit, ...resto }]) => [org, resto]);
@@ -69,7 +70,7 @@ const migrar = (cliente: ClientePg) => runMigrations(cliente as unknown as Param
  * Banco só deste arquivo de teste: a semente usa slugs, telefones e sessões fixos, que colidiriam no
  * banco do CI, dividido com as suítes que rodam em paralelo.
  */
-async function criarBanco(urlBase: string) {
+async function criarBanco(urlBase: string, now?: () => Date) {
   const { Client, Pool } = createRequire(import.meta.url)("pg") as {
     Client: new (o: { connectionString: string }) => ClientePg;
     Pool: new (o: { connectionString: string; max: number }) => PoolPg;
@@ -122,7 +123,7 @@ async function criarBanco(urlBase: string) {
     const abrir = () => {
       const pool = new Pool({ connectionString, max: 3 });
       pools.push(pool);
-      return new PostgresGovernanceStore({ pool: pool as unknown as NonNullable<PostgresGovernanceStoreOptions["pool"]>, vaultKey, cadastroInicial: true });
+      return new PostgresGovernanceStore({ pool: pool as unknown as NonNullable<PostgresGovernanceStoreOptions["pool"]>, vaultKey, cadastroInicial: true, ...(now ? { now } : {}) });
     };
     const stores = [abrir(), abrir()] as const;
     const ambiente: Ambiente = {
@@ -141,12 +142,12 @@ async function criarBanco(urlBase: string) {
 }
 
 /** Declara a mesma suíte em memória e no Postgres (pulada sem GOVERNANCE_DB_TEST_URL). */
-export function emCadaStore(titulo: string, suite: (novoAmbiente: () => Promise<Ambiente>) => void): void {
-  describe(`${titulo} — memória`, () => suite(ambienteEmMemoria));
+export function emCadaStore(titulo: string, suite: (novoAmbiente: () => Promise<Ambiente>) => void, { now }: { now?: () => Date } = {}): void {
+  describe(`${titulo} — memória`, () => suite(() => ambienteEmMemoria(now)));
   describe.skipIf(!PG_URL)(`${titulo} — Postgres real`, { timeout: 60_000 }, () => {
     let banco: Awaited<ReturnType<typeof criarBanco>> | undefined;
     beforeAll(async () => {
-      banco = await criarBanco(PG_URL!);
+      banco = await criarBanco(PG_URL!, now);
     }, 120_000);
     afterAll(async () => {
       await banco?.apagar();
