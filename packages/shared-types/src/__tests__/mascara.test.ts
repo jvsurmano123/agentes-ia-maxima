@@ -56,6 +56,15 @@ describe("máscara de contato", () => {
   });
 
   it.each([
+    // Agrupamentos fora do comum, com e sem DDD, e vizinhos sem o `+`
+    ["retorno de 66 9876 54321 falhou", "retorno de ***4321 falhou"],
+    ["66 987 65 4321", "***4321"],
+    ["66 98 765 43 21", "***4321"],
+    ["recado 9876-5432 na fila", "recado ***5432 na fila"],
+    ["Paraguai 595 971 654321", "Paraguai ***4321"],
+    ["591 71 234 567 sem resposta", "***4567 sem resposta"],
+    ["safra 2026-2027, faixa 8500-9000, lote 9876-5432 e 66 987 cabeças", "safra 2026-2027, faixa 8500-9000, lote 9876-5432 e 66 987 cabeças"],
+    ["591 cabeças, 598 120 kg e 66 9876 kg", "591 cabeças, 598 120 kg e 66 9876 kg"],
     // Sem DDD
     ["ligar 99999-0000 hoje", "ligar ***0000 hoje"],
     ["o 99999-0000 e o 98888.1111 caíram", "o ***0000 e o ***1111 caíram"],

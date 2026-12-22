@@ -566,6 +566,13 @@ describe("Admin do WhatsApp — membros, convite e saída dos grupos", () => {
     expect(h.driver.getGroupOperations()).toHaveLength(antes);
     expect(leitura).not.toHaveBeenCalled();
 
+    // Reconfigurar salva, e a resposta diz que falta corrigir o número.
+    const salvo = await configurar(h, GRUPO_PEC, { organizationId: h.fx.agua, todasAreas: true, nome: "Pecuária", apresentar: true });
+    expect(salvo).toMatchObject({ status: 200, body: { nome: "Pecuária", aviso: expect.stringContaining("não atende esta Organização") } });
+    expect(pec.body).not.toHaveProperty("aviso");
+    expect(leitura).not.toHaveBeenCalled();
+    expect(h.driver.getSentMessages()).toEqual([]);
+
     expect((await call(h, "GET", caminho)).status).toBe(200);
     expect((await call(h, "PATCH", caminho, { ativo: false })).status).toBe(200);
     expect((await call(h, "DELETE", caminho)).status).toBe(200);

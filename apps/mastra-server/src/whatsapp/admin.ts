@@ -565,6 +565,9 @@ export interface ConfigurarGrupoInput {
   apresentar: boolean;
 }
 
+/** `aviso`: a configuração foi salva e falta algo para o Max atender no grupo. */
+export type GrupoAreaConfigurado = GrupoAreaResumo & { aviso?: string };
+
 /** Texto com que o Max se apresenta num grupo recém-configurado. */
 export function textoApresentacao(areasNomes: readonly string[] | null): string {
   const tema = areasNomes && areasNomes.length > 0 ? `sobre ${listaNatural(areasNomes)}` : "sobre todas as áreas";
@@ -631,7 +634,7 @@ export async function configurarGrupo(
   ator: string,
   /** De quem configura. `null` = sem operador identificado (desenvolvimento). */
   credencial: CredencialOperador | null,
-): Promise<GrupoAreaResumo> {
+): Promise<GrupoAreaConfigurado> {
   if (!WAHA_GROUP_RE.test(wahaGroupId)) {
     throw new GovernanceError("ENTRADA_INVALIDA", "Grupo do WhatsApp inválido (esperado o id terminado em @g.us).");
   }
@@ -691,7 +694,9 @@ export async function configurarGrupo(
       },
     })
     .catch(() => undefined);
-  if (!(await numeroAtende(deps.store, grupo))) return (await detalheDe(deps, org, grupo)).grupo;
+  if (!(await numeroAtende(deps.store, grupo))) {
+    return { ...(await detalheDe(deps, org, grupo)).grupo, aviso: `Configuração salva, mas o Max não atende neste grupo. ${recusaDoNumeroDoGrupo(grupo.nome)}` };
+  }
   // Participantes ao vivo e se o número é administrador (melhor esforço: o número pode estar fora).
   grupo = await sincronizarParticipantesDoGrupo(deps, grupo).catch(() => grupo);
   if (input.apresentar && primeira && grupo.apresentacaoEnviadaEm === null && grupo.ativo) {

@@ -36,6 +36,17 @@ emCadaStore("aviso de Pedido de Agente", (novoAmbiente) => {
     await expect(avisarDeNovo(id)).rejects.toMatchObject({ code: "CONFLITO" });
   });
 
+  it("o grupo passou a ser de outra Organização: o aviso vai no privado e o grupo não recebe nada", async () => {
+    const grupo = await f.grupo();
+    const doGrupo = { canal: "whatsapp_group", chatId: grupo.wahaGroupId } as const;
+    const [comCadastro, semCadastro] = [await novo(doGrupo), await novo({ ...doGrupo, descricao: "Agente para pasto", solicitanteUsuarioId: null, solicitanteTelefone: novoTelefone() })];
+    await f.store.deleteGrupoWhatsapp(f.org.id, grupo.id);
+    await f.store.registrarGrupoWhatsapp(f.outra.id, { wahaGroupId: grupo.wahaGroupId, nome: "Compras", sessionId: f.sessaoDaOutra, todasAreas: true });
+    expect(await concluir(comCadastro)).toMatchObject({ aviso: "enviado" });
+    expect(await concluir(semCadastro)).toMatchObject({ aviso: "pendente", avisoMotivo: expect.stringContaining("não tem cadastro") });
+    expect(f.enviadas().map((m) => m.chatId)).toEqual([f.ana.chat]);
+  });
+
   it("dado sensível no pedido: vai no privado, não no grupo", async () => {
     const grupo = await f.grupo();
     const id = await novo({ canal: "whatsapp_group", chatId: grupo.wahaGroupId, descricao: "Agente que use a senha: porteira" });

@@ -1,5 +1,11 @@
 import { readFileSync } from "node:fs";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import type { LiberacaoResumo } from "@maxima/shared-types";
+import { dados } from "../../prova/saa-257-dados.mjs";
+import { ItemLiberacao } from "../components/liberacoes/PartesLiberacao";
+import { SITUACOES } from "../lib/liberacoes";
 const css = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
 const design = readFileSync(new URL("../../DESIGN.md", import.meta.url), "utf8");
 const pagina = (nome: string) => readFileSync(new URL(`../styles/pages/${nome}.css`, import.meta.url), "utf8");
@@ -186,6 +192,48 @@ describe("Admin do Max · contraste WCAG AA e alvos de toque (SAA-32a)", () => {
     for (const [tema, vars] of Object.entries(TEMAS)) {
       for (const cor of new Set(usados)) for (const sup of ["--bg-canvas", "--bg-subtle", "--bg-muted"]) expect(contraste(vars[cor]!, vars[sup]!), `${tema} ${cor} sobre ${sup}`).toBeGreaterThanOrEqual(4.5);
       for (const borda of ["--border-control", "--accent-text"]) expect(contraste(vars[borda]!, vars["--bg-canvas"]!), `${tema} ${borda}`).toBeGreaterThanOrEqual(3);
+    }
+  });
+  /** Cor `rgba(...)` já somada ao fundo em que aparece. */
+  function sobre(cor: string, fundo: string): string {
+    const m = /^rgba\((\d+), (\d+), (\d+), ([\d.]+)\)$/.exec(cor); if (!m) return cor;
+    return `#${[1, 2, 3].map((i) => Math.round(Number(m[i]) * Number(m[4]) + parseInt(fundo.slice(2 * i - 1, 2 * i + 1), 16) * (1 - Number(m[4]))).toString(16).padStart(2, "0")).join("")}`;
+  }
+  it("K05: a lista de liberações cabe e se lê no celular de 390 px", () => {
+    const noCelular = (alvos: string[], propriedade: string) => vencedor(alvos, propriedade, 390, true);
+    // Uma coluna por vez: a lista ocupa a tela, e o detalhe a substitui.
+    expect(noCelular([".lib-split:not(.tem-detalhe) > .split-aside"], "display")).toBe("none");
+    expect(noCelular([".lib-split.tem-detalhe > .split-main"], "display")).toBe("none");
+    expect([noCelular([".lib-filtros", ".pill-tabs.lib-filtros"], "display"), noCelular([".lib-filtro-celular"], "display")]).toEqual(["none", "grid"]);
+    // O cartão acompanha a largura, texto comprido quebra e o toque tem altura.
+    expect([noCelular([".lib-item"], "width"), noCelular([".lib-item"], "overflow-wrap"), noCelular([".lib-item"], "min-height")]).toEqual(["100%", "anywhere", "44px"]);
+    expect([noCelular([".lib-item-topo"], "flex-wrap"), noCelular([".lib-item-linha"], "flex-wrap"), noCelular([".lib-item-selos"], "flex-wrap")]).toEqual(["wrap", "wrap", "wrap"]);
+    expect([noCelular([".badge", ".badge.op-selo"], "white-space"), noCelular([".badge", ".badge.op-selo"], "height")]).toEqual(["normal", "auto"]);
+    for (const r of REGRAS.filter((x) => /\.lib-(?:lista|item)/.test(x.sel) && mediaVale(x.media, 390, true)))
+      for (const [prop, valor] of r.decls) if (/^(?:min-)?width$/.test(prop)) expect(Number(/^(\d+)px$/.exec(valor)?.[1] ?? 0), `${r.sel} ${prop}: ${valor}`).toBeLessThanOrEqual(358);
+
+    // Contraste AA de todo texto do cartão, parado, com o dedo em cima e selecionado, nos dois temas.
+    const tons = [...new Set(Object.values(SITUACOES).map((x) => x.tom))];
+    for (const [tema, proprias] of Object.entries(TEMAS)) {
+      const vars = { ...TEMAS.claro, ...proprias };
+      const cor = (alvos: string[], propriedade: string) => resolver(noCelular(alvos, propriedade), vars);
+      for (const estado of [[".lib-item"], [".lib-item", ".lib-item:hover"], [".lib-item", ".lib-item.is-selected"]]) {
+        const fundo = cor(estado, "background");
+        for (const texto of [[".lib-item"], [".lib-item-linha"]]) expect(contraste(cor(texto, "color"), fundo), `${tema} ${texto} em ${estado}`).toBeGreaterThanOrEqual(4.5);
+        for (const tom of tons) {
+          const selo = [".badge", ...(tom ? [`.badge.${tom}`] : [])];
+          const razao = contraste(cor(selo, "color"), sobre(cor(selo, "background"), fundo));
+          expect(razao, `${tema} selo ${tom || "neutro"} em ${estado.at(-1)} = ${razao.toFixed(2)}:1`).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+    }
+
+    // Cada pedido traz ação, quem decide, prazo e situação em palavras, com ou sem valor.
+    for (const pedido of (dados(new Date("2026-12-21T15:00:00.000Z")).lista(true).pedidos as LiberacaoResumo[])) {
+      const html = renderToStaticMarkup(createElement(ItemLiberacao, { pedido, selecionado: false, onAbrir: () => undefined }));
+      const texto = html.replace(/<[^>]+>/g, "");
+      for (const parte of [pedido.acao, "Decide: ", "Prazo: "]) expect(texto).toContain(parte);
+      expect(html).toMatch(/class="badge op-selo[^"]*"><svg[^>]*aria-hidden="true"/);
     }
   });
   it("mini DESIGN.md registra a decisão de marca, seções 1.1 a 1.8 e promessas alinhadas", () => {
