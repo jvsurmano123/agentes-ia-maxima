@@ -64,6 +64,8 @@ import {
 } from "@maxima/shared-types";
 import { z } from "zod";
 import { textoDoErro } from "../env.js";
+import { destinatariosDaCobranca, listarExcecoes } from "../metodologia/cobranca.js";
+import { registerEnviosRoutes } from "./envios-routes.js";
 import { registerRotinasRoutes } from "./rotinas-routes.js";
 import {
   completeMcpOAuthCallback,
@@ -87,7 +89,7 @@ export interface ProductAdminOptions {
   /** Resolução DNS do guarda anti-SSRF (injetável nos testes). */
   lookup?: LookupLike;
   now?: () => Date;
-  /** Porteiro, execução e avisos. Ausente: as rotas de liberação e de mudança não existem e nenhum envio sai daqui. */
+  /** Porteiro, execução e avisos de mentira, só para teste. Padrão: os do runtime. */
   operacao?: OperacaoDoAdmin;
 }
 
@@ -290,14 +292,12 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
 
   const lerPessoas = (acao: string) => requireLeitura({ store, manager }, acao);
 
-  const { operacao } = options;
-  if (operacao) {
-    registerLiberacaoRoutes(admin, runtime, body, { now, requireOrg, operacao });
-    registerMudancasRoutes(admin, runtime, body, { now, requireOrg, operacao });
-  }
+  const operacao = options.operacao ?? runtime.operacao;
+  registerLiberacaoRoutes(admin, runtime, body, { now, requireOrg, operacao });
+  registerMudancasRoutes(admin, runtime, body, { now, requireOrg, operacao });
   /** Mudança que tira acesso de alguém: quem esperava pelos pedidos dele fica sabendo que caíram. */
   const tirandoAcesso = <T>(organizacoes: string[], mudar: () => Promise<T>): Promise<T> =>
-    operacao ? avisandoCaidos(store, operacao.avisos, organizacoes, mudar) : mudar();
+    avisandoCaidos(store, operacao.avisos, organizacoes, mudar);
   const organizacoesDaPessoa = async (orgId: string, userId: string): Promise<string[]> => [
     orgId,
     ...(await store.listCarteiraDoUsuario(orgId, userId)).map((x) => x.targetOrganizationId),
@@ -307,7 +307,6 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
 
   /** Mensagem escrita por um operador: só sai pelo porteiro e só com ele identificado. */
   async function enviarComoOperador(c: Context, pedido: Omit<PedidoDeEnvio, "classe" | "sensivel" | "nivelMinimo" | "chaveIdempotencia">): Promise<ResultadoDoPorteiro> {
-    if (!operacao) throw new GovernanceError("CONFLITO", "O envio de mensagens não está disponível neste servidor. Nada foi enviado.");
     return operacao.porteiro.enviarComoOperador(operacao.credencial(c), {
       ...pedido,
       classe: "operador_manual",
@@ -1251,6 +1250,13 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
   });
 
   registerRotinasRoutes(admin, runtime, body, { now, requireOrg });
+  registerEnviosRoutes(admin, runtime, body, {
+    now,
+    requireOrg,
+    excecoesDeCobranca: (orgId) => listarExcecoes({ store }, orgId),
+    destinatariosDaCobranca: (organizationId, { agentId, timezone }) =>
+      destinatariosDaCobranca({ store, porteiro: operacao.porteiro }, { organizationId, agentId, timezone, agora: now() }),
+  });
 
   // -------------------------------------------------------------------------
   // Auditoria

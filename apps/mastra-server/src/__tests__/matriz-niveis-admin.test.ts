@@ -112,6 +112,12 @@ const MATRIZ: readonly Linha[] = [
   { rota: `POST ${O}/liberacoes/:id/reenviar-aviso`, regra: "O2", naInterna: 2, id: "liberacao" },
   { rota: `GET ${O}/liberacao/configuracao`, regra: "O2", naInterna: 2, soNegativas: true },
   { rota: `PUT ${O}/liberacao/chave`, regra: "I4", corpo: () => ({ ligada: false }) },
+  // envios-routes.ts
+  { rota: `GET ${O}/envios`, regra: "O2", naInterna: 2, soNegativas: true },
+  { rota: `GET ${O}/envios/volume`, regra: "O2", naInterna: 2, soNegativas: true },
+  { rota: `GET ${O}/envio/configuracao`, regra: "O2", naInterna: 2, soNegativas: true },
+  { rota: `PUT ${O}/envio/configuracao`, regra: "I4", corpo: () => ({ modo: "registrar" }) },
+  { rota: `GET ${O}/agendamentos/:agendamentoId/destinatarios`, regra: "O2", naInterna: 2, soNegativas: true },
   // mudancas-routes.ts
   { rota: `GET ${O}/mudancas`, regra: "O2", naInterna: 2, soNegativas: true },
   {
