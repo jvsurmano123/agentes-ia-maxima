@@ -41,7 +41,6 @@ const EXCECOES: readonly { arquivo: string; texto: string; motivo: string }[] = 
   { arquivo: "apps/mastra-server/src/agents/dynamic-manager.ts", texto: "O Admin é exclusivo da equipe Máxima.", motivo: "erro do Studio, só a equipe Máxima vê" },
   { arquivo: "apps/mastra-server/src/porteiro/contrato.ts", texto: "admin:", motivo: "prefixo técnico da origem do envio" },
   { arquivo: "apps/mastra-server/src/porteiro/decidir.ts", texto: "admin:whatsapp-teste", motivo: "origem técnica do envio de teste" },
-  { arquivo: "apps/mastra-server/src/processors/guardrails.ts", texto: "(?!(?: (?:profissional|sanitaria|tecnica))?(?: (?:d[aeo]s?|n[ao]|junto ao) (?:responsave(?:l|is) tecnic[oa]s?|veterinari[oa]s?|agronom[oa]s?|zootecnistas?|mapa|indea|crmv|crea))+\\b(?!.*\\b(?:sistemas?|login|senhas?|acess\\w+|api|tokens?|aplicativo|portal|site)\\b))", motivo: "expressão que lê o que a pessoa escreveu" },
   { arquivo: "apps/mastra-server/src/whatsapp/admin.ts", texto: "O provedor de WhatsApp configurado não gera link de convite.", motivo: "convite de grupo, só a equipe Máxima vê" },
   { arquivo: "apps/mastra-server/src/whatsapp/admin.ts", texto: "Não foi possível gerar o link de convite", motivo: "convite de grupo, só a equipe Máxima vê" },
   { arquivo: "apps/mastra-server/src/whatsapp/admin.ts", texto: "admin", motivo: "papel do participante no grupo do WhatsApp, valor técnico" },
@@ -51,38 +50,13 @@ const EXCECOES: readonly { arquivo: string; texto: string; motivo: string }[] = 
   { arquivo: "packages/channel-whatsapp/src/drivers/evolution.ts", texto: "https://chat.whatsapp.com/{}", motivo: "convite de grupo, só a equipe Máxima vê" },
   { arquivo: "packages/channel-whatsapp/src/drivers/in-memory.ts", texto: "admin", motivo: "papel do participante no grupo do WhatsApp, valor técnico" },
   { arquivo: "packages/channel-whatsapp/src/drivers/in-memory.ts", texto: "https://chat.whatsapp.com/INMEM{}", motivo: "convite de grupo no canal de teste" },
+  { arquivo: "packages/governance-db/src/liberacao/index.ts", texto: "admin", motivo: "caminho da decisão, valor técnico" },
+  { arquivo: "packages/governance-db/src/liberacao/operacoes.ts", texto: "admin", motivo: "caminho da decisão, valor técnico" },
   { arquivo: "packages/governance-db/src/repository.ts", texto: "admin", motivo: "papel do participante no grupo do WhatsApp, valor técnico" },
   { arquivo: "packages/governance-db/src/schema.ts", texto: "admin", motivo: "papel do participante no grupo do WhatsApp, valor técnico" },
   { arquivo: "packages/governance-db/src/schema.ts", texto: "{} in ('membro', 'admin', 'superadmin')", motivo: "regra da coluna do papel no banco" },
+  { arquivo: "packages/pdf-reports/src/politica.ts", texto: "TelaVermelha", motivo: "tipo interno da entrega; o arquivo sai como DetalhesDoPedido" },
   { arquivo: "packages/tool-registry/src/adapters/pluggy.ts", texto: "https://api.pluggy.ai", motivo: "endereço técnico da API do provedor" },
-];
-
-/** Trechos em arquivos do integrador (`{}` = parte variável). Trocou no código, apague a linha daqui. */
-const PENDENTE_DO_INTEGRADOR: readonly { arquivo: string; texto: string; novo: string }[] = [
-  { arquivo: "apps/mastra-server/src/runtime.ts", texto: "a ativação exige Tela Vermelha com Aprovação Humana Nível 4", novo: "a ativação exige pedido de liberação com Aprovação Humana Nível 4" },
-  { arquivo: "apps/mastra-server/src/runtime.ts", texto: "Nenhuma Tela Vermelha aberta para ativar", novo: "Nenhum pedido de liberação aberto para ativar" },
-  { arquivo: "apps/mastra-server/src/runtime.ts", texto: "🟥 Tela Vermelha aberta ({}).", novo: "🟥 Pedido de liberação aberto ({})." },
-  { arquivo: "apps/mastra-server/src/agents/factory.ts", texto: "olhando só o seu painel", novo: "olhando só as suas próprias ferramentas" },
-  { arquivo: "apps/mastra-server/src/agents/factory.ts", texto: "desligada no Admin (reativar em Concessões de Ferramenta)", novo: "desligada (a equipe Máxima reativa a Concessão de Ferramenta)" },
-  { arquivo: "apps/mastra-server/src/agents/factory.ts", texto: "concedida só a outros agentes (ajustar no Admin, se este agente precisar)", novo: "concedida só a outros agentes (a equipe Máxima ajusta, se este agente precisar)" },
-  { arquivo: "apps/mastra-server/src/agents/factory.ts", texto: "(recadastrar o token no Admin)", novo: "(a equipe Máxima recadastra o acesso)" },
-  { arquivo: "apps/mastra-server/src/agents/factory.ts", texto: "configuração inválida (corrigir no Admin)", novo: "configuração inválida (a equipe Máxima corrige)" },
-  { arquivo: "apps/mastra-server/src/agents/factory.ts", texto: "toda ativação exige Tela Vermelha com Aprovação Humana Nível 4", novo: "toda ativação exige pedido de liberação com Aprovação Humana Nível 4" },
-  { arquivo: "apps/mastra-server/src/workflows/three-layer-audit.ts", texto: "Tela Vermelha + suspend() em divergência", novo: "Pedido de liberação + suspend() em divergência" },
-  { arquivo: "apps/mastra-server/src/workflows/three-layer-audit.ts", texto: "Tela Vermelha ({}) — {}: {}", novo: "Pedido de liberação ({}) — {}: {}" },
-  { arquivo: "apps/mastra-server/src/workflows/three-layer-audit.ts", texto: "Tela Vermelha informada no resume não corresponde à suspensão.", novo: "O pedido de liberação informado na retomada não corresponde à suspensão." },
-  { arquivo: "apps/mastra-server/src/workflows/three-layer-audit.ts", texto: "Tela Vermelha não encontrada no GovernanceStore.", novo: "Pedido de liberação não encontrado no GovernanceStore." },
-  { arquivo: "apps/mastra-server/src/workflows/three-layer-audit.ts", texto: "Resume recusado: Tela Vermelha está '{}'", novo: "Retomada recusada: o pedido de liberação está '{}'" },
-  { arquivo: "apps/mastra-server/src/workflows/three-layer-audit.ts", texto: "Aprovação Humana registrada (Tela Vermelha {}).", novo: "Aprovação Humana registrada (pedido de liberação {})." },
-  { arquivo: "apps/mastra-server/src/workflows/three-layer-audit.ts", texto: "❌ A Tela Vermelha {} foi rejeitada.", novo: "❌ O pedido de liberação {} foi rejeitado." },
-  { arquivo: "packages/governance-db/src/rules.ts", texto: "Tela Vermelha de ação irreversível exige acaoIrreversivel.", novo: "Pedido de liberação de ação irreversível exige acaoIrreversivel." },
-  { arquivo: "packages/governance-db/src/rules.ts", texto: "Tela Vermelha {} já está {}.", novo: "O pedido de liberação {} já está {}." },
-  { arquivo: "packages/governance-db/src/rules.ts", texto: "já registrou decisão nesta Tela Vermelha.", novo: "já registrou decisão neste pedido de liberação." },
-  { arquivo: "packages/governance-db/src/repository.ts", texto: "Tela Vermelha não encontrada.", novo: "Pedido de liberação não encontrado." },
-  { arquivo: "apps/mastra-server/src/metodologia/tools.ts", texto: "(foto, áudio, GPS, documento)", novo: "(foto, áudio, documento, número)" },
-  { arquivo: "packages/tool-registry/src/adapters/ingestion.ts", texto: "duração, geolocalização, ", novo: "duração, local, " },
-  { arquivo: "packages/tool-registry/src/adapters/ingestion.ts", texto: "Geolocalização inválida ou incompleta foi descartada.", novo: "Local inválido ou incompleto foi descartado." },
-  { arquivo: "packages/pdf-reports/src/politica.ts", texto: "TelaVermelha", novo: "DetalhesDoPedido" },
 ];
 
 // ---------------------------------------------------------------------------
@@ -218,20 +192,11 @@ async function textosDosAgentes(): Promise<{ textos: Texto[]; agentes: Set<strin
 // Conferência
 // ---------------------------------------------------------------------------
 
-interface Liberados {
-  excecoes: readonly { arquivo: string; texto: string }[];
-  pendentes: readonly { arquivo: string; texto: string }[];
-}
-const LIBERADOS: Liberados = { excecoes: EXCECOES, pendentes: PENDENTE_DO_INTEGRADOR };
-const NENHUM: Liberados = { excecoes: [], pendentes: [] };
-
-/** Termos proibidos do texto, fora o que está liberado. O pendente também aparece no texto montado. */
-function acusar({ origem, texto }: Texto, { excecoes, pendentes }: Liberados = LIBERADOS): string[] {
+/** Termos proibidos do texto, fora o que está liberado. */
+function acusar({ origem, texto }: Texto, excecoes: readonly { arquivo: string; texto: string }[] = EXCECOES): string[] {
   if (excecoes.some((e) => e.arquivo === origem && e.texto === texto)) return [];
-  const montado = !origem.endsWith(".ts");
-  const resto = pendentes.filter((p) => montado || p.arquivo === origem).reduce((t, p) => t.replaceAll(p.texto, " "), texto);
-  const nomeDeArquivo = origem.startsWith("packages/pdf-reports/") ? termosProibidosNoNomeDeArquivo(resto) : [];
-  return [...termosProibidosAoCliente(resto), ...nomeDeArquivo].map((t) => `${origem}: ${t.termo} em "${t.trecho}"`);
+  const nomeDeArquivo = origem.startsWith("packages/pdf-reports/") ? termosProibidosNoNomeDeArquivo(texto) : [];
+  return [...termosProibidosAoCliente(texto), ...nomeDeArquivo].map((t) => `${origem}: ${t.termo} em "${t.trecho}"`);
 }
 
 const unicos = (xs: readonly string[]) => [...new Set(xs)].sort();
@@ -273,17 +238,13 @@ describe("textos ao cliente (sem tela, link, painel, Admin, portal ou GPS)", () 
     expect(unicos(literais.flatMap((t) => acusar(t)))).toEqual([]);
   });
 
-  it("nenhuma exceção ou pendência sobra sem uso", () => {
+  it("nenhuma exceção sobra sem uso", () => {
     const doArquivo = (arquivo: string) => literais.filter((l) => l.origem === arquivo).map((l) => l.texto);
-    const semUso = [
-      ...EXCECOES.filter((e) => !doArquivo(e.arquivo).includes(e.texto)),
-      ...PENDENTE_DO_INTEGRADOR.filter((p) => !doArquivo(p.arquivo).some((texto) => texto.includes(p.texto))),
-    ];
+    const semUso = EXCECOES.filter((e) => !doArquivo(e.arquivo).includes(e.texto));
     expect(semUso.map((l) => `${l.arquivo}: ${l.texto}`)).toEqual([]);
-    for (const { arquivo, texto } of [...EXCECOES, ...PENDENTE_DO_INTEGRADOR]) {
-      expect(acusar({ origem: arquivo, texto }, NENHUM), `${texto}: item desnecessário`).not.toEqual([]);
+    for (const { arquivo, texto } of EXCECOES) {
+      expect(acusar({ origem: arquivo, texto }, []), `${texto}: item desnecessário`).not.toEqual([]);
     }
-    for (const { novo } of PENDENTE_DO_INTEGRADOR) expect(termosProibidosAoCliente(novo), novo).toEqual([]);
   });
 
   it("acusa um texto ruim em cada fonte", () => {
@@ -295,17 +256,13 @@ describe("textos ao cliente (sem tela, link, painel, Admin, portal ou GPS)", () 
     expect(textosDaFerramenta("x", ferramenta).flatMap((t) => acusar(t))).toHaveLength(2);
     const codigo = 'import a from "./admin/tela.js";\nconst b = "Veja o portal"; // painel\nconst c = `Peça ao Admin ${b} hoje`;\nconst d = `${`tela`}`;';
     expect(textosLiterais("x.ts", codigo).flatMap((t) => acusar(t))).toHaveLength(3);
-    expect(acusar({ origem: "packages/pdf-reports/src/nomeDoArquivo.ts", texto: "Max_TelaVermelha_X_20261222_v1.pdf" }, NENHUM)).toHaveLength(1);
+    expect(acusar({ origem: "packages/pdf-reports/src/nomeDoArquivo.ts", texto: "Max_TelaVermelha_X_20261222_v1.pdf" }, [])).toHaveLength(1);
   });
 
-  it("exceção vale só para o texto inteiro e o arquivo declarado; pendente, só para o trecho", () => {
-    const excecoes: Liberados = { excecoes: [{ arquivo: "a.ts", texto: "admin" }], pendentes: [] };
+  it("exceção vale só para o texto inteiro e o arquivo declarado", () => {
+    const excecoes = [{ arquivo: "a.ts", texto: "admin" }];
     expect(acusar({ origem: "a.ts", texto: "admin" }, excecoes)).toEqual([]);
     expect(acusar({ origem: "b.ts", texto: "admin" }, excecoes)).toHaveLength(1);
     expect(acusar({ origem: "a.ts", texto: "fale com o admin" }, excecoes)).toHaveLength(1);
-    const pendentes: Liberados = { excecoes: [], pendentes: [{ arquivo: "a.ts", texto: "veja a tela" }] };
-    expect(acusar({ origem: "a.ts", texto: "Para liberar, veja a tela." }, pendentes)).toEqual([]);
-    expect(acusar({ origem: "b.ts", texto: "Para liberar, veja a tela." }, pendentes)).toHaveLength(1);
-    expect(acusar({ origem: "a.ts", texto: "Para liberar, veja a tela e o painel." }, pendentes)).toHaveLength(1);
   });
 });

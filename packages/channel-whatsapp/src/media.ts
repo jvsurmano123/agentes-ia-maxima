@@ -229,6 +229,14 @@ export async function processInboundMedia(options: {
   const media = message.media;
   if (!media) return null;
 
+  if (media.mimeType.toLowerCase().startsWith("video/")) {
+    return {
+      extractedText: "[Vídeo recebido, mas o conteúdo do vídeo não pode ser lido. Peça uma foto, um áudio ou um texto.]",
+      attachments: [],
+      summary: "video:unsupported",
+    };
+  }
+
   const downloaded = await resolveMediaBytes(driver, message, options.fetch, options.lookup);
   if (!downloaded) {
     return {

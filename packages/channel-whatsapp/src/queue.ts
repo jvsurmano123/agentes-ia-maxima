@@ -31,6 +31,9 @@ export interface PgBossMessageQueueOptions {
   now?: () => number;
 }
 
+/** A mensagem que falhou em todas as tentativas também sai logo do banco. */
+const INBOUND_DELETE_AFTER_SECONDS = 60 * 60;
+
 /**
  * Durable `pg-boss` backed queue for inbound webhook events and paced outbound
  * delivery, with retry/backoff and per-session FIFO/singleton keys.
@@ -148,7 +151,11 @@ export class PgBossMessageQueue implements MessageQueue {
       singletonKey:
         options?.singletonKey ?? `inbound:${message.sessionId}:${message.messageId}`,
     });
-    return boss.send(this.inboundQueue, { ...message }, sendOptions);
+    return boss.send(
+      this.inboundQueue,
+      { ...message },
+      { ...sendOptions, deleteAfterSeconds: Math.min(this.deleteAfterSeconds || INBOUND_DELETE_AFTER_SECONDS, INBOUND_DELETE_AFTER_SECONDS) },
+    );
   }
 
   async enqueueOutbound(
@@ -179,6 +186,9 @@ export class PgBossMessageQueue implements MessageQueue {
         async (jobs) => {
           for (const job of jobs) {
             await handlers.onInbound(job.data);
+            // O texto recebido pode ser um comando de liberação: não fica no trabalho concluído. Se a
+            // remoção falhar, a mensagem já foi tratada e não pode repetir; o prazo curto a apaga.
+            await boss.deleteJob(this.inboundQueue, job.id).catch(() => undefined);
           }
         },
       );

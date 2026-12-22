@@ -596,7 +596,7 @@ describe("Cobrança ativa", () => {
         await pessoa("Dudu", "5565900000102");
         await plano("Plano A", acoes("Dudu", 1));
         let saiu = false;
-        const gravar = vi.spyOn(fx.store, "appendAuditLog").mockRejectedValueOnce(new Error("banco fora"));
+        const gravar = vi.spyOn(fx.store.acoes, "mutar").mockRejectedValueOnce(new Error("banco fora"));
         const r = await executar(D(18), async (_m, antesDeSair) => {
           await antesDeSair();
           saiu = true;

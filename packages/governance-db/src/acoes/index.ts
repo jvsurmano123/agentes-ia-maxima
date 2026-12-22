@@ -50,7 +50,7 @@ export interface BancoAcoes {
   operar<T>(org: string, consulta: Consulta, decidir: (estado: Estado) => { rascunho: Rascunho; resultado: T }): Promise<T>;
 }
 
-export interface Mudanca {
+export interface MudancaDeAcoes {
   autor: AutorAcoes;
   agora: Date;
   /** Planos lidos e travados; inclua o id de um plano novo. */
@@ -66,7 +66,7 @@ export interface AcoesStore {
    * Única porta para mudar plano, prova e pedido. `fn` é síncrona e decide sobre o estado relido com a Organização
    * travada; se lançar, nada é gravado. Não chame modelo, canal ou arquivo dentro dela.
    */
-  mutar<T>(org: string, mudanca: Mudanca, fn: (edicao: EdicaoAcoes) => T): Promise<T>;
+  mutar<T>(org: string, mudanca: MudancaDeAcoes, fn: (edicao: EdicaoAcoes) => T): Promise<T>;
   /** Detalhe e código de cada ação destes planos; dá código às antigas que ainda não têm. */
   detalhes(org: string, planoIds: readonly string[], agora: Date): Promise<AcaoDetalhe[]>;
   acaoPorCodigo(org: string, codigo: number): Promise<AcaoDetalhe | null>;

@@ -150,7 +150,7 @@ export function renderFontesConectadas(
   const titulo = `## Fontes de dados conectadas${orgNome ? ` em ${orgNome} (Organização desta resposta)` : " nesta Organização"}`;
   const regra = [
     "Você (Max) NÃO tem ferramentas de dados: quem consulta são os especialistas. Nunca responda " +
-      "\"não tenho acesso\" a um sistema ou dado olhando só o seu painel — delegue à área certa " +
+      "\"não tenho acesso\" a um sistema ou dado olhando só as suas próprias ferramentas — delegue à área certa " +
       "(integrações e fontes de dados: agent-dir-experiencia-cliente) e entregue o que ela devolver.",
     "Cada Organização tem as próprias fontes: \"sem acesso\" numa Organização não desmente um dado trazido " +
       "de outra. Nunca diga que uma resposta anterior foi falsa sem prova; diga de qual Organização veio cada dado.",
@@ -431,13 +431,13 @@ async function resolveSpecialistToolsUncached(
 
 /** Por que uma fonte cadastrada não está na lista do agente (linguagem do Admin). */
 const MOTIVO_FONTE: Record<string, string> = {
-  CONCESSAO_INATIVA: "desligada no Admin (reativar em Concessões de Ferramenta)",
-  AGENTE_NAO_AUTORIZADO: "concedida só a outros agentes (ajustar no Admin, se este agente precisar)",
+  CONCESSAO_INATIVA: "desligada (a equipe Máxima reativa a Concessão de Ferramenta)",
+  AGENTE_NAO_AUTORIZADO: "concedida só a outros agentes (a equipe Máxima ajusta, se este agente precisar)",
   NIVEL_INSUFICIENTE: "exige Nível de Permissão maior que o de quem perguntou",
   FERRAMENTA_INDISPONIVEL: "cadastrada, mas fora do ar agora (reconectar: servidor, túnel ou consentimento)",
-  SEGREDO_AUSENTE: "cadastrada, mas sem a credencial no cofre (recadastrar o token no Admin)",
-  CONFIG_INVALIDA: "configuração inválida (corrigir no Admin)",
-  CONCESSAO_INVALIDA: "configuração inválida (corrigir no Admin)",
+  SEGREDO_AUSENTE: "cadastrada, mas sem a credencial no cofre (a equipe Máxima recadastra o acesso)",
+  CONFIG_INVALIDA: "configuração inválida (a equipe Máxima corrige)",
+  CONCESSAO_INVALIDA: "configuração inválida (a equipe Máxima corrige)",
 };
 
 const fontesIndisponiveis = new WeakMap<ToolSet, Map<string, string>>();
@@ -802,7 +802,7 @@ export function buildArquiteto(deps: AgentFactoryDeps, spec: EffectiveAgentSpec)
       "## Regras do Arquiteto",
       "- Gere a especificação do novo agente (posição no organograma, Diretor pai, Nível mínimo, ferramentas) e o POP em SKILL.md; chame `propor_agente_sandbox` para validar e salvar em sandbox.",
       "- Sinalize EXPLICITAMENTE qualquer Ferramenta Determinística que ainda não exista em código TypeScript.",
-      "- Você NUNCA ativa agentes em produção: toda ativação exige Tela Vermelha com Aprovação Humana Nível 4.",
+      "- Você NUNCA ativa agentes em produção: toda ativação exige pedido de liberação com Aprovação Humana Nível 4.",
     ].join("\n"),
     formatTrainingInstructions(spec.training),
   ];

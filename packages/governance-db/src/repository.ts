@@ -4231,7 +4231,7 @@ export class InMemoryGovernanceStore implements GovernanceStore {
   async decidirTelaVermelha(organizationId: string, input: DecidirTelaVermelhaInput): Promise<TelaVermelhaRecord> {
     assertUuid(input.telaId, "telaId");
     if (!this.ler(organizationId).telas.has(input.telaId)) {
-      throw new GovernanceError("NAO_ENCONTRADO", "Tela Vermelha não encontrada.");
+      throw new GovernanceError("NAO_ENCONTRADO", "Pedido de liberação não encontrado.");
     }
     const nivel = await this.resolverNivelEfetivo(input.aprovador, organizationId);
     if (nivel === null) throw new GovernanceError("NAO_AUTORIZADO", "Aprovador sem vínculo com esta Organização.");
@@ -7452,14 +7452,14 @@ export class PostgresGovernanceStore implements GovernanceStore {
   async decidirTelaVermelha(organizationId: string, input: DecidirTelaVermelhaInput): Promise<TelaVermelhaRecord> {
     assertUuid(input.telaId, "telaId");
     const existe = await this.getTelaVermelha(organizationId, input.telaId);
-    if (!existe) throw new GovernanceError("NAO_ENCONTRADO", "Tela Vermelha não encontrada.");
+    if (!existe) throw new GovernanceError("NAO_ENCONTRADO", "Pedido de liberação não encontrado.");
     const nivel = await this.resolverNivelEfetivo(input.aprovador, organizationId);
     if (nivel === null) throw new GovernanceError("NAO_AUTORIZADO", "Aprovador sem vínculo com esta Organização.");
     return this.withTenant(organizationId, async (tx) => {
       const where = and(eq(telasVermelhas.organizationId, organizationId), eq(telasVermelhas.id, input.telaId));
       // FOR UPDATE serializa decisões concorrentes (dupla aprovação B2B).
       const [row] = await tx.select().from(telasVermelhas).where(where).for("update");
-      if (!row) throw new GovernanceError("NAO_ENCONTRADO", "Tela Vermelha não encontrada.");
+      if (!row) throw new GovernanceError("NAO_ENCONTRADO", "Pedido de liberação não encontrado.");
       const atual = toTela(row);
       const atualizada = aplicarDecisaoTelaVermelha(
         atual,

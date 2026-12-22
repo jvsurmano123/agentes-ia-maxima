@@ -535,7 +535,7 @@ describe("@maxima/mastra-server", () => {
       h.script.auditor = () => DIVERGENTE;
       const r = await h.runtime.handleInboundMessage(dm(PHONES.carlos, "Como está o consumo do trato no confinamento do curral 3?"));
       expect(r.status).toBe("aguardando_aprovacao");
-      expect(r.resposta).toContain("Tela Vermelha");
+      expect(r.resposta).toContain("Pedido de liberação");
       expect(r.resposta).not.toContain("1200");
 
       const tela = await h.store.getTelaVermelha(h.fx.boaVista, r.telaVermelhaId!);

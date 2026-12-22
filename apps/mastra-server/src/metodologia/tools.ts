@@ -185,7 +185,7 @@ const AtualizarAcaoInput = z.object({
     .object({ nome: z.string().trim().min(2).max(120), cargo: z.string().trim().max(80).optional() })
     .optional()
     .describe("Novo responsável (férias, saída, mudança de função) — Nível ≥ 2. De preferência alguém do organograma da Ficha."),
-  evidencia: z.string().trim().min(3).max(300).optional().describe("Descrição da evidência entregue (foto, áudio, GPS, documento)."),
+  evidencia: z.string().trim().min(3).max(300).optional().describe("Descrição da evidência entregue (foto, áudio, documento, número)."),
   observacao: z.string().trim().max(400).optional(),
 });
 

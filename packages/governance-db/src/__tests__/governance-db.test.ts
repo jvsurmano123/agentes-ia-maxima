@@ -1223,7 +1223,7 @@ describe("migrations 0001 + 0002 + 0003 + 0006 + 0007 + 0008 + 0009 + 0010 + 001
       /(gado|bovin|animal|rebanho|lote|curral|pasto|cattle|custo|cost|despesa|receita|lancamento|extrato|transac|banc|bank|conta_|pagamento|payment|boleto|nota|fiscal|invoice|nfe|estoque|inventar|inventory|pedido|order|compra|venda|sale)/i;
     for (const t of tabelasCriadas) expect(t, t).not.toMatch(proibido);
     expect(semComentarios).not.toMatch(/CREATE TABLE (?!public\.)/);
-    expect(tabelasCriadas).toHaveLength(25);
+    expect(tabelasCriadas).toHaveLength(37);
   });
 });
 

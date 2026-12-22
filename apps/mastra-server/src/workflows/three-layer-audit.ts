@@ -510,7 +510,7 @@ export function createThreeLayerAuditWorkflow(deps: ThreeLayerAuditDeps) {
 
   const step4 = createStep({
     id: HITL_GATE_STEP_ID,
-    description: "Tela Vermelha + suspend() em divergência, violação ou Ação Irreversível; resume() só após decisão no store.",
+    description: "Pedido de liberação + suspend() em divergência, violação ou Ação Irreversível; resume() só após decisão no store.",
     inputSchema: AuditorOutputSchema,
     outputSchema: GateOutputSchema,
     suspendSchema: HitlSuspendSchema,
@@ -545,7 +545,7 @@ export function createThreeLayerAuditWorkflow(deps: ThreeLayerAuditDeps) {
           ...(acao ? [`[HITL] Ação Irreversível: ${acao}`] : []),
           ...inputData.validacao.hitlRequests.map((h) => `[HITL] Escrita pendente: ${h.toolId}`),
         ];
-        const resumo = `Tela Vermelha (${motivo}) — ${inputData.specialistId ?? inputData.executorAgentId}: ${partes.join(" | ") || "revisão humana obrigatória"}`.slice(0, 2000);
+        const resumo = `Pedido de liberação (${motivo}) — ${inputData.specialistId ?? inputData.executorAgentId}: ${partes.join(" | ") || "revisão humana obrigatória"}`.slice(0, 2000);
         const tela = await deps.store.abrirTelaVermelha(orgId, {
           workflowRunId: runId,
           agentId: inputData.specialistId ?? inputData.executorAgentId,
@@ -582,12 +582,12 @@ export function createThreeLayerAuditWorkflow(deps: ThreeLayerAuditDeps) {
       // Resume: a decisão SEMPRE é revalidada contra o GovernanceStore (não há bypass via resume direto).
       const orgId = suspendData?.organizationId ?? effectiveOrganizationId(inputData.contexto);
       if (suspendData && suspendData.telaVermelhaId !== resumeData.telaVermelhaId) {
-        throw new Error("Tela Vermelha informada no resume não corresponde à suspensão.");
+        throw new Error("O pedido de liberação informado na retomada não corresponde à suspensão.");
       }
       const tela = await deps.store.getTelaVermelha(orgId, resumeData.telaVermelhaId);
-      if (!tela) throw new Error("Tela Vermelha não encontrada no GovernanceStore.");
+      if (!tela) throw new Error("Pedido de liberação não encontrado no GovernanceStore.");
       if (tela.status !== resumeData.decisao) {
-        throw new Error(`Resume recusado: Tela Vermelha está '${tela.status}', não '${resumeData.decisao}'.`);
+        throw new Error(`Retomada recusada: o pedido de liberação está '${tela.status}', não '${resumeData.decisao}'.`);
       }
       const aprovadores = tela.aprovacoes.map((a) => ({ userId: a.userId, organizationId: a.organizationId }));
       emitStage(inputData.correlationId, "aprovacao_humana", "done");
@@ -635,10 +635,10 @@ export function createThreeLayerAuditWorkflow(deps: ThreeLayerAuditDeps) {
           resposta = inputData.executorText;
           break;
         case "aprovado_humano":
-          resposta = `${inputData.executorText}\n\n✅ Aprovação Humana registrada (Tela Vermelha ${inputData.telaVermelhaId}).`;
+          resposta = `${inputData.executorText}\n\n✅ Aprovação Humana registrada (pedido de liberação ${inputData.telaVermelhaId}).`;
           break;
         case "rejeitado_humano":
-          resposta = `❌ A Tela Vermelha ${inputData.telaVermelhaId} foi rejeitada. Nenhuma ação foi executada.`;
+          resposta = `❌ O pedido de liberação ${inputData.telaVermelhaId} foi rejeitado. Nenhuma ação foi executada.`;
           break;
         default:
           resposta = inputData.executorText;

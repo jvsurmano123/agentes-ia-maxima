@@ -1,5 +1,13 @@
 import { randomUUID } from "node:crypto";
-import { ehIpPublico, exigirUrlDeMidiaPublica, MENSAGEM_MIDIA_RECUSADA, mascararTexto } from "@maxima/shared-types";
+import {
+  DocumentoDeSaidaSchema,
+  ehIpPublico,
+  exigirUrlDeMidiaPublica,
+  MENSAGEM_MIDIA_RECUSADA,
+  mascararTexto,
+  type DocumentoDeSaida,
+  type OutboundChannelMessage,
+} from "@maxima/shared-types";
 import { buscarNoEnderecoConferido, type BuscaDeMidia } from "./conexao-midia.js";
 import { resolverHostConferido, type LookupLike } from "./enderecos.js";
 
@@ -189,4 +197,13 @@ export async function baixarMidiaParaEnvio(
 export async function imagemParaEnvio(imagem: string, rede?: RedeDeMidia): Promise<string> {
   const aceita = exigirImagemPublica(imagem);
   return /^https:/i.test(aceita) ? (await baixarMidiaParaEnvio(aceita, rede, { soImagem: true })).base64 : aceita;
+}
+
+/** Documento da mensagem, conferido antes de qualquer chamada. O erro não repete nome nem conteúdo. */
+export function documentoDaMensagem(message: OutboundChannelMessage): DocumentoDeSaida | undefined {
+  if (!message.documento) return undefined;
+  if (message.mediaUrl) throw new Error("Envie o documento ou o endereço da mídia, não os dois.");
+  const lido = DocumentoDeSaidaSchema.safeParse(message.documento);
+  if (!lido.success) throw new Error(lido.error.issues[0]?.message ?? "Documento inválido.");
+  return lido.data;
 }

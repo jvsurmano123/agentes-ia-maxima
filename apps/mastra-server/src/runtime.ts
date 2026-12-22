@@ -569,7 +569,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     propor_agente_sandbox: createTool({
       id: "propor_agente_sandbox",
       description:
-        "Valida a especificação de um novo agente + POP (SKILL.md) e salva em SANDBOX. Nunca ativa: a ativação exige Tela Vermelha com Aprovação Humana Nível 4.",
+        "Valida a especificação de um novo agente + POP (SKILL.md) e salva em SANDBOX. Nunca ativa: a ativação exige pedido de liberação com Aprovação Humana Nível 4.",
       inputSchema: ArchitectProposalSchema.omit({ correlationId: true, organizationId: true, escopo: true, solicitanteUserId: true }),
       execute: async (input, context) => {
         const rc = (context as { requestContext?: { get(k: string): unknown } } | undefined)?.requestContext;
@@ -983,7 +983,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
   }): Promise<ResumeCriticalResult> {
     const telas = await store.listTelasVermelhas(input.organizationId, { status: "aberta" });
     const tela = telas.find((t) => t.motivo === "aprovacao_agente_sandbox" && t.agentId === input.agentId);
-    if (!tela) throw new GovernanceError("NAO_ENCONTRADO", `Nenhuma Tela Vermelha aberta para ativar '${input.agentId}'.`);
+    if (!tela) throw new GovernanceError("NAO_ENCONTRADO", `Nenhum pedido de liberação aberto para ativar '${input.agentId}'.`);
     return resumeCriticalWorkflow({
       organizationId: input.organizationId,
       telaVermelhaId: tela.id,
@@ -2077,7 +2077,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
           return finish({
             status: "aguardando_aprovacao",
             resposta:
-              `🟥 Tela Vermelha aberta (${tela}). Esta demanda exige Aprovação Humana ` +
+              `🟥 Pedido de liberação aberto (${tela}). Esta demanda exige Aprovação Humana ` +
               `(${aprovadores > 1 ? `${aprovadores} aprovadores de Organizações distintas, ` : ""}Nível ${nivel} ou superior) antes de qualquer execução. ` +
               "Nada foi executado.",
             organizationId: ctx.organizationId,
@@ -2618,7 +2618,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
         return { result: { outcome: "ignored", reason: event.reason } };
       }
 
-      if (event.type === "session.status" || event.type === "group.participants" || event.type === "group.metadata") {
+      if (event.type !== "message") {
         const result = await channel.processWebhookPayload(payload);
         return { result };
       }
