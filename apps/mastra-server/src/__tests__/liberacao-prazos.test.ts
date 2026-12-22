@@ -42,16 +42,21 @@ describe("silêncio", () => {
     naoExecutou();
   });
 
-  it("caso:E02 qualquer sequência de tempo sem comando termina aberta ou expirada", async () => {
-    for (let i = 0; i < 40; i++) {
-      const p = await m.abrir({ responsaveis: [m.vaga(m.dono)] });
-      for (let passo = 0; passo < 25; passo++) {
-        m.avancar(randomInt(1, 90) * MIN);
+  it("caso:E02 em 1.000 sequências de tempo sem comando, o pedido termina aberto ou expirado", { timeout: 90_000 }, async () => {
+    const vistos = new Set<string>();
+    for (let lote = 0; lote < 100; lote++) {
+      m = await criarMundo();
+      const pedidos: Awaited<ReturnType<typeof comSuperior>>[] = [];
+      // Cada pedido nasce num instante diferente e vê a sua própria sequência de avanços do relógio.
+      for (let i = 0; i < 10; i++) {
+        pedidos.push(await comSuperior());
+        m.avancar(randomInt(1, 240) * MIN);
         await m.ciclo();
-        expect(["aberta", "expirada"]).toContain(await m.status(p));
       }
+      for (const p of pedidos) vistos.add(await m.status(p));
+      naoExecutou();
     }
-    naoExecutou();
+    expect([...vistos].sort()).toEqual(["aberta", "expirada"]);
   });
 
   it("caso:E03 11:59:59 aceita; 12:00:00 recusa, mesmo sem o relógio ter rodado", async () => {

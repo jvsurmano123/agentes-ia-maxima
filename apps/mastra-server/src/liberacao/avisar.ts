@@ -473,7 +473,7 @@ export function criarAvisos({ store, porteiro, agora }: DepsDosAvisos): AvisosDa
           }
           const ultima = p.aprovacoes.at(-1);
           const idade = ultima ? agora().getTime() - Date.parse(ultima.decididoEm) : DIA_MS;
-          if (!ultima || ultima.via !== "whatsapp" || idade >= DIA_MS) continue;
+          if (ultima?.via !== "whatsapp" || idade >= DIA_MS) continue;
           await contarDecisao(d, { organizationId: ultima.organizationId, usuarioId: ultima.userId });
           if (status === "rejeitada" && idade >= ESPERA_DO_MOTIVO_MS) await avisos.negativa(org, p, null);
         }

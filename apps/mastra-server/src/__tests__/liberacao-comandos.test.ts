@@ -150,6 +150,14 @@ describe("comandos e código", () => {
     expect(motivo.length).toBeLessThanOrEqual(160);
   });
 
+  it("caso:B10 300 pedidos abertos ao mesmo tempo: nenhum código repetido, e cada comando acha só o seu", { timeout: 60_000 }, async () => {
+    const pedidos = [];
+    for (let i = 0; i < 300; i++) pedidos.push(await m.abrir({ responsaveis: [m.vaga(i === 150 ? m.dono : m.socia)] }));
+    expect(new Set(pedidos.map((p) => p.codigo)).size).toBe(300);
+    await m.liberar(m.dono, pedidos[150]!);
+    expect(m.executor.chamadas).toEqual([pedidos[150]!.id]);
+  });
+
   it("caso:B18 código de pedido encerrado não alcança o pedido novo", async () => {
     const velho = await m.abrir();
     await m.escrever(m.dono, `NEGA ${velho.codigo}`);
