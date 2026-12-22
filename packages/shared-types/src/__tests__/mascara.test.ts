@@ -151,6 +151,7 @@ describe("máscara de contato", () => {
     "NF 987654321, pedido 999990000, R$ 999990000 e 999990000 kg",
     "faixa 2510-2630, 4500-5000 e 3120-3350",
     "pesagem 3333-4444 kg e lote 3333-4444",
+    "Total 12 3400-3900 cabeças",
     "abc3333-4444, 2026-1234 e 4444-5555-6666",
     "SISBOV 105560000000001 e brinco: 982000411111111",
     "chave 51261212345678000190550010000012341000012345",
@@ -178,6 +179,10 @@ describe("máscara de contato", () => {
     [null, "***"],
   ])("id de mensagem %j vira %j", (entrada, saida) => {
     expect(mascararIdDeMensagem(entrada)).toBe(saida);
+  });
+
+  it.each(["65 3400-3900", "(65) 3400-3900 cabeças", "+55 65 3400-3900 kg", "65 3333-4444 kg", "65 99999-0000 kg"])("com unidade ou faixa, telefone completo ainda é mascarado: %j", (texto) => {
+    expect(mascararTexto(texto)).toMatch(/^\*\*\*\d{4}( kg| cabeças)?$/);
   });
 
   it("texto longo não trava", () => {

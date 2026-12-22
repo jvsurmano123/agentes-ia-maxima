@@ -100,6 +100,9 @@ function ehFaixa(numero: string): boolean {
   return pontas !== null && Number(pontas[1]) < Number(pontas[2]);
 }
 
+/** `12 3400-3900 cabeças`: outro número, faixa e unidade. Exige os três; com DDI ou parênteses é telefone. */
+const ehFaixaComUnidade = (numero: string, depois: string) => /^\d{2}\s\d{4}[^\d]\d{4}$/.test(numero) && ehFaixa(numero) && RE_DEPOIS_MEDIDA.test(depois);
+
 /** Número com sinal que é quantidade, coordenada, faixa ou data, e não telefone internacional. */
 function ehQuantidadeComSinal(numero: string): boolean {
   const corpo = numero.replace(/^(?:\+|00)\s*/, "");
@@ -185,7 +188,8 @@ export function mascararTexto(texto: string): string {
               .replace(RE_ID_ROTULADO, trocarId)
               .replace(RE_ID_COM_PREFIXO, trocarId)
               .replace(RE_CONTATO, (achado, jid?: string) => mascararContato(jid ? achado.replace(/%(?:25)?40/i, "@") : achado))
-              .replace(RE_FORMATADO, (_, antes: string, telefone: string) => `${antes}${mascararContato(telefone)}`)
+              .replace(RE_FORMATADO, (achado: string, antes: string, telefone: string, posicao: number, tudo: string) =>
+                ehFaixaComUnidade(telefone, tudo.slice(posicao + achado.length, posicao + achado.length + 16)) ? achado : `${antes}${mascararContato(telefone)}`)
               .replace(ID_DE_MENSAGEM, trocarId),
           ),
     )

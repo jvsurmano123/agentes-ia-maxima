@@ -184,8 +184,10 @@ function ehIdentificador(nome: string): boolean {
 
 /** `unidade: "kg"` é medida; `unidade: "U1"` pode ser a unidade produtiva. */
 const EH_UNIDADE = /^(?:unidades?|units?)$/;
-const MEDIDA =
-  /^(?:kg|g|mg|t|ton|toneladas?|@|arrobas?|sc|sacas?|sacos?|l|lt|litros?|ml|ha|hectares?|m[²³23]?|metros?|cm|mm|km|cab|cabecas?|un|und|unid|unidades?|pc|pcs|pecas?|cx|caixas?|doses?|fardos?|rolos?|h|horas?|dias?|%|°?[cf]|celsius|fahrenheit|metric|imperial)\.?$/;
+const UNIDADE_DE_MEDIDA =
+  "(?:kg|g|mg|mcg|ui|t|ton|toneladas?|quilos?|gramas?|@|arrobas?|sc|sacas?|sacos?|l|lt|litros?|ml|ha|hectares?|m[23]?|metros?|cm|mm|km|ua|cab|cabecas?|un|und|unid|unidades?|pc|pcs|pecas?|cx|caixas?|doses?|fardos?|rolos?|frascos?|ampolas?|baldes?|bags?|big ?bags?|galao|galoes|vidros?|comprimidos?|pacotes?|bisnagas?|seringas?|tambor(?:es)?|latas?|pares|par|duzias?|h|horas?|min|minutos?|dias?|mes|meses|ano|r[$]|us[$]|reais|%|°?[cf]|celsius|fahrenheit|metric|imperial)";
+/** Uma unidade ou a razão entre duas ou três: `kg`, `R$/@`, `kg/ha/dia`. */
+const MEDIDA = new RegExp(`^${UNIDADE_DE_MEDIDA}[.]?(?: ?(?:/|por) ?${UNIDADE_DE_MEDIDA}[.]?){0,2}$`);
 const ehMedida = (nome: string, valor: unknown) => EH_UNIDADE.test(plano(nome)) && typeof valor === "string" && MEDIDA.test(semAcento(valor).trim().toLowerCase());
 
 const palavras = (texto: string) => semAcento(texto).replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
@@ -291,6 +293,25 @@ const TEM_OPERADOR = /[=<>]|\b(?:equals?|igual|i?like)\b|:\s*\S/;
 /** `codfilial=3`, `"id_da_fazenda": "x"`. */
 const NOME_COM_VALOR = /(?<![\p{L}\p{N}_.-])([\p{L}\p{N}_.-]+)["'`\])]*(?:[=:]|[<>!]=?)[^\s=]/gu;
 
+/** `cnpj = 22`, `imovel_id >= 22`, `imovel_id in (22)`: comparação escrita com espaço. */
+const COMPARACAO = /(?<![\p{L}\p{N}_-])([\p{L}\p{N}_-]+)["'`\])]{0,3}\s{0,10}(?:[=<>]|[!]=|(?:not\s{1,10})?in\s{0,10}\(|\b(?:eq|is|i?like)\s{1,10}\S)/giu;
+/** PostgREST: `imovel_id.eq.22`. */
+const FILTRO_COM_PONTO = /(?<![\p{L}\p{N}_-])([\p{L}\p{N}_-]+)[.](?:not[.])?(?:eq|neq|in|is|i?like|gte?|lte?|match|cs|cd)[.]/giu;
+/** `imovel_id: 22`: com espaço, só o nome escrito com `_` conta. "CNPJ: 12..." é um rótulo. */
+const ROTULO_TECNICO = /(?<![\p{L}\p{N}_-])([\p{L}\p{N}-]+_[\p{L}\p{N}_-]+)["'`\])]{0,3}\s{0,10}:\s{0,10}\S/gu;
+/** Consulta de um endereço completo: `https://...?imovel_id=22`. O `?id=3` de uma página não conta. */
+const CONSULTA_NO_ENDERECO = /[?&]([\p{L}\p{N}-]*_[\p{L}\p{N}_-]*)=[^&#\s]/gu;
+
+/** Nomes usados no texto como campo de filtro: os colados valem também para nome vago (`loja=3`); os demais, só para identificador. */
+function camposNoTexto(texto: string, exige: (nome: string) => boolean): string[] {
+  const nomes = (re: RegExp) => [...texto.matchAll(re)].map(([, nome = ""]) => nome);
+  if (/^\s*[a-z]+:\/\//i.test(texto)) return nomes(CONSULTA_NO_ENDERECO).filter(exige);
+  return [
+    ...nomes(NOME_COM_VALOR).filter(exige),
+    ...[COMPARACAO, FILTRO_COM_PONTO, ROTULO_TECNICO].flatMap(nomes).filter((nome) => ehIdentificador(nome) && exige(nome)),
+  ];
+}
+
 /** Escrito como nome de campo, e não como palavra de uma frase. */
 const ehNomeTecnico = (palavra: string) => palavra.includes("_") || temMarcaDeId(palavra);
 
@@ -374,8 +395,11 @@ function objetoApontaEscopo(objeto: Json): boolean {
 }
 
 /** `["empresa", "22"]`. Uma lista de palavras (`["fazenda", "seca"]`) não aponta para nada. */
-const parApontaEscopo = (lista: unknown[]) =>
-  lista.length === 2 && ehNomeDeEscopo(lista[0]) && (typeof lista[1] === "number" || (typeof lista[1] === "string" && PARECE_VALOR_DE_ID.test(lista[1])));
+const parApontaEscopo = (lista: unknown[]) => ehNomeDeEscopo(lista[0]) && ehParComValor(lista);
+
+/** `["nome", 22]`, `["nome", "22"]` */
+const ehParComValor = (lista: unknown[]) =>
+  lista.length === 2 && (typeof lista[1] === "number" || (typeof lista[1] === "string" && PARECE_VALOR_DE_ID.test(lista[1])));
 
 /** `["fazenda", "eq", "..."]`, `["=", "codfilial", 3]` */
 function listaEscolheTenant(lista: unknown[], ehEscopo: EhEscopo): boolean {
@@ -621,15 +645,16 @@ export function comEscopoDoServidor(tool: AnyTool, opcoes: OpcoesDeEscopo): AnyT
   const semCredencial = () =>
     new EscopoRecusado("CREDENCIAL_NAO_RESTRITA", "Consulta livre só roda quando a concessão declara que a credencial já é restrita à fazenda (config.credencialRestrita). Nada foi enviado; avise o administrador.");
 
-  const naoResolvido = (nome: string) =>
+  /** `soDoServidor`: declarar o campo em `camposDoModelo` não o entregaria ao modelo. */
+  const naoResolvido = (nome: string, soDoServidor = escolheTenantSempre(nome)) =>
     new EscopoRecusado(
       "ESCOPO_NAO_RESOLVIDO",
-      `"${nome}" parece escolher a fazenda, a empresa ou a Organização, o que só o servidor define, e a concessão ainda não tem esse valor. Nada foi enviado; avise o administrador: declare o nome exato em config.escopoServidor${escolheTenantSempre(nome) ? "" : " ou, se o campo for de outra coisa, em config.camposDoModelo"}.`,
+      `"${nome}" parece escolher a fazenda, a empresa ou a Organização, o que só o servidor define, e a concessão ainda não tem esse valor. Nada foi enviado; avise o administrador: declare o nome exato em config.escopoServidor${soDoServidor ? "" : " ou, se o campo for de outra coisa, em config.camposDoModelo"}.`,
     );
   const semDeclaracao = (nomes: readonly string[]) =>
     new EscopoRecusado(
       "ESCOPO_NAO_RESOLVIDO",
-      `Esta ferramenta não recebe a fazenda nem a Organização do servidor, e ${[...new Set(nomes)].map((nome) => `"${nome}"`).join(", ")} pode escolher uma. Nada foi enviado; avise o administrador: declare o campo em config.camposDoModelo (só nesta ferramenta: "${recurso && !/\s/.test(recurso) ? recurso : tool.id}.campo") ou, se a credencial já é restrita à fazenda, em config.credencialRestrita.`,
+      `Esta ferramenta não recebe a fazenda nem a Organização do servidor, e ${[...new Set(nomes)].map((nome) => `"${nome}"`).join(", ")} pode escolher uma. Nada foi enviado; avise o administrador: declare o campo em config.camposDoModelo (só nesta ferramenta: "${recurso && !/\s/.test(recurso) ? recurso : tool.id}.${nomes.find((nome) => nome !== "") ?? "campo"}") ou, se a credencial já é restrita à fazenda, em config.credencialRestrita.`,
     );
   /** Data, número e sim ou não não escolhem uma fazenda pelo nome. */
   const ehTextoAberto = (valor: string) => valor.trim() !== "" && !/^\d{4}-\d{2}(?:-\d{2}(?:T[\d:.Z+-]+)?)?$/.test(valor.trim());
@@ -649,14 +674,15 @@ export function comEscopoDoServidor(tool: AnyTool, opcoes: OpcoesDeEscopo): AnyT
 
   const lerTexto = (valor: string, ctx: Contexto, chamada: Chamada): string => {
     const liberado = ctx.campo !== "" && liberados.has(plano(ctx.campo));
-    if (liberado ? citaCampoDeTenant(textoAberto(valor)) : textoEscolheTenant(valor, ctx.consulta, ehEscopo)) throw recusa("O texto enviado");
+    // Campo declarado leva texto comum que fala da fazenda; escolher uma dentro dele, não.
+    if (textoEscolheTenant(valor, liberado ? TEXTO : ctx.consulta, ehEscopo)) throw recusa("O texto enviado");
     if (credencialRestrita) return valor;
     if (ehInstrucaoLivre(valor)) throw semCredencial();
     if (ctx.caminho && ehNomeDeEscopo(textoAberto(valor).replace(/\.(?:json|xml)$/i, ""))) throw recusa("O caminho pedido");
     if (liberado) return valor;
     if (buscaTenant && ehTextoAberto(valor)) chamada.aDeclarar.push(ctx.campo);
     // `imovel_id=22` num texto escolhe tanto quanto o campo. O endereço de uma página (`https://...?id=3`) não.
-    const citado = /^\s*[a-z]+:\/\//i.test(valor) ? [] : [...textoAberto(valor).matchAll(NOME_COM_VALOR)].map(([, nome = ""]) => nome);
+    const citado = camposNoTexto(textoAberto(valor), exigeDeclaracao);
     const inicio = valor.trimStart()[0];
     if (inicio === "{" || inicio === "[") {
       try {
@@ -665,12 +691,13 @@ export function comEscopoDoServidor(tool: AnyTool, opcoes: OpcoesDeEscopo): AnyT
         // Não é JSON: já foi lido como texto.
       }
     }
-    chamada.aDeclarar.push(...citado.filter(exigeDeclaracao));
+    chamada.aDeclarar.push(...citado);
     return valor;
   };
   /** Identificadores deste nível: nos nomes dos campos e em filtro por nome de campo (`{ campo: "imovel_id", valor }`). */
   const identificadores = (valor: Json | unknown[]): string[] => {
     if (Array.isArray(valor)) {
+      if (typeof valor[0] === "string" && ehIdentificador(valor[0]) && exigeDeclaracao(valor[0]) && PALAVRA_UNICA.test(valor[0]) && ehParComValor(valor)) return [valor[0]];
       const filtra = valor.length > 1 && valor.some((item) => typeof item === "string" && OPERADOR.test(item.trim()));
       return filtra ? valor.filter((item): item is string => typeof item === "string" && PALAVRA_UNICA.test(item) && exigeDeclaracao(item)) : [];
     }
@@ -702,6 +729,9 @@ export function comEscopoDoServidor(tool: AnyTool, opcoes: OpcoesDeEscopo): AnyT
       if (apelido) return apelido;
       return ctx.generico && GENERICO.has(plano(nome)) ? `${palavraDoRecurso(ctx.recurso) ?? plano(ctx.recurso)}_${nome}` : nome;
     };
+    /** Nestes, nem a declaração do administrador entrega o campo ao modelo. */
+    const soDoServidor = (nome: string) =>
+      escolheTenantSempre(nome) || (ctx.generico && recursoForte && GENERICO_ID.has(plano(nome))) || (ctx.topo && Object.hasOwn(apelidos, nome) && citaTenant(apelidos[nome]!));
     const valorDoCampo = (nome: string) => fixados.get(plano(nome))?.valor ?? valorDe(canonico(nome));
     const daqui = (nome: string) =>
       (doServidor(nome, ctx.generico) && !(podeSerMedida(nome) && ehMedida(nome, valor[nome]))) || (ctx.topo && Object.hasOwn(apelidos, nome) && !apelidoLiberado(nome));
@@ -724,7 +754,7 @@ export function comEscopoDoServidor(tool: AnyTool, opcoes: OpcoesDeEscopo): AnyT
         const cita = citaTenant(nome);
         saida.set(nome, aplicar(v, filhos, { topo: false, caminho: ctx.topo && camposDeCaminho.has(nome), consulta: leituraDoCampo(nome, ctx.consulta), generico: ctx.generico || cita, recurso: cita ? nome : ctx.recurso, campo: nome }, chamada));
       } else if (valorDoCampo(nome) === undefined) {
-        throw naoResolvido(nome);
+        throw naoResolvido(nome, soDoServidor(nome));
       }
     }
     // Campo declarado, obrigatório ou não: sem valor, a integração poderia responder por todas as fazendas.
@@ -732,7 +762,7 @@ export function comEscopoDoServidor(tool: AnyTool, opcoes: OpcoesDeEscopo): AnyT
     for (const nome of nomes) {
       const resolvido = valorDoCampo(nome);
       if (resolvido === undefined) {
-        throw naoResolvido(nome);
+        throw naoResolvido(nome, soDoServidor(nome));
       }
       const lista = Array.isArray(valor[nome]) || partes(declarados(nome)).some((no) => no.type === "array");
       saida.set(nome, lista && !Array.isArray(resolvido) ? [resolvido] : resolvido);

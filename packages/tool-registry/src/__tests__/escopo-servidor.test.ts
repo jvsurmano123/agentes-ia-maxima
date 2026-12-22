@@ -536,8 +536,13 @@ describe("camposDoModelo", () => {
     }
     // O `id` de uma ferramenta de fazenda continua do servidor.
     const { tool, enviados } = rest({ operacao: { method: "GET", path: "/fazendas/{id}", params: { id: { required: true } } }, extra: { camposDoModelo: ["id"] } });
-    expect(await chamar(tool, { id: ALHEIA })).toMatchObject({ code: "ESCOPO_NAO_RESOLVIDO" });
+    const recusado = await chamar(tool, { id: ALHEIA });
+    expect(recusado).toMatchObject({ code: "ESCOPO_NAO_RESOLVIDO" });
     expect(enviados).toEqual([]);
+    // Nesses casos, declarar em `camposDoModelo` não adianta: a mensagem não sugere.
+    expect(recusado.mensagem).not.toContain("camposDoModelo");
+    const deFazenda = await mcp({ nome: "consultar_fazenda", schema: { type: "object", properties: { id: { type: "string" }, nome: { type: "string" } } } });
+    expect((await chamar(deFazenda.tool, { id: "1" })).mensagem).toMatch(/"id".*escopoServidor\.$/);
   });
 });
 
@@ -605,6 +610,11 @@ describe("identificador do modelo", () => {
     [{ livre: { texto: JSON.stringify({ a: { imovel_id: 22 } }) } }],
     [{ livre: { campo: "imovel_id", valor: 22 } }],
     [{ livre: { f: ["imovel_id", "eq", "22"] } }],
+    [{ livre: { f: ["imovel_id", 22] } }],
+    [{ livre: { f: ["imovel_id", "22"] } }],
+    ...["imovel_id = 22", "imovel_id: 22", "imovel_id.eq.22", "imovel_id in (22)", "imovel_id IN (22)", "\"imovel_id\" = 22", "imovelId = 22", "cnpj = 123", "ano = 2026 and imovel_id >= 22", "https://site.example.com/lotes?imovel_id=22"].map(
+      (texto): [Config] => [{ livre: { texto } }],
+    ),
   ])("também dentro de texto e filtro: %j", async (entrada) => {
     const schema = { type: "object", properties: { livre: { type: "object" } } };
     const { tool, enviados } = await mcp({ schema });
@@ -612,10 +622,17 @@ describe("identificador do modelo", () => {
     expect(enviados).toEqual([]);
   });
 
+  it.each(["cod: 445", "CNPJ: 12.345.678/0001-90", "Peso alvo = 480 kg", "id do brinco conferido", "https://site.example.com/pagina?id=3", "Pesar lote 3 = 40 bois", "O lote_id está na planilha"])("texto comum segue: %j", async (texto) => {
+    const schema = { type: "object", properties: { livre: { type: "object" } } };
+    const { tool, enviados } = await mcp({ schema });
+    await chamar(tool, { livre: { texto } });
+    expect(enviados).toEqual([{ livre: { texto } }]);
+  });
+
   it("a recusa diz os campos e onde declarar; `ferramenta.campo` vale só nela", async () => {
     const schema = { type: "object", properties: { lote_id: { type: "string" }, codigo: { type: "string" } } };
     const { mensagem } = await chamar((await mcp({ schema })).tool, { lote_id: "7", codigo: "9" });
-    expect(mensagem).toMatch(/"lote_id", "codigo".*config\.camposDoModelo.*"indicadores\.campo".*credencialRestrita/);
+    expect(mensagem).toMatch(/"lote_id", "codigo".*config\.camposDoModelo.*"indicadores\.lote_id".*credencialRestrita/);
     const outra = await mcp({ schema, extra: { camposDoModelo: ["consultar_lote.lote_id"] } });
     expect(await chamar(outra.tool, { lote_id: "7" })).toMatchObject({ code: "ESCOPO_NAO_RESOLVIDO" });
   });
@@ -733,10 +750,19 @@ describe("texto comum em campo de texto", () => {
     expect(await chamar(tool, { filtro: "fazenda_id = 22" })).toMatchObject({ code: "ESCOPO_DO_SERVIDOR" });
     expect(enviados).toHaveLength(1);
   });
+
+  it.each([
+    "id_da_fazenda=22", "codigo_da_fazenda=22", "fazenda_selecionada=22", "codfilial=22", "idempresa=22", "propriedadeid=22",
+    "id_da_fazenda.eq.22", "codfilial.eq.22", JSON.stringify({ id_da_fazenda: 22 }), JSON.stringify([{ codfilial: 22 }]), "/empresas/22/lotes",
+  ])("campo declarado não leva a escolha da fazenda dentro do texto: %s", async (filtro) => {
+    const { tool, enviados } = await mcp({ ...COM_ESCOPO, schema, extra: { camposDoModelo: ["filtro"] } });
+    expect(await chamar(tool, { filtro })).toMatchObject({ code: "ESCOPO_DO_SERVIDOR" });
+    expect(enviados).toEqual([]);
+  });
 });
 
 describe("medida, consulta curta e tamanho", () => {
-  it.each(["kg", "sc", "@", "L", "ha", "cab", "Cabeças", "celsius"])("unidade %s segue", async (unidade) => {
+  it.each(["kg", "sc", "@", "L", "ha", "cab", "Cabeças", "celsius", "kg/dia", "kg/ha", "@/ha", "R$/@", "UA/ha", "mg/kg", "R$ / kg", "kg por dia", "frasco", "ampolas", "balde", "quilos", "bag", "galão", "vidro", "comprimidos"])("unidade %s segue", async (unidade) => {
     const itens = [{ produto: "sal", unidade, quantidade: 3 }];
     const pedido = rest({ ...COM_ESCOPO, operacao: { params: { fazenda_id: {}, itens: { type: "array" } } } });
     await chamar(pedido.tool, { itens });

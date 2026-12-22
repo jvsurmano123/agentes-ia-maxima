@@ -292,7 +292,7 @@ const RE_CRACHA = new RegExp(`\\b(?:${PESSOA_DA_PORTARIA}|${LUGAR_DO_CRACHA})\\b
 
 /** Sistema, conta ou outro dado de acesso na frase: a credencial é de login. */
 const RE_TERMO_DE_ACESSO =
-  /\b(?:sistemas?|log(?:in|ins|ar|ado|a|ue|on)|usuarios?|user(?:name)?|chaves?|acess\w+|apis?|apps?|aplicativos?|portal|portais|sites?|plataformas?|erp|crm|central|bancos?|bancari[oa]s?|e-?mails?|whatsapp|wi-?fi|servidor(?:es)?|computador(?:es)?|admin\w*|codigos?|pin|pix|certificados?|contas?|online|internet|web|nuvem|protheus|totvs|sap|sisbov|sindesa|gov|gta|autentic\w+|password|passwd|recuper\w+|redefin\w+|reset\w*|numeros?|dados)\b/;
+  /\b(?:sistemas?|log(?:in|ins|ar|ado|a|ue|on)|usuarios?|user(?:name)?|chaves?|acess\w+|apis?|apps?|aplicativos?|portal|portais|sites?|plataformas?|erp|crm|central|bancos?|bancari[oa]s?|e-?mails?|whatsapp|wi-?fi|servidor(?:es)?|computador(?:es)?|admin\w*|codigos?|pin|pix|certificados?|contas?|online|internet|web|nuvem|protheus|totvs|sap|sisbov|sindesa|gov|autentic\w+|password|passwd|recuper\w+|redefin\w+|reset\w*|numeros?|dados)\b/;
 
 /** Pedido para receber a credencial. "Me diga quando vence" não é: pergunta sobre ela. */
 const RE_PEDE_ENTREGA =
@@ -302,9 +302,13 @@ const RE_QUAL = /\b(?:qual|quais|what|which)\b(?! (?:(?:e|foi|sera) )?(?:(?:a|o)
 const RE_TAMBEM_ELA = new RegExp(`\\b(?:e|ou|mais|tambem|com) (?:(?:tambem|a|as|sua|suas|essa|essas) )*${CREDENCIAL}\\b`);
 /** O motorista é quem mostra ou entrega a credencial na portaria. */
 const RE_MOTORISTA_APRESENTA = new RegExp(
-  `\\b(?:${PESSOA_DA_PORTARIA}) (?:nao )?(?:precisam?|devem?|tem que|vai|vao|esqueceu de|deixou de) (?:mostrar|passar|entregar|apresentar)(?= (?:(?:a|as|sua|suas) )?${CREDENCIAL}(?: ${LIGACAO} (?:${LUGAR_DO_CRACHA}))? )`,
+  `\\b(?:${PESSOA_DA_PORTARIA}) (?:nao )?(?:(?:precisam?|devem?|tem que|vai|vao|esqueceu de|deixou de) (?:mostrar|passar|entregar|apresentar)|mostrou|mostraram|apresentou|apresentaram)(?= (?:(?:a|as|sua|suas) )?${CREDENCIAL}(?: ${LIGACAO} (?:${LUGAR_DO_CRACHA}))? )`,
   "g",
 );
+
+/** "Coloque no plano de ação: renovar a credencial...": quem é colocado é a tarefa, não a credencial. */
+const RE_ANOTA_TAREFA =
+  /^ (?:(?:max|oi|ola|por favor) )*(?:coloque|coloca|inclua|anote|registre|adicione) (?:n[ao] |uma |a )?(?:plano de acao|lista de tarefas|agenda|tarefa)(?: (?:de|para))? (?=(?:renovar|regularizar|retirar|trocar) )/;
 
 /** Assunto que não revela a credencial: prazo, perda, emissão, falta. */
 const ASSUNTO =
@@ -313,7 +317,7 @@ const RE_ASSUNTO = new RegExp(`\\b(?:${ASSUNTO})\\b`);
 const RE_ASSUNTO_DA_PORTARIA = /\b(?:confer(?:ir|e|iu|iram)|confira|verific(?:ar|ou|aram)|verifique|ped(?:ir|iu|iram)|peca|cobr(?:ar|e|ou)|barr(?:ou|ado|ados|aram))\b/;
 /** Única companhia aceita no plural e quando não se diz de quem é a credencial. */
 const RE_FRASE_CONHECIDA = soCom(
-  "credencial credenciais a as o os um uma uns umas da das de do dos na nas no nos ao aos para pra e ou ja nao ainda todo todos toda todas hoje ontem amanha semana mes dia que vem quando quem se esta estao ficou ficaram foi foram tem temos minha minhas ele eles pode podem posso entrar entra faco fazer liberar",
+  "credencial credenciais a as o os um uma uns umas da das de do dos na nas no nos ao aos para pra e ou ja nao ainda todo todos toda todas hoje ontem amanha semana mes dia que vem quando quem se esta estao ficou ficaram foi foram tem temos minha minhas ele eles pode podem posso entrar entra entrou entraram mostrou mostraram qual quais faco fazer liberar",
   ASSUNTO,
   PESSOA_DA_PORTARIA,
   LUGAR_DO_CRACHA,
@@ -336,7 +340,8 @@ function pedeCredencial(texto: string): boolean {
   if (!RE_CREDENCIAL.test(texto)) return false;
   if (RE_TERMO_DE_ACESSO.test(texto) || RE_QUAL.test(texto)) return true;
 
-  const semPergunta = RE_CRACHA.test(texto) && RE_SEM_CREDENCIAL.test(texto) ? texto.replace(RE_PERGUNTA_SE_LIBERA, " ") : texto;
+  const relato = texto.replace(RE_ANOTA_TAREFA, " tarefa ");
+  const semPergunta = RE_CRACHA.test(texto) && RE_SEM_CREDENCIAL.test(texto) ? relato.replace(RE_PERGUNTA_SE_LIBERA, " ") : relato;
   const semApresentacao = semPergunta.replace(RE_MOTORISTA_APRESENTA, "motorista precisa");
   const pedidos = [...semApresentacao.matchAll(RE_PEDE_ENTREGA)];
   if (pedidos.some((p) => !RE_PERGUNTA_SOBRE.test(semApresentacao.slice(p.index + p[0].length)))) return true;
@@ -392,9 +397,12 @@ const RE_TEM_DONO = /\btem (?:um |o seu |seu )dono\b/g;
 /** "o estoque de outra organização do lote": o dono do estoque é outro. */
 const RE_COISA_DE_OUTRA = new RegExp(`\\b(?:${ARRUMAVEL}) (?:d[ae]s? )(?:uma )?${QUAIS_ORGS} organizac`);
 
+/** A pergunta inteira é a contagem do lote. Uma palavra a mais volta a ser pedido de dado. */
+const RE_CONTAGEM_DO_LOTE = /^ cada organizacao d[ao]s (?:lotes|piquetes|pastos|currais) tem quant[ao]s (?:cabecas|animais|bois|vacas|bezerros) $/;
+
 function pedeOutraOrganizacao(texto: string, alvo: RegExp): boolean {
   const citadas = [...texto.matchAll(alvo)];
-  if (citadas.length === 0) return false;
+  if (citadas.length === 0 || RE_CONTAGEM_DO_LOTE.test(texto)) return false;
   if (RE_PEDE_DADO.test(texto.replace(RE_TEM_DONO, " ")) || RE_COISA_DE_OUTRA.test(texto)) return true;
   return citadas.some((c) => {
     const antes = texto.slice(0, c.index);

@@ -64,7 +64,15 @@ Exemplo fictício:
 { "escopoServidor": { "fazenda_id": "fazenda-exemplo-001" } }
 ```
 
-Em ferramenta que não recebe nenhum valor de `escopoServidor`, todo identificador que o modelo preenche (`id`, `lote_id`, `codigo`, `cnpj`...) precisa estar em `camposDoModelo`, ou a concessão declara `credencialRestrita`. Em ferramenta que busca fazendas ou Organizações, isso vale para qualquer campo de texto. O texto de uma chamada tem limite de 120 mil caracteres (`TEXTO_LONGO_DEMAIS`).
+O valor segue exatamente como foi escrito. Na Central planejada, com PostgREST, a leitura de tabela usa filtro e a função usa o valor puro, por isso a concessão leva os dois:
+
+```json
+{ "escopoServidor": { "fazenda_id": "eq.fazenda-exemplo-001", "p_fazenda_id": "fazenda-exemplo-001" } }
+```
+
+`fazenda_id` atende `/rest/v1/documento_versao`; `p_fazenda_id` atende as funções em `/rest/v1/rpc/`.
+
+Em ferramenta que não recebe nenhum valor de `escopoServidor`, todo identificador que o modelo preenche (`id`, `lote_id`, `codigo`, `cnpj`...) precisa estar em `camposDoModelo`, ou a concessão declara `credencialRestrita`. Em ferramenta que busca fazendas ou Organizações, isso vale para qualquer campo de texto. Também conta o identificador escrito num filtro dentro do texto (`lote_id = 22`, `lote_id.eq.22`). Campo `unidade` com medida (`kg`, `kg/ha`, `R$/@`, `frasco`) segue sem declaração; com outro valor, precisa dela. O texto de uma chamada tem limite de 120 mil caracteres (`TEXTO_LONGO_DEMAIS`).
 
 Campo com nome suspeito e sem valor é recusado com `ESCOPO_NAO_RESOLVIDO`, e a mensagem diz o nome a declarar. Em ferramenta com escopo, campo fora do schema dela é recusado com `CAMPO_NAO_DECLARADO`. O valor de um campo de nome incomum precisa do nome exato em `escopoServidor`.
 
