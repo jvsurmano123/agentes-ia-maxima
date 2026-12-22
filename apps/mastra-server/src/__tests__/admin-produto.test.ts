@@ -87,7 +87,7 @@ const fakeLookup: LookupLike = async (host) => {
 const enviadasPeloProvedor = (h: Harness) => (h.runtime.driver as InMemoryChannelDriver).getSentMessages();
 
 async function createHarness(opts: HarnessOptions = {}): Promise<Harness> {
-  const store = opts.store ?? new InMemoryGovernanceStore({ vaultKey: randomBytes(32).toString("hex") });
+  const store = opts.store ?? new InMemoryGovernanceStore({ vaultKey: randomBytes(32).toString("hex"), cadastroInicial: true });
   const config = createTestConfig({ cronTickMs: 0, ...(opts.config ?? {}) });
   const queue = new InMemoryMessageQueue();
   const runtime = await createMaximaRuntime({
@@ -561,11 +561,13 @@ describe("Trava geral das rotinas (SAA-212)", () => {
   );
 });
 
-/** "Executar agora" exige um operador da equipe identificado: aqui, o Renan da semente. */
+/** "Executar agora" exige um operador da equipe de Nível 4 identificado: aqui, o Renan da semente. */
 async function loginDoOperador(h: Harness): Promise<string> {
   const login = "33333333-3333-4333-8333-333333333333";
   const renan = (await h.store.listUsuarios(h.orgs.maxima)).find((x) => x.nome.startsWith("Renan"))!;
   await h.store.updateUsuario(h.orgs.maxima, renan.id, { authUserId: login });
+  const carteira = (await h.store.listCarteirasDaOrg(h.orgs.maxima)).find((c) => c.usuarioId === renan.id && c.targetOrganizationId === h.orgs.agua)!;
+  await h.store.updateCarteira(h.orgs.maxima, carteira.id, 4);
   return login;
 }
 
