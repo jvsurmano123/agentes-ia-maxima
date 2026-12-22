@@ -1,7 +1,7 @@
 import { createTool } from "@mastra/core/tools";
 import { AcaoIrreversivelTipoSchema, ConcessaoModoSchema } from "@maxima/shared-types";
 import { z } from "zod";
-import { comEscopoDoServidor, ehArgumentoDeTenant, EscopoDaConcessaoSchema } from "../escopo-servidor.js";
+import { comEscopoDoServidor, EscopoDaConcessaoSchema, pareceCampoDeEscopo } from "../escopo-servidor.js";
 import { withHitlGuard } from "../hitl.js";
 import {
   emptyBuildResult,
@@ -137,18 +137,32 @@ function paramLocation(name: string, param: RestParam, op: RestOperation): "path
   return op.method === "GET" || op.method === "DELETE" ? "query" : "body";
 }
 
+/** Trechos que não mudam de quem é o id: `/fazendas/detalhe/{id}`, `/fazendas/por-id/{id}`. */
+const TRECHO_NEUTRO = /^(?:por|by|id|codigo|code|uuid|slug|nome|name|detalhes?|details?|buscar|consultar|get|show|ver|[-_])+$/i;
+
 /** Em `/fazendas/{id}`, o `id` escolhe a fazenda mesmo com nome genérico. */
 function apelidosDeTenant(path: string): Record<string, string> {
-  const pares = [...path.matchAll(/([^/{}]+)\/\{([^{}]+)\}/g)];
-  return Object.fromEntries(
-    pares.flatMap(([, recurso = "", nome = ""]) => (ehArgumentoDeTenant(recurso) && !ehArgumentoDeTenant(nome) ? [[nome, `${recurso}_${/^(id|uuid)$/i.test(nome) ? "id" : nome}`]] : [])),
-  );
+  const apelidos: Record<string, string> = {};
+  const trechos = path.split(/[/?&]/).filter(Boolean);
+  trechos.forEach((trecho, i) => {
+    for (const { 1: nome = "", index } of trecho.matchAll(/\{([^{}]+)\}/g)) {
+      // O dono do id vem colado (`fazenda-{id}`) ou no trecho fixo anterior.
+      const colado = trecho.slice(0, index).replace(/\{[^{}]*\}/g, "").replace(/[^\p{L}\p{N}]+$/u, "");
+      const anterior = trechos.slice(0, i).reverse().find((t) => !TRECHO_NEUTRO.test(t)) ?? "";
+      const recurso = colado && !TRECHO_NEUTRO.test(colado) ? colado : anterior;
+      if (recurso.includes("{") || !pareceCampoDeEscopo(recurso) || pareceCampoDeEscopo(nome)) continue;
+      apelidos[nome] = `${recurso}_${/^(id|uuid)$/i.test(nome) ? "id" : nome}`;
+    }
+  });
+  return apelidos;
 }
 
 /** O que a operação consulta: o último trecho fixo do caminho (`/fazendas?id=`) ou, sem caminho, o id dela. */
 function recursoDaOperacao(op: RestOperation): string {
-  const ultimo = op.path.split(/[/?]/).filter(Boolean).at(-1) ?? "";
-  return ultimo.startsWith("{") ? "" : `${ultimo} ${/(?:fazendas?|farms?|organizac(?:ao|oes)|organi[sz]ations?|tenants?)$/i.test(op.id) ? op.id : ""}`;
+  const ultimo = op.path.split(/[/?]/).filter((t) => t && !TRECHO_NEUTRO.test(t)).at(-1) ?? "";
+  if (ultimo.startsWith("{")) return "";
+  const fimDoId = op.id.split(/[_-]|(?<=[a-z])(?=[A-Z])/).at(-1) ?? "";
+  return `${ultimo} ${pareceCampoDeEscopo(fimDoId) ? op.id : ""}`.trim();
 }
 
 function paramToZod(param: RestParam): z.ZodType {

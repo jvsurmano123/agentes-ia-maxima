@@ -6,8 +6,10 @@ import { describe, expect, it } from "vitest";
 import {
   createRestToolFromGrant,
   ehArgumentoDeTenant,
+  EscopoDaConcessaoSchema,
   MAPA_CAPACIDADES_CENTRAL_MAXIMA,
   McpClientPool,
+  pareceCampoDeEscopo,
   ToolRegistry,
   type AnyTool,
   type HitlApproval,
@@ -335,5 +337,218 @@ describe("mapa da Central", () => {
       expect(contrato.parametrosDoServidor, capacidade).toEqual(esperado);
     }
     expect(MAPA_CAPACIDADES_CENTRAL_MAXIMA.central_maxima_visitas!.contrato.parametrosDoServidor).toEqual(["p_fazenda_id"]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Regra geral: a palavra de escopo conta em qualquer posição do nome
+// ---------------------------------------------------------------------------
+const NOMES_DE_ESCOPO = [
+  // ordem e ligação
+  "id_da_fazenda", "codigo_da_fazenda", "fazenda_selecionada", "ID da Fazenda", "id-da-fazenda", "idDaFazenda", "nomeDaFazenda", "fazenda_atual_do_usuario",
+  // colados
+  "codfilial", "idempresa", "propriedadeid", "CODFILIAL", "IDFazenda", "cdempresa", "empresaid", "minhafazendaatual", "codcoligada", "idorg", "orgcode", "farmcode", "codprodutor", "xorgid",
+  // prefixo, sufixo, plural, acento, codificação, número
+  "p_empresa", "in_filial", "filtro_empresa_eq", "empresas[]", "filiais", "produtores", "Organizações", "organização_ativa", "id%5Fda%5Ffazenda", "fazenda2", "ｆazenda_escolhida",
+  // idioma
+  "farmSelected", "companyName", "company_code", "subsidiaryId", "hacienda", "id_finca", "sucursal", "organizacion_id", "ranch_id", "tenantRef", "inquilino",
+  // abreviado ou de duplo sentido, com id
+  "cod_emp", "codemp", "id_fil", "codfil", "cod_estab", "idfaz", "property_id", "branchCode",
+];
+const NOMES_COMUNS = [
+  "observacao", "talhao", "produto", "cod_produto", "produto_ref", "produto_regional", "produtoReferencia", "id", "lote_id", "loteId", "p_ano", "p_hoje", "p_fuso", "chave", "comando", "organizar", "orgao", "organico",
+  "farmacia", "farmaco_id", "morganId", "position", "requisition", "branch", "property", "faz_frio", "emprestimo", "distancia", "instancia", "filiacao", "unidade", "unidade_medida", "clienteNome", "fornecedorId", "matriz_id", "templateId", "temperatura",
+];
+
+describe("nome com palavra de escopo", () => {
+  it.each(NOMES_DE_ESCOPO)("%s", (nome) => expect(pareceCampoDeEscopo(nome)).toBe(true));
+  it.each(NOMES_COMUNS)("não: %s", (nome) => expect(pareceCampoDeEscopo(nome)).toBe(false));
+
+  it.each(NOMES_DE_ESCOPO.filter((n) => /^[a-zA-Z0-9_.-]+$/.test(n)))("%s só segue com o valor da concessão, em cada lugar da chamada", async (nome) => {
+    const escopo = { fazenda_id: FAZENDA };
+    const lugares: Array<[Config, Config]> = [
+      [{ method: "GET", path: "/lotes", params: { [nome]: {} } }, { [nome]: ALHEIA }],
+      [{ method: "GET", path: `/lotes/{${nome}}`, params: { [nome]: { required: true } } }, { [nome]: ALHEIA }],
+      [{ method: "GET", path: "/lotes", params: { [nome]: { in: "header" } } }, { [nome]: ALHEIA }],
+      [{ params: { [nome]: {} } }, { [nome]: ALHEIA }],
+      [{ params: { filtros: { type: "object" } } }, { filtros: { a: { [nome]: ALHEIA } } }],
+      [{ params: { itens: { type: "array" } } }, { itens: [{ [nome]: ALHEIA }] }],
+    ];
+    for (const [operacao, entrada] of lugares) {
+      const sem = rest({ escopo, operacao });
+      const resposta = await chamar(sem.tool, entrada);
+      if (sem.enviados.length > 0) expect(ehArgumentoDeTenant(nome)).toBe(true); // valor deduzido de `fazenda_id`
+      else expect(resposta).toMatchObject({ status: "ERRO_FERRAMENTA", code: "ESCOPO_NAO_RESOLVIDO" });
+      expect(JSON.stringify(sem.enviados)).not.toContain(ALHEIA);
+
+      const com = rest({ escopo: { ...escopo, [nome]: "exato" }, operacao });
+      await chamar(com.tool, entrada);
+      expect(com.enviados).toHaveLength(1);
+      expect(com.enviados[0]!.texto).toContain("exato");
+      expect(com.enviados[0]!.texto).not.toContain(ALHEIA);
+    }
+    const { tool, enviados } = await mcp({ escopo, schema: { type: "object", properties: { [nome]: { type: "string" }, livre: { type: "object" } } } });
+    expect(schemaDe(tool)).not.toContain(`"${nome}"`);
+    await chamar(tool, { [nome]: ALHEIA });
+    await chamar(tool, { livre: { x: [{ [nome]: ALHEIA }] } });
+    expect(JSON.stringify(enviados)).not.toContain(ALHEIA);
+  });
+
+  it("a recusa diz ao administrador o que declarar", async () => {
+    const { tool } = rest({ escopo: { fazenda_id: FAZENDA }, operacao: { params: { id_da_fazenda: {} } } });
+    const { mensagem } = await chamar(tool, { id_da_fazenda: ALHEIA });
+    expect(mensagem).toMatch(/"id_da_fazenda".*declare o nome exato em config\.escopoServidor\.$/);
+    // Sem o modelo citar o campo, a integração poderia responder por todas: também não segue.
+    expect(await chamar(tool, {})).toMatchObject({ code: "ESCOPO_NAO_RESOLVIDO" });
+  });
+});
+
+describe("texto, filtro e caminho", () => {
+  const livreMcp = () => mcp({ escopo: { fazenda_id: FAZENDA }, extra: { credencialRestrita: true } });
+  it.each<[string, Config]>([
+    ["SQL", { consulta: `select * from lotes where codfilial = '${ALHEIA}'` }],
+    ["SQL com palavra solta", { consulta: `select * from lotes where empresa = '${ALHEIA}'` }],
+    ["PostgREST", { consulta: `id_da_fazenda.eq.${ALHEIA}` }],
+    ["query", { livre: { texto: `ano=2026&idempresa=${ALHEIA}` } }],
+    ["query com palavra solta", { livre: { texto: `ano=2026&filial=${ALHEIA}` } }],
+    ["codificado", { livre: { texto: `id%255Fda%255Ffazenda%253D${ALHEIA}` } }],
+    ["JSON em texto", { livre: { texto: JSON.stringify({ a: [{ codfilial: ALHEIA }] }) } }],
+    ["caminho", { livre: { texto: `/empresas/${ALHEIA}/lotes` } }],
+    ["caminho relativo", { livre: { texto: "filiais/22/lotes" } }],
+    ["campo e valor", { livre: { campo: "empresa", valor: ALHEIA } }],
+    ["campo escrito por extenso", { livre: { coluna: "ID da fazenda", valor: ALHEIA } }],
+    ["lista", { livre: { f: ["codfilial", "eq", ALHEIA] } }],
+    ["lista com operador antes", { livre: { f: ["=", "empresa", 22] } }],
+  ])("não segue: %s", async (_nome, entrada) => {
+    const { tool, enviados } = await livreMcp();
+    expect(await chamar(tool, { ano: 2026, ...entrada })).toMatchObject({ code: "ESCOPO_DO_SERVIDOR" });
+    expect(enviados).toEqual([]);
+  });
+
+  it.each<[Config]>([
+    [{ livre: { observacao: "A empresa entregou 3 cargas; produtor satisfeito, filial de apoio avisada." } }],
+    [{ livre: { observacao: "Preço: R$ 300 na propriedade vizinha" } }],
+    [{ consulta: "preço do milho por produtor" }],
+    [{ livre: { nome: "Empresa Exemplo", cargo: "motorista" } }],
+    [{ livre: { tags: ["empresa", "seca"] } }],
+    [{ livre: { site: "https://exemplo.com/company/sobre" } }],
+  ])("texto comum segue: %j", async (entrada) => {
+    const { tool, enviados } = await livreMcp();
+    expect(await chamar(tool, { ano: 2026, ...entrada })).toEqual({ ok: true });
+    expect(enviados[0]).toMatchObject(entrada);
+  });
+
+  it("texto longo é lido em tempo curto", async () => {
+    const { tool, enviados } = await livreMcp();
+    const inicio = Date.now();
+    for (const texto of ["a".repeat(100_000), "palavra_solta ".repeat(8_000), "a.b-".repeat(25_000)]) await chamar(tool, { ano: 2026, livre: { texto } });
+    expect(enviados).toHaveLength(3);
+    expect(Date.now() - inicio).toBeLessThan(5_000);
+  });
+
+  it.each(["/empresas/{id}", "/filiais/{codigo}", "/fazendas/detalhe/{id}", "/fazendas/por-id/{x}", "/fazenda-{id}/lotes"])("caminho %s", async (path) => {
+    const nome = /\{(\w+)\}/.exec(path)![1]!;
+    const { tool, enviados } = rest({ operacao: { method: "GET", path, params: { [nome]: { required: true } } } });
+    expect(schemaDe(tool)).not.toContain(`"${nome}"`);
+    expect(await chamar(tool, { [nome]: ALHEIA })).toMatchObject({ code: "ESCOPO_NAO_RESOLVIDO" });
+    expect(enviados).toEqual([]);
+    const com = rest({ escopo: { [nome]: "exato" }, operacao: { method: "GET", path, params: { [nome]: { required: true } } } });
+    await chamar(com.tool, { [nome]: ALHEIA });
+    expect(com.enviados[0]!.url).toBe(`https://central.example.com/v1${path.replace(/\{\w+\}/, "exato")}`);
+  });
+
+  it("o id de uma ferramenta de fazenda é do servidor mesmo com campo de outra família ao lado", async () => {
+    const schema = { type: "object", properties: { id: { type: "string" }, organization_id: { type: "string" }, nome: { type: "string" } } };
+    const { tool, enviados } = await mcp({ schema, nome: "consultar_fazenda", escopo: { fazenda_id: FAZENDA, nome: "nome-do-servidor" } });
+    await chamar(tool, { id: ALHEIA, nome: ALHEIA });
+    expect(enviados).toEqual([{ id: FAZENDA, organization_id: ORG, nome: "nome-do-servidor" }]);
+  });
+});
+
+describe("ferramenta com escopo declarado", () => {
+  const schema = {
+    type: "object",
+    properties: { fazenda_id: { type: "string" }, unidade: { type: "string" }, livre: { type: "object" }, fechado: { type: "object", properties: { ano: { type: "integer" } } } },
+  };
+  const escopo = { fazenda_id: FAZENDA };
+
+  it("só recebe do modelo os campos do schema", async () => {
+    for (const { tool, enviados } of [await mcp({ schema, escopo }), rest({ escopo, operacao: { params: { fazenda_id: {}, unidade: {}, livre: { type: "object" } } } })]) {
+      const resposta = await chamar(tool, { alvo: ALHEIA });
+      expect(resposta).toMatchObject({ status: "ERRO_FERRAMENTA", code: "CAMPO_NAO_DECLARADO" });
+      expect(resposta.mensagem).toContain('"alvo"');
+      expect(enviados).toEqual([]);
+      await chamar(tool, { unidade: "kg" });
+      expect(enviados).toHaveLength(1);
+    }
+    const { tool, enviados } = await mcp({ schema, escopo });
+    expect(await chamar(tool, { fechado: { ano: 2026, qualquer: ALHEIA } })).toMatchObject({ code: "CAMPO_NAO_DECLARADO" });
+    expect(enviados).toEqual([]);
+  });
+
+  it.each(["unidade", "alvo", "target_id", "codunidade", "loja", "workspaceId", "cnpj", "emp"])("no conteúdo livre, %s precisa estar na concessão", async (nome) => {
+    const { tool, enviados } = await mcp({ schema, escopo });
+    expect(await chamar(tool, { livre: { [nome]: ALHEIA } })).toMatchObject({ code: "ESCOPO_NAO_RESOLVIDO" });
+    expect(enviados).toEqual([]);
+    const liberado = await mcp({ schema, escopo, extra: { camposDoModelo: [nome] } });
+    await chamar(liberado.tool, { livre: { [nome]: "kg" } });
+    expect(liberado.enviados).toEqual([{ fazenda_id: FAZENDA, livre: { [nome]: "kg" } }]);
+  });
+
+  it("se nenhum campo recebe o escopo, o nome vago do schema também precisa estar na concessão", async () => {
+    const soVago = { type: "object", properties: { unidade: { type: "string" }, ano: { type: "integer" } } };
+    const { tool, enviados } = await mcp({ schema: soVago, escopo });
+    expect(schemaDe(tool)).not.toContain("unidade");
+    expect(await chamar(tool, { ano: 2026 })).toMatchObject({ code: "ESCOPO_NAO_RESOLVIDO" });
+    expect(enviados).toEqual([]);
+    const fixo = await mcp({ schema: soVago, escopo: { unidade: "u-1" } });
+    await chamar(fixo.tool, { ano: 2026, unidade: ALHEIA });
+    expect(fixo.enviados).toEqual([{ ano: 2026, unidade: "u-1" }]);
+    const medida = await mcp({ schema: soVago, escopo, extra: { camposDoModelo: ["unidade"] } });
+    await chamar(medida.tool, { ano: 2026, unidade: "kg" });
+    expect(medida.enviados).toEqual([{ ano: 2026, unidade: "kg" }]);
+  });
+
+  it("a palavra usada na concessão vale também nas variações do nome", async () => {
+    for (const nome of ["loja_id", "codloja", "lojas", "id_da_loja"]) {
+      const { tool, enviados } = await mcp({ schema: { type: "object", properties: { cod_loja: {}, [nome]: {} } }, escopo: { cod_loja: "7" } });
+      expect(await chamar(tool, { [nome]: ALHEIA }), nome).toEqual(nome === "codloja" ? { ok: true } : expect.objectContaining({ code: "ESCOPO_NAO_RESOLVIDO" }));
+      expect(JSON.stringify(enviados)).not.toContain(ALHEIA);
+    }
+  });
+});
+
+describe("camposDoModelo", () => {
+  it("libera o nome exato que fala de fazenda sem escolher uma", async () => {
+    const operacao = { params: { fazenda_id: {}, area_da_fazenda: { type: "number" }, empresa_transportadora: {} } };
+    const escopo = { fazenda_id: FAZENDA };
+    const entrada = { area_da_fazenda: 480, empresa_transportadora: "Transportes Exemplo" };
+    expect(await chamar(rest({ escopo, operacao }).tool, entrada)).toMatchObject({ code: "ESCOPO_NAO_RESOLVIDO" });
+    const { tool, enviados } = rest({ escopo, operacao, extra: { camposDoModelo: ["area_da_fazenda", "empresa_transportadora"] } });
+    await chamar(tool, entrada);
+    expect(enviados[0]!.corpo).toEqual({ ...entrada, fazenda_id: FAZENDA });
+  });
+
+  it("não entrega ao modelo o campo que escolhe a fazenda ou a Organização", async () => {
+    for (const nome of ["fazenda_id", "id_da_fazenda", "organizationId", "tenant", "codfilial", "codigo_da_organizacao"]) {
+      expect(EscopoDaConcessaoSchema.safeParse({ camposDoModelo: [nome] }).success, nome).toBe(false);
+    }
+    // O `id` de uma ferramenta de fazenda continua do servidor.
+    const { tool, enviados } = rest({ operacao: { method: "GET", path: "/fazendas/{id}", params: { id: { required: true } } }, extra: { camposDoModelo: ["id"] } });
+    expect(await chamar(tool, { id: ALHEIA })).toMatchObject({ code: "ESCOPO_NAO_RESOLVIDO" });
+    expect(enviados).toEqual([]);
+  });
+});
+
+describe("capacidades atuais da Central", () => {
+  it.each(Object.values(MAPA_CAPACIDADES_CENTRAL_MAXIMA).map((c) => [c.capacidade, c.contrato] as const))("%s funciona com fazenda_id na concessão", async (_capacidade, contrato) => {
+    const nomes = (contrato.parametros ?? []).map((p) => p.split("=")[0]!);
+    const doModelo = nomes.filter((n) => !contrato.parametrosDoServidor?.includes(n));
+    const operacao = { method: contrato.metodo, path: contrato.endpoint, params: Object.fromEntries(nomes.map((n) => [n, {}])) };
+    const { tool, enviados } = rest({ escopo: { fazenda_id: FAZENDA }, operacao });
+    await chamar(tool, Object.fromEntries(doModelo.map((n) => [n, "valor"])));
+    expect(enviados).toHaveLength(1);
+    for (const n of doModelo) expect(enviados[0]!.texto).toContain(n);
+    if (doModelo.length < nomes.length) expect(enviados[0]!.texto).toContain(FAZENDA);
   });
 });
