@@ -38,7 +38,11 @@ O acompanhamento (follow-up) usa a mesma trava. **"Executar agora" fica fora das
 - A **versão** da rotina é uma impressão de agente, POP, horário, conteúdo e destino resolvido (grupo ou pessoa, com número, situação e áreas).
 - Liberar exige a versão que a pessoa viu. Se algo mudou, o servidor responde 409.
 - Mudar um grupo, uma pessoa ou a área do agente de forma que troque o destino devolve a rotina para `bloqueada` na mesma transação, com `agendamento.modo_alterado`. Excluir a pessoa, ou excluir ou restaurar o agente, também bloqueia. Mudar só o nome do grupo não bloqueia.
-- Rotina no formato antigo (`sessionId` e `chatId` no conteúdo) segue a mesma regra quando o chat é de um grupo ou de uma pessoa cadastrada.
+- Rotina no formato antigo (`sessionId` e `chatId` no conteúdo) só vale quando o chat é de um grupo ou de uma pessoa cadastrada na Organização. O celular com e sem o 9º dígito é o mesmo.
+- O número de WhatsApp de uma rotina ou de um grupo é da própria Organização ou da Organização interna (o Número da Máxima). Destino sem dono conhecido é recusado ao criar, editar, religar, liberar, reservar e enviar. Pausar uma rotina antiga nessa situação continua permitido.
+- "Executar agora" também leva a versão que a pessoa tinha na tela: se a rotina ou o destino mudou, o servidor responde 409 e nada sai.
+- Com a trava geral desligada, o ciclo só encerra a execução manual que caiu no meio (`rotina.interrompida`). Nada sai.
+- A versão não inclui o texto do POP nem as instruções do agente. Publicar esses textos já exige Nível 4.
 - A versão é conferida outra vez na reserva e logo antes de cada envio, com a rotina e o destino lidos na própria reserva. No clique manual vale a mesma ideia: editar, pausar ou bloquear a rotina no meio para o envio.
 - Liberação feita antes desta versão do Max não tem versão gravada: a rotina volta a pedir revisão.
 

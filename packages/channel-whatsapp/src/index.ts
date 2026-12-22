@@ -5,6 +5,7 @@ export * from "./adapter.js";
 export * from "./formatting.js";
 export * from "./media.js";
 export * from "./enderecos.js";
+export * from "./conexao-midia.js";
 export * from "./protecao.js";
 export * from "./drivers/evolution.js";
 export * from "./drivers/waha-gows.js";

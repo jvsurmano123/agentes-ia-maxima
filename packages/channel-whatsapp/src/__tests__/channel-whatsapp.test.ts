@@ -54,6 +54,11 @@ function createWahaDriver(
     sessions: SESSION_DEFS,
     botIds: [BOT_ID],
     now: () => FIXED_NOW,
+    // A mídia é baixada aqui e vai em bytes (sem rede externa no teste).
+    redeDeMidia: {
+      lookup: async () => [{ address: "93.184.216.34", family: 4 }],
+      fetch: async () => new Response("imagem", { headers: { "content-type": "image/png" } }),
+    },
     fetch:
       options.fetch ??
       (async () => {
@@ -486,7 +491,7 @@ describe("WahaGowsDriver HTTP API", () => {
       file: {
         mimetype: "image/png",
         filename: "foto.png",
-        url: "https://cdn.exemplo.com/lote/foto.png",
+        data: Buffer.from("imagem").toString("base64"),
       },
       caption: "Foto do lote",
       reply_to: "msg-anterior",

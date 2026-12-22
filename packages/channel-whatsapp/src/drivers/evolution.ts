@@ -1,7 +1,6 @@
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import {
   InboundChannelMessageSchema,
-  exigirUrlDeMidiaPublica,
   mascararTexto,
   type InboundChannelMessage,
   type OutboundChannelMessage,
@@ -32,7 +31,7 @@ import {
   type WhatsAppPresence,
   type WhatsAppSessionsConfig,
 } from "../types.js";
-import { exigirImagemPublica, mascararErro } from "../protecao.js";
+import { baixarMidiaParaEnvio, imagemParaEnvio, mascararErro, type RedeDeMidia } from "../protecao.js";
 import { verifyHmacSignature, type FetchLike } from "./waha-gows.js";
 
 export interface EvolutionApiDriverOptions {
@@ -53,6 +52,8 @@ export interface EvolutionApiDriverOptions {
   /** Identidades conhecidas do bot (JIDs/telefones) para detecção de menção/reply. */
   botIds?: readonly string[];
   fetch?: FetchLike;
+  /** Rede usada para baixar a mídia que sai pelo WhatsApp (os testes não acessam a rede). */
+  redeDeMidia?: RedeDeMidia;
   now?: () => number;
 }
 
@@ -239,21 +240,11 @@ function matchesBotIdentity(candidate: string, botIds: readonly string[]): boole
   return false;
 }
 
-function inferEvolutionMediaType(url: string): { mediatype: "image" | "document" | "audio"; mimetype: string; fileName: string } {
-  const clean = (url.split("?")[0] ?? url).toLowerCase();
-  const segments = clean.split("/");
-  const fileName = segments[segments.length - 1] || "file";
-  if (clean.endsWith(".pdf")) return { mediatype: "document", mimetype: "application/pdf", fileName };
-  if (clean.endsWith(".csv")) return { mediatype: "document", mimetype: "text/csv", fileName };
-  if (clean.endsWith(".xlsx")) {
-    return { mediatype: "document", mimetype: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", fileName };
-  }
-  if (clean.endsWith(".ogg") || clean.endsWith(".mp3") || clean.endsWith(".m4a")) {
-    return { mediatype: "audio", mimetype: clean.endsWith(".mp3") ? "audio/mpeg" : "audio/ogg", fileName };
-  }
-  if (clean.endsWith(".png")) return { mediatype: "image", mimetype: "image/png", fileName };
-  if (clean.endsWith(".webp")) return { mediatype: "image", mimetype: "image/webp", fileName };
-  return { mediatype: "image", mimetype: "image/jpeg", fileName: fileName.includes(".") ? fileName : "image.jpg" };
+/** Tipo e nome que a Evolution espera. O nome só traz o que veio no caminho do endereço. */
+function descreverMidia(url: string, mimeType: string): { mediatype: "image" | "document" | "audio"; mimetype: string; fileName: string } {
+  const mediatype = mimeType.startsWith("image/") ? "image" : mimeType.startsWith("audio/") ? "audio" : "document";
+  const fileName = (url.split(/[?#]/)[0] ?? "").split("/").pop()?.toLowerCase() || "file";
+  return { mediatype, mimetype: mimeType, fileName: mediatype === "image" && !fileName.includes(".") ? "image.jpg" : fileName };
 }
 
 const PHONE_DIGITS_RE = /^\d{8,15}$/;
@@ -413,6 +404,7 @@ export class EvolutionApiDriver implements ChannelDriver {
   private readonly defaultRiskProfile: SessionRiskProfile | undefined;
   private readonly botIds: readonly string[];
   private readonly fetchImpl: FetchLike;
+  private readonly redeDeMidia: RedeDeMidia;
   private readonly now: () => number;
   /** Identidades aprendidas de cada número (LID), além do JID do dono da instância. */
   private readonly sessionBotIds = new Map<string, string[]>();
@@ -427,6 +419,7 @@ export class EvolutionApiDriver implements ChannelDriver {
     this.defaultRiskProfile = options.defaultRiskProfile;
     this.botIds = options.botIds ?? [];
     this.fetchImpl = options.fetch ?? ((input, init) => fetch(input, init));
+    this.redeDeMidia = options.redeDeMidia ?? {};
     this.now = options.now ?? (() => Date.now());
   }
 
@@ -1189,20 +1182,20 @@ export class EvolutionApiDriver implements ChannelDriver {
     ];
 
     if (isMedia && message.mediaUrl) {
-      exigirUrlDeMidiaPublica(message.mediaUrl);
-      const info = inferEvolutionMediaType(message.mediaUrl);
+      const midia = await baixarMidiaParaEnvio(message.mediaUrl, this.redeDeMidia);
+      const info = descreverMidia(message.mediaUrl, midia.mimeType);
       const path = `/message/sendMedia/${encodeURIComponent(message.sessionId)}`;
       const body: Record<string, unknown> = {
         number: message.chatId,
         mediatype: info.mediatype,
         mimetype: info.mimetype,
         caption: message.text,
-        media: message.mediaUrl,
+        media: midia.base64,
         fileName: info.fileName,
         ...(quoted ? { quoted } : {}),
         ...(mentioned.length > 0 ? { mentioned } : {}),
       };
-      return this.postSend(path, body, message);
+      return this.postSend(path, body, message, 45_000);
     }
 
     const path = `/message/sendText/${encodeURIComponent(message.sessionId)}`;
@@ -1365,7 +1358,7 @@ export class EvolutionApiDriver implements ChannelDriver {
   async updateGroupPicture(sessionId: string, groupId: string, image: string): Promise<void> {
     await this.callJson(
       this.groupPath("updateGroupPicture", sessionId, groupId),
-      { method: "POST", body: { groupJid: groupId, image: exigirImagemPublica(image) } },
+      { method: "POST", body: { groupJid: groupId, image: await imagemParaEnvio(image, this.redeDeMidia) } },
       45_000,
     );
   }
@@ -1387,7 +1380,7 @@ export class EvolutionApiDriver implements ChannelDriver {
   async updateProfilePicture(sessionId: string, picture: string): Promise<void> {
     await this.callJson(
       `/chat/updateProfilePicture/${encodeURIComponent(sessionId)}`,
-      { method: "POST", body: { picture: exigirImagemPublica(picture) } },
+      { method: "POST", body: { picture: await imagemParaEnvio(picture, this.redeDeMidia) } },
       45_000,
     );
   }
@@ -1445,12 +1438,17 @@ export class EvolutionApiDriver implements ChannelDriver {
     path: string,
     body: Record<string, unknown>,
     message: OutboundChannelMessage,
+    timeoutMs?: number,
   ): Promise<ChannelSendResult> {
-    const response = await this.request(path, {
-      method: "POST",
-      headers: this.headers({ "Content-Type": "application/json" }),
-      body: JSON.stringify(body),
-    });
+    const response = await this.request(
+      path,
+      {
+        method: "POST",
+        headers: this.headers({ "Content-Type": "application/json" }),
+        body: JSON.stringify(body),
+      },
+      timeoutMs,
+    );
     if (!response.ok) {
       const errBody = await this.readErrorBody(response);
       throw new EvolutionApiError(

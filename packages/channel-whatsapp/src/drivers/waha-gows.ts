@@ -2,7 +2,6 @@ import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import {
   InboundChannelMessageSchema,
   ehUrlDeMidiaPublica,
-  exigirUrlDeMidiaPublica,
   mascararTexto,
   type InboundChannelMessage,
   type OutboundChannelMessage,
@@ -24,7 +23,7 @@ import {
   type WhatsAppPresence,
   type WhatsAppSessionsConfig,
 } from "../types.js";
-import { mascararErro } from "../protecao.js";
+import { baixarMidiaParaEnvio, mascararErro, type RedeDeMidia } from "../protecao.js";
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -49,6 +48,8 @@ export interface WahaGowsDriverOptions {
   botIds?: readonly string[];
   /** Injectable fetch for deterministic tests. */
   fetch?: FetchLike;
+  /** Rede usada para baixar a mídia que sai pelo WhatsApp (os testes não acessam a rede). */
+  redeDeMidia?: RedeDeMidia;
   now?: () => number;
 }
 
@@ -489,15 +490,6 @@ function extractMedia(
   };
 }
 
-function inferMimeFromUrl(url: string): string {
-  const lower = url.split("?")[0]?.toLowerCase() ?? "";
-  if (lower.endsWith(".png")) return "image/png";
-  if (lower.endsWith(".webp")) return "image/webp";
-  if (lower.endsWith(".gif")) return "image/gif";
-  if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
-  return "image/jpeg";
-}
-
 function filenameFromUrl(url: string): string {
   const withoutQuery = url.split("?")[0] ?? url;
   const segments = withoutQuery.split("/");
@@ -605,6 +597,7 @@ export class WahaGowsDriver implements ChannelDriver {
   private readonly defaultRiskProfile: SessionRiskProfile | undefined;
   private readonly botIds: readonly string[];
   private readonly fetchImpl: FetchLike;
+  private readonly redeDeMidia: RedeDeMidia;
   private readonly now: () => number;
 
   constructor(options: WahaGowsDriverOptions) {
@@ -618,6 +611,7 @@ export class WahaGowsDriver implements ChannelDriver {
     this.defaultRiskProfile = options.defaultRiskProfile;
     this.botIds = options.botIds ?? [];
     this.fetchImpl = options.fetch ?? ((input, init) => fetch(input, init));
+    this.redeDeMidia = options.redeDeMidia ?? {};
     this.now = options.now ?? (() => Date.now());
   }
 
@@ -767,21 +761,21 @@ export class WahaGowsDriver implements ChannelDriver {
     const isMedia = typeof message.mediaUrl === "string" && message.mediaUrl.length > 0;
 
     if (isMedia && message.mediaUrl) {
-      exigirUrlDeMidiaPublica(message.mediaUrl);
+      const midia = await baixarMidiaParaEnvio(message.mediaUrl, this.redeDeMidia);
       const body: Record<string, unknown> = {
         session: message.sessionId,
         chatId: message.chatId,
         file: {
-          mimetype: inferMimeFromUrl(message.mediaUrl),
+          mimetype: midia.mimeType,
           filename: filenameFromUrl(message.mediaUrl),
-          url: message.mediaUrl,
+          data: midia.base64,
         },
         caption: message.text,
       };
       if (message.replyToMessageId) {
         body.reply_to = message.replyToMessageId;
       }
-      return this.sendRequest("/api/sendImage", body, message);
+      return this.sendRequest("/api/sendImage", body, message, 45_000);
     }
 
     const body: Record<string, unknown> = {
@@ -826,12 +820,17 @@ export class WahaGowsDriver implements ChannelDriver {
     path: string,
     body: Record<string, unknown>,
     message: OutboundChannelMessage,
+    timeoutMs?: number,
   ): Promise<ChannelSendResult> {
-    const response = await this.request(path, {
-      method: "POST",
-      headers: this.headers({ "Content-Type": "application/json" }),
-      body: JSON.stringify(body),
-    });
+    const response = await this.request(
+      path,
+      {
+        method: "POST",
+        headers: this.headers({ "Content-Type": "application/json" }),
+        body: JSON.stringify(body),
+      },
+      timeoutMs,
+    );
 
     if (!response.ok) {
       const errorBody = await this.readErrorBody(response);
