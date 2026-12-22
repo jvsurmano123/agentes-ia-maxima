@@ -1,6 +1,7 @@
 import { createTool } from "@mastra/core/tools";
 import { AcaoIrreversivelTipoSchema, ConcessaoModoSchema } from "@maxima/shared-types";
 import { z } from "zod";
+import { comEscopoDoServidor, ehArgumentoDeTenant, EscopoServidorSchema } from "../escopo-servidor.js";
 import { withHitlGuard } from "../hitl.js";
 import {
   emptyBuildResult,
@@ -40,6 +41,7 @@ import { HttpToolError, httpRequest, resolveFetch } from "./http.js";
  *   (e o executor recusa qualquer outro método em tempo de execução).
  * - Concessão `escrita_hitl`: operações de escrita passam pelo guard de Aprovação Humana
  *   e devolvem `HITL_REQUIRED` sem aprovação válida.
+ * - Fazenda, Organização e tenant vêm do servidor (`escopoServidor`), nunca do modelo.
  * - Segredo referenciado e ausente no cofre ⇒ concessão não exposta (fail-closed).
  */
 
@@ -111,6 +113,8 @@ export const RestGrantConfigSchema = z.object({
   timeoutMs: z.number().int().positive().max(120_000).default(15_000),
   maxResponseChars: z.number().int().positive().max(2_000_000).default(200_000),
   allowInsecureHttp: z.boolean().default(false),
+  /** Fazenda/tenant nesta integração: `{ "fazenda_id": "..." }`. O modelo não vê nem escolhe esses campos. */
+  escopoServidor: EscopoServidorSchema,
   operations: z.array(RestOperationSchema).min(1).optional(),
   // Atalho para concessão de operação única (id = toolKey).
   description: z.string().optional(),
@@ -132,6 +136,14 @@ function paramLocation(name: string, param: RestParam, op: RestOperation): "path
   if (param.in) return param.in;
   if (op.path.includes(`{${name}}`)) return "path";
   return op.method === "GET" || op.method === "DELETE" ? "query" : "body";
+}
+
+/** Em `/fazendas/{id}`, o `id` escolhe a fazenda mesmo com nome genérico. */
+function apelidosDeTenant(path: string): Record<string, string> {
+  const pares = [...path.matchAll(/([^/{}]+)\/\{([^{}]+)\}/g)];
+  return Object.fromEntries(
+    pares.flatMap(([, recurso = "", nome = ""]) => (ehArgumentoDeTenant(recurso) && !ehArgumentoDeTenant(nome) ? [[nome, `${recurso}_${/^(id|uuid)$/i.test(nome) ? "id" : nome}`]] : [])),
+  );
 }
 
 function paramToZod(param: RestParam): z.ZodType {
@@ -426,7 +438,11 @@ export function createRestToolFromGrant(options: RestAdapterOptions): AdapterBui
         )
       : raw;
 
-    result.tools[toolId] = tool;
+    result.tools[toolId] = comEscopoDoServidor(tool, {
+      grant,
+      escopoServidor: config.escopoServidor,
+      apelidos: apelidosDeTenant(op.path),
+    });
     result.meta[toolId] = {
       toolId,
       grantId: grant.id,
