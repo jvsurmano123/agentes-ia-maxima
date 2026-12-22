@@ -129,8 +129,10 @@ async function relerPessoas(tx: GovernanceTx, alvo: string, alvoAtivo: boolean, 
 }
 
 /** Donos do número em qualquer Organização, pela policy `usuarios_identity_lookup` (chave exata, uma por variante). */
-async function donosDoTelefone(tx: GovernanceTx, telefone: string): Promise<RefPessoa[]> {
+export async function donosDoTelefone(tx: GovernanceTx, telefone: string): Promise<RefPessoa[]> {
   const donos: RefPessoa[] = [];
+  // Com e sem o 9º dígito são textos diferentes para a chave única: a trava impede os dois ao mesmo tempo.
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`cadastro:telefone:${telefoneCanonico(telefone)}`}, 0))`);
   for (const variante of gerarVariantesTelefoneBr(telefoneCanonico(telefone))) {
     await tx.execute(sql`select set_config(${LOOKUP_TELEFONE}, ${variante}, true)`);
     donos.push(

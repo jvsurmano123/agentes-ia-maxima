@@ -15,11 +15,12 @@ import {
 import type { NivelPermissao } from "@maxima/shared-types";
 import { ToolRegistry } from "@maxima/tool-registry";
 import { afterAll, beforeAll, describe, vi } from "vitest";
-import { createApp } from "../app.js";
+import { createApp, type CreateAppOptions } from "../app.js";
 import { createTestConfig } from "../config.js";
 import { bootstrapOrganizations } from "../dev-seed.js";
 import type { ModelResolver } from "../models/model-resolver.js";
 import { createMaximaRuntime, type MaximaRuntime } from "../runtime.js";
+import { operacaoFalsa } from "./operacao-falsa.js";
 
 export type App = ReturnType<typeof createApp>;
 
@@ -30,9 +31,11 @@ export interface Instancia {
   fetch: ReturnType<typeof vi.fn>;
   /** Espera o que a resposta deixou em segundo plano, para uma observação não invadir a seguinte. */
   segundoPlano: () => Promise<void>;
+  operacao: ReturnType<typeof operacaoFalsa>;
 }
 
-export const novoStore = () => new InMemoryGovernanceStore({ vaultKey: randomBytes(32).toString("hex") });
+/** `cadastroInicial`: estas suítes semeiam operadores de Nível 4 direto; a recusa é provada nas suítes de cadastro. */
+export const novoStore = () => new InMemoryGovernanceStore({ vaultKey: randomBytes(32).toString("hex"), cadastroInicial: true });
 
 /** Um conjunto de dados vazio, com dois acessos a ele: em memória, o próprio store nas duas pontas. */
 export interface Ambiente {
@@ -119,7 +122,7 @@ async function criarBanco(urlBase: string) {
     const abrir = () => {
       const pool = new Pool({ connectionString, max: 3 });
       pools.push(pool);
-      return new PostgresGovernanceStore({ pool: pool as unknown as NonNullable<PostgresGovernanceStoreOptions["pool"]>, vaultKey });
+      return new PostgresGovernanceStore({ pool: pool as unknown as NonNullable<PostgresGovernanceStoreOptions["pool"]>, vaultKey, cadastroInicial: true });
     };
     const stores = [abrir(), abrir()] as const;
     const ambiente: Ambiente = {
@@ -158,7 +161,7 @@ const CHAVE = randomBytes(32).toString("hex");
 /** Uma instância do servidor (app + manager próprios) sobre o store recebido. */
 export async function criarInstancia(
   store: GovernanceStore,
-  extra: { modelResolver?: ModelResolver; /** Situação de cada sessão no provedor; faz o driver se passar pelo gateway real. */ gatewayReal?: SessionStatus; enableMemory?: boolean } = {},
+  extra: { modelResolver?: ModelResolver; /** Situação de cada sessão no provedor; faz o driver se passar pelo gateway real. */ gatewayReal?: SessionStatus; enableMemory?: boolean; now?: () => Date } = {},
 ): Promise<Instancia> {
   const config = createTestConfig({ cronTickMs: 0, encryptionKey: CHAVE });
   const driver = new InMemoryChannelDriver({ sessions: config.waha.sessions });
@@ -180,11 +183,13 @@ export async function criarInstancia(
     throw new Error("sem rede nos testes");
   });
   const trabalhos: Promise<unknown>[] = [];
-  const app = createApp(runtime, { fetch: fetch as never, whatsapp: { emSegundoPlano: (t) => void trabalhos.push(t) } });
+  const operacao = operacaoFalsa(store, driver);
+  const opcoes: CreateAppOptions = { fetch: fetch as never, whatsapp: { emSegundoPlano: (t) => void trabalhos.push(t) }, operacao };
+  const app = createApp(runtime, extra.now ? { ...opcoes, now: extra.now } : opcoes);
   const segundoPlano = async () => {
     while (trabalhos.length > 0) await Promise.all(trabalhos.splice(0));
   };
-  return { app, runtime, driver, fetch, segundoPlano };
+  return { app, runtime, driver, fetch, segundoPlano, operacao };
 }
 
 export async function semearOrganizacoes(instancia: Instancia, store: GovernanceStore) {

@@ -23,11 +23,11 @@ interface Linha {
   soNegativas?: true;
   corpo?: (ids: Ids) => unknown;
   /** Recurso do parâmetro `:id`, que muda de sentido conforme a rota. */
-  id?: "tela" | "agenteRegistro" | "conexao";
+  id?: "tela" | "agenteRegistro" | "conexao" | "liberacao" | "mudanca";
 }
 type Ids = Record<
   | "orgId" | "outraOrg" | "unidadeId" | "userId" | "usuarioId" | "papelId" | "carteiraId" | "grupoId" | "wahaGroupId" | "sessionName" | "kitId"
-  | "concessaoId" | "conversaId" | "agendamentoId" | "agentId" | "skillName" | "pedidoId" | "funcao" | "tela" | "agenteRegistro" | "conexao" | "telefone",
+  | "concessaoId" | "conversaId" | "agendamentoId" | "agentId" | "skillName" | "pedidoId" | "funcao" | "tela" | "agenteRegistro" | "conexao" | "liberacao" | "mudanca" | "telefone",
   string
 >;
 
@@ -105,6 +105,22 @@ const MATRIZ: readonly Linha[] = [
   { rota: `POST ${O}/agendamentos/:agendamentoId/executar`, regra: "O4", corpo: () => ({ versao: "outra-versao" }) },
   { rota: `POST ${O}/agendamentos/:agendamentoId/previa`, regra: "O4" },
   { rota: `POST ${O}/agendamentos/:agendamentoId/simular`, regra: "O4" },
+  // liberacao-routes.ts
+  { rota: `GET ${O}/liberacoes`, regra: "O2", naInterna: 2, soNegativas: true },
+  { rota: `GET ${O}/liberacoes/:id`, regra: "O2", naInterna: 2, soNegativas: true, id: "liberacao" },
+  { rota: `POST ${O}/liberacoes/:id/decidir`, regra: "E4", id: "liberacao", corpo: () => ({ decisao: "rejeitada" }) },
+  { rota: `POST ${O}/liberacoes/:id/reenviar-aviso`, regra: "O2", naInterna: 2, id: "liberacao" },
+  { rota: `GET ${O}/liberacao/configuracao`, regra: "O2", naInterna: 2, soNegativas: true },
+  { rota: `PUT ${O}/liberacao/chave`, regra: "I4", corpo: () => ({ ligada: false }) },
+  // mudancas-routes.ts
+  { rota: `GET ${O}/mudancas`, regra: "O2", naInterna: 2, soNegativas: true },
+  {
+    rota: `POST ${O}/mudancas`,
+    regra: "I4",
+    corpo: (ids) => ({ tipo: "telefone", usuarioId: ids.userId, telefoneNovo: "5500088887777", justificativa: "Teste da matriz" }),
+  },
+  { rota: `POST ${O}/mudancas/:id/confirmar`, regra: "I4", id: "mudanca" },
+  { rota: `POST ${O}/mudancas/:id/cancelar`, regra: "I4", id: "mudanca" },
   // central-ia-routes.ts
   { rota: "POST /ia/conexoes", regra: "I4", corpo: () => ({ provider: "groq", nome: "Conexão nova", apiKey: "chave-de-teste-123456" }) },
   { rota: "PUT /ia/conexoes/:id", regra: "I4", id: "conexao", corpo: nome },
@@ -335,6 +351,33 @@ emCadaStore("Matriz de níveis das escritas do Admin (ADR-0023)", (novoAmbiente)
       tela: (await store.listTelasVermelhas(agua))[0]!.id,
       agenteRegistro: (await store.getAgente(agua, "agente-exclusivo"))!.id,
       telefone: usuario!.telefoneWhatsapp,
+      liberacao: (
+        await store.liberacao.abrirPedido(agua, {
+          workflowRunId: `run-${randomUUID()}`,
+          agentId: "agente-exclusivo",
+          motivo: "acao_irreversivel_hitl",
+          acaoIrreversivel: "pagamento_bancario",
+          resumo: "Pagar título de teste",
+          ferramenta: null,
+          payload: { valor: 10 },
+          campoValor: "valor",
+          auditorDivergiu: false,
+          responsaveis: [{ organizationId: agua, usuarioId: usuario!.id, fase: "cliente", nivelMinimo: 2, superior: false }],
+          apresentacao: { acao: "Pagamento" },
+          solicitante: null,
+          origem: "privado",
+        })
+      ).pedido.id,
+      mudanca: (
+        await store.liberacao.proporMudanca(agua, {
+          tipo: "telefone",
+          usuarioId: usuario!.id,
+          telefoneNovo: "5500077776666",
+          operador: admin.id,
+          organizacaoDoOperador: maxima,
+          justificativa: "Teste da matriz",
+        })
+      ).id,
       conexao: (await store.createConexaoIa(maxima, { provider: "groq", nome: "Conexão", apiKey: "chave-de-teste-123456" })).id,
     };
 

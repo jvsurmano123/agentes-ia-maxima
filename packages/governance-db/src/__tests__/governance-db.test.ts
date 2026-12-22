@@ -1245,7 +1245,7 @@ describe.skipIf(!PG_URL)("PostgresGovernanceStore (Postgres real)", () => {
     } finally {
       client.release();
     }
-    store = new PostgresGovernanceStore({ pool, vaultKey: KEY_HEX });
+    store = new PostgresGovernanceStore({ pool, vaultKey: KEY_HEX, cadastroInicial: true });
   });
 
   afterAll(async () => {
@@ -1296,7 +1296,7 @@ describe.skipIf(!PG_URL)("PostgresGovernanceStore (Postgres real)", () => {
     await store.alterarModoEnvioAgendamento(m.fazA.id, ag.id, "real", null);
     const application_name = `saa204-${randomBytes(6).toString("hex")}`;
     const poolCruzado = new pg.Pool({ connectionString: PG_URL, application_name });
-    const cruzado = new PostgresGovernanceStore({ pool: poolCruzado, vaultKey: KEY_HEX });
+    const cruzado = new PostgresGovernanceStore({ pool: poolCruzado, vaultKey: KEY_HEX, cadastroInicial: true });
     const trava = await pool.connect();
     try {
       // Com a linha travada, ninguém grava: cada chamada decide o que puder decidir e para na escrita.
