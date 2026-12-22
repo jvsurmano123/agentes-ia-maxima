@@ -43,6 +43,29 @@ Chaves, endpoints e modelos de IA são configurados no Admin, em **Ferramentas &
 3. Se houver migration nova no `governance-db`, rode `pnpm db:migrate` contra o banco de produção antes de publicar a API.
 4. Se algum id de agente mudou ou saiu do catálogo, confira as rotinas e os POPs das Organizações que apontam para ele.
 5. Ajustes de agente gravados no formato antigo (cópia completa, antes da `0008` e do ADR-0012) precisam ser reduzidos ao que difere da camada de cima. Rode a prévia `pnpm --filter @maxima/mastra-server normalizar-overrides` com o `DATABASE_URL` de produção; conferida a prévia, rode de novo com `--aplicar`. O script audita cada registro (`agente.ajuste_normalizado`) e, rodado de novo, não muda nada.
+6. **Integrações externas:** levante as concessões ativas (REST e MCP) que usam fazenda, Organização ou tenant e preencha o escopo de cada uma, como em [Escopo das integrações](#escopo-das-integrações). Sem ele, a ferramenta responde `ESCOPO_NAO_RESOLVIDO` e nada é enviado.
+7. **Quem atende conversas** tem Papel interno irrestrito (Toda a Organização) de Nível 2 ou mais, ou Carteira de Nível 2 ou mais na Organização atendida ([ADR-0023](adr/0023-autorizacao-por-nivel-no-admin.md)).
+8. **Quem tem Nível 4** na Máxima e nas Carteiras: confira a lista e tire o que não for mais necessário.
+
+### Escopo das integrações
+
+O modelo não vê nem escolhe a fazenda ou a Organização de uma integração. O valor vem de `config` da concessão:
+
+| Campo de `config` | Para que serve |
+| :--- | :--- |
+| `escopoServidor` | valores fixos, com o nome do campo na integração |
+| `usarIdDaOrganizacao` | `true` só quando a integração usa o mesmo id de Organização do Max: preenche `organization_id`, `tenant_id` e afins |
+| `credencialRestrita` | `true` só quando a credencial já enxerga apenas aquela fazenda; sem isso, ferramenta de SQL ou GraphQL livre não roda (`CREDENCIAL_NAO_RESTRITA`) |
+
+Exemplo fictício:
+
+```json
+{ "escopoServidor": { "fazenda_id": "fazenda-exemplo-001" } }
+```
+
+Para levantar, procure campos como `fazenda_id`, `organization_id` ou `tenant`, ferramentas de fazenda que recebem só `id`, e ferramentas de SQL. Uma concessão atende uma fazenda: para várias, crie uma concessão em cada Organização.
+
+A tela de Concessões mantém o `config`, mas ainda não tem campo para o escopo. Um Nível 4 da Máxima preenche pela API: `GET /api/admin/organizacoes/:orgId/concessoes`, acrescente o campo ao `config` devolvido e envie o `config` **inteiro** em `PUT /api/admin/organizacoes/:orgId/concessoes/:concessaoId`, porque ele substitui o anterior.
 
 ## Publicar
 
