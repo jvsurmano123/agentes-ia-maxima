@@ -48,7 +48,6 @@ function criarLiberacao(motor: Motor): LiberacaoStore {
     return caidos;
   }
 
-
   return {
     async abrirPedido(org, novo) {
       validarNovoPedido(novo);

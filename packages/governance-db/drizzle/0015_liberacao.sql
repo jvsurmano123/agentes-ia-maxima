@@ -90,13 +90,15 @@ BEGIN
         OLD.valor_centavos, OLD.valor_situacao, OLD.required_approvers, OLD.min_nivel_aprovador,
         OLD.motivo, OLD.acao_irreversivel, OLD.solicitante_usuario_id, OLD.solicitante_organization_id,
         OLD.auditor_divergiu, OLD.fase, OLD.pedido_anterior_id, OLD.responsaveis, OLD.apresentacao,
-        OLD.lembrete_em, OLD.subida_em, OLD.expira_em)
+        OLD.lembrete_em, OLD.subida_em, OLD.expira_em, OLD.resumo, OLD.parecer_auditor, OLD.origem,
+        OLD.workflow_run_id, OLD.agent_id)
     IS DISTINCT FROM
     ROW(NEW.codigo, NEW.payload_hash, NEW.payload_executor, NEW.ferramenta, NEW.referencia,
         NEW.valor_centavos, NEW.valor_situacao, NEW.required_approvers, NEW.min_nivel_aprovador,
         NEW.motivo, NEW.acao_irreversivel, NEW.solicitante_usuario_id, NEW.solicitante_organization_id,
         NEW.auditor_divergiu, NEW.fase, NEW.pedido_anterior_id, NEW.responsaveis, NEW.apresentacao,
-        NEW.lembrete_em, NEW.subida_em, NEW.expira_em)
+        NEW.lembrete_em, NEW.subida_em, NEW.expira_em, NEW.resumo, NEW.parecer_auditor, NEW.origem,
+        NEW.workflow_run_id, NEW.agent_id)
   ) THEN
     RAISE EXCEPTION 'conteúdo do pedido % é imutável; mudou, nasce outro', OLD.id
       USING ERRCODE = 'check_violation';

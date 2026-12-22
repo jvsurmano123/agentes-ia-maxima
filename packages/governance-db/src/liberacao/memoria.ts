@@ -95,7 +95,10 @@ export function motorMemoria(ctx: ContextoMemoria): Motor {
   }
 
   function aplicar(org: string, e: Efeito): void {
-    if (e.tipo === "configuracao") return ctx.gravarChaveDaFicha(org, "liberacao", e.valor);
+    if (e.tipo === "configuracao") {
+      ctx.gravarChaveDaFicha(org, "liberacao", e.valor);
+      return;
+    }
     const bucket = ctx.escrever(org);
     if (e.tipo === "usuario") {
       const { telefoneVerificadoEm, elegivelEm, ...campos } = e.campos;

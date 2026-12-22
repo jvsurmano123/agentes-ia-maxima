@@ -6,6 +6,7 @@ import { randomBytes, randomInt, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Motor } from "../liberacao/livro.js";
 import type { ConfiguracaoProposta, NovoPedido, Pedido, RefPessoa, Responsavel, ResultadoComando } from "../liberacao/index.js";
 import { runMigrations } from "../migrate.js";
 import { InMemoryGovernanceStore, PostgresGovernanceStore, type GovernanceStore } from "../repository.js";
@@ -16,6 +17,25 @@ vi.mock("node:crypto", async (original) => {
   const real = await original<typeof import("node:crypto")>();
   return { ...real, randomInt: (...args: [number]) => (args[0] === 31 && forcados.shift()) || real.randomInt(...args) };
 });
+
+/** O motor de memória que o store em teste usa: só para forçar no guardado o que a interface não deixa fazer. */
+const motorEmUso = vi.hoisted(() => ({ atual: undefined as Motor | undefined }));
+vi.mock("../liberacao/memoria.js", async (original) => {
+  const real = await original<typeof import("../liberacao/memoria.js")>();
+  return {
+    ...real,
+    motorMemoria: (...args: Parameters<typeof real.motorMemoria>) => {
+      motorEmUso.atual = real.motorMemoria(...args);
+      return motorEmUso.atual;
+    },
+  };
+});
+
+/** Sorteio marcado e o código que sai dele. Novo a cada teste: no Postgres os pedidos ficam de um para o outro. */
+const sorteio = () => {
+  const indices = Array.from({ length: 4 }, () => randomInt(1, 31));
+  return { indices, codigo: indices.map((i) => "23456789ABCDEFGHJKMNPQRSTUVWXYZ"[i]).join("") };
+};
 
 const KEY_HEX = "0f1e2d3c4b5a69788796a5b4c3d2e1f00112233445566778899aabbccddeeff0";
 const INICIO = new Date("2026-12-01T12:00:00.000Z");
@@ -213,22 +233,27 @@ function contrato(nome: string, obter: () => GovernanceStore) {
       });
 
       it("B18: código usado há menos de 30 dias não volta na mesma Organização", async () => {
-        forcados.push(1, 1, 1, 1);
+        const [x, y, z] = [sorteio(), sorteio(), sorteio()];
+        forcados.push(...x.indices);
         const a = await abrir();
-        expect(a.codigo).toBe("3333");
+        expect(a.codigo).toBe(x.codigo);
         await nega(m.dono, a);
-        forcados.push(1, 1, 1, 1, 2, 2, 2, 2);
-        expect((await abrir()).codigo).toBe("4444");
-        avancar(31 * DIA);
-        forcados.push(1, 1, 1, 1);
-        expect((await abrir()).codigo).toBe("3333");
+        forcados.push(...x.indices, ...y.indices);
+        expect((await abrir()).codigo).toBe(y.codigo);
+        avancar(30 * DIA);
+        forcados.push(...x.indices, ...z.indices);
+        expect((await abrir()).codigo).toBe(z.codigo);
+        avancar(12 * HORA);
+        forcados.push(...x.indices);
+        expect((await abrir()).codigo).toBe(x.codigo);
       });
 
       it("L04: código aberto em outra Organização obriga a sortear de novo", async () => {
-        forcados.push(1, 1, 1, 1);
-        await abrir({ responsaveis: [vaga(m.donoDaOutra)], solicitante: null }, m.outraOrg);
-        forcados.push(1, 1, 1, 1, 2, 2, 2, 2);
-        expect((await abrir()).codigo).toBe("4444");
+        const [x, y] = [sorteio(), sorteio()];
+        forcados.push(...x.indices);
+        expect((await abrir({ responsaveis: [vaga(m.donoDaOutra)], solicitante: null }, m.outraOrg)).codigo).toBe(x.codigo);
+        forcados.push(...x.indices, ...y.indices);
+        expect((await abrir()).codigo).toBe(y.codigo);
       });
 
       it("recusa Organização inexistente, conteúdo que não é objeto e responsável de nível baixo", async () => {
@@ -775,6 +800,53 @@ it("memória: se a operação falha, nada fica gravado", async () => {
   expect(await store.liberacao.listarPedidos(m.org)).toHaveLength(1);
 });
 
+describe("memória: conteúdo guardado diferente da impressão", () => {
+  const preparar = async () => {
+    relogio = INICIO;
+    forcados.length = 0;
+    const store = new InMemoryGovernanceStore({ vaultKey: KEY_HEX, now });
+    const m = await semear(store);
+    const { pedido } = await store.liberacao.abrirPedido(m.org, {
+      workflowRunId: "r",
+      agentId: "agente",
+      motivo: "acao_irreversivel_hitl",
+      acaoIrreversivel: "pagamento_bancario",
+      resumo: "Pedido de teste",
+      ferramenta: "f",
+      payload: { valor: 10 },
+      campoValor: "valor",
+      auditorDivergiu: false,
+      responsaveis: [],
+      apresentacao: {},
+      solicitante: null,
+      origem: "rotina",
+    });
+    const trocar = () =>
+      motorEmUso.atual!.rodar(m.org, {}, (l) => {
+        l.pedidos.mudar(l.pedidos.obter(pedido.id)!, { payload: { valor: 999 } });
+      });
+    const operador = { organizationId: m.maxima, usuarioId: m.operador.usuarioId };
+    const decidir = () => store.liberacao.decidirPeloAdmin(m.org, { pedidoId: pedido.id, operador, decisao: "aprovada" });
+    return { store, m, pedido, trocar, decidir };
+  };
+
+  it("D05: a decisão derruba o pedido", async () => {
+    const { trocar, decidir } = await preparar();
+    await trocar();
+    expect(await decidir()).toMatchObject({ tipo: "encerrado", pedido: { status: "substituida", motivoEncerramento: "conteudo_mudou" } });
+  });
+
+  it("D05: já liberado, não executa", async () => {
+    const { store, m, pedido, trocar, decidir } = await preparar();
+    expect(await decidir()).toMatchObject({ tipo: "liberado" });
+    await trocar();
+    expect(await store.liberacao.reservarExecucao(m.org, pedido.id, new Date(relogio.getTime() + MIN))).toMatchObject({
+      tipo: "encerrada",
+      execucao: { situacao: "falhou", resultado: "conteudo_nao_confere" },
+    });
+  });
+});
+
 it("L02: a 0015 não apaga nem reescreve dados e não dá DELETE ao runtime", () => {
   const sql = readFileSync(new URL("../../drizzle/0015_liberacao.sql", import.meta.url), "utf8").replace(/--.*$/gm, "");
   expect(sql).not.toMatch(/DROP (TABLE|COLUMN|POLICY|TRIGGER)|TRUNCATE|DELETE FROM|^\s*UPDATE |RENAME|ALTER COLUMN|SECURITY DEFINER/im);
@@ -919,11 +991,41 @@ describe.skipIf(!PG_URL)("Postgres real", () => {
       expect(rs[0]!.pedido.id).toBe(rs[1]!.pedido.id);
     });
 
-    it("C11: desativar espera a decisão em curso ou a impede; nunca decide depois de desativado", async () => {
+    it("C11: SIM durante uma desativação ainda não gravada espera por ela e não decide", async () => {
       const p = (await a.liberacao.abrirPedido(m.org, novo({ payload: { valor: 10 } }))).pedido;
       await a.liberacao.registrarLibera(cmd(m.dono, p.codigo));
-      await b.updateUsuario(m.org, m.dono.usuarioId, { ativo: false });
-      expect(await a.liberacao.confirmarSim(cmd(m.dono, p.codigo))).toMatchObject({ tipo: "nao_encontrado" });
+      const c = await pool.connect();
+      try {
+        await c.query("begin");
+        await c.query("update public.usuarios set ativo = false where id = $1", [m.dono.usuarioId]);
+        const decisao = a.liberacao.confirmarSim(cmd(m.dono, p.codigo));
+        expect(await Promise.race([decisao, new Promise((r) => setTimeout(() => r("esperando"), 300))])).toBe("esperando");
+        await c.query("commit");
+        expect(await decisao).toMatchObject({ tipo: "nao_encontrado" });
+      } finally {
+        await c.query("rollback");
+        c.release();
+      }
+      expect((await a.liberacao.obterPedido(m.org, p.id))!.pedido.status).toBe("aberta");
+    });
+
+    it("D05: conteúdo mudado por fora do sistema não é liberado nem executado", async () => {
+      const p = (await a.liberacao.abrirPedido(m.org, novo({ payload: { valor: 10 } }))).pedido;
+      const q = (await a.liberacao.abrirPedido(m.org, novo({ payload: { valor: 11 } }))).pedido;
+      for (const x of [p, q]) await a.liberacao.registrarLibera(cmd(m.dono, x.codigo));
+      expect(await a.liberacao.confirmarSim(cmd(m.dono, q.codigo))).toMatchObject({ tipo: "liberado" });
+      const c = await pool.connect();
+      try {
+        // Só um superusuário consegue: desliga a trigger nesta transação.
+        await c.query("begin");
+        await c.query("set local session_replication_role = replica");
+        await c.query("update public.telas_vermelhas set payload_executor = '{\"valor\": 999}' where id = any($1)", [[p.id, q.id]]);
+        await c.query("commit");
+      } finally {
+        c.release();
+      }
+      expect(await a.liberacao.confirmarSim(cmd(m.dono, p.codigo))).toMatchObject({ tipo: "encerrado", pedido: { status: "substituida" } });
+      expect(await a.liberacao.reservarExecucao(m.org, q.id, lease())).toMatchObject({ tipo: "encerrada", execucao: { resultado: "conteudo_nao_confere" } });
     });
 
     it("L01: RLS forçada, sem DELETE, e outra Organização não lê nem grava nas tabelas novas", async () => {
@@ -1021,6 +1123,7 @@ describe.skipIf(!PG_URL)("Postgres real", () => {
       ["valor_centavos", "1"],
       ["required_approvers", "1"],
       ["responsaveis", "'[]'::jsonb"],
+      ["resumo", "'Outro resumo'"],
       ["expira_em", "now() + interval '9 days'"],
     ])("L05: %s não muda nem com o pedido aberto", async (coluna, valor) => {
       await expect(pool.query(`update public.telas_vermelhas set ${coluna} = ${valor} where id = $1`, [pedido.id])).rejects.toMatchObject({
