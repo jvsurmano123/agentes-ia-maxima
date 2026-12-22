@@ -473,7 +473,8 @@ export function AgentInspector({ agentId, escopo = "organizacao" }: { agentId: s
                         </Link>
                         .
                       </>
-                    )}
+                    )}{" "}
+                    Aprovar um pedido antigo de ativação só registra a decisão: para ativar, mude o Status.
                   </span>
                 ) : null}
               </div>

@@ -1,6 +1,7 @@
 /** Operações do Pedido de Liberação sobre um livro carregado. Síncronas: ler, decidir e gravar de uma vez. */
 import { createHash, randomUUID } from "node:crypto";
 import { mascararContato, mascararTexto } from "@maxima/shared-types";
+import { mesmoEmail } from "../cadastro.js";
 import { GovernanceError, assertTexto, assertUuid, isUuid } from "../rules.js";
 import type { Livro } from "./livro.js";
 import {
@@ -656,8 +657,12 @@ export function confirmarMudanca(l: Livro, mudancaId: string, operador: RefPesso
   if (m.propostaPor === operador.usuarioId) {
     throw new GovernanceError("APROVADOR_DUPLICADO", "Quem propôs não confirma: exige outro operador.");
   }
-  if (!ehOperadorPleno(l.pessoa({ organizationId: operador.organizationId, usuarioId: m.propostaPor }))) {
+  const quemPropos = l.pessoa({ organizationId: operador.organizationId, usuarioId: m.propostaPor });
+  if (!ehOperadorPleno(quemPropos)) {
     throw new GovernanceError("CONFLITO", "Quem propôs não é mais operador de Nível 4. Cancele e proponha de novo.");
+  }
+  if (mesmoEmail(quemPropos?.email, l.pessoa(operador)?.email)) {
+    throw new GovernanceError("APROVADOR_DUPLICADO", "Os dois cadastros têm o mesmo e-mail: exige outra pessoa.");
   }
   const confirmada = { confirmadaPor: operador.usuarioId, confirmadaEm: l.agora };
 
