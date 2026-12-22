@@ -48,8 +48,28 @@ export function loadEnvFiles(
   return out;
 }
 
+/** O erro do banco repete a consulta, os parâmetros e os valores gravados: fica só o que identifica a falha. */
+function semDadosDoBanco(message: string): string {
+  return message
+    .replace(/Failed query:[\s\S]*/, "Falha na consulta ao banco.")
+    .replace(/(invalid input (?:syntax|value) for [^:]+: )[\s\S]*/i, "$1***")
+    .replace(/(Failing row contains )[\s\S]*/i, "$1***")
+    .replace(/(Key \([^)]*\)=)\(((?=[^)]*\p{L})[^)]*)\)/giu, "$1(***)");
+}
+
+/** Texto de um erro para log e auditoria: sem segredo, contato nem dado gravado; do banco, sobra o código. */
+export function textoDoErro(error: unknown): string {
+  const texto = redactSecrets(error instanceof Error ? error.message : String(error));
+  for (let e: unknown = error, i = 0; e instanceof Error && i < 5; e = e.cause, i += 1) {
+    const codigo = (e as { code?: unknown }).code;
+    if (typeof codigo === "string" && /^(?=.*\d)[0-9A-Z]{5}$/.test(codigo)) return `${texto} [SQLSTATE ${codigo}]`;
+  }
+  return texto;
+}
+
 /** Tira de uma mensagem de erro as credenciais e os contatos do WhatsApp (nunca logar nenhum dos dois). */
 export function redactSecrets(message: string): string {
+  message = semDadosDoBanco(message);
   // Credenciais primeiro: a máscara de dígitos partiria uma chave no meio.
   return mascararTexto(
     message
