@@ -40,7 +40,7 @@ A primeira que decide encerra:
 1. pedido válido, com origem conhecida e operador identificado quando for manual;
 2. mesma chave já decidida: não sai de novo, mesmo com duas instâncias;
 3. destino cadastrado e ativo, com o Nível que o conteúdo exige;
-4. **dado sensível ou de liberação nunca vai a grupo**, em nenhuma classe ou tipo de destino; chat de formato desconhecido conta como grupo;
+4. **dado sensível ou de liberação nunca vai a grupo**, em nenhuma classe ou tipo de destino. O texto é conferido pelo formato (documento, cartão, telefone, conta, chave Pix, e-mail, senha com valor), para peso e valor não contarem; chat de formato desconhecido conta como grupo;
 5. preferência da pessoa;
 6. horário;
 7. freio contra defeito: mais de 10 mensagens em 1 hora da mesma origem ao mesmo destino. Não vale para liberação nem operador. Na fila, a prioridade segue a ordem da tabela do §2.
@@ -62,7 +62,9 @@ Recusa certa é tentada até 3 vezes, com 5 minutos entre elas, dentro da valida
 
 ### 5. Adiadas
 
-Mensagem fora do horário espera a abertura, por padrão às 7h, e passa por todas as checagens de novo. As do mesmo destino saem juntas: até 3 assuntos, do maior valor em reais ao menor, e "e mais N". Quem pediu "só à tarde" recebe a partir das 12h. Expira em 7 dias. Liberação e lembretes dela não entram nessa fila: o relógio refaz o aviso com o pedido como estiver.
+Mensagem fora do horário espera a abertura, por padrão às 7h, e passa por todas as checagens de novo. As do mesmo destino saem juntas: o texto inteiro de até 3, do maior valor em reais ao menor, ou menos, se passarem do limite do WhatsApp. As demais seguem adiadas e saem no ciclo seguinte; a mensagem termina com "E mais N, que mando em seguida.". Com anexo, sai sozinha. Se uma das juntas deixar de valer, só ela é retirada.
+
+Quem pediu "só à tarde" recebe das 12h ao fechamento; se a Organização fecha antes das 13h, vale a última hora do horário, e a confirmação diz qual. Se o horário fechar enquanto a mensagem espera o ritmo do número, ela volta a esperar. Expira em 7 dias, contados do primeiro adiamento. Liberação e lembretes dela não entram nessa fila: o relógio refaz o aviso com o pedido como estiver.
 
 ### 6. Preferências e volume
 
@@ -75,10 +77,10 @@ O Admin mostra quem parou e quem recebeu 5 ou mais mensagens em 7 dias sem respo
 Cada Organização nasce em `registrar`; só Nível 4 da Máxima muda para `aplicar`, no Admin.
 
 - **Cobrança, follow-up e rotina** só saem com `aplicar` e `MAXIMA_ROTINAS_MODO=real` (ADR-0024). Antes disso, a decisão é só registrada.
-- **`aviso_sistema`** sai nos dois modos; em `registrar`, horário, freio, Nível e "só à tarde" são só medidos.
+- **`aviso_sistema`** sai nos dois modos; em `registrar`, horário da Organização, freio e Nível são só medidos.
 - **Liberação** não depende do modo: quem a liga é a chave do ADR-0019.
 
-Destino, dado sensível, parar, pausar e fuso valem sempre.
+Destino, dado sensível, parar, pausar, "só à tarde" e fuso valem sempre.
 
 ### 8. Fora da porta
 

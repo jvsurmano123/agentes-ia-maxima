@@ -28,7 +28,7 @@ export const PedidoDeEnvioSchema = z
     conteudo: z.strictObject({
       texto: naoVazio.max(LIMITE_TEXTO_CANAL),
       mediaUrl: UrlDeMidiaPublicaSchema.optional(),
-      /** Uma linha para quando várias adiadas saem juntas. */
+      /** Uma linha com o tema da mensagem. */
       assunto: naoVazio.max(160).optional(),
       /** Só na classe `liberacao`: vai em bytes e nunca é gravado. */
       documento: DocumentoDeSaidaSchema.optional(),
@@ -63,6 +63,12 @@ export type DecisaoDoPorteiro =
 /** Janela de envio em minutos do dia, no fuso da Organização: abre em `abre`, fecha em `fecha`. */
 export type HorarioPermitido = { abre: number; fecha: number; fuso: string };
 export const HORARIO_PADRAO: HorarioPermitido = { abre: 7 * 60, fecha: 19 * 60, fuso: "America/Sao_Paulo" };
+
+/** Janela de quem pediu "só à tarde": das 12h ao fechamento, ou a última hora se a fazenda fecha antes das 13h. */
+export const janelaDaTarde = (horario: HorarioPermitido): HorarioPermitido => ({
+  ...horario,
+  abre: Math.max(horario.abre, Math.min(12 * 60, horario.fecha - 60)),
+});
 
 /** Tudo que a decisão precisa saber, já carregado por quem chama. */
 export interface ContextoDeEnvio {

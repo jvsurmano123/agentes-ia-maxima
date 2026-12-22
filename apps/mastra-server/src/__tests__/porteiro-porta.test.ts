@@ -132,6 +132,22 @@ emCadaStore("porta de envio", (novoAmbiente) => {
       expect(await f.porta.enviar(aviso({ destino: { tipo: "pessoa", usuarioId: randomUUID() } }))).toMatchObject({ motivo: "destino_invalido" });
     });
 
+    it("em registrar, só à tarde e pausar valem no aviso, e o adiado sai na hora", async () => {
+      const MANHA = new Date("2026-12-21T12:00:00Z");
+      f.relogio.agora = MANHA;
+      await f.store.envios.aplicarPreferencia(f.org.id, f.ana.id, "so_tarde", MANHA);
+      expect(await f.porta.enviar(aviso())).toMatchObject({ tipo: "adiado", motivo: "preferencia_pessoa", ate: MEIO_DIA });
+      expect((await f.porta.enviar(liberacao())).tipo).toBe("enviado");
+      expect((await f.porta.enviarComoOperador(f.credencial(), manual())).tipo).toBe("enviado");
+      f.relogio.agora = MEIO_DIA;
+      expect(await f.porta.sairAdiadas(f.org.id, sempre)).toMatchObject({ enviadas: 1 });
+      expect((await f.porta.enviar(aviso())).tipo).toBe("enviado");
+      f.relogio.agora = NOITE;
+      expect(await f.porta.enviar(aviso())).toMatchObject({ tipo: "adiado", ate: new Date("2026-12-22T15:00:00Z") });
+      await f.store.envios.aplicarPreferencia(f.org.id, f.ana.id, "pausar", NOITE);
+      expect(await f.porta.enviar(aviso())).toMatchObject({ tipo: "bloqueado", motivo: "pessoa_pausou" });
+    });
+
     it("operador e liberação saem em qualquer modo e horário, mesmo para quem parou", async () => {
       f.relogio.agora = NOITE;
       await f.store.envios.aplicarPreferencia(f.org.id, f.ana.id, "parar", MEIO_DIA);
@@ -272,6 +288,24 @@ emCadaStore("porta de envio", (novoAmbiente) => {
       expect([f.enviadas(), f.historico]).toEqual([[], []]);
       expect((await f.linhas())[0]).toMatchObject({ entrega: "cancelada", motivo });
       expect(await f.porta.enviar(pedido)).toMatchObject({ tipo: "duplicado", entrega: "cancelada" });
+    });
+
+    it("o horário fecha na espera: volta para a fila e sai às 7h, uma vez", async () => {
+      await f.aplicar();
+      f.relogio.agora = new Date("2026-12-21T21:59:00Z");
+      const porta = comEspera(async () => void (f.relogio.agora = new Date("2026-12-21T22:00:30Z")));
+      const pedidos = [f.pedido({ classe: "cobranca", origem: "cobranca:1" }), liberacao({ classe: "liberacao_relogio" })];
+      const abre = new Date("2026-12-22T10:00:00Z");
+      for (const pedido of pedidos) {
+        f.relogio.agora = new Date("2026-12-21T21:59:00Z");
+        expect(await porta.enviar(pedido)).toMatchObject({ tipo: "adiado", motivo: "fora_do_horario", ate: abre });
+      }
+      expect(f.enviadas()).toEqual([]);
+      f.relogio.agora = abre;
+      expect(await f.porta.sairAdiadas(f.org.id, sempre)).toMatchObject({ enviadas: 1 });
+      // O lembrete da liberação é refeito por quem o mandou, com a mesma chave.
+      expect((await f.porta.enviar(pedidos[1]!)).tipo).toBe("enviado");
+      expect(f.enviadas().map((m) => m.text)).toEqual(["Bom dia", "Bom dia"]);
     });
 
     it("quem para durante a espera deixa de ser marcado, e o grupo recebe", async () => {

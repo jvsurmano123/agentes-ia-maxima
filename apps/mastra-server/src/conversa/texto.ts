@@ -1,7 +1,7 @@
 /** Leitura e escrita de texto comuns às conversas sem modelo. Tudo puro: relógio e fuso vêm de quem chama. */
 
 /** Caractere que não aparece para a pessoa (largura zero, controle, preenchimento). */
-const INVISIVEL = /[\p{Default_Ignorable_Code_Point}\u2800]|(?![\t\n\r])\p{Cc}/gu;
+export const INVISIVEL = /[\p{Default_Ignorable_Code_Point}\u2800]|(?![\t\n\r])\p{Cc}/gu;
 /** Fica no lugar de letra de outro alfabeto, para reconhecer um comando disfarçado sem aceitá-lo. */
 export const CORINGA = "\uFFFD";
 

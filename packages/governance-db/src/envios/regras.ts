@@ -39,6 +39,9 @@ const MENSAGENS_PARA_SILENCIO = 5;
 const ehLiberacao = (classe: ClasseEnvio) => classe === "liberacao" || classe === "liberacao_relogio";
 /** A cobrança é refeita pela próxima execução da rotina; o operador vê o erro e decide. */
 const REPETEM: readonly ClasseEnvio[] = ["aviso_sistema", "follow_up", "rotina"];
+/** Só saem com a Organização em `aplicar`. */
+export const CLASSES_QUE_DEPENDEM_DO_MODO: readonly ClasseEnvio[] = ["cobranca", "follow_up", "rotina"];
+export const podeSairNoModo = (classe: ClasseEnvio, modo: ConfiguracaoEnvio["modo"]) => modo === "aplicar" || !CLASSES_QUE_DEPENDEM_DO_MODO.includes(classe);
 const prioridade = (classe: ClasseEnvio) => CLASSES_ENVIO.indexOf(classe);
 
 /** Linha da tabela, com o texto. É a mesma forma nos dois repositórios. */
@@ -340,6 +343,19 @@ export function mudancaAoConcluir(linha: LinhaDeEnvio, resultado: ResultadoDaEnt
       return chamouOCanal || entrega === "pendente" ? falhar(linha, agora) : null;
     case "cancelada":
       return chamouOCanal || entrega === "pendente" ? { ...FIM, entrega: "cancelada", motivo: resultado.motivo } : null;
+    case "adiada":
+      if (entrega !== "enviando") return null;
+      return {
+        ...FIM,
+        entrega: null,
+        tentativas: 0,
+        decisao: "adiar",
+        motivo: resultado.motivo,
+        decididoEm: agora,
+        adiadoDesde: linha.adiadoDesde ?? agora,
+        adiadoAte: resultado.ate,
+        conteudo: ehLiberacao(linha.classe) ? null : resultado.conteudo,
+      };
   }
 }
 
@@ -383,6 +399,15 @@ export const porValor = (a: EnvioRecord, b: EnvioRecord): number => {
 export const porFila = (a: EnvioRecord, b: EnvioRecord): number =>
   prioridade(a.classe) - prioridade(b.classe) || a.criadoEm.getTime() - b.criadoEm.getTime() || (a.id < b.id ? -1 : 1);
 
+/** Com anexo, ou já conjunta e adiada de novo. */
+export const saiSozinha = ({ mediaUrl, partes }: ConteudoDoEnvio): boolean => mediaUrl !== undefined || partes !== undefined;
+
+export const mudancaAoTirar = (motivo: string, agora: Date): MudancaDeEnvio => ({ ...bloquear(motivo, agora), agrupadaEm: null });
+export function semAsTiradas({ referencia }: LinhaDeEnvio, tiradas: readonly string[]): MudancaDeEnvio {
+  const envios = Array.isArray(referencia?.envios) ? referencia.envios : [];
+  return { referencia: { ...referencia, envios: envios.filter((id) => !tiradas.includes(id as string)) } };
+}
+
 export interface PlanoDeSaida {
   mudancas: { linha: LinhaDeEnvio; mudanca: MudancaDeEnvio }[];
   conjunto: LinhaDeEnvio | null;
@@ -396,7 +421,7 @@ export function planejarSaida(entrada: {
   valeAte: Date;
   estadoDe: (linha: EnvioRecord) => Omit<EstadoDoEnvio, "registroAnterior">;
   reavaliar: (envio: EnvioComConteudo, estado: EstadoDoEnvio) => DecisaoDeEnvio;
-  montar: (envios: EnvioComConteudo[]) => ConteudoDoEnvio;
+  montar: (envios: EnvioComConteudo[]) => { quantas: number; conteudo: ConteudoDoEnvio };
 }): PlanoDeSaida {
   const { agora, valeAte, estadoDe, reavaliar, montar } = entrada;
   const mudancas: PlanoDeSaida["mudancas"] = [];
@@ -415,16 +440,18 @@ export function planejarSaida(entrada: {
   const primeira = prontas[0];
   if (!primeira) return { mudancas, conjunto: null, saida: null };
 
-  const juntas = primeira.conteudo.mediaUrl ? [primeira] : prontas.filter((p) => !p.conteudo.mediaUrl);
+  const candidatas = saiSozinha(primeira.conteudo) ? [primeira] : prontas.filter((p) => !saiSozinha(p.conteudo));
+  const montagem = candidatas.length > 1 ? montar(structuredClone(candidatas)) : null;
+  const juntas = candidatas.slice(0, montagem?.quantas ?? 1);
   const { modo } = estadoDe(primeira).configuracao;
-  if (juntas.length === 1) {
+  if (!montagem || juntas.length === 1) {
     const mudanca = mudancaDaAdiada(primeira, { tipo: "enviar" }, modo, agora, valeAte);
     mudancas.push({ linha: primeira, mudanca });
     const envio = semConteudo({ ...primeira, ...mudanca });
     return { mudancas, conjunto: null, saida: { envio, conteudo: primeira.conteudo, filhas: [envio] } };
   }
 
-  const conteudo = montar(structuredClone(juntas));
+  const { conteudo } = montagem;
   const id = randomUUID();
   const conjunto: LinhaDeEnvio = {
     ...primeira,
@@ -498,8 +525,8 @@ export function mudancaAoParar(linha: LinhaDeEnvio, agora: Date): MudancaDeEnvio
   return null;
 }
 
-/** A adiada que caiu é decisão nova; a repetição que caiu é fim da entrega. */
-export const auditDaParada = (linha: EnvioRecord) => (linha.entrega ? auditDaEntrega(linha) : auditDaDecisao(linha, linha.decisao));
+/** Sem entrega, a mudança foi de decisão (caiu, ou voltou a esperar); com ela, é fim da entrega. */
+export const auditDaMudanca = (linha: EnvioRecord) => (linha.entrega ? auditDaEntrega(linha) : auditDaDecisao(linha, linha.decisao));
 
 // ---------------------------------------------------------------------------
 // Volume
