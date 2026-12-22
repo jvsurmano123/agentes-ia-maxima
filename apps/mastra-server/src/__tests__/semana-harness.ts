@@ -120,7 +120,7 @@ function responder(chamada: ScriptedCall): ScriptedReply {
   const alvo = /Diretor de Nível 1 "/.test(system) ? rota?.[2] : system.includes("Você é o `orquestrador`") ? rota?.[1] : undefined;
   if (ultima?.toolName === "propor_aviso") {
     const { previa, mensagem } = ultima.output as { previa?: string; mensagem?: string };
-    return { text: previa ?? mensagem ?? "" };
+    return { text: (lastUserText.includes("resumindo") ? previa?.replace("14h", "15h") : previa) ?? mensagem ?? "" };
   }
   if (ultima) return { text: texto(ultima.output) };
   const aviso = /avisa [oa] (.+?) que (.+)/i.exec(lastUserText);

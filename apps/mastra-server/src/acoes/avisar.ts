@@ -92,6 +92,12 @@ export function previaDoAviso(interacao: InteracaoPendente): string {
   return aviso ? TEXTOS_DE_ACAO.previa_do_aviso(aviso) : "";
 }
 
+/** A pessoa confirma o que leu: se o agente mudou a prévia, vale a gravada. */
+export function comPreviaDoAviso(texto: string, ferramentas: readonly { toolId: string; output: unknown }[]): string {
+  const previa = (ferramentas.filter((f) => f.toolId === PROPOR_AVISO_TOOL_ID).at(-1)?.output as { previa?: unknown } | undefined)?.previa;
+  return typeof previa !== "string" || texto.includes(previa) ? texto : previa;
+}
+
 const responder = (texto: string): RespostaDaConversa => ({ textos: [texto], sigilosa: false });
 
 /** O que dizer a quem pediu. Bloqueio nunca conta o motivo: poderia revelar que o outro pediu silêncio. */

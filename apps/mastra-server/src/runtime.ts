@@ -115,7 +115,7 @@ import {
 } from "./scheduler/cron-dispatcher.js";
 import { duvidaPeloAuditor } from "./acoes/duvida.js";
 import { guardaDeProvasDe, type GuardaDeProvas } from "./acoes/guarda.js";
-import { MAXIMA_MENSAGEM_KEY, type MensagemEmAtendimento } from "./acoes/avisar.js";
+import { comPreviaDoAviso, MAXIMA_MENSAGEM_KEY, type MensagemEmAtendimento } from "./acoes/avisar.js";
 import type { DuvidaDoModelo } from "./acoes/prova.js";
 import type { EntradaDaConversa, RespostaDaConversa } from "./conversa/contrato.js";
 import { criarOperacao, pessoaDaConversa, type ConversaLigada } from "./operacao.js";
@@ -2339,7 +2339,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
       }
       return finish({
         status: "respondido",
-        resposta: safe.text || "Não consegui concluir a demanda agora. Pode reformular?",
+        resposta: comPreviaDoAviso(safe.text, runState.toolLog) || "Não consegui concluir a demanda agora. Pode reformular?",
         organizationId: ctx.organizationId,
         effectiveOrganizationId: effOrg,
         routing,

@@ -47,6 +47,14 @@ emCadaStore(
       expect(envio).toMatchObject({ classe: "aviso_sistema", referencia: { deUsuarioId: s.escritorio.id } });
     });
 
+    it("agente que muda a prévia não muda o que a pessoa lê e confirma", async () => {
+      as("2027-03-02", "09:00");
+      const [previa] = await s.diz(s.escritorio, "avisa o Bento que resumindo, chega às 14h");
+      await s.diz(s.escritorio, "1");
+      const mostrado = /"([\s\S]*)"/.exec(previa!.texto)![1];
+      expect(para(s.vaqueiro)[0]!.texto).toBe(`Marta Reis pediu para te avisar:\n${mostrado}`);
+    });
+
     it("confirmar mudando o texto não envia; o pedido novo tem outra prévia, e só ela sai", async () => {
       as("2027-03-02", "09:00");
       await s.diz(s.escritorio, "avisa o Bento que o caminhão chega às 14h");
