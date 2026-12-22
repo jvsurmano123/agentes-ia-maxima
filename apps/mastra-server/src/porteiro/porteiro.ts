@@ -2,13 +2,14 @@
 import { isUuid } from "@maxima/governance-db";
 import { mascararTexto } from "@maxima/shared-types";
 import { repetirRecusadas, sairAdiadas } from "./adiadas.js";
-import { lerFuso, marcarPessoas, pediuSilencio, resolverDestino } from "./contexto.js";
+import { lerFuso, marcarPessoas, RE_MARCA, pediuSilencio, resolverDestino } from "./contexto.js";
 import { HORARIO_PADRAO, PedidoDeEnvioSchema, type PedidoDeEnvio } from "./contrato.js";
 import { operadorDaCredencial } from "./credencial.js";
 import { entregar, type DepsDoPorteiro } from "./entrega.js";
 import { darParecer, origemConhecida } from "./modo.js";
 import type { Ganchos, Porteiro, ResultadoDoPorteiro } from "./porta.js";
 import { valeAtePadrao } from "./prazo.js";
+import { temDadoSensivel } from "./sensivel.js";
 
 export type { DepsDoPorteiro, MensagemEntregue } from "./entrega.js";
 
@@ -32,7 +33,8 @@ export function criarPorteiro(deps: DepsDoPorteiro): Porteiro {
   async function processar(recebido: PedidoDeEnvio, operadorId: string | null, ganchos?: Ganchos): Promise<ResultadoDoPorteiro> {
     const lido = PedidoDeEnvioSchema.safeParse(recebido);
     if (!lido.success) return recusar(recebido, "conteudo_invalido");
-    const pedido = lido.data;
+    // Quem chama pode marcar, nunca desmarcar: a porta confere o texto de novo.
+    const pedido = { ...lido.data, sensivel: lido.data.sensivel || temDadoSensivel(lido.data.conteudo.texto.replace(RE_MARCA, "(pessoa)")) };
     if ((pedido.classe === "operador_manual") !== (operadorId !== null)) return recusar(pedido, "operador_nao_identificado");
     if (!origemConhecida(pedido.classe, pedido.origem)) return recusar(pedido, "origem_invalida");
     const org = await store.getOrganizacao(pedido.organizationId);

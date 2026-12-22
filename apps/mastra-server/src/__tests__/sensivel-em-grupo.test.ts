@@ -14,6 +14,8 @@ import { criarPlano } from "../metodologia/index.js";
 import { createScriptedModel } from "../models/scripted-model.js";
 import { createMaximaRuntime } from "../runtime.js";
 import { FOLLOW_UP_WORKFLOW_ID } from "../scheduler/cron-dispatcher.js";
+import { temDadoSensivel } from "../porteiro/sensivel.js";
+import { respostaSensivelNoGrupo } from "../whatsapp/grupos.js";
 import { criarOperador } from "./autorizacao-harness.js";
 
 const GRUPO = "120363000000000257@g.us";
@@ -45,17 +47,19 @@ async function montar() {
   let doModelo = COMUM;
   const modelo = createScriptedModel({ modelId: "anthropic/claude-scripted", respond: () => ({ text: doModelo }) });
   const driver = new InMemoryChannelDriver({ sessions: { [SESSAO]: "internal" } });
+  const fila = new InMemoryMessageQueue();
   const runtime = await createMaximaRuntime({
     config: createTestConfig({ cronTickMs: 0, rotinasModo: "real" }),
     store,
     now,
     modelResolver: { resolve: () => modelo.model, describe: () => ({ modelId: "anthropic/claude-scripted", family: "anthropic" }) },
     toolRegistry: new ToolRegistry(),
-    channel: { driver, queue: new InMemoryMessageQueue() },
+    channel: { driver, queue: fila },
     enableMemory: false,
     enableObservability: false,
     env: {},
   });
+  await runtime.start();
   const app = createApp(runtime, { now });
   const pedir = async (metodo: string, caminho: string, corpo?: unknown) => {
     const res = await app.request(`/api/admin/organizacoes/${org}${caminho}`, {
@@ -67,7 +71,7 @@ async function montar() {
   };
   const criarRotina = async (payload = {}) => (await pedir("POST", "/agendamentos", { agentId: AGENTE, cronExpr: "0 9 * * *", payload })).corpo as unknown as AgendamentoResponse;
   return {
-    runtime, store, org, interna, grupo, pessoa, operador, pedir, criarRotina,
+    runtime, fila, store, org, interna, grupo, pessoa, operador, pedir, criarRotina,
     escrever: (texto: string) => void (doModelo = texto),
     noGrupo: () => driver.getSentMessages().filter((m) => m.chatId === GRUPO).map((m) => m.text),
     noPrivado: () => driver.getSentMessages().filter((m) => m.chatId.startsWith(TELEFONE)).map((m) => m.text),
@@ -138,6 +142,39 @@ describe("conteúdo sensível em grupo", () => {
     });
   });
 
+  describe("resposta do Max", () => {
+    const perguntar = async (senderPhone = TELEFONE) => {
+      await t.runtime.handleInboundMessage(
+        {
+          messageId: `m-${senderPhone}`, sessionId: SESSAO, riskProfile: "internal", chatId: GRUPO, isGroup: true, senderPhone,
+          text: "Max, como está a rotina de campo hoje?", mentionsBot: true, isReplyToBot: false, timestamp: now().toISOString(),
+        },
+        { deliver: true },
+      );
+      await t.fila.flush();
+    };
+    it("texto comum chega ao grupo", async () => {
+      await perguntar();
+      expect(t.noGrupo()).toEqual([expect.stringContaining(COMUM)]);
+      expect(t.noPrivado()).toEqual([]);
+    });
+    it.each(Object.entries(SENSIVEIS))("com %s, vai no privado e o grupo só recebe o aviso", async (_tipo, texto) => {
+      t.escrever(texto);
+      await perguntar();
+      expect(t.noGrupo()).toEqual([respostaSensivelNoGrupo(true)]);
+      expect(t.noPrivado()).toEqual([expect.stringContaining(texto)]);
+      const { conversas } = await t.store.listWhatsappConversas(t.org);
+      const doGrupo = await t.store.getWhatsappConversa(t.org, conversas.find((c) => c.canal === "whatsapp_group")!.id);
+      expect(doGrupo!.mensagens.map((m) => m.texto).join()).not.toContain(texto);
+    });
+    it("de quem não tem cadastro, nada sensível sai", async () => {
+      t.escrever(SENSIVEIS.senha);
+      await perguntar("5500077770000");
+      expect(t.noGrupo()).toEqual([respostaSensivelNoGrupo(false)]);
+      expect(t.noPrivado()).toEqual([]);
+    });
+  });
+
   it.each(["executar", "relógio"])("cobrança (%s) vai ao privado, mesmo com destino de grupo no cadastro da rotina", async (como) => {
     const acao = { oQue: COMUM, quem: { nome: "Ana Exemplo", usuarioId: t.pessoa.id }, quando: "2099-12-17", prioridade: "media" as const };
     await criarPlano(t.store, t.org, { titulo: "Retiro", problema: "Meta não atingida", acoes: [acao] }, { correlationId: "teste", userId: null, agentId: null, nome: "Teste" }, relogio);
@@ -170,4 +207,13 @@ describe("conteúdo sensível em grupo", () => {
     expect(t.noGrupo()).toEqual([]);
     expect(await porteiro.enviar(pedido(false))).toMatchObject({ tipo: "enviado" });
   });
+});
+
+it("data, peso, valor e menção não parecem dado sensível; documento, telefone e conta, sim", () => {
+  for (const t of ["Pesagem de 22/12/2026: 1500 kg", "Entre 01/12/2026 31/12/2026", "Conta de 10/12 vence hoje: R$ 1.240.000,00", "@Bento confere o cocho às 9h", "@5500900000257, falta a nota.", "Lote 12: 450, 380, 510 kg"]) {
+    expect(temDadoSensivel(t), t).toBe(false);
+  }
+  for (const t of ["CPF 123.456.789-09", "Fale no (00) 90000-0257, 55 00 90000-0257", "Conta 12345-6", "Pix 00011122233", "Senha abcd1234"]) {
+    expect(temDadoSensivel(t), t).toBe(true);
+  }
 });

@@ -66,6 +66,12 @@ export function respostaDadoPessoal(nome: string, cadastrado: boolean): string {
     : `${quem}, esse assunto tem dado pessoal e só posso tratar no privado, com quem tem cadastro na plataforma. Peça o seu ao administrador da sua Organização.`;
 }
 
+/** No lugar da resposta que tem dado sensível. */
+export const respostaSensivelNoGrupo = (enviadaNoPrivado: boolean): string =>
+  enviadaNoPrivado
+    ? "Essa resposta tem informação que não pode ficar no grupo. Te mandei no privado."
+    : "Essa resposta tem informação que não pode ficar no grupo. Me chame no privado, com o seu número cadastrado.";
+
 /**
  * Rótulo curto da Área de um Diretor, para nomes de grupo e telas: "Pecuária (produção animal)"
  * vira "Pecuária"; "Administrativo & Financeiro da Fazenda" vira "Administrativo & Financeiro".

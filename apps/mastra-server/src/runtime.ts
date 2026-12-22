@@ -121,6 +121,7 @@ import type { EntradaDaConversa, RespostaDaConversa } from "./conversa/contrato.
 import { criarOperacao, pessoaDaConversa, type ConversaLigada } from "./operacao.js";
 import type { OperacaoDoAdmin } from "./admin/liberacao-routes.js";
 import { credencialDoOperador } from "./porteiro/credencial.js";
+import { temDadoSensivel } from "./porteiro/sensivel.js";
 import { guardaDoBanco } from "./porteiro/recibos.js";
 import { abrirPedidosDasFerramentas } from "./liberacao/abrir.js";
 import type { AvisosDeLiberacao } from "./liberacao/contrato.js";
@@ -170,6 +171,7 @@ import {
   RESPOSTA_DESCONHECIDO_PRIVADO,
   RESPOSTA_SEM_CADASTRO_ACAO,
   respostaDadoPessoal,
+  respostaSensivelNoGrupo,
   respostaForaDoTema,
   rotuloDaArea,
   soChamouOMax,
@@ -1324,7 +1326,19 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
         /** Códigos de pedido na `resposta`: quem recebe lê, o histórico não guarda. */
         codigos?: readonly string[];
       };
-    const finish = async (partial: Partial0): Promise<InboundHandlingResult> => {
+    /** Resposta com dado sensível não vai ao grupo: segue no privado de quem tem cadastro ali. */
+    const semSensivelNoGrupo = async (partial: Partial0): Promise<Partial0> => {
+      const textos = partial.textos ?? [partial.resposta];
+      if (!msg.isGroup || !textos.some(temDadoSensivel)) return partial;
+      guard("dadoSensivelNoGrupo", targetAgentId, "resposta_retida");
+      const pessoa = shouldDeliver ? await store.findUsuarioByTelefone(msg.senderPhone) : null;
+      const cadastrado = pessoa?.ativo === true && pessoa.organizationId === partial.organizationId;
+      const { textos: _textos, ...resto } = partial;
+      const enviada = cadastrado && (await responderNoPrivadoDe(msg, textos, correlationId).catch(() => false));
+      return { ...resto, resposta: respostaSensivelNoGrupo(enviada) };
+    };
+    const finish = async (recebido: Partial0): Promise<InboundHandlingResult> => {
+      const partial = await semSensivelNoGrupo(recebido);
       const kind = (toolId: string) => (deterministicIds.has(toolId) ? ("deterministica" as const) : ("externa" as const));
       const toolLog = xr.toolLog.map((r) => ({
         agentId: r.agentId,
