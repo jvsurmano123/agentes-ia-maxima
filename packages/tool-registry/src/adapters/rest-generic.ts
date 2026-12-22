@@ -1,7 +1,7 @@
 import { createTool } from "@mastra/core/tools";
 import { AcaoIrreversivelTipoSchema, ConcessaoModoSchema } from "@maxima/shared-types";
 import { z } from "zod";
-import { comEscopoDoServidor, ehArgumentoDeTenant, EscopoServidorSchema } from "../escopo-servidor.js";
+import { comEscopoDoServidor, ehArgumentoDeTenant, EscopoDaConcessaoSchema } from "../escopo-servidor.js";
 import { withHitlGuard } from "../hitl.js";
 import {
   emptyBuildResult,
@@ -113,8 +113,7 @@ export const RestGrantConfigSchema = z.object({
   timeoutMs: z.number().int().positive().max(120_000).default(15_000),
   maxResponseChars: z.number().int().positive().max(2_000_000).default(200_000),
   allowInsecureHttp: z.boolean().default(false),
-  /** Fazenda/tenant nesta integração: `{ "fazenda_id": "..." }`. O modelo não vê nem escolhe esses campos. */
-  escopoServidor: EscopoServidorSchema,
+  ...EscopoDaConcessaoSchema.shape,
   operations: z.array(RestOperationSchema).min(1).optional(),
   // Atalho para concessão de operação única (id = toolKey).
   description: z.string().optional(),
@@ -144,6 +143,12 @@ function apelidosDeTenant(path: string): Record<string, string> {
   return Object.fromEntries(
     pares.flatMap(([, recurso = "", nome = ""]) => (ehArgumentoDeTenant(recurso) && !ehArgumentoDeTenant(nome) ? [[nome, `${recurso}_${/^(id|uuid)$/i.test(nome) ? "id" : nome}`]] : [])),
   );
+}
+
+/** O que a operação consulta: o último trecho fixo do caminho (`/fazendas?id=`) ou, sem caminho, o id dela. */
+function recursoDaOperacao(op: RestOperation): string {
+  const ultimo = op.path.split(/[/?]/).filter(Boolean).at(-1) ?? "";
+  return ultimo.startsWith("{") ? "" : `${ultimo} ${/(?:fazendas?|farms?|organizac(?:ao|oes)|organi[sz]ations?|tenants?)$/i.test(op.id) ? op.id : ""}`;
 }
 
 function paramToZod(param: RestParam): z.ZodType {
@@ -440,7 +445,8 @@ export function createRestToolFromGrant(options: RestAdapterOptions): AdapterBui
 
     result.tools[toolId] = comEscopoDoServidor(tool, {
       grant,
-      escopoServidor: config.escopoServidor,
+      escopo: config,
+      recurso: recursoDaOperacao(op),
       apelidos: apelidosDeTenant(op.path),
     });
     result.meta[toolId] = {

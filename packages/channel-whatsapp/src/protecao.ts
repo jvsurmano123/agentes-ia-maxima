@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { exigirUrlDeMidiaPublica, mascararTexto } from "@maxima/shared-types";
+import { ehIpPublico, exigirUrlDeMidiaPublica, MENSAGEM_MIDIA_RECUSADA, mascararTexto } from "@maxima/shared-types";
+import { conferirHost, type LookupLike } from "./enderecos.js";
 
 /**
  * Mascara telefone, conversa e id de mensagem num erro (mensagem, pilha, campos de texto e causa),
@@ -40,13 +41,15 @@ export function exigirImagemPublica(imagem: string): string {
 
 const MAX_REDIRECIONAMENTOS = 3;
 
-/** Baixa uma mídia pública aplicando a mesma regra ao endereço e a cada redirecionamento. */
+/** Baixa uma mídia pública aplicando a mesma regra ao endereço, aos IPs do nome e a cada redirecionamento. */
 export async function baixarMidiaPublica(
   endereco: string,
   fetchImpl: (input: string, init?: RequestInit) => Promise<Response> = (input, init) => fetch(input, init),
+  lookup?: LookupLike,
 ): Promise<Response> {
   let atual = exigirUrlDeMidiaPublica(endereco);
   for (let salto = 0; salto <= MAX_REDIRECIONAMENTOS; salto += 1) {
+    if ((await conferirHost(new URL(atual).hostname, (ip) => !ehIpPublico(ip), lookup)) !== "ok") throw new Error(MENSAGEM_MIDIA_RECUSADA);
     const resposta = await fetchImpl(atual, { redirect: "manual" });
     const destino = resposta.status >= 300 && resposta.status < 400 ? resposta.headers.get("location") : null;
     if (!destino) return resposta;

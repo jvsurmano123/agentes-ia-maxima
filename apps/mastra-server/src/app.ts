@@ -44,6 +44,7 @@ import {
   UpsertSkillRequestSchema,
 } from "@maxima/shared-types";
 import { z, ZodError } from "zod";
+import { redactSecrets } from "./env.js";
 import { registerCentralIaRoutes } from "./admin/central-ia-routes.js";
 import { requireNivel } from "./admin/require-nivel.js";
 import { registerWhatsappRoutes, type WhatsappRoutesOptions } from "./admin/whatsapp-routes.js";
@@ -206,7 +207,7 @@ function gravadorDeTurno(store: GovernanceStore, input: SimulateChatInput, opera
           duracaoMs: Date.now() - inicio,
         });
       } catch (error) {
-        console.error("[playground] falha ao salvar o turno da conversa", conversaId, error);
+        console.error("[playground] falha ao salvar o turno da conversa", conversaId, redactSecrets(error instanceof Error ? error.message : String(error)));
       }
     },
   };

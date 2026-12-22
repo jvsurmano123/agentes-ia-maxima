@@ -214,7 +214,7 @@ describe("Histórico e Observabilidade de Conversas WhatsApp", () => {
   });
 
   it("suporta Human Takeover (pausar agente), resposta manual do operador e exportação JSON/Markdown", async () => {
-    const { app, runtime, org, sentTexts, getLlmCalls, authHeaders } = await setup();
+    const { app, runtime, store, org, sentTexts, getLlmCalls, authHeaders } = await setup();
 
     // Mensagem inicial para criar a conversa
     await runtime.handleInboundMessage({
@@ -282,6 +282,20 @@ describe("Histórico e Observabilidade de Conversas WhatsApp", () => {
     expect(replyRes.status).toBe(201);
     expect(sentTexts).toHaveLength(2);
     expect(sentTexts[1]!.text).toBe("Oi Carlos! Te ligo em 2 minutos.");
+
+    // A auditoria guarda o contato mascarado; a conversa é achada pelo `conversaId`.
+    const teste = await app.request(`/api/admin/organizacoes/${org.id}/sessoes-waha/fazenda-01/testar-envio`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ destino: "5511999992222", texto: "Teste" }),
+    });
+    expect(teste.status).toBe(200);
+    const trilha = await store.listAuditLogs(org.id, { limit: 1000 });
+    const doContato = trilha.filter((l) => /^(mensagem\.|whatsapp\.teste_envio|whatsapp_conversa\.resposta_operador)/.test(l.eventType));
+    expect(new Set(doContato.map((l) => l.eventType.split(".")[0]))).toEqual(new Set(["mensagem", "whatsapp", "whatsapp_conversa"]));
+    for (const l of doContato) expect(l.payload.chatId, l.eventType).toBe(l.eventType === "whatsapp.teste_envio" ? "***2222" : "***1111");
+    expect(JSON.stringify(doContato.map((l) => l.payload))).not.toMatch(/55119999\d{5}/);
+    expect(doContato.find((l) => l.eventType.endsWith("resposta_operador"))?.payload.conversaId).toBe(conversaId);
 
     // Verifica timeline completa: inbound(1), outbound_agente(2), inbound(3), outbound_operador(4)
     const det = (await (

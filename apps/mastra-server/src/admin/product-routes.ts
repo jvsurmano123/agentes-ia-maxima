@@ -55,6 +55,8 @@ import {
   type NivelPermissao,
   type UsuarioComPapeis,
   type UsuarioResponse,
+  mascararContato,
+  mascararIdDeMensagem,
 } from "@maxima/shared-types";
 import { z } from "zod";
 import { redactSecrets } from "../env.js";
@@ -811,7 +813,7 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
       await store.appendAuditLog(orgId, {
         correlationId,
         eventType: "whatsapp.teste_envio",
-        payload: { sessionName, chatId, providerMessageId: sent.providerMessageId, ok: true },
+        payload: { sessionName, chatId: mascararContato(chatId), providerMessageId: mascararIdDeMensagem(sent.providerMessageId), ok: true },
       });
       await store
         .registrarMensagemWhatsapp(orgId, {
@@ -840,7 +842,7 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
         .appendAuditLog(orgId, {
           correlationId,
           eventType: "whatsapp.teste_envio",
-          payload: { sessionName, chatId, ok: false, erro: detalhe },
+          payload: { sessionName, chatId: mascararContato(chatId), ok: false, erro: detalhe },
         })
         .catch(() => undefined);
       return c.json({ error: "GATEWAY_WHATSAPP_ERRO", mensagem: `Falha ao enviar mensagem de teste: ${detalhe}` }, 502);
@@ -952,8 +954,8 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
         payload: {
           conversaId,
           sessionName: conversa.sessionName,
-          chatId: conversa.chatId,
-          providerMessageId: sent.providerMessageId,
+          chatId: mascararContato(conversa.chatId),
+          providerMessageId: mascararIdDeMensagem(sent.providerMessageId),
           ok: true,
         },
       });
@@ -978,7 +980,7 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
         .appendAuditLog(orgId, {
           correlationId,
           eventType: "whatsapp_conversa.resposta_operador",
-          payload: { conversaId, sessionName: conversa.sessionName, chatId: conversa.chatId, ok: false, erro: detalhe },
+          payload: { conversaId, sessionName: conversa.sessionName, chatId: mascararContato(conversa.chatId), ok: false, erro: detalhe },
         })
         .catch(() => undefined);
       return c.json({ error: "GATEWAY_WHATSAPP_ERRO", mensagem: `Falha ao enviar mensagem manual: ${detalhe}` }, 502);

@@ -23,7 +23,7 @@ interface Linha {
   id?: "tela" | "agenteRegistro" | "conexao";
 }
 type Ids = Record<
-  | "orgId" | "outraOrg" | "unidadeId" | "userId" | "usuarioId" | "papelId" | "carteiraId" | "grupoId" | "wahaGroupId" | "sessionName"
+  | "orgId" | "outraOrg" | "unidadeId" | "userId" | "usuarioId" | "papelId" | "carteiraId" | "grupoId" | "wahaGroupId" | "sessionName" | "kitId"
   | "concessaoId" | "conversaId" | "agendamentoId" | "agentId" | "skillName" | "pedidoId" | "funcao" | "tela" | "agenteRegistro" | "conexao",
   string
 >;
@@ -100,6 +100,8 @@ const MATRIZ: readonly Linha[] = [
   { rota: `DELETE ${O}/whatsapp/grupos/:grupoId`, regra: "O4" },
   { rota: `POST ${O}/whatsapp/grupos/:grupoId/membros`, regra: "O2", corpo: () => ({ adicionar: ["5500099999999"] }) },
   { rota: `POST ${O}/whatsapp/kits`, regra: "O2", corpo: () => ({ grupos: [{ nome: "Geral", todasAreas: true, membros: ["5500099999999"] }] }) },
+  // Leitura que age: cada consulta faz o kit criar os próximos grupos no provedor.
+  { rota: `GET ${O}/whatsapp/kits/:kitId`, regra: "O2" },
   {
     rota: `POST ${O}/usuarios/:usuarioId/remover-dos-grupos`,
     regra: "O4",
@@ -140,8 +142,10 @@ const ISENTAS: Readonly<Record<string, string>> = {
 
 const PREFIXO = "/api/admin";
 const VERBOS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+/** `GET` que provoca efeito fora do Admin: entra na matriz como as escritas. */
+const LEITURAS_QUE_AGEM = new Set([`GET ${PREFIXO}${O}/whatsapp/kits/:kitId`]);
 const rotasDeEscrita = (app: Instancia["app"]): string[] =>
-  [...new Set(app.routes.filter((r) => VERBOS.has(r.method) && r.path.startsWith(PREFIXO)).map((r) => `${r.method} ${r.path.slice(PREFIXO.length)}`))].sort();
+  [...new Set(app.routes.filter((r) => (VERBOS.has(r.method) && r.path.startsWith(PREFIXO)) || LEITURAS_QUE_AGEM.has(`${r.method} ${r.path}`)).map((r) => `${r.method} ${r.path.slice(PREFIXO.length)}`))].sort();
 const declaradas = [...MATRIZ.map((l) => l.rota), ...Object.keys(ISENTAS)].sort();
 const semNivel = (app: Instancia["app"]) => rotasDeEscrita(app).filter((r) => !declaradas.includes(r));
 
@@ -221,6 +225,7 @@ describe("Matriz de níveis das escritas do Admin (ADR-0023)", () => {
       carteiraId: (await store.listCarteirasDaOrg(maxima))[0]!.id,
       grupoId: grupo!.id,
       wahaGroupId: grupo!.wahaGroupId,
+      kitId: (await store.criarKitWhatsapp(agua, { solicitadoPor: "Teste", itens: [{ nome: "Kit", areas: [], todasAreas: true, membros: ["5500099999999"], status: "pendente", wahaGroupId: null, grupoId: null, conviteUrl: null, naoAdicionados: [], erro: null }] })).id,
       sessionName: sessao!.sessionName,
       concessaoId: (await store.listConcessoes(agua))[0]!.id,
       conversaId: await conversa(agua, sessao!.sessionName),

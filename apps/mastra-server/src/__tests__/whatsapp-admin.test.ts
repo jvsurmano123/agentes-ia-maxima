@@ -668,6 +668,18 @@ describe("Admin do WhatsApp — kit sugerido", () => {
     expect(h.driver.getGroupOperations().filter((o) => o.op === "create")).toHaveLength(criadosAntes);
   });
 
+  it("quem não pode criar o kit também não o faz andar", async () => {
+    const h = await criarHarness();
+    const parado = await h.store.criarKitWhatsapp(h.fx.agua, { solicitadoPor: "Renan (CLC)", itens: [itemPendente("AC · Geral")] });
+    const negado = await call<{ error: string }>(h, "GET", orgPath(h.fx.agua, `/whatsapp/kits/${parado.id}`), undefined, LOGIN.paula);
+    expect(negado).toMatchObject({ status: 403, body: { error: "NIVEL_INSUFICIENTE" } });
+    expect((await call(h, "GET", "/whatsapp/visao-geral", undefined, LOGIN.paula)).status).toBe(200);
+    expect(h.pendentes()).toBe(0);
+    expect((await call(h, "GET", "/whatsapp/visao-geral", undefined, LOGIN.renan)).status).toBe(200);
+    expect(h.pendentes()).toBe(1);
+    await h.segundoPlano();
+  });
+
   it("kit exige o número conectado", async () => {
     const h = await criarHarness({ status: "STOPPED" });
     const r = await call<{ error: string; mensagem: string }>(h, "POST", orgPath(h.fx.agua, "/whatsapp/kits"), {

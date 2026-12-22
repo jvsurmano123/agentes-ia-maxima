@@ -6,7 +6,7 @@
  * escrita do Studio precisa refletir na requisição seguinte (ZERO restart).
  */
 import { randomUUID } from "node:crypto";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MastraModelConfig } from "@mastra/core/llm";
 import { InMemoryChannelDriver, InMemoryMessageQueue } from "@maxima/channel-whatsapp";
 import { InMemoryGovernanceStore } from "@maxima/governance-db";
@@ -1094,6 +1094,19 @@ describe("Máxima Agent Studio", () => {
         personaNome: "Vitor (Produtor)",
         alvo: "orquestrador",
       },
+    });
+
+    it("falha ao gravar o turno não derruba a resposta, e o log sai com o contato mascarado", async () => {
+      const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      const gravar = vi.spyOn(h.store, "registrarTurnoPlayground").mockRejectedValue(new Error("Key (telefone)=(5565999990003) já existe"));
+      try {
+        await streamComo("op-ana", conversaPayload(randomUUID(), "Como está a sanidade do rebanho hoje?"));
+        const linha = log.mock.calls.find(([texto]) => String(texto).startsWith("[playground]"));
+        expect(linha?.at(-1)).toBe("Key (telefone)=(***0003) já existe");
+      } finally {
+        log.mockRestore();
+        gravar.mockRestore();
+      }
     });
 
     it("grava cada turno do stream (resposta + eventos) e a conversa reabre igual", async () => {

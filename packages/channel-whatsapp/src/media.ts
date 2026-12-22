@@ -1,5 +1,6 @@
 import { ehUrlDeMidiaPublica, type InboundChannelMessage } from "@maxima/shared-types";
 import { baixarMidiaPublica } from "./protecao.js";
+import type { LookupLike } from "./enderecos.js";
 import type { ChannelDriver, DownloadedMedia } from "./types.js";
 
 export type FetchLikeMedia = (input: string, init?: RequestInit) => Promise<Response>;
@@ -158,6 +159,7 @@ async function resolveMediaBytes(
   driver: ChannelDriver,
   message: InboundChannelMessage,
   fetchImpl: FetchLikeMedia = (input, init) => fetch(input, init),
+  lookup?: LookupLike,
 ): Promise<DownloadedMedia | null> {
   const media = message.media;
   if (!media) return null;
@@ -178,7 +180,7 @@ async function resolveMediaBytes(
 
   // Mídia guardada no próprio provedor já saiu por `downloadMedia`; aqui, só endereço público.
   if (media.url && ehUrlDeMidiaPublica(media.url)) {
-    const res = await baixarMidiaPublica(media.url, fetchImpl);
+    const res = await baixarMidiaPublica(media.url, fetchImpl, lookup);
     if (!res.ok) return null;
     const arrayBuffer = await res.arrayBuffer();
     return {
@@ -214,12 +216,14 @@ export async function processInboundMedia(options: {
   message: InboundChannelMessage;
   transcriber?: AudioTranscriber | null;
   fetch?: FetchLikeMedia;
+  /** Resolução de nome (testes não acessam a rede). */
+  lookup?: LookupLike;
 }): Promise<ProcessedInboundMedia | null> {
   const { driver, message, transcriber } = options;
   const media = message.media;
   if (!media) return null;
 
-  const downloaded = await resolveMediaBytes(driver, message, options.fetch);
+  const downloaded = await resolveMediaBytes(driver, message, options.fetch, options.lookup);
   if (!downloaded) {
     return {
       extractedText: `[Mídia (${media.kind}, ${media.mimeType}) recebida, mas não foi possível baixar o conteúdo.]`,

@@ -8,9 +8,7 @@ const { URL } = globalThis as unknown as {
 /**
  * Regra única de endereço de mídia: só `https` em endereço público. Vale para toda mídia que a
  * plataforma manda o provedor buscar (`mediaUrl`, foto do número e dos grupos) ou busca ela mesma.
- *
- * A regra olha o endereço escrito, sem consultar o DNS: um nome público que resolve para um IP
- * interno (DNS rebinding) não é detectado aqui e depende do isolamento de rede de quem faz o download.
+ * Aqui vale o endereço escrito; quem baixa a mídia também confere os IPs do nome (`baixarMidiaPublica`).
  */
 
 /** Blocos IPv4 que não são internet pública: `[base, bits]`. */
@@ -55,6 +53,9 @@ function ipv6Publico(ip: string): boolean {
   if (primeiro === 0x2002) return false; // 6to4 carrega um IPv4 dentro
   return !(primeiro === 0x3fff && segundo < 0x1000); // documentação
 }
+
+/** IP literal da internet pública, como o DNS devolve. IPv4 mapeado em IPv6 não conta. */
+export const ehIpPublico = (ip: string): boolean => (ip.includes(":") ? ipv6Publico(ip) : /^\d+\.\d+\.\d+\.\d+$/.test(ip) && ipv4Publico(ip));
 
 function hostPublico(hostname: string): boolean {
   const host = hostname.toLowerCase().replace(/\.+$/, "");

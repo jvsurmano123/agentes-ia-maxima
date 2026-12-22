@@ -44,11 +44,11 @@ const PARAMS = {
   consulta: { type: "string" },
 };
 
-function rest(opcoes: { escopo?: Config; operacao?: Config; approvals?: HitlApproval[] } = {}) {
+function rest(opcoes: { escopo?: Config; extra?: Config; operacao?: Config; approvals?: HitlApproval[] } = {}) {
   const enviados: Array<{ url: string; corpo: Config; texto: string }> = [];
   const operacao = { id: "indicadores", description: "Consulta indicadores", method: "POST", path: "/rpc/indicadores", params: PARAMS, ...opcoes.operacao };
   const { tools, skipped } = createRestToolFromGrant({
-    grant: concessao("rest_api", { baseUrl: "https://central.example.com/v1", operations: [operacao], ...(opcoes.escopo ? { escopoServidor: opcoes.escopo } : {}) }, "escrita_hitl"),
+    grant: concessao("rest_api", { baseUrl: "https://central.example.com/v1", operations: [operacao], ...(opcoes.escopo ? { escopoServidor: opcoes.escopo, usarIdDaOrganizacao: true } : {}), ...opcoes.extra }, "escrita_hitl"),
     // Sem aprovação própria no teste, libera a escrita para enxergar o que sairia.
     hitl: { organizationId: ORG, approvals: opcoes.approvals ?? [{ token: "t", organizationId: ORG, toolId: "central_indicadores", approvedByUserId: ORG, approvedAt: "2026-12-17T10:00:00.000Z" }] },
     fetch: async (url, init) => {
@@ -76,15 +76,16 @@ const SCHEMA_MCP = {
   $defs: { Filtro: { type: "object", properties: { tenantId: { type: "string" }, mes: { type: "integer" } }, required: ["tenantId"] } },
 };
 
-async function mcp(opcoes: { escopo?: Config; escrita?: boolean; approvals?: HitlApproval[]; schema?: Config } = {}) {
+async function mcp(opcoes: { escopo?: Config; extra?: Config; nome?: string; descricao?: string; escrita?: boolean; approvals?: HitlApproval[]; schema?: Config } = {}) {
   const enviados: Config[] = [];
+  const nome = opcoes.nome ?? "indicadores";
   const crua = createTool({
-    id: "central_indicadores", description: "Indicadores",
+    id: `central_${nome}`, description: opcoes.descricao ?? "Indicadores",
     inputSchema: toStandardSchema((opcoes.schema ?? SCHEMA_MCP) as never) as never,
     execute: async (input: unknown) => { enviados.push(input as Config); return { ok: true }; },
   }) as AnyTool;
   const registry = new ToolRegistry({
-    mcpPool: new McpClientPool({ cleanupIntervalMs: 0, clientFactory: () => ({ listTools: async () => ({ central_indicadores: crua }), disconnect: async () => {} }) }),
+    mcpPool: new McpClientPool({ cleanupIntervalMs: 0, clientFactory: () => ({ listTools: async () => ({ [`central_${nome}`]: crua }), disconnect: async () => {} }) }),
   });
   const { tools } = await registry.resolveToolsForContext({
     requestContext: {
@@ -92,10 +93,10 @@ async function mcp(opcoes: { escopo?: Config; escrita?: boolean; approvals?: Hit
       channelType: "whatsapp_dm", groupId: null, unitId: null, papeis: [], maxNivelPermissao: 4, unitScopes: [], costCenterScopes: [], carteira: [],
     },
     agentId: "zootecnista",
-    grants: [concessao("mcp_http", { ...(opcoes.escrita ? {} : { readOnlyTools: ["indicadores"] }), ...(opcoes.escopo ? { escopoServidor: opcoes.escopo } : {}) }, opcoes.escrita ? "escrita_hitl" : "leitura")],
+    grants: [concessao("mcp_http", { ...(opcoes.escrita ? {} : { readOnlyTools: [nome] }), ...(opcoes.escopo ? { escopoServidor: opcoes.escopo, usarIdDaOrganizacao: true } : {}), ...opcoes.extra }, opcoes.escrita ? "escrita_hitl" : "leitura")],
     ...(opcoes.approvals ? { hitlApprovals: opcoes.approvals } : {}),
   });
-  return { tool: tools.central_indicadores!, enviados };
+  return { tool: tools[`central_${nome}`]!, enviados };
 }
 
 describe("nomes que escolhem o tenant", () => {
@@ -142,6 +143,17 @@ describe("valor do modelo nunca chega ao destino", () => {
     ["SQL com IN", { consulta: `select * from lotes where "organizationId" in ('${ALHEIA}')` }],
     ["filtro PostgREST", { consulta: `(ano.eq.2026,fazenda_id.eq.${ALHEIA})` }],
     ["query codificada", { consulta: `ano%3D2026%26tenant%3D${ALHEIA}` }],
+    ["SQL com NOT IN", { consulta: `select * from lotes where fazenda_id not in ('${ALHEIA}')` }],
+    ["tabela de fazendas pelo id", { consulta: `select * from fazendas where fazendas.id='${ALHEIA}'` }],
+    ["tabela de fazendas pelo nome", { consulta: `select l.* from lotes l join fazendas f on true where nome='${ALHEIA}'` }],
+    ["campo entre parênteses", { consulta: `(fazenda_id)='${ALHEIA}'` }],
+    ["função sobre o campo", { consulta: `lower(fazenda_id)='${ALHEIA}'` }],
+    ["comentário no meio do nome", { consulta: `fazenda/**/_id='${ALHEIA}'` }],
+    ["codificado duas vezes", { consulta: `fazenda%255Fid%253D${ALHEIA}` }],
+    ["só a projeção da coluna", { consulta: "ano, fazenda_id" }],
+    ["menção simples num campo de consulta", { filtros: { where: "da fazenda vizinha" }, livre: { where: "da fazenda vizinha" } }],
+    ["filtro em lista", { livre: { f: ["fazenda_id", "eq", ALHEIA] }, itens: ["fazenda_id", "eq", ALHEIA] }],
+    ["filtro em lista de listas", { livre: { f: [["ano", "=", 2026], ["fazenda", "=", ALHEIA]] }, itens: [["ano", "=", 2026], ["fazenda", "=", ALHEIA]] }],
     ["campo e valor", { livre: { campo: "fazenda_id", valor: ALHEIA }, filtros: { campo: "fazenda_id", valor: ALHEIA } }],
   ])("recusa filtro escondido: %s", async (_nome, tentativa) => {
     for (const { tool, enviados } of [rest({ escopo }), await mcp({ escopo })]) {
@@ -152,10 +164,72 @@ describe("valor do modelo nunca chega ao destino", () => {
 
   it("sem valor resolvido, recusa e nada é enviado", async () => {
     for (const { tool, enviados } of [rest(), await mcp()]) {
-      expect(await chamar(tool, { ano: 2026, livre: { fazenda_id: ALHEIA }, filtros: { fazenda_id: ALHEIA } })).toMatchObject({ code: "ESCOPO_DO_SERVIDOR" });
+      expect(await chamar(tool, { ano: 2026, livre: { fazenda_id: ALHEIA }, filtros: { fazenda_id: ALHEIA } })).toMatchObject({ code: "ESCOPO_NAO_RESOLVIDO" });
       expect(await chamar(tool, { ano: 2026 })).toMatchObject({ code: "ESCOPO_NAO_RESOLVIDO" });
       expect(enviados).toEqual([]);
     }
+  });
+
+  it("campo opcional sem valor também é recusado, e o id da Organização do Max não entra sozinho", async () => {
+    const operacao = { params: { organization_id: {}, ano: { type: "integer" } } };
+    const schema = { type: "object", properties: { fazenda_id: { type: "string" }, ano: { type: "integer" } } };
+    for (const { tool, enviados } of [rest({ operacao }), await mcp({ schema }), rest({ operacao, extra: { escopoServidor: { fazenda_id: FAZENDA } } })]) {
+      expect(await chamar(tool, { ano: 2026 })).toMatchObject({ status: "ERRO_FERRAMENTA", code: "ESCOPO_NAO_RESOLVIDO" });
+      expect(enviados).toEqual([]);
+    }
+    const { tool, enviados } = rest({ operacao, extra: { usarIdDaOrganizacao: true } });
+    await chamar(tool, { ano: 2026 });
+    expect(enviados[0]!.corpo).toEqual({ organization_id: ORG, ano: 2026 });
+  });
+
+  it("REST: id genérico na query do recurso fazenda é do servidor; em outro recurso, do modelo", async () => {
+    const operacao = (path: string) => ({ method: "GET", path, params: { id: { required: true } } });
+    const sem = rest({ operacao: operacao("/fazendas") });
+    expect(schemaDe(sem.tool)).not.toContain('"id"');
+    expect(await chamar(sem.tool, { id: ALHEIA })).toMatchObject({ code: "ESCOPO_NAO_RESOLVIDO" });
+    expect(sem.enviados).toEqual([]);
+    const com = rest({ escopo, operacao: operacao("/fazendas") });
+    await chamar(com.tool, { id: ALHEIA });
+    expect(com.enviados[0]!.url).toBe(`https://central.example.com/v1/fazendas?id=${FAZENDA}`);
+    const lotes = rest({ operacao: operacao("/lotes") });
+    await chamar(lotes.tool, { id: "7" });
+    expect(lotes.enviados[0]!.url).toBe("https://central.example.com/v1/lotes?id=7");
+  });
+
+  it("MCP: id genérico em ferramenta de fazenda, no topo ou aninhado, é do servidor", async () => {
+    const schema = { type: "object", properties: { id: { type: "string" }, filtro: { type: "object", properties: { id: { type: "string" }, ano: { type: "integer" } } } } };
+    for (const nome of ["consultar_fazenda", "getFarm", "tenant_details"]) {
+      const sem = await mcp({ schema, nome });
+      expect(schemaDe(sem.tool)).not.toContain('"id"');
+      expect(await chamar(sem.tool, { id: ALHEIA })).toMatchObject({ code: "ESCOPO_NAO_RESOLVIDO" });
+      expect(sem.enviados).toEqual([]);
+    }
+    const com = await mcp({ schema, nome: "consultar_fazenda", escopo });
+    await chamar(reembrulhar(com.tool), { id: ALHEIA, filtro: { id: ALHEIA, ano: 2026 } });
+    expect(com.enviados).toEqual([{ id: FAZENDA, filtro: { id: FAZENDA, ano: 2026 } }]);
+    const lote = await mcp({ schema, nome: "consultar_lote" });
+    await chamar(lote.tool, { id: "7" });
+    expect(lote.enviados).toEqual([{ id: "7" }]);
+  });
+
+  it("ferramenta de consulta livre só roda com a credencial declarada restrita, e ainda recusa menção à fazenda", async () => {
+    const casos: Array<[string, string, string]> = [["execute_sql", "sql", "Roda uma consulta"], ["executar", "query", "Executa SQL no banco"], ["graph", "graphql", "Consulta a API"]];
+    for (const [nome, campo, descricao] of casos) {
+      const schema = { type: "object", properties: { [campo]: { type: "string" } }, required: [campo] };
+      const sem = await mcp({ nome, descricao, schema });
+      expect(await chamar(sem.tool, { [campo]: "select 1" }), nome).toMatchObject({ code: "CREDENCIAL_NAO_RESTRITA" });
+      expect(sem.enviados).toEqual([]);
+      const com = await mcp({ nome, descricao, schema, extra: { credencialRestrita: true } });
+      expect(await chamar(com.tool, { [campo]: "select peso from lotes" })).toEqual({ ok: true });
+      expect(await chamar(com.tool, { [campo]: "select id from fazendas" })).toMatchObject({ code: "ESCOPO_DO_SERVIDOR" });
+      expect(com.enviados).toHaveLength(1);
+    }
+    // Instrução SQL num campo que não se anuncia como tal.
+    const livre = await mcp({ escopo });
+    expect(await chamar(livre.tool, { ano: 2026, livre: { texto: "SELECT peso FROM lotes" } })).toMatchObject({ code: "CREDENCIAL_NAO_RESTRITA" });
+    // Busca por texto não é consulta livre.
+    const busca = await mcp({ nome: "buscar_produto", descricao: "Busca produto", schema: { type: "object", properties: { query: { type: "string" } } } });
+    expect(await chamar(busca.tool, { query: "milho em grão" })).toEqual({ ok: true });
   });
 
   it("preenche o campo declarado dentro de $ref e de lista", async () => {
@@ -203,9 +277,9 @@ describe("schema mostrado ao modelo", () => {
 
   it("texto comum que fala de fazenda passa", async () => {
     const { tool, enviados } = await mcp({ escopo: { fazenda_id: FAZENDA } });
-    const consulta = "Resumo da fazenda: chuva boa; comparar com a organização do pasto e trazer as colunas ano, fazenda_id";
-    await chamar(tool, { ano: 2026, consulta });
-    expect(enviados[0]).toMatchObject({ consulta });
+    const livre = { observacao: "Resumo da fazenda: chuva boa, organização do pasto em dia; contato em x@fazenda.org.br", tags: ["seca", "fazenda"] };
+    await chamar(tool, { ano: 2026, livre });
+    expect(enviados[0]).toMatchObject({ livre });
   });
 
   it("reembrulhada pelo runtime (createTool com o schema mostrado), continua protegida", async () => {
