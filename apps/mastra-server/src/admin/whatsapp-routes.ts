@@ -178,7 +178,9 @@ export function registerWhatsappRoutes(admin: Hono, runtime: MaximaRuntime, body
     const op = await operadorDe(c);
     const visao = await visaoGeral(deps, op.permissoes);
     for (const kit of visao.kitsEmAndamento) {
-      if (kitPodeAndar(kit)) avancarEmSegundoPlano(kit.organizationId, kit.id, 0);
+      // Só anda o kit que este operador poderia criar.
+      const podeCriar = op.permissoes.todasOrganizacoes || op.permissoes.organizacoes.includes(kit.organizationId);
+      if (podeCriar && kitPodeAndar(kit)) avancarEmSegundoPlano(kit.organizationId, kit.id, 0);
     }
     return c.json(visao);
   });
@@ -335,7 +337,8 @@ export function registerWhatsappRoutes(admin: Hono, runtime: MaximaRuntime, body
     return c.json(paraKit(kit), 201);
   });
 
-  admin.get("/organizacoes/:orgId/whatsapp/kits/:kitId", async (c) => {
+  // Consultar também faz o kit criar os próximos grupos: mesmo Nível de quem cria o kit.
+  admin.get("/organizacoes/:orgId/whatsapp/kits/:kitId", nivelNoGrupo(NIVEL_EDITAR_GRUPO, "Acompanhar kit de grupos"), async (c) => {
     const orgId = c.req.param("orgId");
     const kitId = c.req.param("kitId");
     if (!isUuid(kitId)) throw new GovernanceError("ENTRADA_INVALIDA", "kitId inválido.");
