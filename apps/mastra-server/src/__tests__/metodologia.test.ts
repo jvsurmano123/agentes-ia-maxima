@@ -436,6 +436,27 @@ describe("Cobrança ativa", () => {
       expect(await cobradas()).toHaveLength(7);
     });
 
+    it.each([
+      ["0 e DDD", "065900000102"],
+      ["00 e país", "005565900000102"],
+      ["país, 0 e DDD", "55065900000102"],
+      ["DDD sem zeros", "65900000102"],
+    ])("telefone escrito com %s é o mesmo telefone: uma mensagem só", async (_caso, escrito) => {
+      await pessoa("Gerente", FONE.gerente, { reportaA: undefined });
+      await plano("Plano A", [
+        { oQue: "Conferir o cocho", quem: "Beto", telefone: "5565900000102" },
+        { oQue: "Conferir a aguada", quem: "Beto", telefone: escrito },
+      ]);
+      const { enviados } = await cobrar(D(18));
+      expect(enviados.map((e) => e.chatId)).toEqual(["5565900000102@c.us"]);
+      expect(listadas(enviados[0]!.text)).toHaveLength(2);
+    });
+
+    it("telefone de outro país escrito com 00 não recebe o código do Brasil", async () => {
+      await plano("Plano A", [{ oQue: "Conferir o embarque", quem: "Beto", telefone: "00351912345678" }]);
+      expect((await cobrar(D(18))).enviados.map((e) => e.chatId)).toEqual(["351912345678@c.us"]);
+    });
+
     it("o superior recebe uma mensagem só, com as ações de toda a equipe", async () => {
       await pessoa("Ana", "5565900000103", { falaComIa: false });
       await pessoa("Beto", "5565900000104", { falaComIa: false });

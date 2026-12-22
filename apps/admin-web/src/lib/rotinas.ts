@@ -13,8 +13,8 @@
  */
 import {
   DESTINO_ROTINA_LABELS,
-  DestinoRotinaSchema,
   ehRotinaCobranca,
+  lerDestinoRotina,
   ROTINA_COBRANCA_PLANO_ACAO,
   type AgendamentoResponse,
   type CreateAgendamentoRequest,
@@ -79,16 +79,11 @@ export function destinoDoPayload(payload: Record<string, unknown> | null | undef
   resto: Record<string, unknown>;
 } {
   const resto: Record<string, unknown> = { ...(payload ?? {}) };
-  const bruto = resto.destino;
-  const sessionId = resto.sessionId;
-  const chatId = resto.chatId;
+  const lido = lerDestinoRotina(payload);
   for (const chave of CHAVES_DESTINO) delete resto[chave];
-  if (bruto === undefined && textoNaoVazio(sessionId) && textoNaoVazio(chatId)) {
-    return { destino: { tipo: "legado", sessionId, chatId }, resto };
-  }
-  if (bruto === undefined) return { destino: DESTINO_PADRAO, resto };
-  const lido = DestinoRotinaSchema.safeParse(bruto);
-  return { destino: lido.success ? lido.data : DESTINO_PADRAO, resto };
+  if (lido?.tipo !== "endereco") return { destino: lido ?? DESTINO_PADRAO, resto };
+  const { sessionId, chatId } = lido;
+  return { destino: textoNaoVazio(sessionId) && textoNaoVazio(chatId) ? { tipo: "legado", sessionId, chatId } : DESTINO_PADRAO, resto };
 }
 
 /** Formulário de edição a partir da Rotina gravada (o tipo vem do payload). */
@@ -122,8 +117,7 @@ export function resumoDestino(
   contexto: { grupos?: ReadonlyArray<{ id: string; nome: string }>; pessoas?: ReadonlyArray<{ id: string; nome: string }> } = {},
 ): string | null {
   if (ehRotinaCobranca(payload ?? {})) return null;
-  const bruto = payload?.destino;
-  if (bruto !== undefined && !DestinoRotinaSchema.safeParse(bruto).success) return "Destino inválido";
+  if (lerDestinoRotina(payload) === null) return "Destino inválido";
   const { destino } = destinoDoPayload(payload);
   if (destino.tipo === "legado") return `Destino antigo: sessão ${destino.sessionId}, conversa ${destino.chatId}`;
   if (destino.tipo === "grupo") {

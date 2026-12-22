@@ -50,7 +50,7 @@ import {
 } from "@maxima/shared-types";
 import { textoDoErro } from "../env.js";
 import type { MaximaAgentDefinition } from "../hierarchy/catalog.js";
-import { dadosDoNumeroInformados, numeroDaMaxima, rotuloDaArea, sincronizarParticipantesDoGrupo } from "./grupos.js";
+import { dadosDoNumeroInformados, numeroDaMaxima, recusaDoNumeroDoGrupo, rotuloDaArea, sincronizarParticipantesDoGrupo } from "./grupos.js";
 
 export { rotuloDaArea };
 
@@ -413,6 +413,20 @@ async function grupoDaOrganizacao(
   return { org, grupo };
 }
 
+/** O número do grupo atende a Organização dele? */
+const numeroAtende = (store: GovernanceStore, grupo: GrupoWhatsappRecord): Promise<boolean> =>
+  store.sessaoAtendeOrganizacao(grupo.organizationId, grupo.sessionId);
+
+/**
+ * Grupo em que se vai agir pelo WhatsApp: o número dele precisa atender a Organização. Ver, renomear, pausar
+ * e tirar a configuração não usam o número e continuam valendo, para dar para corrigir o cadastro.
+ */
+async function grupoParaAgir(store: GovernanceStore, organizationId: string, grupoId: string) {
+  const achado = await grupoDaOrganizacao(store, organizationId, grupoId);
+  if (!(await numeroAtende(store, achado.grupo))) throw new GovernanceError("CONFLITO", recusaDoNumeroDoGrupo(achado.grupo.nome));
+  return achado;
+}
+
 export function paraKit(k: KitWhatsappRecord): KitWhatsapp {
   return {
     id: k.id,
@@ -530,7 +544,7 @@ async function detalheDe(deps: WhatsappAdminDeps, org: OrganizacaoRecord, grupo:
 
 /** Relê os participantes no WhatsApp e devolve o detalhe atualizado. */
 export async function sincronizarGrupo(deps: WhatsappAdminDeps, organizationId: string, grupoId: string): Promise<GrupoAreaDetalhe> {
-  const { org, grupo } = await grupoDaOrganizacao(deps.store, organizationId, grupoId);
+  const { org, grupo } = await grupoParaAgir(deps.store, organizationId, grupoId);
   const atualizado = await noProvedor("Não foi possível ler os participantes do grupo", () => sincronizarParticipantesDoGrupo(deps, grupo));
   return detalheDe(deps, org, atualizado);
 }
@@ -682,6 +696,7 @@ export async function configurarGrupo(
       },
     })
     .catch(() => undefined);
+  if (!(await numeroAtende(deps.store, grupo))) return (await detalheDe(deps, org, grupo)).grupo;
   // Participantes ao vivo e se o número é administrador (melhor esforço: o número pode estar fora).
   grupo = await sincronizarParticipantesDoGrupo(deps, grupo).catch(() => grupo);
   if (input.apresentar && primeira && grupo.apresentacaoEnviadaEm === null && grupo.ativo) {
@@ -741,7 +756,7 @@ function exigirNumeroAdmin(grupo: GrupoWhatsappRecord): void {
 }
 
 export async function linkDeConvite(deps: WhatsappAdminDeps, organizationId: string, grupoId: string): Promise<string> {
-  const { grupo } = await grupoDaOrganizacao(deps.store, organizationId, grupoId);
+  const { grupo } = await grupoParaAgir(deps.store, organizationId, grupoId);
   exigirNumeroAdmin(grupo);
   const { getGroupInviteLink } = deps.driver;
   if (!getGroupInviteLink) throw new GovernanceError("CONFLITO", "O provedor de WhatsApp configurado não gera link de convite.");
@@ -758,7 +773,7 @@ export async function atualizarMembros(
   pedido: { adicionar: readonly string[]; remover: readonly string[] },
   ator: string,
 ): Promise<AtualizarMembrosResultado> {
-  const { org, grupo } = await grupoDaOrganizacao(deps.store, organizationId, grupoId);
+  const { org, grupo } = await grupoParaAgir(deps.store, organizationId, grupoId);
   exigirNumeroAdmin(grupo);
   const { updateGroupParticipants, getGroupInviteLink } = deps.driver;
   if (!updateGroupParticipants) throw new GovernanceError("CONFLITO", "O provedor de WhatsApp configurado não altera os membros dos grupos.");
@@ -877,6 +892,10 @@ export async function removerDosGrupos(
     );
     if (!participacao) {
       resultado.removidos.push({ grupoId: grupo.id, nome: grupo.nome });
+      continue;
+    }
+    if (!(await numeroAtende(deps.store, grupo))) {
+      resultado.falhas.push({ grupoId: grupo.id, nome: grupo.nome, erro: recusaDoNumeroDoGrupo(grupo.nome) });
       continue;
     }
     try {

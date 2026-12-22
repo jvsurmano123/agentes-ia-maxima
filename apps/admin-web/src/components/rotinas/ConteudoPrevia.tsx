@@ -16,6 +16,9 @@ export function ConteudoPrevia({ previa, impedimento }: { previa: PreviaAgendame
         />
       ) : null}
       {impedimento && situacao !== "erro" ? <Alerta texto={impedimento} /> : null}
+      {(previa.avisos ?? []).map((aviso) => (
+        <Alerta key={aviso} texto={aviso} />
+      ))}
       {situacao === "vazia" ? (
         <div className="previa-vazia">
           <strong>Nada a enviar agora</strong>

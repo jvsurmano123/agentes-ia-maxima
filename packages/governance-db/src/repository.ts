@@ -142,7 +142,7 @@ import {
   motivoParaNaoReservar,
   problemaDoDestino,
   rotinaValeDepoisDe,
-  sessaoEscrita,
+  sessaoDoDestino,
   versaoDaExecucao,
   versaoDaRotina,
   type EstadoDestinoRotina,
@@ -1863,13 +1863,13 @@ function prepararLiberacao(
   sessaoDaOrganizacao: boolean,
 ): { versaoLiberada: string | null; areaLiberada: string | null } {
   if (modo === "bloqueada") return SEM_LIBERACAO;
-  const problema = problemaDoDestino(rotina.payload, estado, sessaoDaOrganizacao);
-  if (problema) throw new GovernanceError("ENTRADA_INVALIDA", problema);
   const areaLiberada = opcoes.area ?? null;
   const versaoLiberada = versaoDaRotina(rotina, estado, areaLiberada);
   if (opcoes.versao !== undefined && opcoes.versao !== versaoLiberada) {
     throw new GovernanceError("CONFLITO", "A rotina ou o destino dela mudou depois da sua revisão. Confira de novo antes de liberar.");
   }
+  const problema = problemaDoDestino(rotina.payload, estado, sessaoDaOrganizacao);
+  if (problema) throw new GovernanceError("ENTRADA_INVALIDA", problema);
   return { versaoLiberada, areaLiberada };
 }
 
@@ -1909,6 +1909,9 @@ function auditModoEnvio(anterior: AgendamentoOrgRecord, novo: ModoEnvioRotina, a
     payload: { agendamentoId: anterior.id, autor: autorId ?? "dev", anterior: anterior.modoEnvio, novo },
   };
 }
+
+/** Área revisada na liberação, enquanto o agente for o mesmo. `null` = o banco não sabe a área aqui. */
+const areaConhecida = (atual: AgendamentoOrgRecord, dados: { agentId: string }): string | null => (dados.agentId === atual.agentId ? atual.areaLiberada : null);
 
 /** Recusa rotina que aponta para fora da Organização. Pausar uma antiga continua permitido. */
 function assertDestinoDaOrganizacao(
@@ -4210,7 +4213,8 @@ export class InMemoryGovernanceStore implements GovernanceStore {
   async createAgendamento(organizationId: string, input: CreateAgendamentoInput): Promise<AgendamentoOrgRecord> {
     const bucket = this.escrever(organizationId);
     const dados = validarAgendamento(input);
-    assertDestinoDaOrganizacao(null, dados, this.estadoDestino(bucket), this.sessaoDaRotina(organizationId, dados.payload));
+    const estado = this.estadoDestino(bucket);
+    assertDestinoDaOrganizacao(null, dados, estado, this.sessaoDaRotina(organizationId, dados.payload, estado, null));
     const record: AgendamentoOrgRecord = {
       id: randomUUID(),
       organizationId,
@@ -4254,9 +4258,9 @@ export class InMemoryGovernanceStore implements GovernanceStore {
     return true;
   }
 
-  /** Sessão escrita no conteúdo atende a Organização? Sem sessão escrita não há o que conferir. */
-  private sessaoDaRotina(organizationId: string, payload: Record<string, unknown> | null): boolean {
-    const nome = sessaoEscrita(payload);
+  /** O número por onde a rotina sairia atende a Organização? Sem número conhecido não há o que conferir. */
+  private sessaoDaRotina(organizationId: string, payload: Record<string, unknown> | null, estado: EstadoDestinoRotina, area: string | null): boolean {
+    const nome = sessaoDoDestino(payload, estado.grupos, area);
     return nome === null || this.sessaoAtende(organizationId, nome);
   }
 
@@ -4334,7 +4338,7 @@ export class InMemoryGovernanceStore implements GovernanceStore {
       { emCurso: daRotina.some((e) => e.status === "reservada") || this.outraCobrancaEmCurso(bucket, rotina), ultimoEnvioEncerradoEm: encerradas.sort().at(-1) ?? null },
       input,
       estado,
-      this.sessaoDaRotina(organizationId, rotina.payload),
+      this.sessaoDaRotina(organizationId, rotina.payload, estado, input.area ?? rotina.areaLiberada),
     );
     const detalhe = rebaixaNaReserva(input.origem, motivo);
     if (detalhe) this.rebaixarRotina(organizationId, rotina, detalhe);
@@ -4367,7 +4371,9 @@ export class InMemoryGovernanceStore implements GovernanceStore {
     const execucao = bucket.execucoes.get(execucaoId);
     if (!execucao) return false;
     const rotina = bucket.agendamentos.get(execucao.agendamentoId) ?? null;
-    if (!envioAindaVale(execucao, rotina, this.estadoDestino(bucket), agora, this.sessaoDaRotina(organizationId, rotina?.payload ?? null))) return false;
+    const estado = this.estadoDestino(bucket);
+    const sessaoOk = this.sessaoDaRotina(organizationId, rotina?.payload ?? null, estado, rotina?.areaLiberada ?? null);
+    if (!envioAindaVale(execucao, rotina, estado, agora, sessaoOk)) return false;
     if (cliquePulaOcorrencia(execucao, rotina)) {
       rotina.ocorrenciasAte = execucao.previstaEm;
       this.registrarAudit(organizationId, auditDaExecucao(rotina, execucao, "rotina.pulada"));
@@ -4938,7 +4944,8 @@ export class InMemoryGovernanceStore implements GovernanceStore {
     const atual = bucket.agendamentos.get(agendamentoId);
     if (!atual) throw new GovernanceError("NAO_ENCONTRADO", "Agendamento não encontrado.");
     const dados = prepararPatchAgendamento(atual, patch);
-    assertDestinoDaOrganizacao(atual, dados, this.estadoDestino(bucket), this.sessaoDaRotina(organizationId, dados.payload));
+    const estado = this.estadoDestino(bucket);
+    assertDestinoDaOrganizacao(atual, dados, estado, this.sessaoDaRotina(organizationId, dados.payload, estado, areaConhecida(atual, dados)));
     const bloqueio = prepararBloqueioPorEdicao(atual, dados, autorId);
     const record: AgendamentoOrgRecord = {
       ...atual,
@@ -4972,7 +4979,8 @@ export class InMemoryGovernanceStore implements GovernanceStore {
     const bucket = this.escrever(organizationId);
     const atual = bucket.agendamentos.get(agendamentoId);
     if (!atual) throw new GovernanceError("NAO_ENCONTRADO", "Agendamento não encontrado.");
-    const liberacao = prepararLiberacao(atual, modo, this.estadoDestino(bucket), opcoes, this.sessaoDaRotina(organizationId, atual.payload));
+    const estado = this.estadoDestino(bucket);
+    const liberacao = prepararLiberacao(atual, modo, estado, opcoes, this.sessaoDaRotina(organizationId, atual.payload, estado, opcoes.area ?? null));
     const audit = auditModoEnvio(atual, modo, autorId);
     Object.assign(atual, mudanca, liberacao, { modoAlteradoEm: this.now().toISOString() });
     this.registrarAudit(organizationId, audit);
@@ -7374,7 +7382,7 @@ export class PostgresGovernanceStore implements GovernanceStore {
     const dados = validarAgendamento(input);
     return this.withTenant(organizationId, async (tx) => {
       const estado = await this.estadoDestino(tx, organizationId);
-      assertDestinoDaOrganizacao(null, dados, estado, await this.sessaoDaRotina(tx, organizationId, dados.payload));
+      assertDestinoDaOrganizacao(null, dados, estado, await this.sessaoDaRotina(tx, organizationId, dados.payload, estado, null));
       const [row] = await tx.insert(agendamentosOrg).values({ organizationId, ...dados }).returning();
       return toAgendamento(row!);
     });
@@ -7449,9 +7457,15 @@ export class PostgresGovernanceStore implements GovernanceStore {
     return dona !== undefined && (dona.id === organizationId || dona.tipo === "interna");
   }
 
-  /** Sessão escrita no conteúdo atende a Organização? Sem sessão escrita não há o que conferir. */
-  private async sessaoDaRotina(tx: GovernanceTx, organizationId: string, payload: Record<string, unknown> | null): Promise<boolean> {
-    const nome = sessaoEscrita(payload);
+  /** O número por onde a rotina sairia atende a Organização? Sem número conhecido não há o que conferir. */
+  private async sessaoDaRotina(
+    tx: GovernanceTx,
+    organizationId: string,
+    payload: Record<string, unknown> | null,
+    estado: EstadoDestinoRotina,
+    area: string | null,
+  ): Promise<boolean> {
+    const nome = sessaoDoDestino(payload, estado.grupos, area);
     return nome === null || (await this.sessaoAtende(tx, organizationId, nome));
   }
 
@@ -7566,7 +7580,8 @@ export class PostgresGovernanceStore implements GovernanceStore {
         .orderBy(desc(execucoesRotina.finalizadaEm))
         .limit(1);
       const estado = await this.estadoDestino(tx, organizationId);
-      const motivo = motivoParaNaoReservar(rotina, { emCurso, ultimoEnvioEncerradoEm: isoOrNull(ultima?.em ?? null) }, input, estado, await this.sessaoDaRotina(tx, organizationId, rotina.payload));
+      const sessaoOk = await this.sessaoDaRotina(tx, organizationId, rotina.payload, estado, input.area ?? rotina.areaLiberada);
+      const motivo = motivoParaNaoReservar(rotina, { emCurso, ultimoEnvioEncerradoEm: isoOrNull(ultima?.em ?? null) }, input, estado, sessaoOk);
       const detalhe = rebaixaNaReserva(input.origem, motivo);
       if (detalhe) await this.rebaixarRotina(tx, organizationId, rotina, detalhe);
       if (motivo) return { ok: false, motivo };
@@ -7606,8 +7621,9 @@ export class PostgresGovernanceStore implements GovernanceStore {
       const [row] = await tx.select().from(execucoesRotina).where(alvo).for("update");
       if (!row) return false;
       const execucao = toExecucao(row);
-      const sessaoOk = await this.sessaoDaRotina(tx, organizationId, rotina?.payload ?? null);
-      if (!envioAindaVale(execucao, rotina, await this.estadoDestino(tx, organizationId), agora, sessaoOk)) return false;
+      const estado = await this.estadoDestino(tx, organizationId);
+      const sessaoOk = await this.sessaoDaRotina(tx, organizationId, rotina?.payload ?? null, estado, rotina?.areaLiberada ?? null);
+      if (!envioAindaVale(execucao, rotina, estado, agora, sessaoOk)) return false;
       if (cliquePulaOcorrencia(execucao, rotina)) {
         await tx
           .update(agendamentosOrg)
@@ -8069,7 +8085,7 @@ export class PostgresGovernanceStore implements GovernanceStore {
       const atual = toAgendamento(row);
       const dados = prepararPatchAgendamento(atual, patch);
       const estado = await this.estadoDestino(tx, organizationId);
-      assertDestinoDaOrganizacao(atual, dados, estado, await this.sessaoDaRotina(tx, organizationId, dados.payload));
+      assertDestinoDaOrganizacao(atual, dados, estado, await this.sessaoDaRotina(tx, organizationId, dados.payload, estado, areaConhecida(atual, dados)));
       const bloqueio = prepararBloqueioPorEdicao(atual, dados, autorId);
       const [salvo] = await tx
         .update(agendamentosOrg)
@@ -8109,8 +8125,9 @@ export class PostgresGovernanceStore implements GovernanceStore {
       const [row] = await tx.select().from(agendamentosOrg).where(where).for("update");
       if (!row) throw new GovernanceError("NAO_ENCONTRADO", "Agendamento não encontrado.");
       const atual = toAgendamento(row);
-      const sessaoOk = await this.sessaoDaRotina(tx, organizationId, atual.payload);
-      const liberacao = prepararLiberacao(atual, modo, await this.estadoDestino(tx, organizationId), opcoes, sessaoOk);
+      const estado = await this.estadoDestino(tx, organizationId);
+      const sessaoOk = await this.sessaoDaRotina(tx, organizationId, atual.payload, estado, opcoes.area ?? null);
+      const liberacao = prepararLiberacao(atual, modo, estado, opcoes, sessaoOk);
       const [salvo] = await tx.update(agendamentosOrg).set({ ...mudanca, ...liberacao, modoAlteradoEm: this.now() }).where(where).returning();
       await this.audit(tx, organizationId, auditModoEnvio(toAgendamento(row), modo, autorId));
       return toAgendamento(salvo!);

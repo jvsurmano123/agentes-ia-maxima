@@ -318,8 +318,45 @@ function contrato(nome: string, criarStores: () => Promise<[GovernanceStore, Gov
       const rotina = await criar();
       await stores[0].updateGrupoWhatsapp(org, grupoId, { sessionId: sessaoB });
       expect((await a.pedir("POST", `/${rotina.id}/previa`)).corpo).toMatchObject({ ok: false, mensagens: [] });
-      expect((await executar(a, rotina.id)).corpo).toMatchObject({ ok: false, erro: expect.stringContaining("não atende esta Organização") });
+      const recusada = await executar(a, rotina.id);
+      expect(recusada).toMatchObject({ status: 409, corpo: { mensagem: expect.stringContaining("não atende esta Organização") } });
+      expect((await liberar(rotina.id, (await atual(rotina.id)).versao)).status).toBe(400);
       expect(enviadas()).toEqual([]);
+      expect(JSON.stringify(recusada.corpo)).not.toContain(sessaoB);
+      expect((await a.naOrg("GET", "/whatsapp-conversas")).corpo).toMatchObject({ conversas: [] });
+    });
+
+    it.each([["nulo", { destino: null }], ["ausente", {}]])("destino %s: sai no grupo da área revisada e para quando a área do agente muda", async (_caso, payload) => {
+      const { sessionId } = (await stores[0].listGruposWhatsapp(org))[0]!;
+      const area = (await a.runtime.areaParaRotina(org, "fazenda-campo-rotina"))!;
+      await stores[0].updateGrupoWhatsapp(org, grupoId, { areas: [area], todasAreas: false });
+      await stores[0].registrarGrupoWhatsapp(org, { wahaGroupId: `1203635${randomInt(1e9, 9e9)}@g.us`, nome: "Outra área", sessionId, areas: ["dir-outra"] });
+      const rotina = await criar("0 9 * * *", payload);
+      expect((await liberar(rotina.id, rotina.versao)).status).toBe(200);
+      relogio = as("09:00");
+      expect((await a.tick()).corpo).toMatchObject({ executadas: 1 });
+      expect(enviadas()).toMatchObject([{ chatId: chat }]);
+
+      const manager = a.runtime.agentManager;
+      const original = manager.getDefinition.bind(manager);
+      vi.spyOn(manager, "getDefinition").mockImplementation(async (...args) => {
+        const definicao = await original(...args);
+        return definicao && args[1] === "fazenda-campo-rotina" ? { ...definicao, parentDirectorId: "dir-outra" } : definicao;
+      });
+      relogio = as("09:00", 2);
+      expect((await a.tick()).corpo).toMatchObject({ executadas: 0 });
+      expect(enviadas()).toHaveLength(1);
+      expect((await stores[0].getAgendamento(org, rotina.id))!.modoEnvio).toBe("bloqueada");
+    });
+
+    it("executar sem a versão da tela pede para recarregar a página", async () => {
+      const rotina = await criar();
+      for (const corpo of [undefined, {}, { versao: "" }, { versao: 7 }]) {
+        const r = await a.pedir("POST", `/${rotina.id}/executar`, corpo);
+        expect(r, JSON.stringify(corpo)).toMatchObject({ status: 400, corpo: { mensagem: expect.stringContaining("Recarregue a página") } });
+      }
+      expect(enviadas()).toEqual([]);
+      expect(await eventos("agendamento.execucao_manual")).toEqual([]);
     });
 
     it("chave geral e rotina em real, sem porteiro ligado: nada sai sozinho", async () => {

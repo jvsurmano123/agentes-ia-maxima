@@ -17,7 +17,7 @@ import {
 } from "@maxima/shared-types";
 import { redactSecrets } from "../env.js";
 import { escolherSessao } from "../metodologia/cobranca.js";
-import { grupoAtendido, numeroDaMaxima } from "../whatsapp/grupos.js";
+import { grupoAtendido, numeroDaMaxima, recusaDoNumeroDoGrupo } from "../whatsapp/grupos.js";
 import type { DynamicAgentManager } from "./dynamic-manager.js";
 
 /** Envio de mensagem pelo canal WhatsApp (mesmo contrato da Cobrança Ativa). */
@@ -239,7 +239,11 @@ type ResultadoAviso = Pick<AtualizarPedidoAgenteResponse, "aviso" | "avisoMotivo
 async function enviarAviso(deps: PedidosDeps, pedido: PedidoAgenteRecord, agenteNome: string | null): Promise<ResultadoAviso> {
   if (pedido.canal === "admin_web") return { aviso: "nao_aplicavel", avisoMotivo: null };
   const telefone = pedido.solicitanteTelefone?.replace(/\D/g, "") ?? "";
-  const grupo = pedido.canal === "whatsapp_group" && pedido.chatId ? await grupoAtendido(deps.store, pedido.chatId) : null;
+  const noGrupo = pedido.canal === "whatsapp_group" && pedido.chatId ? pedido.chatId : null;
+  const dono = noGrupo ? await deps.store.findGrupoByWahaGroupId(noGrupo).catch(() => null) : null;
+  // O grupo pode ter passado para outra Organização depois do pedido: aí o aviso não vai mais para ele.
+  const deOutra = dono !== null && dono.organizationId !== pedido.organizationId;
+  const grupo = noGrupo && !deOutra ? await grupoAtendido(deps.store, noGrupo) : null;
   const destino: { sessionId: string | null; chatId: string; text: string; mentions?: string[] } | null = grupo
     ? {
         sessionId: grupo.sessionId,
@@ -249,8 +253,8 @@ async function enviarAviso(deps: PedidosDeps, pedido: PedidoAgenteRecord, agente
       }
     : telefone
       ? { sessionId: null, chatId: deps.chatPrivado?.(telefone) ?? `${telefone}@c.us`, text: mensagemConclusao(pedido, agenteNome) }
-      : pedido.canal === "whatsapp_group" && pedido.chatId
-        ? { sessionId: null, chatId: pedido.chatId, text: mensagemConclusao(pedido, agenteNome) }
+      : noGrupo && !deOutra
+        ? { sessionId: null, chatId: noGrupo, text: mensagemConclusao(pedido, agenteNome) }
         : null;
   if (!destino) return { aviso: "pendente", avisoMotivo: "O pedido não tem o telefone de quem pediu." };
   const sessionId =
@@ -259,6 +263,9 @@ async function enviarAviso(deps: PedidosDeps, pedido: PedidoAgenteRecord, agente
     pedido.sessionId ??
     escolherSessao(await deps.store.listSessoesWaha(pedido.organizationId), "cliente");
   if (!sessionId) return { aviso: "pendente", avisoMotivo: "Nenhuma sessão de WhatsApp conectada: conecte o Número da Máxima." };
+  if (!(await deps.store.sessaoAtendeOrganizacao(pedido.organizationId, sessionId))) {
+    return { aviso: "pendente", avisoMotivo: grupo ? recusaDoNumeroDoGrupo(grupo.nome) : "O número de WhatsApp do pedido não atende esta Organização." };
+  }
   try {
     await deps.send({
       sessionId,

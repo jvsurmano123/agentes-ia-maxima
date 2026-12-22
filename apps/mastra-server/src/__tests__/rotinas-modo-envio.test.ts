@@ -41,6 +41,8 @@ describe("follow-up respeita a trava na hora de disparar (C4)", () => {
   it.each(["desligado", "simulacao", "real"] as const)("modo %s", async (modo) => {
     const store = new InMemoryGovernanceStore({ vaultKey: randomBytes(32).toString("hex") });
     const org = await store.createOrganizacao({ slug: "org-212", nome: "Org 212", tipo: "cliente" });
+    await store.registrarSessaoWaha(org.id, { sessionName: "maxima-fazendas", riskProfile: "farm" });
+    await store.createUsuario(org.id, { nome: "Pessoa Exemplo", telefoneWhatsapp: "5562999990000" });
     const send = vi.fn(async () => {});
     const modoEnvio = vi.fn(() => modo);
     const chatId = "5562999990000@c.us";
@@ -54,6 +56,38 @@ describe("follow-up respeita a trava na hora de disparar (C4)", () => {
     expect(send).toHaveBeenCalledTimes(enviado ? 1 : 0);
     const bloqueio = await store.listAuditLogs(org.id, { eventType: "follow_up.bloqueado" });
     expect(bloqueio.map((l) => l.payload)).toEqual(enviado ? [] : [{ chatId: "***0000", modo }]);
+  });
+});
+
+describe("follow-up confere o número e a conversa na hora de disparar", () => {
+  it.each([
+    ["número da Organização e pessoa dela", "numero-a", "5562999990000@c.us", true],
+    ["Número da Máxima e grupo dela", "numero-interno", "1203630001@g.us", true],
+    ["número de outra Organização", "numero-b", "5562999990000@c.us", false],
+    ["número não registrado", "numero-x", "5562999990000@c.us", false],
+    ["pessoa de outra Organização", "numero-a", "5562999991111@c.us", false],
+    ["grupo de outra Organização", "numero-a", "1203630002@g.us", false],
+  ])("%s", async (_caso, sessionId, chatId, sai) => {
+    const store = new InMemoryGovernanceStore({ vaultKey: randomBytes(32).toString("hex") });
+    const interna = await store.createOrganizacao({ slug: "interna", nome: "Interna", tipo: "interna" });
+    const org = await store.createOrganizacao({ slug: "org-a", nome: "Org A", tipo: "cliente" });
+    const outra = await store.createOrganizacao({ slug: "org-b", nome: "Org B", tipo: "cliente" });
+    for (const [id, sessionName] of [[interna.id, "numero-interno"], [org.id, "numero-a"], [outra.id, "numero-b"]] as const) {
+      await store.registrarSessaoWaha(id, { sessionName, riskProfile: "farm" });
+    }
+    await store.createUsuario(org.id, { nome: "Pessoa A", telefoneWhatsapp: "5562999990000" });
+    await store.createUsuario(outra.id, { nome: "Pessoa B", telefoneWhatsapp: "5562999991111" });
+    await store.registrarGrupoWhatsapp(org.id, { wahaGroupId: "1203630001@g.us", nome: "Grupo A", sessionId: "numero-interno", todasAreas: true });
+    await store.registrarGrupoWhatsapp(outra.id, { wahaGroupId: "1203630002@g.us", nome: "Grupo B", sessionId: "numero-b", todasAreas: true });
+    const send = vi.fn(async () => {});
+    const run = await createFollowUpWorkflow({ store, send, modoEnvio: () => "real", now: () => new Date("2099-12-17T12:00:00Z") }).createRun();
+    const res = await run.start({
+      inputData: { correlationId: "fu-r3", organizationId: org.id, agentId: "fazenda-compras-cotacoes", sessionId, chatId, mensagem: "Lembrete.", followUpAt: new Date(Date.now() + 20).toISOString() },
+    });
+    expect(res.status === "success" && res.result.enviado).toBe(sai);
+    expect(send).toHaveBeenCalledTimes(sai ? 1 : 0);
+    const bloqueio = (await store.listAuditLogs(org.id, { eventType: "follow_up.bloqueado" })).map((l) => l.payload);
+    expect(bloqueio).toEqual(sai ? [] : [{ chatId: expect.stringMatching(/\*\*\*/), modo: "real", motivo: "destino_invalido" }]);
   });
 });
 
