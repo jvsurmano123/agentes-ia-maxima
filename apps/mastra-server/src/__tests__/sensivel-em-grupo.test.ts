@@ -1,0 +1,173 @@
+/**
+ * Conteúdo sensível não vai a grupo: cada caminho que fala em grupo roda duas vezes, com um texto comum (chega) e
+ * com um sensível (não chega). As classes e os tipos de destino da porta estão em `porteiro-porta.test.ts`.
+ */
+import { randomBytes } from "node:crypto";
+import { InMemoryChannelDriver, InMemoryMessageQueue } from "@maxima/channel-whatsapp";
+import { InMemoryGovernanceStore } from "@maxima/governance-db";
+import { ROTINA_COBRANCA_PLANO_ACAO, type AgendamentoResponse } from "@maxima/shared-types";
+import { ToolRegistry } from "@maxima/tool-registry";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createApp } from "../app.js";
+import { createTestConfig } from "../config.js";
+import { criarPlano } from "../metodologia/index.js";
+import { createScriptedModel } from "../models/scripted-model.js";
+import { createMaximaRuntime } from "../runtime.js";
+import { FOLLOW_UP_WORKFLOW_ID } from "../scheduler/cron-dispatcher.js";
+import { criarOperador } from "./autorizacao-harness.js";
+
+const GRUPO = "120363000000000257@g.us";
+const SESSAO = "numero-interno";
+const TELEFONE = "5500099990257";
+const AGENTE = "fazenda-campo-rotina";
+const COMUM = "Tratos e leitura de cocho organizados.";
+const SENSIVEIS = {
+  senha: "A senha: porteira do sistema de balança.",
+  telefone: "Ligue para 5500088887777 e confirme.",
+  "e-mail": "Mande para pessoa@exemplo.test hoje.",
+};
+
+let relogio: Date;
+const now = () => relogio;
+
+async function montar() {
+  relogio = new Date("2099-12-17T08:00:00-03:00");
+  const store = new InMemoryGovernanceStore({ vaultKey: randomBytes(32).toString("hex"), now, cadastroInicial: true });
+  const interna = (await store.createOrganizacao({ slug: "equipe", nome: "Equipe", tipo: "interna" })).id;
+  const org = (await store.createOrganizacao({ slug: "fazenda", nome: "Fazenda", tipo: "cliente" })).id;
+  await store.registrarSessaoWaha(interna, { sessionName: SESSAO, riskProfile: "internal" });
+  const operador = await criarOperador(store, interna, 4, { [org]: 4 });
+  await store.envios.definirConfiguracaoEnvio(org, { modo: "aplicar" }, operador.id);
+  const pessoa = await store.createUsuario(org, { nome: "Ana Exemplo", telefoneWhatsapp: TELEFONE });
+  const papel = await store.createPapel(org, { nome: "Gestão", nivelPermissao: 4 });
+  await store.atribuirPapel(org, pessoa.id, papel.id);
+  const grupo = await store.registrarGrupoWhatsapp(org, { wahaGroupId: GRUPO, nome: "Operação", sessionId: SESSAO, todasAreas: true });
+  let doModelo = COMUM;
+  const modelo = createScriptedModel({ modelId: "anthropic/claude-scripted", respond: () => ({ text: doModelo }) });
+  const driver = new InMemoryChannelDriver({ sessions: { [SESSAO]: "internal" } });
+  const runtime = await createMaximaRuntime({
+    config: createTestConfig({ cronTickMs: 0, rotinasModo: "real" }),
+    store,
+    now,
+    modelResolver: { resolve: () => modelo.model, describe: () => ({ modelId: "anthropic/claude-scripted", family: "anthropic" }) },
+    toolRegistry: new ToolRegistry(),
+    channel: { driver, queue: new InMemoryMessageQueue() },
+    enableMemory: false,
+    enableObservability: false,
+    env: {},
+  });
+  const app = createApp(runtime, { now });
+  const pedir = async (metodo: string, caminho: string, corpo?: unknown) => {
+    const res = await app.request(`/api/admin/organizacoes/${org}${caminho}`, {
+      method: metodo,
+      headers: { authorization: "Bearer test-admin-token", "x-operator-id": operador.login, "content-type": "application/json" },
+      ...(corpo !== undefined ? { body: JSON.stringify(corpo) } : {}),
+    });
+    return { status: res.status, corpo: (await res.json()) as Record<string, unknown> };
+  };
+  const criarRotina = async (payload = {}) => (await pedir("POST", "/agendamentos", { agentId: AGENTE, cronExpr: "0 9 * * *", payload })).corpo as unknown as AgendamentoResponse;
+  return {
+    runtime, store, org, interna, grupo, pessoa, operador, pedir, criarRotina,
+    escrever: (texto: string) => void (doModelo = texto),
+    noGrupo: () => driver.getSentMessages().filter((m) => m.chatId === GRUPO).map((m) => m.text),
+    noPrivado: () => driver.getSentMessages().filter((m) => m.chatId.startsWith(TELEFONE)).map((m) => m.text),
+  };
+}
+type Ambiente = Awaited<ReturnType<typeof montar>>;
+
+/** Cada caminho até o grupo, com o texto recebido. */
+const CAMINHOS: Record<string, (t: Ambiente, texto: string) => Promise<unknown>> = {
+  "resposta humana pelo Admin": async (t, texto) => {
+    const { conversa } = await t.store.registrarMensagemWhatsapp(t.org, { sessionName: SESSAO, chatId: GRUPO, canal: "whatsapp_group", grupoId: t.grupo.id, direcao: "inbound", texto: "oi" });
+    return t.pedir("POST", `/whatsapp-conversas/${conversa.id}/responder`, { texto });
+  },
+  "teste de envio": async (t, texto) => {
+    const url = `/api/admin/organizacoes/${t.interna}/sessoes-waha/${SESSAO}/testar-envio`;
+    return createApp(t.runtime, { now }).request(url, {
+      method: "POST",
+      headers: { authorization: "Bearer test-admin-token", "x-operator-id": t.operador.login, "content-type": "application/json" },
+      body: JSON.stringify({ destino: GRUPO, texto }),
+    });
+  },
+  "executar agora": async (t, texto) => {
+    t.escrever(texto);
+    const { id, versao } = await t.criarRotina();
+    return t.pedir("POST", `/agendamentos/${id}/executar`, { versao });
+  },
+  "rotina no horário": async (t, texto) => {
+    t.escrever(texto);
+    const { id, versao } = await t.criarRotina();
+    await t.pedir("PUT", `/agendamentos/${id}/modo-envio`, { modoEnvio: "real", versao });
+    relogio = new Date("2099-12-17T09:00:00-03:00");
+    return t.runtime.cron.tick();
+  },
+  "acompanhamento (follow-up)": async (t, texto) => {
+    relogio = new Date("2099-12-17T10:00:00-03:00");
+    const run = await t.runtime.mastra.getWorkflow(FOLLOW_UP_WORKFLOW_ID).createRun();
+    return run.start({
+      inputData: { correlationId: "fu-matriz", organizationId: t.org, agentId: AGENTE, sessionId: SESSAO, chatId: GRUPO, mensagem: texto, followUpAt: new Date(Date.now() + 20).toISOString() },
+    });
+  },
+  "aviso de Pedido de Agente": async (t, texto) => {
+    relogio = new Date("2099-12-17T10:00:00-03:00");
+    const pedido = await t.store.criarPedidoAgente(t.org, { descricao: texto, canal: "whatsapp_group", chatId: GRUPO, solicitanteUsuarioId: t.pessoa.id, solicitanteNome: "Ana", solicitanteTelefone: TELEFONE });
+    return t.pedir("PUT", `/pedidos-agente/${pedido.id}`, { status: "recusado", motivo: "Já existe um para isso" });
+  },
+};
+
+describe("conteúdo sensível em grupo", () => {
+  let t: Ambiente;
+  beforeEach(async () => {
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    t = await montar();
+  });
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await t.runtime.stop();
+  });
+
+  describe.each(Object.entries(CAMINHOS))("%s", (_nome, falar) => {
+    it("texto comum chega ao grupo", async () => {
+      await falar(t, COMUM);
+      expect(t.noGrupo()).toEqual([expect.stringContaining(COMUM)]);
+    });
+    it.each(Object.entries(SENSIVEIS))("com %s, nada chega ao grupo", async (_tipo, texto) => {
+      await falar(t, texto);
+      expect(t.noGrupo()).toEqual([]);
+    });
+  });
+
+  it.each(["executar", "relógio"])("cobrança (%s) vai ao privado, mesmo com destino de grupo no cadastro da rotina", async (como) => {
+    const acao = { oQue: COMUM, quem: { nome: "Ana Exemplo", usuarioId: t.pessoa.id }, quando: "2099-12-17", prioridade: "media" as const };
+    await criarPlano(t.store, t.org, { titulo: "Retiro", problema: "Meta não atingida", acoes: [acao] }, { correlationId: "teste", userId: null, agentId: null, nome: "Teste" }, relogio);
+    const { id, versao } = await t.criarRotina({ rotina: ROTINA_COBRANCA_PLANO_ACAO, destino: { tipo: "grupo", grupoId: t.grupo.id } });
+    if (como === "executar") await t.pedir("POST", `/agendamentos/${id}/executar`, { versao });
+    else {
+      await t.pedir("PUT", `/agendamentos/${id}/modo-envio`, { modoEnvio: "real", versao });
+      relogio = new Date("2099-12-17T09:00:00-03:00");
+      await t.runtime.cron.tick();
+    }
+    expect(t.noPrivado()).toHaveLength(1);
+    expect(t.noGrupo()).toEqual([]);
+  });
+
+  it("mídia: a legenda sensível não vai ao grupo", async () => {
+    relogio = new Date("2099-12-17T10:00:00-03:00");
+    const { porteiro } = t.runtime.operacao;
+    const pedido = (sensivel: boolean) => ({
+      organizationId: t.org,
+      classe: "aviso_sistema" as const,
+      destino: { tipo: "grupo" as const, grupoId: t.grupo.id },
+      conteudo: { texto: sensivel ? SENSIVEIS.senha : COMUM, mediaUrl: "https://midia.exemplo.com/foto.jpg" },
+      sensivel,
+      nivelMinimo: 0,
+      chaveIdempotencia: `midia:${sensivel}`,
+      origem: "aviso:teste",
+      correlationId: "midia",
+    });
+    expect(await porteiro.enviar(pedido(true))).toMatchObject({ tipo: "bloqueado", motivo: "sensivel_em_grupo" });
+    expect(t.noGrupo()).toEqual([]);
+    expect(await porteiro.enviar(pedido(false))).toMatchObject({ tipo: "enviado" });
+  });
+});

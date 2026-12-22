@@ -65,9 +65,12 @@ import {
   avisoEnsaio,
   avisoExecucao,
   avisoModoEnvio,
+  avisoOcorrencia,
   contarMensagens,
   efeitoNoHorario,
   quemRecebe,
+  resumoContagens,
+  situacaoExecucao,
   type ModoLiberavel,
 } from "@/lib/rotinas-envio";
 import type { ApiErrorInfo, StudioResult } from "@/lib/types";
@@ -319,7 +322,7 @@ export default function RotinasPage() {
     substituir(resposta.data.agendamento);
     setResultado({ agendamento, ok: true, data: resposta.data });
     if (resposta.data.ok) toast.success("Rotina executada", `${formatarIntervaloMs(resposta.data.latencyMs)} · ${resposta.data.correlationId}`);
-    else toast.error("Rotina executada com erro", resposta.data.erro ?? "Veja o resultado.");
+    else toast.error(situacaoExecucao(resposta.data).rotulo, resposta.data.erro ?? "Veja o resultado.");
   }
 
   const destinoDe = (agendamento: AgendamentoResponse) => resumoDestino(agendamento.payload, { grupos: gruposArea, pessoas });
@@ -333,6 +336,7 @@ export default function RotinasPage() {
     const estado = ESTADOS_ENVIO[agendamento.modoEnvio];
     const IconeEnvio = ICONES_ENVIO[agendamento.modoEnvio];
     const emSimulacao = simulando.has(agendamento.id);
+    const ocorrencia = avisoOcorrencia(agendamento.ultimaOcorrencia);
     const detalhes = [
       agendamento.cronExpr,
       agendamento.timezone,
@@ -390,6 +394,15 @@ export default function RotinasPage() {
             <Trash2 size={13} />
           </button>
         </span>
+        {ocorrencia ? (
+          <span className="rotina-envio">
+            <span className={`badge ${ocorrencia.tom}`}>{ocorrencia.rotulo}</span>
+            <span className="rotina-efeito">
+              {formatarDataHora(agendamento.ultimaOcorrencia!.em)}
+              {ocorrencia.detalhe ? ` · ${ocorrencia.detalhe}` : null}
+            </span>
+          </span>
+        ) : null}
         <span className="rotina-envio">
           <span className={`badge ${agendamento.ativo ? estado.tom : ""}`}>
             <IconeEnvio size={12} aria-hidden="true" /> {estado.rotulo}
@@ -709,10 +722,14 @@ export default function RotinasPage() {
               <dl className="kv">
                 <dt>Status</dt>
                 <dd>
-                  <span className={`badge ${resultado.data.ok ? "is-green" : "is-red"}`}>
-                    {resultado.data.ok ? "Concluída" : "Concluída com erro"}
-                  </span>
+                  <span className={`badge ${situacaoExecucao(resultado.data).tom}`}>{situacaoExecucao(resultado.data).rotulo}</span>
                 </dd>
+                {resultado.data.contagens ? (
+                  <>
+                    <dt>Mensagens</dt>
+                    <dd>{resumoContagens(resultado.data.contagens)}</dd>
+                  </>
+                ) : null}
                 <dt>Latência</dt>
                 <dd className="mono">{formatarIntervaloMs(resultado.data.latencyMs)}</dd>
                 <dt>Executada em</dt>

@@ -13,7 +13,7 @@
 import { randomUUID } from "node:crypto";
 import { createStep, createWorkflow } from "@mastra/core/workflows";
 import type { AgendamentoOrgRecord, GovernanceStore, GrupoWhatsappRecord } from "@maxima/governance-db";
-import { mascararContato, mascararTexto, type NivelPermissao, type RequestContextData } from "@maxima/shared-types";
+import { mascararContato, mascararTexto, type ContagensExecucao, type NivelPermissao, type RequestContextData } from "@maxima/shared-types";
 import { z } from "zod";
 import { getAgentDefinition, type MaximaAgentDefinition } from "../hierarchy/catalog.js";
 import { textoDoErro } from "../env.js";
@@ -46,6 +46,8 @@ export interface CronJobContext {
   modo: "real" | "simulacao";
   /** Quem clicou em "Executar agora". Sem ela, a execução manual não envia. */
   credencial?: CredencialOperador;
+  /** Área do agente na hora da reserva: se mudar até o destino ser resolvido, nada sai. */
+  area?: string;
   /** Grupos lidos na reserva: o destino sai destes dados. */
   grupos?: readonly GrupoWhatsappRecord[];
   /** Chamado logo antes de CADA envio real; `false` = a rotina mudou ou a reserva venceu. */
@@ -70,11 +72,16 @@ export interface CronJobOutput {
   text: string;
   /** Mensagens enviadas (ou que seriam enviadas, na simulação). */
   mensagens?: { total: number; caracteres: number };
-  /** Pessoas que ficaram para a próxima execução (limite de pessoas ou de tempo). */
-  adiadas?: number;
+  contagens?: ContagensExecucao;
+  /** A execução terminou, mas com erro: nada saiu ou parou no meio. */
+  erro?: string;
   /** Quem não recebe e por quê, quando a rotina segue para os outros. */
   avisos?: string[];
 }
+
+/** Mensagem que falhou ou ficou sem confirmação conta como falha da execução. */
+export const terminouBem = ({ erro, contagens }: Pick<CronJobOutput, "erro" | "contagens">): boolean =>
+  erro === undefined && (contagens?.falhas ?? 0) + (contagens?.incertas ?? 0) === 0;
 
 export interface CronJobResult {
   organizationId: string;
@@ -293,15 +300,17 @@ export class CronDispatcher {
           return pode;
         },
       });
+      if (saida.erro !== undefined) erro = erroSeguro(saida.erro);
     } catch (error) {
       this.options.onError?.(error, { organizationId, agendamentoId, correlationId });
       erro = erroSeguro(error);
     }
+    const ok = terminouBem({ ...saida, ...(erro !== undefined ? { erro } : {}) });
     const fim = agora();
     const emDia = await store.finalizarExecucaoRotina(
       organizationId,
       execucao.id,
-      erro !== undefined ? "falhou" : modo === "simulacao" ? "simulada" : "concluida",
+      !ok ? "falhou" : modo === "simulacao" ? "simulada" : "concluida",
       fim,
     );
     await store.appendAuditLog(organizationId, {
@@ -311,18 +320,18 @@ export class CronDispatcher {
       eventType: modo === "simulacao" ? "rotina.simulada" : "cron.execucao",
       payload: {
         agendamentoId,
-        ok: erro === undefined,
+        ok,
         origem: "automatica",
         previstaEm: previstaEm.toISOString(),
         duracaoMs: fim.getTime() - inicio.getTime(),
         // Rotina que parou no meio: quantos envios já tinham sido autorizados.
         ...(saida?.mensagens ? { mensagens: saida.mensagens.total, caracteres: saida.mensagens.caracteres } : { envios }),
-        ...(saida?.adiadas ? { adiadas: saida.adiadas } : {}),
+        ...saida?.contagens,
         ...(erro !== undefined ? { erro } : {}),
         ...(emDia ? {} : { reservaVencida: true }),
       },
     });
-    return erro === undefined ? { ...base, ok: true, resposta: saida!.text } : { ...base, ok: false, erro };
+    return { ...base, ok, ...(saida ? { resposta: saida.text } : {}), ...(erro !== undefined ? { erro } : {}) };
   }
 
   start(): void {

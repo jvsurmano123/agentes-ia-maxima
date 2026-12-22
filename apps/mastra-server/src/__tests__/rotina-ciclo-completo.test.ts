@@ -441,6 +441,64 @@ function contrato(nome: string, criarStores: () => Promise<[GovernanceStore, Gov
       expect(await eventos("cron.execucao")).toMatchObject([{ ok: false, envios: 0, erro: expect.stringContaining("área do agente mudou") }]);
     });
 
+    it.each([["muda", "dir-outra", false], ["não muda", null, true]])("clique: a área do agente %s entre a reserva e o destino", async (_caso, novaArea, sai) => {
+      const { sessionId } = (await stores[0].listGruposWhatsapp(org))[0]!;
+      const outro = await stores[0].registrarGrupoWhatsapp(org, { wahaGroupId: `1203636${randomInt(1e9, 9e9)}@g.us`, nome: "Outra área", sessionId, areas: ["dir-outra"] });
+      const rotina = await criar();
+      const manager = a.runtime.agentManager;
+      const original = manager.getDefinition.bind(manager);
+      const reservar = stores[0].reservarExecucaoRotina.bind(stores[0]);
+      vi.spyOn(stores[0], "reservarExecucaoRotina").mockImplementation(async (...args) => {
+        const r = await reservar(...args);
+        vi.spyOn(manager, "getDefinition").mockImplementation(async (...alvo) => {
+          const def = await original(...alvo);
+          return def && novaArea ? ({ ...def, parentDirectorId: novaArea } as typeof def) : def;
+        });
+        return r;
+      });
+      const { corpo } = await executar(a, rotina.id);
+      expect(corpo).toMatchObject(sai ? { ok: true } : { ok: false, erro: expect.stringContaining("área do agente mudou durante a execução") });
+      expect(enviadas().map((m) => m.chatId)).toEqual(sai ? [chat] : []);
+      expect(enviadas().map((m) => m.chatId)).not.toContain(outro.wahaGroupId);
+    });
+
+    it.each(["destino", "versão"])("ocorrência recusada por %s aparece na lista de Rotinas com o motivo; rodar depois limpa", async (causa) => {
+      const rotina = await criar();
+      await liberar(rotina.id, rotina.versao);
+      expect(await atual(rotina.id)).not.toHaveProperty("ultimaOcorrencia");
+      relogio = as("09:00");
+      const reservar = stores[0].reservarExecucaoRotina.bind(stores[0]);
+      const espiao = vi.spyOn(stores[0], "reservarExecucaoRotina").mockImplementation(async (id, rotinaId, input) => {
+        if (causa === "versão") return reservar(id, rotinaId, { ...input, area: "dir-outra" });
+        await stores[0].alterarModoEnvioAgendamento(org, rotinaId, "bloqueada", null);
+        return { ok: false, motivo: "destino_invalido" };
+      });
+      await a.tick();
+      expect(enviadas()).toEqual([]);
+      expect((await atual(rotina.id)).ultimaOcorrencia).toMatchObject({
+        em: as("09:00").toISOString(),
+        origem: "automatica",
+        situacao: "nao_executada",
+        motivo: expect.stringContaining(causa === "destino" ? "não atende esta Organização" : "libere de novo"),
+      });
+      espiao.mockRestore();
+      relogio = as("10:00");
+      expect((await executar(a, rotina.id)).corpo).toMatchObject({ ok: true });
+      expect((await atual(rotina.id)).ultimaOcorrencia).toMatchObject({ origem: "manual", situacao: "concluida" });
+    });
+
+    it("bloqueio feito pelo sistema aparece com o motivo", async () => {
+      const rotina = await criar();
+      await liberar(rotina.id, rotina.versao);
+      relogio = as("08:30");
+      await stores[0].updateGrupoWhatsapp(org, grupoId, { ativo: false });
+      expect((await atual(rotina.id)).ultimaOcorrencia).toMatchObject({ situacao: "bloqueada", motivo: "O grupo que recebe esta rotina mudou." });
+      // Revista e liberada de novo, o aviso sai.
+      await stores[0].updateGrupoWhatsapp(org, grupoId, { ativo: true });
+      expect((await liberar(rotina.id, (await atual(rotina.id)).versao)).status).toBe(200);
+      expect(await atual(rotina.id)).not.toHaveProperty("ultimaOcorrencia");
+    });
+
     it("no privado, telefone não aparece em log nem em evento de rotina, mesmo se o provedor o devolver no erro", async () => {
       const telefone = `5500${randomInt(1e8, 9e8)}`;
       const pessoa = await stores[0].createUsuario(org, { nome: "Pessoa de teste", telefoneWhatsapp: `+${telefone}` });

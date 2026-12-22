@@ -3,7 +3,7 @@
  * Prévia e simulação percorrem o mesmo caminho e param antes do envio.
  */
 import { destinoDependeDaArea, enderecoEscrito, GovernanceError, type GovernanceStore, type GrupoWhatsappRecord, type ModoEnvioRotina } from "@maxima/governance-db";
-import { ehRotinaCobranca, lerDestinoRotina, mascararTexto, type RequestContextData } from "@maxima/shared-types";
+import { ehRotinaCobranca, lerDestinoRotina, mascararTexto, type ContagensExecucao, type RequestContextData } from "@maxima/shared-types";
 import type { DynamicAgentManager } from "../agents/dynamic-manager.js";
 import { runAgent } from "../agents/execution.js";
 import { createRunState, type RoutingDecision, type ToolExecutionRecord } from "../context.js";
@@ -61,6 +61,8 @@ const MOTIVOS: Readonly<Record<string, string>> = {
 /** Motivo do porteiro em palavras. */
 export const motivoDoPorteiro = (motivo: string): string => MOTIVOS[motivo] ?? motivo;
 
+const NENHUMA: ContagensExecucao = { enviadas: 0, falhas: 0, incertas: 0, adiadas: 0, excecoes: 0 };
+
 /** O que dizer a quem executou quando a mensagem não saiu agora. `falha`: a execução conta como erro. */
 export function explicarResultado(r: Exclude<ResultadoDoPorteiro, { tipo: "enviado" }>, agora: Date, fuso: string): { texto: string; falha: boolean } {
   switch (r.tipo) {
@@ -117,6 +119,7 @@ export function criarExecutorDeRotinas(deps: DepsDoExecutorDeRotinas) {
     const simular = job.modo !== "real";
     const credencial = operadorDoJob(job);
     const haTempo = () => tempoRestanteMs() > 0;
+    let parou: string | undefined;
     const resultado = await executarCobrancaPlanos(
       { store, porteiro, haTempo, chatPrivado, mostrar: (m) => mostrar(job, m), autorizar: async () => haTempo() && (await job.autorizarEnvio?.()) === true },
       {
@@ -131,19 +134,28 @@ export function criarExecutorDeRotinas(deps: DepsDoExecutorDeRotinas) {
         ...(job.origem === "automatica" || simular ? { maxPessoas: MAX_PESSOAS_POR_EXECUCAO } : {}),
         ...(typeof payload.sessionId === "string" ? { sessionId: payload.sessionId } : {}),
       },
-    );
-    if (resultado.mensagens === 0 && resultado.falhas.length > 0) {
+    ).catch((erro: unknown) => {
+      // Parou no meio: o que já saiu precisa aparecer.
+      if (!(erro instanceof EnvioNaoAutorizadoError) || !erro.parcial) throw erro;
+      parou = erro.message;
+      return erro.parcial;
+    });
+    if (parou === undefined && resultado.mensagens === 0 && resultado.falhas.length > 0) {
       const { erro, incerta } = resultado.falhas.find((f) => f.incerta) ?? resultado.falhas[0]!;
-      throw new Error(
-        incerta
-          ? `O WhatsApp não confirmou a cobrança. Ela pode ter chegado e não se repete hoje: ${erro}`
-          : `Nenhuma cobrança saiu: ${erro}`,
-      );
+      parou = incerta
+        ? `O WhatsApp não confirmou a cobrança. Ela pode ter chegado e não se repete hoje: ${erro}`
+        : `Nenhuma cobrança saiu: ${erro}`;
     }
     return {
       text: resumoCobranca(resultado),
       mensagens: { total: resultado.mensagens, caracteres: resultado.caracteres },
-      adiadas: resultado.adiadas,
+      contagens: {
+        enviadas: resultado.mensagens,
+        ...resultado.semEntrega,
+        adiadas: resultado.adiadas + resultado.aguardando,
+        excecoes: resultado.semDestino.length,
+      },
+      ...(parou !== undefined ? { erro: parou } : {}),
     };
   }
 
@@ -159,9 +171,15 @@ export function criarExecutorDeRotinas(deps: DepsDoExecutorDeRotinas) {
         `O agente '${agentId}' não existe (ou está oculto) na equipe desta Organização: a rotina não foi executada.`,
       );
     }
-    // A área pode mudar entre a reserva e aqui: automático só segue para a área que foi revisada.
-    if (job.origem === "automatica" && destinoDependeDaArea(payload) && areaLiberada !== null && (areaDoAgente(def) ?? "") !== areaLiberada) {
-      throw new GovernanceError("CONFLITO", "A área do agente mudou depois da liberação. Nada foi enviado: revise e libere a rotina de novo.");
+    // A área pode mudar entre a reserva e aqui: só segue para a área que foi revisada ou reservada.
+    const areaConferida = job.origem === "automatica" ? areaLiberada : (job.area ?? null);
+    if (destinoDependeDaArea(payload) && areaConferida !== null && (areaDoAgente(def) ?? "") !== areaConferida) {
+      throw new GovernanceError(
+        "CONFLITO",
+        job.origem === "automatica"
+          ? "A área do agente mudou depois da liberação. Nada foi enviado: revise e libere a rotina de novo."
+          : "A área do agente mudou durante a execução. Nada foi enviado: confira o destino da rotina e execute de novo.",
+      );
     }
     // Destino antes de rodar o agente: sem destino, a rotina falha com o motivo (ADR-0015).
     const destino = await destinoDaRotina(job, def);
@@ -171,7 +189,7 @@ export function criarExecutorDeRotinas(deps: DepsDoExecutorDeRotinas) {
     operadorDoJob(job);
 
     const texto = await escrever(job, def, tempoRestanteMs());
-    if (!texto) return { text: texto, mensagens: { total: 0, caracteres: 0 } };
+    if (!texto) return { text: texto, mensagens: { total: 0, caracteres: 0 }, contagens: NENHUMA };
     const saiu = { text: texto, mensagens: { total: 1, caracteres: texto.length } };
     const { correlationId } = requestContext;
     if (simulacao) {
@@ -180,11 +198,14 @@ export function criarExecutorDeRotinas(deps: DepsDoExecutorDeRotinas) {
       return { ...saiu, ...(barrado ? { avisos: [`No envio de verdade nada sairia: ${motivoDoPorteiro("sensivel_em_grupo")}.`] } : {}) };
     }
     const resultado = await enviar(job, def, destino.destino, texto, tempoRestanteMs);
-    if (resultado.tipo === "enviado") return saiu;
+    if (resultado.tipo === "enviado") return { ...saiu, contagens: { ...NENHUMA, enviadas: 1 } };
     const org = await store.getOrganizacao(orgId);
     const { texto: explicacao, falha } = explicarResultado(resultado, now(), fusoDaOrganizacao(org?.parametrosMetodologia));
-    if (falha) throw new Error(explicacao);
-    return { text: explicacao, mensagens: { total: 0, caracteres: 0 } };
+    const contagens = {
+      ...NENHUMA,
+      ...(resultado.tipo === "incerto" ? { incertas: 1 } : falha ? { falhas: 1 } : resultado.tipo === "adiado" ? { adiadas: 1 } : {}),
+    };
+    return { text: falha ? "" : explicacao, mensagens: { total: 0, caracteres: 0 }, contagens, ...(falha ? { erro: explicacao } : {}) };
   }
 
   async function escrever({ agendamento, requestContext, modo }: CronJobContext, def: MaximaAgentDefinition, tempoMs: number): Promise<string> {
