@@ -4,7 +4,7 @@
  * situação de cada pessoa, membros e convite, kit sugerido criado em segundo plano, saída dos
  * grupos de quem é desativado, permissões (Nível 4 e CLC) e falhas do provedor (502).
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { InMemoryChannelDriver, InMemoryMessageQueue } from "@maxima/channel-whatsapp";
 import { InMemoryGovernanceStore, type SessaoWahaStatus } from "@maxima/governance-db";
 import type {
@@ -101,9 +101,9 @@ interface Harness {
   pendentes: () => number;
 }
 
-async function criarHarness(opcoes: { semNumero?: boolean; status?: SessaoWahaStatus } = {}): Promise<Harness> {
+async function criarHarness(opcoes: { semNumero?: boolean; status?: SessaoWahaStatus; logoUrl?: string } = {}): Promise<Harness> {
   const base = createTestConfig();
-  const config = createTestConfig({ cronTickMs: 0, whatsapp: { ...base.whatsapp, logoUrl: LOGO } });
+  const config = createTestConfig({ cronTickMs: 0, whatsapp: { ...base.whatsapp, logoUrl: opcoes.logoUrl ?? LOGO } });
   const store = new InMemoryGovernanceStore({ vaultKey: config.encryptionKey });
   const fx = await semear(store);
   const driver = new InMemoryChannelDriver({ sessions: config.waha.sessions, botPhone: BOT });
@@ -666,6 +666,23 @@ describe("Admin do WhatsApp — kit sugerido", () => {
     expect(kit?.status).toBe("falhou");
     expect(kit?.itens[0]?.erro).toContain("interrompida");
     expect(h.driver.getGroupOperations().filter((o) => o.op === "create")).toHaveLength(criadosAntes);
+  });
+
+  it.each([
+    ["público", LOGO, [LOGO]],
+    ["da própria máquina", "https://127.0.0.1/logo.png", []],
+    ["da rede interna", "https://10.0.0.5/logo.png", []],
+    ["de metadados", "https://169.254.169.254/logo.png", []],
+    ["sem https", "http://cdn.maxima.test/logo.png", []],
+  ])("kit: foto do grupo em endereço %s", async (_caso, logoUrl, fotos) => {
+    const h = await criarHarness({ logoUrl });
+    const trocarFoto = vi.spyOn(h.driver, "updateGroupPicture");
+    const kit = await h.store.criarKitWhatsapp(h.fx.agua, { itens: [itemPendente("AC · Geral")] });
+    await call(h, "GET", "/whatsapp/visao-geral");
+    await h.segundoPlano();
+    // O grupo sai do mesmo jeito; sem endereço público, só fica sem foto.
+    expect((await h.store.getKitWhatsapp(h.fx.agua, kit.id))?.itens).toMatchObject([{ status: "criado", erro: null }]);
+    expect(trocarFoto.mock.calls.map((argumentos) => argumentos[2])).toEqual(fotos);
   });
 
   it("quem não pode criar o kit também não o faz andar", async () => {

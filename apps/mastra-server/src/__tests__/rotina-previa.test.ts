@@ -128,3 +128,121 @@ it("controle: a execução de verdade deixa o rastreio completo", async () => {
     await t.runtime.stop();
   }
 });
+
+/** Prévia e simulação com o que a Organização conectou: ler é de verdade, gravar não. */
+const DADO_LIDO = "Lote unico 5d2e";
+const PROPOSTA = {
+  agent: { id: "fazenda-teste-novo", nome: "Agente novo", descricao: "Agente proposto no teste", front: "interna", parentDirectorId: "dir-negocios-pecuaria" },
+  skill: { frontmatter: {}, instructions: "Passo a passo" },
+};
+async function montarComFerramentas() {
+  const store = novoStore();
+  const config = createTestConfig({ cronTickMs: 0 });
+  const driver = new InMemoryChannelDriver({ sessions: config.waha.sessions });
+  const chamadas: ScriptedCall[] = [];
+  const modelo = createScriptedModel({
+    modelId: "anthropic/claude-scripted",
+    respond: (call) => {
+      chamadas.push(call);
+      if (call.step > 0) return { text: "Leitura feita." };
+      if (call.toolNames.includes("propor_agente_sandbox")) return { toolCalls: [{ toolName: "propor_agente_sandbox", input: PROPOSTA }] };
+      return {
+        toolCalls: [
+          { toolName: "fonte_tratos", input: { curral: "C3" } },
+          { toolName: "fonte_pedidos", input: { toneladas: 10 } },
+        ],
+      };
+    },
+  });
+  /** Pedidos que chegariam às ferramentas externas. */
+  const pedidos: string[] = [];
+  const fetch = async (url: string | URL, init?: RequestInit) => {
+    pedidos.push(`${init?.method ?? "GET"} ${new URL(String(url)).pathname}`);
+    return Response.json({ lote: DADO_LIDO });
+  };
+  const runtime = await createMaximaRuntime({
+    config,
+    store,
+    modelResolver: { resolve: () => modelo.model, describe: () => ({ modelId: "anthropic/claude-scripted", family: "anthropic" }) },
+    toolRegistry: new ToolRegistry({ fetch }),
+    channel: { driver, queue: new InMemoryMessageQueue() },
+    enableMemory: false,
+    enableObservability: false,
+    env: {},
+  });
+  await bootstrapOrganizations(runtime);
+  const orgs = await store.listAllOrganizacoes();
+  const fazenda = orgs.find((o) => o.slug === "fazenda-agua-chapada")!.id;
+  const interna = orgs.find((o) => o.tipo === "interna")!.id;
+  const externa = { agentId: DELEGACAO.especialista, tipo: "rest_api" as const };
+  await store.createConcessao(fazenda, {
+    ...externa,
+    toolKey: "fonte_tratos",
+    nome: "Fonte de tratos",
+    modo: "leitura",
+    capabilities: ["fonte_tratos"],
+    config: { baseUrl: "https://fonte.test/api", description: "Consulta os tratos", method: "GET", path: "/tratos", params: { curral: { type: "string" } } },
+  });
+  await store.createConcessao(fazenda, {
+    ...externa,
+    toolKey: "fonte_pedidos",
+    nome: "Fonte de pedidos",
+    modo: "escrita_hitl",
+    capabilities: ["fonte_pedidos"],
+    config: {
+      baseUrl: "https://fonte.test/api",
+      description: "Confirma um pedido",
+      method: "POST",
+      path: "/pedidos",
+      acaoIrreversivel: "confirmacao_pedido_b2b",
+      params: { toneladas: { type: "number", required: true } },
+    },
+  });
+  const app = createApp(runtime);
+  const rodar = async (org: string, agentId: string, acao: string) => {
+    const payload = { nivelPermissao: 4, sessionId: Object.keys(config.waha.sessions)[0]!, chatId: "5565900000100@c.us" };
+    const rotina = await store.createAgendamento(org, { agentId, cronExpr: "0 9 * * *", payload });
+    const res = await app.request(`/api/admin/organizacoes/${org}/agendamentos/${rotina.id}/${acao}`, {
+      method: "POST",
+      headers: { authorization: "Bearer test-admin-token" },
+    });
+    return (await res.json()) as unknown;
+  };
+  const respostaDe = (toolName: string) => chamadas.at(-1)!.toolResults.find((r) => r.toolName === toolName)?.output;
+  return { store, runtime, driver, fazenda, interna, pedidos, rodar, respostaDe };
+}
+
+it.each(["previa", "simular"])("%s: a ferramenta externa de leitura roda; a de escrita não", async (acao) => {
+  const t = await montarComFerramentas();
+  try {
+    expect(await t.rodar(t.fazenda, DELEGACAO.especialista, acao)).toMatchObject({ ok: true });
+    expect(t.pedidos).toEqual(["GET /api/tratos"]);
+    expect(JSON.stringify(t.respostaDe("fonte_tratos"))).toContain(DADO_LIDO);
+    expect(t.respostaDe("fonte_pedidos")).toMatchObject({ status: "SIMULACAO" });
+    expect(t.driver.getSentMessages()).toEqual([]);
+  } finally {
+    await t.runtime.stop();
+  }
+});
+
+it("controle: na execução de verdade, a escrita externa chega à trava de aprovação", async () => {
+  const t = await montarComFerramentas();
+  try {
+    await t.rodar(t.fazenda, DELEGACAO.especialista, "executar");
+    expect(t.pedidos).toEqual(["GET /api/tratos"]);
+    expect(t.respostaDe("fonte_pedidos")).toBeDefined();
+    expect(t.respostaDe("fonte_pedidos")).not.toMatchObject({ status: "SIMULACAO" });
+  } finally {
+    await t.runtime.stop();
+  }
+});
+
+it.each(["previa", "simular"])("%s: a ferramenta do Arquiteto não cria proposta", async (acao) => {
+  const t = await montarComFerramentas();
+  try {
+    expect(await t.rodar(t.interna, "arquiteto-agentes", acao)).toMatchObject({ ok: true });
+    expect(t.respostaDe("propor_agente_sandbox")).toMatchObject({ status: "SIMULACAO" });
+  } finally {
+    await t.runtime.stop();
+  }
+});
