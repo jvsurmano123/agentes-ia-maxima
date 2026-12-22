@@ -355,13 +355,13 @@ describe("Histórico e Observabilidade de Conversas WhatsApp", () => {
       const mensagens = await store.listMensagensRecentesWhatsapp(org.id, sessionName, chatId);
       return { status: res.status, corpo: await res.text(), gravadas: mensagens.length };
     };
-    for (const [sessao, chat] of [
-      ["numero-b", "5511999991111@s.whatsapp.net"],
-      ["nao-registrado", "5511999991111@s.whatsapp.net"],
-      ["fazenda-01", "1203630002@g.us"],
+    for (const [sessao, chat, status] of [
+      ["numero-b", "5511999991111@s.whatsapp.net", 409],
+      ["nao-registrado", "5511999991111@s.whatsapp.net", 409],
+      ["fazenda-01", "1203630002@g.us", 404],
     ] as const) {
       const r = await responder(sessao, chat);
-      expect(r, `${sessao} ${chat}`).toMatchObject({ status: 404, gravadas: 1 });
+      expect(r, `${sessao} ${chat}`).toMatchObject({ status, gravadas: 1 });
       expect(r.corpo).not.toMatch(/Outra|numero-b/);
     }
     expect(sentTexts).toEqual([]);

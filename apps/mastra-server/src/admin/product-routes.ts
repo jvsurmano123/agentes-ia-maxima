@@ -952,7 +952,9 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
     const conversa = await store.getWhatsappConversa(orgId, conversaId, { limit: 1 });
     if (!conversa) throw new GovernanceError("NAO_ENCONTRADO", "Conversa WhatsApp não encontrada nesta Organização.");
     // A resposta sai pelo número da conversa: ele precisa atender esta Organização, e o grupo precisa ser dela.
-    await assertSessaoAtende(orgId, conversa.sessionName);
+    if (!(await store.sessaoAtendeOrganizacao(orgId, conversa.sessionName))) {
+      throw new GovernanceError("CONFLITO", "O número de WhatsApp desta conversa não atende esta Organização. Peça ao administrador para conferir o cadastro do número. Nada foi enviado.");
+    }
     const dono = conversa.canal === "whatsapp_group" ? await store.findGrupoByWahaGroupId(conversa.chatId) : null;
     if (dono && dono.organizationId !== orgId) throw new GovernanceError("NAO_ENCONTRADO", "Conversa WhatsApp não encontrada nesta Organização.");
 
