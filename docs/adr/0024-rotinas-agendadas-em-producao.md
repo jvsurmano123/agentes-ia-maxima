@@ -18,7 +18,7 @@ O Max roda em funções sem estado: não existe um processo ligado o tempo todo 
 - Cabe no plano atual: intervalo mínimo de 15 minutos e 5.000 execuções por mês ([limites](https://vercel.com/docs/schedules/limits)). Função de até 300 s ([duração](https://vercel.com/docs/functions/configuring-functions/duration)).
 - A rota exige `Authorization: Bearer <CRON_SECRET>`, que a Vercel envia sozinha. Segredo ausente ou com menos de 16 caracteres responde 503; errado, 401. A comparação é em tempo constante.
 - Antes de subir o Max, a rota lê só o banco. Sem rotina para agora, responde e termina. Registra contagens, duração e se a instância era nova.
-- Cada ciclo começa rotinas novas por até 180 s, da mais atrasada para a mais nova. O que sobra fica para o próximo.
+- Cada ciclo começa rotinas novas por até 180 s, da mais atrasada para a mais nova. O que sobra fica para o próximo. Depois de 240 s contados desde o pedido, nenhum envio novo começa: a cobrança para antes da próxima pessoa e o agente que ainda escreve é interrompido.
 
 ### 2. Três chaves para o envio automático
 
@@ -36,8 +36,9 @@ O acompanhamento (follow-up) usa a mesma trava. **"Executar agora" fica fora das
 
 - A **versão** da rotina é uma impressão de agente, POP, horário, conteúdo e destino resolvido (grupo ou pessoa, com número, situação e áreas).
 - Liberar exige a versão que a pessoa viu. Se algo mudou, o servidor responde 409.
-- Mudar um grupo, uma pessoa ou a área do agente de forma que troque o destino devolve a rotina para `bloqueada` na mesma transação, com `agendamento.modo_alterado`. Mudar só o nome do grupo não bloqueia.
-- A versão é conferida outra vez na reserva e logo antes de cada envio, com a rotina e o destino lidos na própria reserva.
+- Mudar um grupo, uma pessoa ou a área do agente de forma que troque o destino devolve a rotina para `bloqueada` na mesma transação, com `agendamento.modo_alterado`. Excluir a pessoa, ou excluir ou restaurar o agente, também bloqueia. Mudar só o nome do grupo não bloqueia.
+- Rotina no formato antigo (`sessionId` e `chatId` no conteúdo) segue a mesma regra quando o chat é de um grupo ou de uma pessoa cadastrada.
+- A versão é conferida outra vez na reserva e logo antes de cada envio, com a rotina e o destino lidos na própria reserva. No clique manual vale a mesma ideia: editar, pausar ou bloquear a rotina no meio para o envio.
 - Liberação feita antes desta versão do Max não tem versão gravada: a rotina volta a pedir revisão.
 
 ### 4. Cada ocorrência sai no máximo uma vez
@@ -45,7 +46,7 @@ O acompanhamento (follow-up) usa a mesma trava. **"Executar agora" fica fora das
 - `execucoes_rotina` guarda uma linha por execução. Índices únicos impedem duas execuções em curso da mesma rotina e duas automáticas da mesma ocorrência.
 - A reserva vale 6 minutos, mais que o limite da função. Vencida, vira `rotina.interrompida`: não repete, e a rotina fica livre.
 - O envio vai direto ao provedor, uma tentativa, com a resposta aguardada. A fila comum repete o envio que falhou, e uma resposta perdida viraria mensagem repetida.
-- Clique manual usa a mesma reserva. Junto com o automático, ou com outro clique, só um sai; o outro recebe 409. Clique antes da hora marca a ocorrência como `rotina.pulada`, no momento em que a primeira mensagem é autorizada.
+- Clique manual usa a mesma reserva. Junto com o automático, ou com outro clique, só um sai; o outro recebe 409. Clique antes da hora marca a ocorrência como `rotina.pulada`, no momento em que a primeira mensagem é autorizada. Clique depois da janela registra antes o que se perdeu.
 
 ### 5. Horário
 
@@ -58,13 +59,18 @@ O acompanhamento (follow-up) usa a mesma trava. **"Executar agora" fica fora das
 
 - **Prévia (Nível 4):** roda a rotina e mostra as mensagens com contato mascarado. Não envia, não grava e responde com `Cache-Control: no-store`. A IA pode escrever diferente a cada vez: a prévia mostra o tipo de texto, não o texto exato.
 - **Simulação:** o mesmo caminho com envio falso. Registra `rotina.simulada` só com contagens e não conta como cobrança.
-- Nas duas, ferramenta que grava ou age fora do Max responde "simulação" sem executar, e o rastreio da IA não guarda entrada nem saída.
+- Nas duas, ferramenta que grava ou age fora do Max responde "simulação" sem executar, o rastreio da IA não guarda entrada nem saída, e a memória da conversa é descartável: um Diretor que delega não deixa o texto gravado.
+- A prévia da cobrança mostra o que sairia no horário (até 10 pessoas) e avisa quantas ficam para depois.
 
 ### 7. Cobrança Ativa
 
 - Uma mensagem por pessoa, com até 5 ações e "mais N". Quem é superior recebe uma só, junto com as próprias ações.
 - Até 10 pessoas por execução automática, começando por quem está há mais tempo sem cobrança.
 - Só a ação listada na mensagem conta como cobrada.
+- A cobrança é gravada colada ao envio, antes dele. Sem conseguir gravar, não envia. Se o provedor não confirma, a cobrança fica como `incerta`: não se repete no mesmo dia e não conta para escalar. Se o provedor recusou, fica como `falhou` e pode sair de novo.
+- Quem falhou vai para o fim da fila: um número com defeito não segura a vez dos outros.
+- O contato é relido antes de cada envio. Pessoa desativada no cadastro não recebe, nem pelo telefone anotado na ficha.
+- "Executar agora" não tem limite de pessoas, só de tempo.
 - O corte do Porteiro entra antes do limite de pessoas; o ponto de ligação é `porteiroDasRotinas`, no runtime.
 
 ## Auditoria: onde cada ocorrência termina
@@ -101,6 +107,9 @@ Cada etapa a partir da 2 exige o Porteiro aplicando e novo OK do dono. O passo a
 - Ter o agendamento ativo deixa de ser perigoso por si só: sem as três chaves, nada sai.
 - O atraso é visível: até 35 minutos no uso normal.
 - Mensagem interrompida depois de sair do Max e antes da resposta do provedor fica como falha, mesmo que tenha chegado. É o preço de nunca repetir.
+- A Organização parada por mais de 7 dias registra como perdidas só as ocorrências dos últimos 7.
+- A faixa das 7h às 19h usa o fuso cadastrado na Organização; sem ele, vale o de Brasília.
+- Trocar o Número da Máxima não bloqueia as rotinas do privado: quem recebe continua a mesma pessoa.
 - Muitas rotinas no mesmo horário formam fila: rodam uma por vez, e o que não couber em 45 minutos se perde com registro.
 
 ## Dados, acesso e retenção

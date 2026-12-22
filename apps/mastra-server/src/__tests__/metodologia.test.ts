@@ -3,7 +3,7 @@
  * Plano de Ação por eventos e cobrança ativa.
  */
 import { randomBytes } from "node:crypto";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { InMemoryGovernanceStore } from "@maxima/governance-db";
 import { lerFichaOrganizacao, type NivelPermissao, type RequestContextData } from "@maxima/shared-types";
 import type { AnyTool } from "@maxima/tool-registry";
@@ -492,6 +492,119 @@ describe("Cobrança ativa", () => {
           throw new EnvioNaoAutorizadoError();
         }),
       ).rejects.toThrow(EnvioNaoAutorizadoError);
+    });
+
+    describe("cobrança nunca se repete no mesmo dia", () => {
+      type Envio = (m: Enviada, antesDeSair: () => Promise<void>) => Promise<void>;
+      const executar = (agora: Date, send: Envio, extra: { haTempo?: () => boolean; maxPessoas?: number } = {}) => {
+        const { haTempo, ...entrada } = extra;
+        return executarCobrancaPlanos(
+          { store: fx.store, send, ...(haTempo ? { haTempo } : {}) },
+          { organizationId: fx.org, correlationId: "c", userId: "00000000-0000-4000-8000-00000000c120", agentId: "fazenda-pdca-resultado", agora, sessionId: "s", ...entrada },
+        );
+      };
+      const cobrancas = async () => (await listarPlanos(fx.store, fx.org)).flatMap((p) => p.acoes.flatMap((a) => a.cobrancas));
+      const erroHttp = (status: number) => Object.assign(new Error(`provedor respondeu ${status}`), { status });
+      const falhar =
+        (erro: Error): Envio =>
+        async (_m, antesDeSair) => {
+          await antesDeSair();
+          throw erro;
+        };
+      const naoEnviar: Envio = async () => {
+        throw new Error("não deveria enviar");
+      };
+
+      it("o registro existe antes da mensagem sair: um evento por plano com todas as ações dele", async () => {
+        await pessoa("Dudu", "5565900000102");
+        await plano("Plano A", acoes("Dudu", 2, "A"));
+        await plano("Plano B", acoes("Dudu", 2, "B"));
+        let naHora = -1;
+        await executar(D(18), async (_m, antesDeSair) => {
+          await antesDeSair();
+          naHora = (await cobrancas()).length;
+        });
+        expect(naHora).toBe(4);
+        expect(await cobrancas()).toHaveLength(4);
+        const tipos = (await fx.store.listAuditLogs(fx.org, { eventType: "plano_acao.evento" })).map((l) => l.payload.tipo);
+        expect(tipos.filter((t) => t === "cobranca_registrada")).toHaveLength(2);
+      });
+
+      it("sem conseguir registrar, a mensagem não sai", async () => {
+        await pessoa("Dudu", "5565900000102");
+        await plano("Plano A", acoes("Dudu", 1));
+        let saiu = false;
+        const gravar = vi.spyOn(fx.store, "appendAuditLog").mockRejectedValueOnce(new Error("banco fora"));
+        const r = await executar(D(18), async (_m, antesDeSair) => {
+          await antesDeSair();
+          saiu = true;
+        });
+        gravar.mockRestore();
+        expect([saiu, r.mensagens, r.falhas.length]).toEqual([false, 0, 1]);
+      });
+
+      it("resposta perdida fica como incerta: não repete hoje, volta amanhã e não conta para escalar", async () => {
+        await pessoa("Dudu", "5565900000102");
+        await plano("Plano A", acoes("Dudu", 1));
+        for (const [dia, erro] of [[18, new Error("tempo esgotado")], [19, erroHttp(502)], [20, erroHttp(408)]] as const) {
+          const r = await executar(D(dia), falhar(erro));
+          expect(r.falhas).toMatchObject([{ incerta: true }]);
+          expect(resumoCobranca(r)).toContain("sem confirmação");
+          expect((await executar(D(dia), naoEnviar)).pendentes).toBe(0);
+        }
+        expect((await cobrancas()).map((c) => c.resultado)).toEqual(["incerta", "incerta", "incerta"]);
+        const d4 = await cobrar(D(21));
+        expect(d4.r.enviadas).toMatchObject([{ para: "Dudu", escalada: false }]);
+      });
+
+      it.each([
+        ["recusa do provedor", erroHttp(400)],
+        ["provedor fora do ar", new TypeError("fetch failed", { cause: Object.assign(new Error("recusada"), { code: "ECONNREFUSED" }) })],
+      ])("%s: certamente não saiu, então dá para tentar de novo no mesmo dia", async (_caso, erro) => {
+        await pessoa("Dudu", "5565900000102");
+        await plano("Plano A", acoes("Dudu", 1));
+        const r = await executar(D(18), falhar(erro));
+        expect(r.falhas).toEqual([expect.not.objectContaining({ incerta: true })]);
+        expect((await cobrar(D(18))).enviados).toHaveLength(1);
+        expect((await cobrancas()).map((c) => c.resultado)).toEqual([undefined]);
+      });
+
+      it("número com defeito não segura a vez dos outros", async () => {
+        for (const [n, fone] of [["Dudu", "5565900000102"], ["Ana", "5565900000103"]] as const) await pessoa(n, fone, { reportaA: undefined });
+        await plano("Plano A", [...acoes("Dudu", 1), ...acoes("Ana", 1)]);
+        await executar(D(18), falhar(erroHttp(400)), { maxPessoas: 1 });
+        const { enviados } = await cobrar(D(19), { maxPessoas: 1 });
+        expect(enviados.map((e) => e.chatId)).toEqual(["5565900000103@c.us"]);
+      });
+
+      it("acabou o tempo: para antes da próxima pessoa e o resto abre a execução seguinte", async () => {
+        for (const [n, fone] of [["Dudu", "5565900000102"], ["Ana", "5565900000103"]] as const) await pessoa(n, fone, { reportaA: undefined });
+        await plano("Plano A", [...acoes("Dudu", 1), ...acoes("Ana", 1)]);
+        const chats: string[] = [];
+        const send: Envio = async (m) => void chats.push(m.chatId);
+        const r = await executar(D(18), send, { haTempo: () => chats.length === 0 });
+        expect(r).toMatchObject({ mensagens: 1, adiadas: 1 });
+        await executar(D(19), send, { maxPessoas: 1 });
+        expect(new Set(chats).size).toBe(2);
+      });
+
+      it("quem foi desativado não recebe, nem se isso acontecer durante a execução", async () => {
+        const [bia, ana] = await Promise.all(
+          [["Bia", "5565900000182"], ["Ana", "5565900000183"]].map(([nome, telefoneWhatsapp]) => fx.store.createUsuario(fx.org, { nome: nome!, telefoneWhatsapp: telefoneWhatsapp! })),
+        );
+        for (const [n, fone] of [["Bia", "5565900000182"], ["Ana", "5565900000183"]] as const) await pessoa(n, fone, { reportaA: undefined });
+        await plano("Plano A", [...acoes("Bia", 1), ...acoes("Ana", 1)]);
+        const chats: string[] = [];
+        const r = await executar(D(18), async (m) => {
+          chats.push(m.chatId);
+          await fx.store.updateUsuario(fx.org, (m.chatId.startsWith("5565900000182") ? ana : bia)!.id, { ativo: false });
+        });
+        expect(chats).toHaveLength(1);
+        expect(r.falhas).toMatchObject([{ erro: "O contato mudou durante a execução." }]);
+        const seguinte = await executar(D(19), async (m) => void chats.push(m.chatId));
+        expect(seguinte.semContato).toHaveLength(1);
+        expect(new Set(chats).size).toBe(1);
+      });
     });
 
     it("quem o porteiro não deixa receber sai antes do limite de pessoas", async () => {

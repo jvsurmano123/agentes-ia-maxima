@@ -1,7 +1,7 @@
 -- @maxima/governance-db — 0013_execucoes_rotina (ADR-0024 §1 e §3, SAA-264)
 -- Registro das execuções de rotina e do que foi revisado na liberação:
 --   * `public.execucoes_rotina`: uma linha por execução. No máximo uma `reservada` por rotina e uma
---     automática por ocorrência (`prevista_em`). Reserva vencida vira `interrompida` e não repete.
+--     automática por ocorrência (`prevista_em`). `versao` = o que valia na reserva; o clique para se mudar. Reserva vencida vira `interrompida` e não repete.
 --   * `agendamentos_org.versao_liberada` / `area_liberada`: impressão do conteúdo e do destino revisados.
 --   * `agendamentos_org.religada_em`: ocorrências anteriores a religar não contam.
 --   * `agendamentos_org.ocorrencias_ate`: última ocorrência já tratada (enviada, perdida ou pulada).
@@ -23,6 +23,7 @@ CREATE TABLE public.execucoes_rotina (
   status           text NOT NULL DEFAULT 'reservada',
   envios           integer NOT NULL DEFAULT 0,
   correlation_id   text NOT NULL,
+  versao           text NOT NULL,
   reservada_em     timestamptz NOT NULL,
   expira_em        timestamptz NOT NULL,
   finalizada_em    timestamptz,

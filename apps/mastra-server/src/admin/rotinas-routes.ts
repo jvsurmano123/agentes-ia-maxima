@@ -20,7 +20,7 @@ import type { Context, Hono } from "hono";
 import { fusoDaOrganizacao } from "../metodologia/plano-acao.js";
 import type { MaximaRuntime } from "../runtime.js";
 import { CronParseError, erroSeguro, parseCron, type MensagemDaRotina } from "../scheduler/cron-dispatcher.js";
-import { horarioForaDaFaixaLiberavel, ocorrenciaDoClique } from "../scheduler/ocorrencias.js";
+import { horarioForaDaFaixaLiberavel, ocorrenciaDoClique, planejarRotina } from "../scheduler/ocorrencias.js";
 import type { BodyReader } from "./product-routes.js";
 import { requireNivel } from "./require-nivel.js";
 
@@ -102,6 +102,7 @@ export function registerRotinasRoutes(
     const correlationId = `cron-${prefixo}:${rotina.id}:${randomUUID()}`;
     const mensagens: MensagemDaRotina[] = [];
     let resumo = "";
+    let adiadas = 0;
     let erro: string | undefined;
     const comecou = Date.now();
     try {
@@ -114,6 +115,7 @@ export function registerRotinasRoutes(
         aoSimular: (m) => mensagens.push(m),
       });
       resumo = saida.text;
+      adiadas = saida.adiadas ?? 0;
     } catch (error) {
       erro = erroSeguro(error);
     }
@@ -135,7 +137,7 @@ export function registerRotinasRoutes(
         ...(erro !== undefined ? { erro } : {}),
       },
     });
-    return { versao, correlationId, mensagens, caracteres, resumo, erro };
+    return { versao, correlationId, mensagens, caracteres, resumo, adiadas, erro };
   }
 
   admin.get("/organizacoes/:orgId/agendamentos", async (c) => {
@@ -201,6 +203,7 @@ export function registerRotinasRoutes(
         canal: ehChatDeGrupo(m.chatId) ? "grupo" : "privado",
         texto: mascararTexto(m.text),
       })),
+      adiadas: previa.adiadas,
       resumo: previa.mensagens.length === 0 && previa.resumo ? mascararTexto(previa.resumo) : null,
       ...(previa.erro !== undefined ? { erro: previa.erro } : {}),
     };
@@ -229,6 +232,10 @@ export function registerRotinasRoutes(
     if (!ctx) throw new GovernanceError("NAO_ENCONTRADO", "Organização da rotina não encontrada.");
     const correlationId = ctx.correlationId.replace(/^cron:/, "cron-manual:");
     const executadoEm = now();
+    // O clique avança a rotina: o que se perdeu antes dele precisa ficar explicado primeiro.
+    const org = await requireOrg(orgId);
+    const { perdidas } = planejarRotina(ag, executadoEm, fusoDaOrganizacao(org.parametrosMetodologia));
+    if (perdidas) await store.registrarOcorrenciasPerdidas(orgId, ag.id, perdidas);
     // A mesma reserva do agendador: um clique e um disparo automático nunca saem juntos.
     const reserva = await store.reservarExecucaoRotina(orgId, ag.id, {
       origem: "manual",
@@ -253,6 +260,7 @@ export function registerRotinasRoutes(
     const comecou = Date.now();
     let texto = "";
     let mensagens = 0;
+    let envios = 0;
     let erro: string | undefined;
     try {
       const atual = (await runtime.cron.buildCronContext(rotina, pedidoEm)) ?? ctx;
@@ -263,7 +271,11 @@ export function registerRotinasRoutes(
         origem: "manual",
         modo: "real",
         grupos,
-        autorizarEnvio: () => store.autorizarEnvioRotina(orgId, execucao.id, now()),
+        autorizarEnvio: async () => {
+          const pode = await store.autorizarEnvioRotina(orgId, execucao.id, now());
+          if (pode) envios += 1;
+          return pode;
+        },
       });
       texto = saida.text;
       mensagens = saida.mensagens?.total ?? 0;
@@ -282,7 +294,8 @@ export function registerRotinasRoutes(
         execucaoId: execucao.id,
         ok: erro === undefined,
         latencyMs,
-        mensagens,
+        // Parou no meio: quantos envios já tinham sido autorizados.
+        ...(erro === undefined ? { mensagens } : { envios }),
         ...(erro !== undefined ? { erro } : {}),
         ...(emDia ? {} : { reservaVencida: true }),
       },

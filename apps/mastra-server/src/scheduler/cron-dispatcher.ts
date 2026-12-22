@@ -45,6 +45,8 @@ export interface CronJobContext {
   grupos?: readonly GrupoWhatsappRecord[];
   /** Chamado logo antes de CADA envio real; `false` = a rotina mudou ou a reserva venceu. */
   autorizarEnvio?: () => Promise<boolean>;
+  /** Tempo que resta para começar um envio (ms). Sem ele, conta a partir do início da rotina. */
+  tempoRestanteMs?: () => number;
   /** Simulação: recebe cada mensagem que seria enviada (a prévia mostra; a simulação só conta). */
   aoSimular?: (mensagem: MensagemDaRotina) => void;
 }
@@ -63,6 +65,8 @@ export interface CronJobOutput {
   text: string;
   /** Mensagens enviadas (ou que seriam enviadas, na simulação). */
   mensagens?: { total: number; caracteres: number };
+  /** Pessoas que ficaram para a próxima execução (limite de pessoas ou de tempo). */
+  adiadas?: number;
 }
 
 export interface CronJobResult {
@@ -90,6 +94,8 @@ export interface CronDispatcherOptions {
   tickMs?: number;
   /** Tempo do ciclo depois do qual nenhuma rotina nova começa; o resto fica para o próximo. */
   limiteCicloMs?: number;
+  /** Tempo do ciclo depois do qual nenhum envio novo começa, mesmo em rotina já iniciada. */
+  limiteEnvioMs?: number;
   onError?: (error: unknown, onde: { organizationId?: string; agendamentoId?: string; correlationId?: string }) => void;
 }
 
@@ -187,22 +193,26 @@ export class CronDispatcher {
   /**
    * Executa um ciclo: cada Organização e cada rotina falham sozinhas. A decisão de enviar é da reserva no
    * banco, então dois ciclos ao mesmo tempo, ou um ciclo e um clique, nunca repetem a mesma ocorrência.
+   * `jaPassouMs`: tempo da função gasto antes daqui (subir o runtime), que também conta para os limites.
    */
-  async tick(at: Date = this.now()): Promise<CronJobResult[]> {
+  async tick(at: Date = this.now(), jaPassouMs = 0): Promise<CronJobResult[]> {
     if (this.running) return [];
     this.running = true;
     const inicio = this.now().getTime();
     /** O tempo anda durante o ciclo: a última rotina não pode usar a hora em que a primeira começou. */
     const agora = () => new Date(at.getTime() + Math.max(0, this.now().getTime() - inicio));
+    const gasto = () => jaPassouMs + Math.max(0, this.now().getTime() - inicio);
+    const { limiteCicloMs, limiteEnvioMs } = this.options;
+    const tempoRestanteMs = limiteEnvioMs === undefined ? undefined : () => limiteEnvioMs - gasto();
     const results: CronJobResult[] = [];
     try {
       const devidas = await levantarDevidas(this.options, await this.options.listOrganizationIds(), agora);
       // A que espera há mais tempo sai primeiro: se o ciclo acabar, o resto ainda está na janela.
       devidas.sort((a, b) => a.previstaEm.getTime() - b.previstaEm.getTime());
       for (const devida of devidas) {
-        if (this.options.limiteCicloMs !== undefined && this.now().getTime() - inicio >= this.options.limiteCicloMs) break;
+        if (limiteCicloMs !== undefined && gasto() >= limiteCicloMs) break;
         try {
-          const resultado = await this.fire(devida, agora);
+          const resultado = await this.fire(devida, agora, tempoRestanteMs);
           if (resultado) results.push(resultado);
         } catch (error) {
           const { organizationId, id } = devida.agendamento;
@@ -216,7 +226,11 @@ export class CronDispatcher {
   }
 
   /** `null` = nada foi executado aqui (outra instância reservou, a rotina mudou ou o horário passou). */
-  private async fire({ agendamento, previstaEm, modo, fuso }: RotinaDevida, agora: () => Date): Promise<CronJobResult | null> {
+  private async fire(
+    { agendamento, previstaEm, modo, fuso }: RotinaDevida,
+    agora: () => Date,
+    tempoRestanteMs: (() => number) | undefined,
+  ): Promise<CronJobResult | null> {
     const { store } = this.options;
     const { organizationId, id: agendamentoId } = agendamento;
     const inicio = agora();
@@ -248,6 +262,7 @@ export class CronDispatcher {
     const base = { organizationId, agendamentoId, agentId: rotina.agentId, modo };
     let saida: CronJobOutput | null = null;
     let erro: string | undefined;
+    let envios = 0;
     try {
       // Refeito com a rotina da reserva: agente, POP e Nível são os revisados, não os da listagem.
       const atual = await this.buildCronContext(rotina, previstaEm);
@@ -259,9 +274,12 @@ export class CronDispatcher {
         origem: "automatica",
         modo,
         grupos: reserva.grupos,
+        ...(tempoRestanteMs ? { tempoRestanteMs } : {}),
         autorizarEnvio: async () => {
           const t = agora();
-          return dentroDaFaixaDeEnvio(t, fuso) && store.autorizarEnvioRotina(organizationId, execucao.id, t);
+          const pode = dentroDaFaixaDeEnvio(t, fuso) && (await store.autorizarEnvioRotina(organizationId, execucao.id, t));
+          if (pode) envios += 1;
+          return pode;
         },
       });
     } catch (error) {
@@ -286,7 +304,9 @@ export class CronDispatcher {
         origem: "automatica",
         previstaEm: previstaEm.toISOString(),
         duracaoMs: fim.getTime() - inicio.getTime(),
-        ...(saida?.mensagens ? { mensagens: saida.mensagens.total, caracteres: saida.mensagens.caracteres } : {}),
+        // Rotina que parou no meio: quantos envios já tinham sido autorizados.
+        ...(saida?.mensagens ? { mensagens: saida.mensagens.total, caracteres: saida.mensagens.caracteres } : { envios }),
+        ...(saida?.adiadas ? { adiadas: saida.adiadas } : {}),
         ...(erro !== undefined ? { erro } : {}),
         ...(emDia ? {} : { reservaVencida: true }),
       },

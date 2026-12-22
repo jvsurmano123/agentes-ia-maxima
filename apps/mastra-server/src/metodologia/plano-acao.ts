@@ -24,7 +24,7 @@ const LIMITE_LEITURA = 1000;
 const MAX_EVIDENCIAS = 20;
 const MAX_COBRANCAS = 10;
 
-export type TipoEventoPlano = "plano_criado" | "acao_atualizada" | "cobranca_registrada";
+export type TipoEventoPlano = "plano_criado" | "acao_atualizada" | "cobranca_registrada" | "cobranca_nao_confirmada";
 
 export type PlanoAcaoVersionado = PlanoAcao & { versao: number };
 
@@ -227,26 +227,40 @@ export function atualizarAcao(
   return mutarAcao(store, organizationId, planoId, acaoId, autor, "acao_atualizada", (a) => aplicarAtualizacao(a, patch, agora.toISOString()), detalhe);
 }
 
-export function registrarCobranca(
+export type ResultadoCobranca = "enviada" | "falhou" | "incerta";
+
+/**
+ * Grava a cobrança de uma mensagem inteira: um evento por plano, com todas as ações dele. Chamar de novo
+ * com o mesmo instante e a mesma pessoa corrige o resultado em vez de somar outra cobrança.
+ */
+export async function registrarCobrancas(
   store: GovernanceStore,
   organizationId: string,
-  planoId: string,
-  acaoId: string,
-  cobranca: { para: string; escalada: boolean },
+  itens: ReadonlyArray<{ planoId: string; acaoId: string; escalada: boolean }>,
+  { para, resultado }: { para: string; resultado: ResultadoCobranca },
   autor: AutorEvento,
   agora: Date = new Date(),
-) {
+): Promise<void> {
   const em = agora.toISOString();
-  return mutarAcao(
-    store,
-    organizationId,
-    planoId,
-    acaoId,
-    autor,
-    "cobranca_registrada",
-    (a) => ({ ...a, cobrancas: [...a.cobrancas, { em, para: cobranca.para, escalada: cobranca.escalada }].slice(-MAX_COBRANCAS) }),
-    { para: cobranca.para, escalada: cobranca.escalada },
-  );
+  await serializarPorOrganizacao(organizationId, async () => {
+    const planos = new Map((await listarPlanos(store, organizationId)).map((p) => [p.id, p]));
+    for (const planoId of new Set(itens.map((i) => i.planoId))) {
+      const plano = planos.get(planoId);
+      if (!plano) throw new PlanoAcaoError("PLANO_NAO_ENCONTRADO", `Plano ${planoId} não encontrado nesta Organização.`);
+      const doPlano = new Map(itens.filter((i) => i.planoId === planoId).map((i) => [i.acaoId, i.escalada]));
+      const acoes = plano.acoes.map((a) => {
+        const escalada = doPlano.get(a.id);
+        if (escalada === undefined) return a;
+        const cobranca = { em, para, escalada, ...(resultado === "enviada" ? {} : { resultado }) };
+        // Da mesma pessoa, só a última falha importa: as antigas tomariam o lugar das cobranças de verdade.
+        const anteriores = a.cobrancas.filter((c) => c.para !== para || (c.em !== em && c.resultado !== "falhou"));
+        return { ...a, cobrancas: [...anteriores, cobranca].slice(-MAX_COBRANCAS) };
+      });
+      const tipo = resultado === "enviada" ? "cobranca_registrada" : "cobranca_nao_confirmada";
+      const detalhe = { para, resultado, acoes: [...doPlano].map(([acaoId, escalada]) => ({ acaoId, escalada })) };
+      await gravarEvento(store, organizationId, autor, tipo, { ...plano, acoes, versao: plano.versao + 1 }, { detalhe });
+    }
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -265,10 +279,10 @@ function diasEntre(deIso: string, ateIso: string): number {
   return Math.round((Date.parse(`${ateIso}T00:00:00Z`) - Date.parse(`${deIso}T00:00:00Z`)) / 86_400_000);
 }
 
-/** Cobranças do ciclo atual (depois do último prazo novo, responsável novo ou reabertura). */
+/** Cobranças confirmadas do ciclo atual (depois do último prazo novo, responsável novo ou reabertura). */
 export function cobrancasDoCiclo(acao: Pick<AcaoPlano, "cobrancas" | "cobrancaDesde">): AcaoPlano["cobrancas"] {
-  const desde = acao.cobrancaDesde;
-  return desde ? acao.cobrancas.filter((c) => c.em >= desde) : acao.cobrancas;
+  const desde = acao.cobrancaDesde ?? "";
+  return acao.cobrancas.filter((c) => c.resultado === undefined && c.em >= desde);
 }
 
 /** Data local (AAAA-MM-DD) de um instante ISO no fuso da Organização. */
@@ -297,7 +311,9 @@ export function acoesParaCobrar(
       const venceHoje = (acao.status === "aberta" || acao.status === "em_andamento") && acao.quando === hoje;
       if (sit !== "atrasada" && !venceHoje) continue;
       const doCiclo = cobrancasDoCiclo(acao);
-      if (doCiclo.some((c) => dataLocal(c.em, timeZone) === hoje)) continue;
+      // A sem confirmação pode ter chegado: no mesmo dia não repete. A que falhou pode tentar de novo.
+      const desde = acao.cobrancaDesde ?? "";
+      if (acao.cobrancas.some((c) => c.resultado !== "falhou" && c.em >= desde && dataLocal(c.em, timeZone) === hoje)) continue;
       out.push({
         plano,
         acao,
@@ -330,7 +346,7 @@ export function resumirPlano(plano: PlanoAcaoVersionado, hojeIso: string) {
       situacao: situacaoAcao(a, hojeIso),
       ...(a.evidenciaEsperada ? { evidenciaEsperada: a.evidenciaEsperada } : {}),
       evidencias: a.evidencias.length,
-      cobrancas: a.cobrancas.length,
+      cobrancas: a.cobrancas.filter((c) => c.resultado === undefined).length,
     })),
   };
 }

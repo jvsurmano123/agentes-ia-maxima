@@ -144,6 +144,28 @@ function contrato(nome: string, obter: () => GovernanceStore) {
         expect([await modo(ag.id), await modo(daArea.id)]).toEqual(["bloqueada", "real"]);
       });
 
+      it("apagar a pessoa bloqueia a rotina do privado dela", async () => {
+        const pessoa = await store.createUsuario(org, { nome: "Pessoa Dois", telefoneWhatsapp: `55119${randomInt(1e7, 1e8)}` });
+        const ag = await criar({ destino: { tipo: "privado", usuarioId: pessoa.id } });
+        await store.deleteUsuario(org, pessoa.id);
+        expect(await modo(ag.id)).toBe("bloqueada");
+        expect(await eventos("agendamento.modo_alterado")).toContainEqual(expect.objectContaining({ agendamentoId: ag.id, motivo: "pessoa_excluida" }));
+      });
+
+      it("formato antigo com o chat de um grupo ou de uma pessoa cadastrada segue as mesmas regras", async () => {
+        const telefone = `55119${randomInt(1e7, 1e8)}`;
+        const pessoa = await store.createUsuario(org, { nome: "Pessoa Três", telefoneWhatsapp: telefone });
+        const antiga = (chatId: string) => criar({ sessionId: sessao, chatId });
+        const [doGrupo, daPessoa] = [await antiga(doAssunto.wahaGroupId), await antiga(`${telefone}@c.us`)];
+        await store.updateGrupoWhatsapp(org, doAssunto.id, { ativo: false });
+        expect([await modo(doGrupo.id), await modo(daPessoa.id)]).toEqual(["bloqueada", "real"]);
+        await store.updateUsuario(org, pessoa.id, { ativo: false });
+        expect(await modo(daPessoa.id)).toBe("bloqueada");
+        const apagado = await antiga(outraArea.wahaGroupId);
+        await store.deleteGrupoWhatsapp(org, outraArea.id);
+        expect(await modo(apagado.id)).toBe("bloqueada");
+      });
+
       it("mudar a área do agente bloqueia a rotina que vai para o grupo da área", async () => {
         const definition: AgentDefinition = {
           id: "fazenda-agente-teste",
@@ -175,6 +197,9 @@ function contrato(nome: string, obter: () => GovernanceStore) {
         expect([await modo(daArea.id), await modo(fixa.id)]).toEqual(["bloqueada", "real"]);
         // O relógio do teste é fixo: os registros empatam no horário e a ordem entre eles não vale.
         expect(await eventos("agendamento.modo_alterado")).toContainEqual(expect.objectContaining({ agendamentoId: daArea.id, motivo: "area_do_agente" }));
+        await store.deleteAgente(org, definition.id);
+        expect(await modo(fixa.id)).toBe("bloqueada");
+        expect(await eventos("agendamento.modo_alterado")).toContainEqual(expect.objectContaining({ agendamentoId: fixa.id, motivo: "agente_excluido" }));
       });
     });
 
@@ -308,6 +333,18 @@ function contrato(nome: string, obter: () => GovernanceStore) {
         expect(await eventos("rotina.pulada")).toMatchObject([{ agendamentoId: ag.id, previstaEm: OCORRENCIA.toISOString() }]);
         expect(await automatica(ag.id)).toEqual({ ok: false, motivo: "ja_tratada" });
         expect((await automatica(ag.id, { previstaEm: min(1440), agora: min(1441) })).ok).toBe(true);
+      });
+
+      it.each([
+        ["texto", (id: string) => store.updateAgendamento(org, id, { payload: { prompt: "outro" } })],
+        ["destino", () => store.updateGrupoWhatsapp(org, doAssunto.id, { sessionId: "outro-numero" })],
+        ["pausa", (id: string) => store.updateAgendamento(org, id, { ativo: false })],
+      ] as const)("mudança no meio (%s) para o envio do clique", async (_caso, mudar) => {
+        const ag = await criar({}, "bloqueada");
+        const r = await reservada(manual(ag.id));
+        expect(await store.autorizarEnvioRotina(org, r.execucao.id, min(-5))).toBe(true);
+        await mudar(ag.id);
+        expect(await store.autorizarEnvioRotina(org, r.execucao.id, min(-4))).toBe(false);
       });
 
       it("em rotina bloqueada envia sem pular nada", async () => {

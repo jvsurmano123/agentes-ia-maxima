@@ -139,6 +139,7 @@ import {
   liberacaoVigente,
   motivoParaNaoReservar,
   rotinaValeDepoisDe,
+  versaoDaExecucao,
   versaoDaRotina,
   type EstadoDestinoRotina,
   type OcorrenciasPerdidas,
@@ -3802,6 +3803,7 @@ export class InMemoryGovernanceStore implements GovernanceStore {
       agentId,
       payload: { modo: resultado.modo, origin, escopo },
     });
+    this.rebaixarDoAgente(organizationId, agentId, escopo, "agente_excluido");
     return resultado;
   }
 
@@ -3835,6 +3837,7 @@ export class InMemoryGovernanceStore implements GovernanceStore {
       agentId,
       payload: { modo: resultado.modo, origin: atual.origin, escopo },
     });
+    this.rebaixarDoAgente(organizationId, agentId, escopo, "agente_restaurado");
     return resultado;
   }
 
@@ -4237,6 +4240,14 @@ export class InMemoryGovernanceStore implements GovernanceStore {
     }
   }
 
+  /** O agente saiu da equipe ou voltou como era: o que foi revisado não é mais o que roda. */
+  private rebaixarDoAgente(organizationId: string, agentId: string, escopo: EscopoRegistro, motivo: string): void {
+    if (escopo !== "organizacao") return;
+    for (const a of this.escrever(organizationId).agendamentos.values()) {
+      if (a.agentId === agentId && a.modoEnvio !== "bloqueada") this.rebaixarRotina(organizationId, a, { motivo });
+    }
+  }
+
   private interromperVencidas(organizationId: string, agora: Date, agendamentoId?: string): number {
     const bucket = this.escrever(organizationId);
     let total = 0;
@@ -4282,6 +4293,7 @@ export class InMemoryGovernanceStore implements GovernanceStore {
       status: "reservada",
       envios: 0,
       correlationId: input.correlationId,
+      versao: versaoDaExecucao(rotina, estado),
       reservadaEm: agora,
       expiraEm: new Date(input.agora.getTime() + RESERVA_ROTINA_MS).toISOString(),
       finalizadaEm: null,
@@ -5237,6 +5249,7 @@ export class InMemoryGovernanceStore implements GovernanceStore {
       eventType: "usuario.excluido",
       payload: { usuarioId, papeisRemovidos, carteirasRemovidas },
     });
+    this.rebaixarDesatualizadas(organizationId, { motivo: "pessoa_excluida", usuarioId });
   }
 
   async updatePapel(organizationId: string, papelId: string, patch: UpdatePapelPatch): Promise<PapelRecord> {
@@ -6810,6 +6823,7 @@ export class PostgresGovernanceStore implements GovernanceStore {
         agentId,
         payload: { modo: resultado.modo, origin, escopo },
       });
+      await this.rebaixarDoAgente(tx, organizationId, agentId, escopo, "agente_excluido");
       return resultado;
     });
   }
@@ -6846,6 +6860,7 @@ export class PostgresGovernanceStore implements GovernanceStore {
         agentId,
         payload: { modo: resultado.modo, origin: atual.origin, escopo },
       });
+      await this.rebaixarDoAgente(tx, organizationId, agentId, escopo, "agente_restaurado");
       return resultado;
     });
   }
@@ -7403,6 +7418,12 @@ export class PostgresGovernanceStore implements GovernanceStore {
     }
   }
 
+  /** O agente saiu da equipe ou voltou como era: o que foi revisado não é mais o que roda. */
+  private async rebaixarDoAgente(tx: GovernanceTx, organizationId: string, agentId: string, escopo: EscopoRegistro, motivo: string): Promise<void> {
+    if (escopo !== "organizacao") return;
+    for (const a of await this.rotinasLiberadas(tx, organizationId, agentId)) await this.rebaixarRotina(tx, organizationId, a, { motivo });
+  }
+
   private async interromperVencidas(tx: GovernanceTx, organizationId: string, agora: Date, agendamentoId?: string): Promise<number> {
     const conds = [
       eq(execucoesRotina.organizationId, organizationId),
@@ -7466,6 +7487,7 @@ export class PostgresGovernanceStore implements GovernanceStore {
           modo: input.modo,
           previstaEm: input.previstaEm,
           correlationId: input.correlationId,
+          versao: versaoDaExecucao(rotina, estado),
           reservadaEm: input.agora,
           expiraEm: new Date(input.agora.getTime() + RESERVA_ROTINA_MS),
         })
@@ -8397,6 +8419,7 @@ export class PostgresGovernanceStore implements GovernanceStore {
   async deleteUsuario(organizationId: string, usuarioId: string): Promise<void> {
     assertUuid(usuarioId, "usuarioId");
     await this.withTenant(organizationId, async (tx) => {
+      await this.travarRotinas(tx, organizationId);
       const where = and(eq(usuarios.organizationId, organizationId), eq(usuarios.id, usuarioId));
       const [atual] = await tx.select({ id: usuarios.id }).from(usuarios).where(where).for("update");
       if (!atual) throw new GovernanceError("NAO_ENCONTRADO", "Usuário não encontrado nesta Organização.");
@@ -8417,6 +8440,7 @@ export class PostgresGovernanceStore implements GovernanceStore {
         eventType: "usuario.excluido",
         payload: { usuarioId, papeisRemovidos, carteirasRemovidas },
       });
+      await this.rebaixarDesatualizadas(tx, organizationId, { motivo: "pessoa_excluida", usuarioId });
     });
   }
 

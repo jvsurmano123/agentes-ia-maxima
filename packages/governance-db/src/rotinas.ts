@@ -56,11 +56,25 @@ const porConfiguracao = (a: GrupoWhatsappRecord, b: GrupoWhatsappRecord) =>
 export const ehCobrancaDePlanos = (payload: Record<string, unknown> | null | undefined): boolean =>
   payload?.rotina === ROTINA_COBRANCA_PLANO_ACAO;
 
+/** Grupo ou pessoa cadastrada por trás de um chat do WhatsApp. */
+export function donoDoChat<G extends { wahaGroupId: string }, U extends { telefoneWhatsapp: string | null }>(
+  chatId: string,
+  estado: { grupos: readonly G[]; usuarios: readonly U[] },
+): { grupo: G | null; pessoa: U | null } {
+  const grupo = estado.grupos.find((g) => g.wahaGroupId === chatId) ?? null;
+  const telefone = chatId.endsWith("@g.us") ? "" : chatId.split("@")[0]!.replace(/\D/g, "");
+  const pessoa = telefone ? (estado.usuarios.find((u) => u.telefoneWhatsapp?.replace(/\D/g, "") === telefone) ?? null) : null;
+  return { grupo, pessoa };
+}
+
 function destinoVersionado(rotina: RotinaVersionavel, estado: EstadoDestinoRotina, area: string | null): unknown {
   const payload = rotina.payload ?? {};
   const cobranca = ehCobrancaDePlanos(payload);
-  // Formato antigo `{ sessionId, chatId }`: o endereço está no próprio conteúdo.
-  if (!cobranca && payload.destino === undefined && typeof payload.sessionId === "string" && typeof payload.chatId === "string") return null;
+  // Formato antigo `{ sessionId, chatId }`: o endereço está no conteúdo; o dono dele, no cadastro.
+  if (!cobranca && payload.destino === undefined && typeof payload.sessionId === "string" && typeof payload.chatId === "string") {
+    const { grupo, pessoa } = donoDoChat(payload.chatId, estado);
+    return grupo ? doGrupo(grupo) : pessoa ? { pessoa: pessoa.id, ativo: pessoa.ativo } : null;
+  }
   const lido = DestinoRotinaSchema.safeParse(payload.destino ?? { tipo: "grupo_da_area" });
   const destino = lido.success ? lido.data : null;
   if (!cobranca && destino?.tipo === "privado") {
@@ -101,6 +115,11 @@ export function versaoDaRotina(rotina: RotinaVersionavel, estado: EstadoDestinoR
 /** A rotina ainda é a que foi liberada? Sem versão gravada (liberada por uma versão antiga) = não. */
 export function liberacaoVigente(rotina: AgendamentoOrgRecord, estado: EstadoDestinoRotina): boolean {
   return rotina.versaoLiberada !== null && rotina.versaoLiberada === versaoDaRotina(rotina, estado, rotina.areaLiberada);
+}
+
+/** O que valia quando a execução foi reservada: conteúdo, destino, rotina ligada e modo. */
+export function versaoDaExecucao(rotina: AgendamentoOrgRecord, estado: EstadoDestinoRotina): string {
+  return `${versaoDaRotina(rotina, estado, null)}:${rotina.ativo ? "ligada" : "pausada"}:${rotina.modoEnvio}`;
 }
 
 /** Ocorrências até este instante (inclusive) não saem mais. `null` = nunca liberada. */
@@ -149,7 +168,8 @@ export function envioAindaVale(
   agora: Date,
 ): rotina is AgendamentoOrgRecord {
   if (!rotina || execucao.status !== "reservada" || execucao.modo !== "real" || Date.parse(execucao.expiraEm) <= agora.getTime()) return false;
-  if (execucao.origem === "manual") return true;
+  // O clique vale para o que a pessoa viu: mudar, pausar ou bloquear a rotina no meio para o envio.
+  if (execucao.origem === "manual") return execucao.versao === versaoDaExecucao(rotina, estado);
   const mudouDepois = rotina.modoAlteradoEm !== null && depois(rotina.modoAlteradoEm, execucao.reservadaEm);
   return rotina.ativo && rotina.modoEnvio === "real" && !mudouDepois && liberacaoVigente(rotina, estado);
 }

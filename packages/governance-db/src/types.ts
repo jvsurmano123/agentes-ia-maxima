@@ -376,6 +376,8 @@ export interface ExecucaoRotinaRecord {
   /** Envios autorizados até agora. */
   envios: number;
   correlationId: string;
+  /** Rotina, destino e chaves (ligada, modo) no momento da reserva. */
+  versao: string;
   reservadaEm: string;
   expiraEm: string;
   finalizadaEm: string | null;

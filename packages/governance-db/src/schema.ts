@@ -672,6 +672,7 @@ export const execucoesRotina = pgTable(
       .default("reservada"),
     envios: integer("envios").notNull().default(0),
     correlationId: text("correlation_id").notNull(),
+    versao: text("versao").notNull(),
     reservadaEm: tstz("reservada_em").notNull(),
     expiraEm: tstz("expira_em").notNull(),
     finalizadaEm: tstz("finalizada_em"),

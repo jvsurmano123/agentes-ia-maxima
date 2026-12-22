@@ -776,6 +776,8 @@ export const PreviaAgendamentoResponseSchema = z.object({
       texto: z.string(),
     }),
   ),
+  /** Pessoas fora do limite do horário: ficam para a próxima execução. "Executar agora" manda para todas. */
+  adiadas: z.number().int().nonnegative().optional(),
   /** O que a rotina disse ao terminar, quando nenhuma mensagem sairia. */
   resumo: z.string().nullable(),
   erro: z.string().optional(),

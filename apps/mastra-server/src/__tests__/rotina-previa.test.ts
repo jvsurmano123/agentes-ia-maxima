@@ -12,7 +12,10 @@ import { novoStore } from "./autorizacao-harness.js";
 const TEXTO = "Texto unico da rotina 7f3a. Fale com 65999990000.";
 const MOTIVO = "Troca urgente do sal mineral 91cc";
 
-async function montar() {
+/** Diretor que delega a um Especialista: com memória ligada, o Mastra grava a delegação em uma conversa. */
+const DELEGACAO = { diretor: "dir-negocios-pecuaria", especialista: "fazenda-campo-rotina" };
+
+async function montar(delegando = false) {
   const store = novoStore();
   const config = createTestConfig({ cronTickMs: 0 });
   const driver = new InMemoryChannelDriver({ sessions: config.waha.sessions });
@@ -21,6 +24,11 @@ async function montar() {
     modelId: "anthropic/claude-scripted",
     respond: (call) => {
       chamadas.push(call);
+      const delegar = `agent-${DELEGACAO.especialista}`;
+      if (delegando && call.toolNames.includes(delegar)) {
+        return call.step === 0 ? { toolCalls: [{ toolName: delegar, input: { prompt: MOTIVO } }] } : { text: TEXTO };
+      }
+      if (delegando) return { text: TEXTO };
       return call.step === 0
         ? {
             toolCalls: [
@@ -39,13 +47,13 @@ async function montar() {
     modelResolver: { resolve: () => modelo.model, describe: () => ({ modelId: "anthropic/claude-scripted", family: "anthropic" }) },
     toolRegistry: new ToolRegistry(),
     channel: { driver, queue: new InMemoryMessageQueue() },
-    enableMemory: false,
+    enableMemory: delegando,
     env: {},
   });
   await runtime.initStorage();
   await bootstrapOrganizations(runtime);
   const org = (await store.listAllOrganizacoes()).find((o) => o.slug === "fazenda-agua-chapada")!.id;
-  const rotina = await store.createAgendamento(org, { agentId: "fazenda-campo-rotina", cronExpr: "0 9 * * *" });
+  const rotina = await store.createAgendamento(org, { agentId: delegando ? DELEGACAO.diretor : DELEGACAO.especialista, cronExpr: "0 9 * * *", payload: { nivelPermissao: 3 } });
   const app = createApp(runtime);
   const chamar = (acao: string) =>
     app.request(`/api/admin/organizacoes/${org}/agendamentos/${rotina.id}/${acao}`, { method: "POST", headers: { authorization: "Bearer test-admin-token" } });
@@ -56,7 +64,9 @@ async function montar() {
     const { spans } = await dominio.listTraces({});
     return JSON.stringify(await Promise.all(spans.map((s) => dominio.getTrace({ traceId: s.traceId }))));
   };
-  return { store, runtime, driver, chamadas, org, chamar, rastreio };
+  /** Conversas que ficaram na memória do Mastra (sem conversa não há mensagem gravada). */
+  const conversas = async () => (await (await runtime.mastra.getStorage()!.getStore("memory"))!.listThreads({ perPage: false })).threads.length;
+  return { store, runtime, driver, chamadas, org, chamar, rastreio, conversas };
 }
 
 it.each(["previa", "simular"])("%s: ferramenta que grava não roda, nada sai e o texto não fica em lugar nenhum", async (acao) => {
@@ -89,6 +99,22 @@ it.each(["previa", "simular"])("%s: ferramenta que grava não roda, nada sai e o
     expect(guardado).not.toContain("91cc");
   } finally {
     vi.restoreAllMocks();
+    await t.runtime.stop();
+  }
+});
+
+it.each([
+  ["previa", 0],
+  ["simular", 0],
+  ["executar", 1],
+])("Diretor que delega, com memória ligada: %s deixa %i conversa(s) gravada(s)", async (acao, grava) => {
+  const t = await montar(true);
+  try {
+    expect(await (await t.chamar(acao)).json()).toMatchObject({ ok: true });
+    // Orquestrou de verdade: o Especialista foi chamado com o texto da delegação.
+    expect(t.chamadas.some((c) => c.lastUserText.includes(MOTIVO))).toBe(true);
+    expect(await t.conversas()).toBe(grava);
+  } finally {
     await t.runtime.stop();
   }
 });

@@ -19,7 +19,7 @@ export interface TickDeps {
   config: () => Pick<MaximaServerConfig, "rotinasModo" | "databaseUrl" | "encryptionKey">;
   store: (config: ReturnType<TickDeps["config"]>) => GovernanceStore;
   /** Só é chamado quando há rotina para agora. */
-  runtime: () => Promise<{ cron: { tick(): Promise<CronJobResult[]> } }>;
+  runtime: () => Promise<{ cron: { tick(at?: Date, jaPassouMs?: number): Promise<CronJobResult[]> } }>;
   now?: () => Date;
   log?: (linha: string) => void;
 }
@@ -66,7 +66,8 @@ export function criarTickHandler(deps: TickDeps): (request: Request) => Promise<
         organizacoes.map((o) => o.id),
         now,
       );
-      const resultados = devidas.length > 0 ? await (await deps.runtime()).cron.tick() : [];
+      const { cron } = devidas.length > 0 ? await deps.runtime() : { cron: null };
+      const resultados = cron ? await cron.tick(undefined, performance.now() - inicio) : [];
       const contagens = {
         modo: config.rotinasModo,
         devidas: devidas.length,

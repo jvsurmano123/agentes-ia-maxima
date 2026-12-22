@@ -29,6 +29,8 @@ function resolveSopsDir(): string {
 
 /** Tempo do ciclo de rotinas antes de deixar o resto para o próximo; a função dura até 300 s (vercel.json). */
 const LIMITE_CICLO_ROTINAS_MS = 180_000;
+/** Depois disto nenhum envio novo começa: o último ainda tem 60 s para terminar e ser registrado. */
+const LIMITE_ENVIO_ROTINAS_MS = 240_000;
 
 let appPromise: Promise<{ app: Hono; runtime: MaximaRuntime }> | null = null;
 
@@ -44,6 +46,7 @@ async function getApp(): Promise<{ app: Hono; runtime: MaximaRuntime }> {
         config,
         sopsDir: resolveSopsDir(),
         limiteCicloRotinasMs: LIMITE_CICLO_ROTINAS_MS,
+        limiteEnvioRotinasMs: LIMITE_ENVIO_ROTINAS_MS,
       });
       await runtime.initStorage();
       await bootstrapOrganizations(runtime);

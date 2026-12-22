@@ -174,6 +174,19 @@ function buildMemory(storage: MastraCompositeStore, template: string, options: M
   });
 }
 
+/** Uma por execução; some junto com ela. */
+const descartaveis = new WeakMap<object, Memory>();
+
+/**
+ * Memória de uma prévia ou simulação: vazia, só no processo e com storage próprio (sem ele, o Mastra
+ * ligaria o storage de verdade). Um Diretor delega com memória, e o texto da delegação ficaria gravado.
+ */
+export function memoriaDescartavel(execucao: object): Memory {
+  let memoria = descartaveis.get(execucao);
+  if (!memoria) descartaveis.set(execucao, (memoria = buildMemory(new InMemoryStore(), CONTEXTO_TEMPLATE, {})));
+  return memoria;
+}
+
 export function createMaximaMemory(options: MaximaMemoryOptions = {}): MaximaMemory {
   const resolved = options.storage
     ? { storage: options.storage, kind: (options.databaseUrl ? "postgres" : "in-memory") as "postgres" | "in-memory" }

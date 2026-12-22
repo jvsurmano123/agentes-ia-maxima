@@ -133,11 +133,11 @@ Mudar variável na Vercel só vale depois de um novo deploy.
 
 **Desligar, do mais rápido ao mais completo:**
 
-1. Bloquear a rotina no Admin: vale já para o próximo envio dela, inclusive no meio de uma execução automática.
+1. Bloquear a rotina no Admin: vale já para o próximo envio dela, inclusive no meio de uma execução, automática ou manual.
 2. `vercel schedules disable agendador-de-rotinas`: para todas, sem deploy.
 3. `MAXIMA_ROTINAS_MODO=desligado` e novo deploy.
 
-Nenhum dos três para o botão **Executar agora**, que envia de verdade.
+Os passos 2 e 3 não alcançam o botão **Executar agora**, que envia de verdade. Bloquear a rotina para um clique em andamento, mas não impede o próximo.
 
 **Conferir:**
 

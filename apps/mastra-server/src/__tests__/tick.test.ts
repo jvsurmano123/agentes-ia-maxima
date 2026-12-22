@@ -2,6 +2,7 @@
 import { randomBytes } from "node:crypto";
 import { InMemoryGovernanceStore } from "@maxima/governance-db";
 import { describe, expect, it, vi } from "vitest";
+import { CronDispatcher } from "../scheduler/cron-dispatcher.js";
 import type { RotinasModo } from "../scheduler/modo-envio.js";
 import { criarTickHandler, ROTA_TICK } from "../scheduler/tick.js";
 
@@ -105,5 +106,32 @@ describe("tick do agendador", () => {
     const res = await t.chamar(`Bearer ${SEGREDO}`);
     expect(res).toMatchObject({ status: 500, corpo: { erro: "O ciclo do agendador falhou." } });
     expect(t.logs.join("\n")).not.toContain(TELEFONE);
+  });
+});
+
+describe("limite de tempo da função", () => {
+  it("conta desde o pedido: o que a subida do runtime gastou sai do tempo de envio", async () => {
+    let agora = Date.parse("2099-12-17T12:05:00Z");
+    const now = () => new Date(agora);
+    const base = new InMemoryGovernanceStore({ vaultKey: randomBytes(32).toString("hex"), now: () => new Date("2099-12-17T10:00:00Z") });
+    const orgs = [await rotinaDevida(base, "org-1"), await rotinaDevida(base, "org-2"), await rotinaDevida(base, "org-3")];
+    const restante: number[] = [];
+    const cron = new CronDispatcher({
+      store: base,
+      now,
+      listOrganizationIds: () => orgs,
+      modoEnvio: () => "real",
+      limiteCicloMs: 180_000,
+      limiteEnvioMs: 240_000,
+      execute: async (job) => {
+        restante.push(job.tempoRestanteMs!());
+        agora += 80_000;
+        restante.push(job.tempoRestanteMs!());
+        return { text: "ok" };
+      },
+    });
+    // 30 s já gastos: a terceira rotina começaria aos 190 s, depois do limite do ciclo.
+    expect(await cron.tick(now(), 30_000)).toHaveLength(2);
+    expect(restante).toEqual([210_000, 130_000, 130_000, 50_000]);
   });
 });

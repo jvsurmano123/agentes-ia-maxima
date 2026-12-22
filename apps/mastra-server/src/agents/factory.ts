@@ -42,7 +42,7 @@ import {
 } from "../context.js";
 import { AGENT_CATALOG, type MaximaAgentDefinition } from "../hierarchy/catalog.js";
 import { allowedFrontsFor } from "../hierarchy/router.js";
-import { ANTI_CRYSTALLIZATION_INSTRUCTIONS, resolveMemoryScope, type MaximaMemory } from "../memory/memory.js";
+import { ANTI_CRYSTALLIZATION_INSTRUCTIONS, memoriaDescartavel, resolveMemoryScope, type MaximaMemory } from "../memory/memory.js";
 import { roleForAgent, type ModelResolver } from "../models/model-resolver.js";
 import {
   antiHallucinationOutputGuard,
@@ -669,6 +669,7 @@ function memoryConfigFor(deps: AgentFactoryDeps) {
   if (!memory) return {};
   return {
     memory: ({ requestContext }: { requestContext: RequestContext }) => {
+      if (requestContext.get(MAXIMA_SOMENTE_LEITURA_KEY) === true) return memoriaDescartavel(getRunState(requestContext) ?? requestContext);
       const ctx = getMaximaContext(requestContext);
       return memory.forScope(ctx ? resolveMemoryScope(ctx).escopo : "pessoa");
     },
@@ -730,7 +731,6 @@ export function buildOrquestrador(
   arquiteto: Agent | null,
 ): Agent {
   const def = spec.def;
-  const memory = deps.memory ?? null;
   const estavel = [
     NUCLEO_MAXIMA,
     ANTI_CRYSTALLIZATION_INSTRUCTIONS,
@@ -759,14 +759,7 @@ export function buildOrquestrador(
       if (arquiteto && !areas && !ctx.naoCadastrado) visible["arquiteto-agentes"] = arquiteto;
       return visible;
     },
-    ...(memory
-      ? {
-          memory: ({ requestContext }: { requestContext: RequestContext }) => {
-            const ctx = getMaximaContext(requestContext);
-            return memory.forScope(ctx ? resolveMemoryScope(ctx).escopo : "pessoa");
-          },
-        }
-      : {}),
+    ...memoryConfigFor(deps),
     inputProcessors: [trailProcessor(def.id), promptInjectionGuard(def.id), carteiraDisambiguationGuard(def.id)],
     outputProcessors: [antiHallucinationOutputGuard(def.id)],
   });

@@ -105,6 +105,7 @@ export function PreviaRotinaDialog({
   }
 
   const previa = fase.tipo === "pronta" ? fase.previa : null;
+  const adiadas = previa?.adiadas ?? 0;
   const situacao = previa ? situacaoPrevia(previa) : null;
   const revisao = previa ? prepararLiberacao(rotina, previa, "real") : null;
   const liberavel = revisao?.ok === true && !falha?.pedirNovaPrevia;
@@ -248,6 +249,12 @@ export function PreviaRotinaDialog({
                     </li>
                   ))}
                 </ol>
+                {adiadas > 0 ? (
+                  <p className="text-sm text-2">
+                    {adiadas === 1 ? "Mais 1 pessoa fica" : `Mais ${adiadas} pessoas ficam`} para o próximo horário. Em
+                    &quot;Executar agora&quot;, todas recebem de uma vez.
+                  </p>
+                ) : null}
               </>
             ) : null}
           </>

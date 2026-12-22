@@ -48,11 +48,13 @@ function contrato(nome: string, criarStores: () => Promise<[GovernanceStore, Gov
       stores = await criarStores();
     }, 60_000);
 
-    async function subir(original: GovernanceStore, sessionId: string): Promise<Servidor> {
+    async function subir(original: GovernanceStore, sessionId: string, limiteEnvioRotinasMs?: number): Promise<Servidor> {
       // O banco do CI é dividido com outras suítes: aqui o ciclo só enxerga a Organização deste teste.
       const store = new Proxy(original, {
         get(alvo, chave) {
           if (chave === "listAllOrganizacoes") return async () => [(await alvo.getOrganizacao(org))!];
+          // O store é da suíte: parar o runtime não pode encerrar o pool dos testes seguintes.
+          if (chave === "close") return async () => {};
           const valor = Reflect.get(alvo, chave) as unknown;
           return typeof valor === "function" ? valor.bind(alvo) : valor;
         },
@@ -71,6 +73,7 @@ function contrato(nome: string, criarStores: () => Promise<[GovernanceStore, Gov
         enableObservability: false,
         env: {},
         porteiroDasRotinas: { aplicando: () => true },
+        ...(limiteEnvioRotinasMs !== undefined ? { limiteEnvioRotinasMs } : {}),
       });
       let subidas = 0;
       const handler = criarTickHandler({
@@ -240,6 +243,50 @@ function contrato(nome: string, criarStores: () => Promise<[GovernanceStore, Gov
       relogio = as("09:00", 2);
       expect((await a.tick()).corpo).toMatchObject({ executadas: 1 });
       expect(enviadas()).toHaveLength(2);
+    });
+
+    it("clique depois da janela: o horário perdido fica registrado e a mensagem sai uma vez", async () => {
+      const rotina = await criar();
+      await liberar(rotina.id, rotina.versao);
+      relogio = as("11:00");
+      expect((await a.pedir("POST", `/${rotina.id}/executar`)).status).toBe(200);
+      expect((await a.tick()).corpo).toMatchObject({ devidas: 0 });
+      expect(await eventos("rotina.perdida")).toMatchObject([{ ultima: as("09:00").toISOString(), quantidade: 1 }]);
+      expect(enviadas()).toHaveLength(1);
+    });
+
+    it("editada enquanto o clique roda: nada sai", async () => {
+      const rotina = await criar();
+      responderModelo = async () => {
+        await stores[1].updateAgendamento(org, rotina.id, { payload: { prompt: "outro texto" } });
+        return TEXTO;
+      };
+      expect((await a.pedir("POST", `/${rotina.id}/executar`)).corpo).toMatchObject({ ok: false, erro: expect.stringContaining("O envio parou") });
+      expect(enviadas()).toEqual([]);
+      expect(await eventos("agendamento.execucao_manual")).toMatchObject([{ ok: false, envios: 0 }]);
+    });
+
+    it("agente que passa do tempo é interrompido e nada sai", async () => {
+      const rotina = await criar();
+      const curto = await subir(stores[0], `curta-${rotina.id.slice(0, 8)}`, 150);
+      try {
+        responderModelo = async () => {
+          await new Promise((r) => setTimeout(r, 400));
+          return TEXTO;
+        };
+        expect((await curto.pedir("POST", `/${rotina.id}/executar`)).corpo).toMatchObject({ ok: false });
+        expect(curto.driver.getSentMessages()).toEqual([]);
+        expect(await eventos("agendamento.execucao_manual")).toMatchObject([{ ok: false, envios: 0 }]);
+      } finally {
+        await curto.runtime.stop();
+      }
+    });
+
+    it("formato antigo apontando para grupo pausado não envia, nem no clique", async () => {
+      const rotina = await criar("0 9 * * *", { sessionId: "sessao-antiga", chatId: chat });
+      await stores[0].updateGrupoWhatsapp(org, grupoId, { ativo: false });
+      expect((await a.pedir("POST", `/${rotina.id}/executar`)).corpo).toMatchObject({ ok: false, erro: expect.stringContaining("pausado") });
+      expect(enviadas()).toEqual([]);
     });
 
     it("bloqueada enquanto o agente escreve: nada sai e a auditoria diz por quê", async () => {
