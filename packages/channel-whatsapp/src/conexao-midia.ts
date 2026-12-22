@@ -11,6 +11,8 @@ import type { EnderecoResolvido } from "./enderecos.js";
 /** `enderecos` são os IPs conferidos. Quem implementa outra busca precisa ligar só neles. */
 export type BuscaDeMidia = (url: string, init?: RequestInit, enderecos?: readonly EnderecoResolvido[]) => Promise<Response>;
 
+/** Há site que recusa pedido sem `User-Agent`. O valor não diz quem somos. */
+const AGENTE = "Mozilla/5.0 (compatible)";
 const SEM_CORPO = new Set([204, 205, 304]);
 
 /** `ca` serve para o teste usar um servidor próprio. */
@@ -33,7 +35,7 @@ export function criarBuscaDeMidia(opcoes: { ca?: string } = {}): BuscaDeMidia {
           // Sem agente compartilhado: uma conexão reaproveitada poderia estar em outro IP.
           agent: false,
           lookup,
-          headers: { accept: "*/*", "accept-encoding": "identity" },
+          headers: { accept: "*/*", "accept-encoding": "identity", "user-agent": AGENTE },
           ...(init.signal ? { signal: init.signal } : {}),
           ...(opcoes.ca ? { ca: opcoes.ca } : {}),
         },

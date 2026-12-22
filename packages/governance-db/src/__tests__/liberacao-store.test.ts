@@ -980,6 +980,8 @@ function contrato(nome: string, obter: () => GovernanceStore) {
         const [a, b] = [await abrir(), await abrir({ responsaveis: [vaga(m.socio)] })];
         await libera(m.dono, a);
         expect((await store.liberacao.invalidarPorPessoa(ref(m.dono))).map((c) => c.pedido.id)).toEqual([a.id]);
+        // O primeiro SIM explica o que houve com o pedido e fecha a espera; nada é liberado.
+        expect(await sim(m.dono)).toMatchObject({ tipo: "encerrado", pedido: { id: a.id, status: "substituida", aprovacoes: [] } });
         expect(await sim(m.dono)).toEqual({ tipo: "sem_espera" });
         expect(await status(b)).toBe("aberta");
       });

@@ -553,11 +553,11 @@ describe.skipIf(!PG_URL)("Postgres real", () => {
   afterAll(async () => {
     await pool?.end();
   });
-  contrato("PostgresGovernanceStore", () => new PostgresGovernanceStore({ pool, vaultKey: KEY_HEX }));
+  contrato("PostgresGovernanceStore", () => new PostgresGovernanceStore({ pool, vaultKey: KEY_HEX, cadastroInicial: true }));
 
   /** Uma linha gravada direto, como dono da tabela. */
   const inserir = async (campos: Record<string, unknown>) => {
-    const store = new PostgresGovernanceStore({ pool, vaultKey: KEY_HEX });
+    const store = new PostgresGovernanceStore({ pool, vaultKey: KEY_HEX, cadastroInicial: true });
     const org = await store.createOrganizacao({ slug: `envio-sql-${randomBytes(4).toString("hex")}`, nome: "SQL", tipo: "cliente" });
     const linha = {
       organization_id: org.id, chave_idempotencia: "k", classe: "rotina", origem: "o", correlation_id: "c", destino_tipo: "grupo",

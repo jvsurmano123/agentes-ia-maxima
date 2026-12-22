@@ -1,3 +1,5 @@
+import type { MaximaServerConfig } from "../config.js";
+
 /**
  * Onde ficam os arquivos de prova. Só o servidor lê e grava: não há endereço público nem assinado, e nada aqui
  * apaga. Quem chama confere antes, no banco, se a prova é da Organização: a chave de serviço passa por cima do RLS.
@@ -77,4 +79,31 @@ export function criarGuardaSupabase({ endereco, chave, bucket, fetch: buscar = f
       throw new Error(`O arquivo de prova não foi lido (HTTP ${r.status}).`);
     },
   };
+}
+
+/**
+ * A guarda que a configuração permite. Produção incompleta falha fechada: nada é guardado, a pessoa é avisada e a ação
+ * não conclui, mas o servidor sobe. `aoFaltar` recebe só os nomes das variáveis.
+ */
+export function guardaDeProvasDe(
+  { env, provas }: Pick<MaximaServerConfig, "env" | "provas">,
+  { fetch: buscar, aoFaltar = (aviso) => console.warn(aviso) }: { fetch?: typeof fetch; aoFaltar?: (aviso: string) => void } = {},
+): GuardaDeProvas {
+  const { endereco, chave, bucket } = provas;
+  if (endereco && chave && bucket) {
+    try {
+      return criarGuardaSupabase({ endereco, chave, bucket, ...(buscar ? { fetch: buscar } : {}) });
+    } catch {
+      return guardaFechada("SUPABASE_URL inválida", aoFaltar);
+    }
+  }
+  if (env !== "production") return criarGuardaMemoria();
+  const faltam = [!endereco && "SUPABASE_URL", !chave && "SUPABASE_SERVICE_ROLE_KEY", !bucket && "PROVAS_BUCKET"].filter(Boolean);
+  return guardaFechada(`falta ${faltam.join(", ")}`, aoFaltar);
+}
+
+function guardaFechada(motivo: string, aoFaltar: (aviso: string) => void): GuardaDeProvas {
+  aoFaltar(`[acoes] Provas com arquivo não são guardadas: ${motivo}.`);
+  const recusar = () => Promise.reject(new Error("A guarda de provas não está configurada."));
+  return { salvar: recusar, ler: recusar };
 }

@@ -231,7 +231,7 @@ export async function criarCenario(store: GovernanceStore, outraInstancia: Gover
 
 /** A mesma suíte em memória e no Postgres, com o cenário novo a cada chamada de `obter`. */
 export function contrato(titulo: string, suite: (obter: () => Promise<Cenario>) => void): void {
-  describe(`${titulo} — memória`, () => suite(() => criarCenario(new InMemoryGovernanceStore({ vaultKey: KEY, now }))));
+  describe(`${titulo} — memória`, () => suite(() => criarCenario(new InMemoryGovernanceStore({ vaultKey: KEY, now, cadastroInicial: true }))));
   describe.skipIf(!PG_URL)(`${titulo} — Postgres`, { timeout: 60_000 }, () => {
     let instancias: [PostgresGovernanceStore, PostgresGovernanceStore];
     beforeAll(async () => {
@@ -242,7 +242,7 @@ export function contrato(titulo: string, suite: (obter: () => Promise<Cenario>) 
       await cliente.connect();
       await runMigrations(cliente as unknown as Parameters<typeof runMigrations>[0]);
       await cliente.end();
-      const nova = () => new PostgresGovernanceStore({ connectionString: PG_URL!, vaultKey: KEY, now });
+      const nova = () => new PostgresGovernanceStore({ connectionString: PG_URL!, vaultKey: KEY, now, cadastroInicial: true });
       instancias = [nova(), nova()];
     }, 120_000);
     afterAll(async () => {

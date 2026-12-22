@@ -153,7 +153,7 @@ interface Harness {
 
 async function createHarness(): Promise<Harness> {
   const config = createTestConfig({ cronTickMs: 0 });
-  const store = new InMemoryGovernanceStore({ vaultKey: config.encryptionKey });
+  const store = new InMemoryGovernanceStore({ vaultKey: config.encryptionKey, cadastroInicial: true });
   const fx = await seed(store);
   const toolRegistry = new ToolRegistry({
     fetch: async () => new Response(JSON.stringify({ curral: "C3", consumoKgMs: 1200 }), { status: 200, headers: { "content-type": "application/json" } }),

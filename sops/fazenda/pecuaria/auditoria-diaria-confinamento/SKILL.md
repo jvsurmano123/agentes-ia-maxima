@@ -66,7 +66,7 @@ Regra: pergunte só o que faltar, numa mensagem; consumo e trato vêm do MaxSync
   - `calcularCustoArroba` (fechamento do lote; mesmo recorte nas entradas — lote inteiro, ou por cabeça com `cabecas: 1`; `rendimentoCarcacaPct` = `rendimentoDoGanhoPct`) → `custoPorArrobaReais`, `custoPorCabecaDiaReais`.
   - `avaliarDesvioMeta` — GMD, GDC e custos × meta → `situacao`, `cobrar`, `prioridade`.
 - **Escalas de cocho e de fezes** e o que perguntar em cada caso: `references/escore-cocho-fezes.md`.
-- **Plano de ação**: `registrar_plano_acao` (após confirmação), `consultar_planos_acao`, `atualizar_acao_plano` (baixa só com a evidência).
+- **Plano de ação**: `registrar_plano_acao` (após confirmação), `consultar_planos_acao`, `atualizar_acao_plano` (não dá baixa: a ação conclui quando o responsável manda a prova).
 
 ## Procedimento (Metodologia Máxima)
 1. **Ficha**: metas e tolerâncias por dieta e fase; quem responde por cada curral.
@@ -117,10 +117,10 @@ Proposta: Dudu manda foto do cocho, das fezes e do bebedouro do curral {curral} 
 
 ### 2 — "Feito" sem foto
 **Entrada (encarregado do confinamento):** "Já vi o curral 4. Lavei o bebedouro, tava sujo."
-**Comportamento:** a ação aberta pede evidência → pedir a foto do bebedouro lavado e das fezes; `atualizar_acao_plano` só com a foto; conferir o consumo no dia seguinte.
+**Comportamento:** a ação aberta pede evidência → pedir a foto do bebedouro lavado e das fezes; a ação conclui quando a foto chega, não pela ferramenta; conferir o consumo no dia seguinte.
 **Resposta ideal:**
 ```text
-Boa, Dudu! Me manda a foto do bebedouro lavado e uma das fezes do curral 4 que eu dou baixa.
+Boa, Dudu! Me manda a foto do bebedouro lavado e uma das fezes do curral 4 que a tarefa fica concluída.
 Amanhã cedo eu confiro se o consumo voltou para a curva e te aviso.
 ```
 

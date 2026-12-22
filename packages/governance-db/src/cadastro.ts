@@ -38,6 +38,6 @@ export const erroTrocaDeNumero = (): GovernanceError =>
   new GovernanceError("CONFLITO", `Trocar o número de WhatsApp exige dois operadores. ${PECA}`);
 export const erroReativarNivel4 = (): GovernanceError =>
   new GovernanceError("CONFLITO", `Esta pessoa ainda tem Nível 4. Retire o Papel ou a Carteira de Nível 4 antes de reativar o cadastro. Para devolver o Nível 4: ${PECA.toLowerCase()}`);
-export const erroTelefoneEmUso = (): GovernanceError => new GovernanceError("CONFLITO", "Telefone WhatsApp já cadastrado.");
+export const erroTelefoneEmUso = (): GovernanceError => new GovernanceError("CONFLITO", "Este número de WhatsApp já está cadastrado. Com ou sem o 9º dígito, é o mesmo número.");
 export const erroDecisaoDePedido = (): GovernanceError =>
   new GovernanceError("CONFLITO", "Este pedido só é decidido pelo fluxo de liberação.");

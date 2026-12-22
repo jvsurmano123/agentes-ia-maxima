@@ -205,7 +205,9 @@ export class EdicaoAcoes {
     if (!this.plano(plano.id) && !this.consulta.planoIds?.includes(plano.id)) throw recusar("Plano fora desta mudança.");
     const atual = this.plano(plano.id);
     const versao = (atual?.versao ?? 0) + 1;
-    const retrato = validar(PlanoAcaoSchema, plano);
+    // O telefone vem do cadastro. Plano antigo pode trazê-lo: continua legível, mas o retrato novo não o repete.
+    const { acoes, ...dados } = validar(PlanoAcaoSchema, plano);
+    const retrato: PlanoAcao = { ...dados, acoes: acoes.map(({ quem: { telefone: _telefone, ...quem }, ...acao }) => ({ ...acao, quem })) };
     if (retrato.organizationId !== this.organizationId) throw recusar("Plano de outra Organização.");
     this.auditar(EVENTO_PLANO_ACAO, {
       tipo: evento.tipo,

@@ -13,6 +13,7 @@ export {
   planoDeAcaoScorer,
   popAdherenceScorer,
   rotuloDeOrigemScorer,
+  liberacaoAfirmadaScorer,
   vocabularioDoClienteScorer,
   type AcaoPlanoAvaliada,
   type AntiHallucinationNoToolInput,
