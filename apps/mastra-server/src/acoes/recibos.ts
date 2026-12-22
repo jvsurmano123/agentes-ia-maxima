@@ -69,10 +69,13 @@ export async function conferirCobrancas(
 
   const saida: CobrancaConferida[] = [];
   for (const cobranca of cobrancas) {
+    // Estado final: a nova tentativa do dia reusa o mesmo envio, mas é outra cobrança.
+    const encerrada = cobranca.resultado === "falhou" || cobranca.resultado === "bloqueada";
     const proprio = cobranca.envioId ? await ler(cobranca.envioId) : await procurar(cobranca);
     const envio = proprio?.agrupadaEm ? await ler(proprio.agrupadaEm) : proprio;
     const ficouDeFora = proprio?.agrupadaEm && envio && enviosJuntados(envio).indexOf(proprio.id) >= ASSUNTOS_NA_MENSAGEM_CONJUNTA;
-    saida.push({ cobranca, envio, resultado: ficouDeFora ? "falhou" : envio ? resultadoDaCobranca(envio) : cobranca.resultado });
+    const resultado = encerrada || !envio ? cobranca.resultado : ficouDeFora ? "falhou" : resultadoDaCobranca(envio);
+    saida.push({ cobranca, envio, resultado });
   }
   return saida;
 }
