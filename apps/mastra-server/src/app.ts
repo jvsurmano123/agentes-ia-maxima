@@ -49,6 +49,8 @@ import { registerCentralIaRoutes } from "./admin/central-ia-routes.js";
 import { exigirNivel, leituraPermitida, requireLeitura, requireNivel, rotaParaAuditoria } from "./admin/require-nivel.js";
 import { registerWhatsappRoutes, type WhatsappRoutesOptions } from "./admin/whatsapp-routes.js";
 import { exigirDecisaoPeloAdmin } from "./admin/liberacao-routes.js";
+import { exigirConfigValido } from "./admin/avisos-concessao.js";
+import { operadorSemLogin } from "./liberacao/operador-sem-login.js";
 import { registerProductAdminRoutes, type ProductAdminOptions } from "./admin/product-routes.js";
 import { SkillValidationError, type OperadorStudio } from "./agents/dynamic-manager.js";
 import { atualizarPedido, listarPedidosDaFazenda, listarPedidosDasFazendas, reenviarAviso } from "./agents/pedidos-agente.js";
@@ -276,7 +278,7 @@ const AprovadorSchema = z.object({ userId: z.string().uuid(), organizationId: z.
 
 /**
  * Decisão de Tela Vermelha: `{ aprovador, decisao, justificativa? }` OU a forma simplificada
- * `{ decisao, justificativa?, aprovadorUserId? }` (resolve o aprovador Nível 4 da Organização).
+ * `{ decisao, justificativa?, aprovadorUserId? }` (sem login, resolve um operador da Máxima com Nível 4 na Organização).
  */
 const DecisaoSchema = z.object({
   aprovador: AprovadorSchema.optional(),
@@ -785,6 +787,7 @@ export function createApp(runtime: MaximaRuntime, options: CreateAppOptions = {}
       }),
     );
     await manager.assertAgenteAtendeOrganizacao(c.req.param("orgId"), input.agentId);
+    exigirConfigValido(input);
     // O segredo é cifrado pelo store e nunca volta na resposta (apenas `hasSecret`).
     return c.json(await store.createConcessao(c.req.param("orgId"), input), 201);
   });
@@ -806,13 +809,17 @@ export function createApp(runtime: MaximaRuntime, options: CreateAppOptions = {}
     await exigirDecisaoPeloAdmin(store, orgId);
     // Com login, quem decide é o operador (o Nível dele é conferido no store); sem login (dev), o informado ou o automático.
     const operador = await manager.resolverOperador(operadorDe(c));
+    // Com login, Pedido de Liberação tem uma rota só, que também avisa quem espera. Aqui ficam as Telas anteriores a ele.
+    if (operador.tipo === "equipe" && (await store.liberacao.obterPedido(orgId, c.req.param("id")))) {
+      throw new GovernanceError("CONFLITO", "Este pedido é decidido em Liberações.");
+    }
     const aprovador =
       operador.tipo === "equipe"
         ? operador.ref
         : (input.aprovador ??
-          (input.aprovadorUserId ? await manager.resolveUserRef(orgId, input.aprovadorUserId) : await manager.resolveAtor(orgId)));
+          (input.aprovadorUserId ? await manager.resolveUserRef(orgId, input.aprovadorUserId) : await operadorSemLogin(store, orgId)));
     if (!aprovador) {
-      throw new GovernanceError("NIVEL_INSUFICIENTE", "Nenhum aprovador Nível 4 disponível para esta Organização.");
+      throw new GovernanceError("NIVEL_INSUFICIENTE", "Nenhum operador da Máxima com Nível 4 nesta Organização para decidir.");
     }
     const out = await runtime.resumeCriticalWorkflow({
       organizationId: orgId,
@@ -854,8 +861,8 @@ export function createApp(runtime: MaximaRuntime, options: CreateAppOptions = {}
     await exigirDecisaoPeloAdmin(store, orgId);
     // Com login, quem aprova é o operador; sem login (dev), o informado ou o automático.
     const operador = await manager.resolverOperador(operadorDe(c));
-    const aprovador = operador.tipo === "equipe" ? operador.ref : (input.aprovador ?? (await manager.resolveAtor(orgId)));
-    if (!aprovador) throw new GovernanceError("NIVEL_INSUFICIENTE", "Nenhum aprovador Nível 4 disponível para esta Organização.");
+    const aprovador = operador.tipo === "equipe" ? operador.ref : (input.aprovador ?? (await operadorSemLogin(store, orgId)));
+    if (!aprovador) throw new GovernanceError("NIVEL_INSUFICIENTE", "Nenhum operador da Máxima com Nível 4 nesta Organização para decidir.");
     const out = await runtime.activateAgent({
       organizationId: orgId,
       agentId: c.req.param("id"),

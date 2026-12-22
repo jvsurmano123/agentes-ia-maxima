@@ -520,6 +520,27 @@ function contrato(nome: string, obter: () => GovernanceStore) {
         expect((await liberar(m.socio, r.proximo!)).tipo).toBe("liberado");
       });
 
+      it("auditor discordou de escrita sem ação declarada: o responsável também decide antes da execução", async () => {
+        const p = await abrir({
+          motivo: "violacao_regra_deterministica",
+          acaoIrreversivel: null,
+          ferramenta: "lancar_registro",
+          auditorDivergiu: true,
+          responsaveis: [vaga(m.consultor, { fase: "auditor" }), vaga(m.dono)],
+        });
+        const r = await liberar(m.consultor, p);
+        if (r.tipo !== "liberado") throw new Error(r.tipo);
+        expect(r.proximo).toMatchObject({ fase: "cliente", pedidoAnteriorId: p.id, ferramenta: "lancar_registro", liberacoesExigidas: 1 });
+        expect(await reservar(p)).toBeNull();
+        expect(await store.liberacao.trabalhoDoRelogio(m.org)).not.toContainEqual(expect.objectContaining({ tipo: "executar" }));
+        expect(await liberar(m.dono, r.proximo!)).toMatchObject({ tipo: "liberado", proximo: null });
+        expect(await reservar(r.proximo!)).toMatchObject({ tipo: "executar" });
+      });
+
+      it("F13: valor zero não é legível e pede 2 pessoas", async () => {
+        expect(await abrir({ payload: { valor: 0 } })).toMatchObject({ valor: { situacao: "ilegivel", centavos: null }, liberacoesExigidas: 2 });
+      });
+
       it("um pedido do cliente que não passou pelo auditor cai quando o auditor discorda do mesmo conteúdo", async () => {
         const entrada = novo();
         const a = (await store.liberacao.abrirPedido(m.org, entrada)).pedido;
@@ -699,6 +720,26 @@ function contrato(nome: string, obter: () => GovernanceStore) {
         avancar(7 * HORA);
         expect(await chave(true)).toEqual({ ok: true, caidos: [] });
         expect(await status(outro!)).toBe("expirada");
+      });
+
+      it("mudar a chave usa os responsáveis relidos; pedido sem leitura nova mantém os seus", async () => {
+        await chave(false);
+        const p = await abrir();
+        const q = await abrir();
+        const r = await store.liberacao.definirChave(m.org, {
+          ligada: true,
+          operador: ref(m.operador),
+          responsaveis: new Map([[p.id, [vaga(m.gerente)]]]),
+        });
+        if (!r.ok) throw new Error("recusada");
+        const novoDe = (x: Pedido) => r.caidos.find((c) => c.pedido.id === x.id)!.novo!;
+        expect(novoDe(p).responsaveis).toEqual([vaga(m.gerente)]);
+        expect(novoDe(q).responsaveis).toEqual(q.responsaveis);
+        expect(await libera(m.dono, novoDe(p))).toMatchObject({ tipo: "nao_encontrado" });
+        const invalido = { ...vaga(m.gerente), nivelMinimo: 1 as never };
+        await expect(
+          store.liberacao.definirChave(m.org, { ligada: false, operador: ref(m.operador), responsaveis: new Map([[q.id, [invalido]]]) }),
+        ).rejects.toMatchObject({ code: "ENTRADA_INVALIDA" });
       });
 
       it("desligada: mesmas regras de valor, prazo e nível no Admin, e B2B parado", async () => {

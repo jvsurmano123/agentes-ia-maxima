@@ -174,6 +174,7 @@ async function seed(store: InMemoryGovernanceStore): Promise<Fixture> {
       method: "GET",
       path: "/tratos",
       params: { curral: { type: "string" } },
+      camposDoModelo: ["curral"],
     },
   });
   await store.createConcessao(boaVista.id, {
@@ -190,6 +191,7 @@ async function seed(store: InMemoryGovernanceStore): Promise<Fixture> {
       path: "/pedidos",
       acaoIrreversivel: "confirmacao_pedido_b2b",
       params: { toneladas: { type: "number", required: true }, produto: { type: "string" } },
+      camposDoModelo: ["produto"],
     },
   });
   await store.createConcessao(maxima.id, {

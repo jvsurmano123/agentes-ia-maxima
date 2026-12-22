@@ -766,6 +766,7 @@ describe("Adapter REST/Webhook genérico", () => {
     auth: { tipo: "bearer", secretKey: "token" },
     headersFromSecrets: { "X-Tenant-Id": "tenantId" },
     staticHeaders: { "X-Origem": "maxima-ia" },
+    camposDoModelo: ["consultar_estoque.produtoId", "consultar_estoque.unidade", "lancar_pedido.fornecedorId"],
     operations: [
       {
         id: "consultar_estoque",

@@ -6,13 +6,17 @@ import {
   type GovernanceStore,
   type NovoPedido,
   type PapelDeResponsavel,
+  type Pedido,
   type RefPessoa,
   type Responsavel,
 } from "@maxima/governance-db";
 import type { AcaoIrreversivelTipo } from "@maxima/shared-types";
-import { liberacoesExigidas, lerValorCentavos, valorDaAcao } from "./valor.js";
+import { liberacoesExigidas, lerValorCentavos, valorDaAcao, VALOR_ILEGIVEL, type Valor } from "./valor.js";
 
-type Trava = Pick<NovoPedido, "motivo" | "acaoIrreversivel" | "ferramenta" | "payload" | "campoValor" | "auditorDivergiu">;
+type Trava = Pick<NovoPedido, "motivo" | "acaoIrreversivel" | "ferramenta" | "payload" | "campoValor" | "auditorDivergiu"> & {
+  /** Já lido quando o pedido foi aberto. */
+  valor?: Valor;
+};
 type Decisor = "dono" | "gerente" | "equipe_maxima" | "fazenda_e_maxima";
 
 const DECISOR_DA_ACAO: Readonly<Record<AcaoIrreversivelTipo, Decisor>> = {
@@ -39,7 +43,7 @@ function decisorDoCliente(t: Trava): Decisor | null {
 function pessoasExigidas(t: Trava, limiteCentavos: number): 1 | 2 {
   const acao = t.acaoIrreversivel ?? null;
   if (acao === null && t.ferramenta === null) return 1;
-  const valor = acao === null ? lerValorCentavos(t.payload, t.campoValor) : valorDaAcao(acao, t.payload, t.campoValor);
+  const valor = t.valor ?? (acao === null ? lerValorCentavos(t.payload, t.campoValor) : valorDaAcao(acao, t.payload, t.campoValor));
   return liberacoesExigidas(valor, false, BigInt(limiteCentavos));
 }
 
@@ -121,3 +125,27 @@ async function lerReserva(store: GovernanceStore, organizationId: string): Promi
   const doNivel = (n: number) => pessoas.filter((p) => p.nivel === n).map(({ usuarioId }) => ({ organizationId, usuarioId }));
   return { nivel4: doNivel(4), nivel3: doNivel(3) };
 }
+
+/** Muito acima do que uma Organização tem aberto ao mesmo tempo; o que passar mantém a lista antiga. */
+const LIMITE_DE_ABERTOS = 1000;
+
+/** Quem decide cada pedido aberto, relido agora: para quando a chave muda e os abertos nascem de novo. */
+export async function responsaveisDosAbertos(store: GovernanceStore, organizationId: string): Promise<Map<string, Responsavel[]>> {
+  const abertos = (await store.liberacao.listarPedidos(organizationId, { status: "aberta", limite: LIMITE_DE_ABERTOS })).map((d) => d.pedido);
+  const reais = abertos.filter((p) => !ehTeste(p));
+  const lidos = await Promise.all(
+    reais.map(async (p) => [p.id, await responsaveisDoPedido(store, organizationId, { ...p, campoValor: null, valor: valorDoPedido(p) })] as const),
+  );
+  return new Map(lidos);
+}
+
+/** Teste do Playground: ninguém é avisado, por isso segue sem responsável. */
+const ehTeste = (p: Pedido): boolean =>
+  p.ferramenta === null && typeof p.payload === "object" && p.payload !== null && (p.payload as { origem?: unknown }).origem === "playground";
+
+const valorDoPedido = ({ valor }: Pedido): Valor =>
+  valor.situacao === "legivel" && valor.centavos !== null
+    ? { situacao: "legivel", centavos: BigInt(valor.centavos) }
+    : valor.situacao === "nao_se_aplica"
+      ? { situacao: "nao_se_aplica", centavos: null }
+      : VALOR_ILEGIVEL;

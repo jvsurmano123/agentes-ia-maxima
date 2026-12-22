@@ -1,7 +1,7 @@
 import { createTool } from "@mastra/core/tools";
 import { AcaoIrreversivelTipoSchema, ConcessaoModoSchema } from "@maxima/shared-types";
 import { z } from "zod";
-import { comEscopoDoServidor, EscopoDaConcessaoSchema, pareceCampoDeEscopo } from "../escopo-servidor.js";
+import { comEscopoDoServidor, EscopoDaConcessaoSchema, pareceCampoDeEscopo, type CodigoDeRecusa } from "../escopo-servidor.js";
 import { withHitlGuard } from "../hitl.js";
 import {
   emptyBuildResult,
@@ -125,7 +125,10 @@ export const RestGrantConfigSchema = z.object({
 });
 export type RestGrantConfig = z.infer<typeof RestGrantConfigSchema>;
 
-export type RestAdapterOptions = AdapterBaseOptions & { now?: () => Date };
+export type RestAdapterOptions = AdapterBaseOptions & {
+  now?: () => Date;
+  aoRecusar?: (recusa: { organizationId: string; concessaoId: string; toolId: string; code: CodigoDeRecusa }) => void | Promise<void>;
+};
 
 function isWriteOperation(op: RestOperation): boolean {
   return op.method !== "GET" || op.modo === "escrita_hitl";
@@ -465,6 +468,7 @@ export function createRestToolFromGrant(options: RestAdapterOptions): AdapterBui
       camposDeCaminho: Object.entries(op.params).filter(([nome, param]) => paramLocation(nome, param, op) === "path").map(([nome]) => nome),
       nomes: [op.id],
       nomesFixos: [...Object.keys(config.headersFromSecrets), ...Object.keys(config.staticHeaders)],
+      aoRecusar: (code) => options.aoRecusar?.({ organizationId: grant.organizationId, concessaoId: grant.id, toolId, code }),
     });
     result.meta[toolId] = {
       toolId,

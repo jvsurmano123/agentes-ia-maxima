@@ -88,6 +88,7 @@ const MATRIZ: readonly Linha[] = [
   { rota: `GET ${O}/whatsapp-conversas/:conversaId/exportar`, regra: "O2", naInterna: 2 },
   { rota: `PATCH ${O}/whatsapp-conversas/:conversaId`, regra: "O2", naInterna: 2, corpo: () => ({ agentePausado: true }) },
   { rota: `POST ${O}/whatsapp-conversas/:conversaId/responder`, regra: "O2", naInterna: 2, corpo: () => ({ texto: "Resposta" }) },
+  { rota: `GET ${O}/concessoes/avisos`, regra: "O2", naInterna: 2, soNegativas: true },
   { rota: `PUT ${O}/concessoes/:concessaoId`, regra: "I4", corpo: nome },
   { rota: `DELETE ${O}/concessoes/:concessaoId`, regra: "I4" },
   { rota: `POST ${O}/concessoes/:concessaoId/testar`, regra: "I4" },

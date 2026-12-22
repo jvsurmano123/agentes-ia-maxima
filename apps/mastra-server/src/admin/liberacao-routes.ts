@@ -30,6 +30,7 @@ import {
 import type { Context, Hono } from "hono";
 import { avisarCaidos } from "../liberacao/cadastro.js";
 import type { AvisosDeLiberacao, ExecutorDeLiberacao } from "../liberacao/contrato.js";
+import { responsaveisDosAbertos } from "../liberacao/responsaveis.js";
 import { NOME_DA_ACAO, type MotivoDaTrava } from "../liberacao/textos.js";
 import type { CredencialOperador, Porteiro } from "../porteiro/porta.js";
 import type { MaximaRuntime } from "../runtime.js";
@@ -430,7 +431,7 @@ export function registerLiberacaoRoutes(
     const operador = operadorIdentificado(c);
     const { ligada } = await body(c, ChaveLiberacaoSchema);
     await requireOrg(orgId);
-    const r = await liberacao.definirChave(orgId, { ligada, operador });
+    const r = await liberacao.definirChave(orgId, { ligada, operador, responsaveis: await responsaveisDosAbertos(store, orgId) });
     if (!r.ok) {
       const impedimentos = await descreverImpedimentos(leitorDePessoas(store), r.impedimentos);
       return c.json({ error: "CONFLITO", mensagem: "Ainda não dá para ligar a liberação pelo WhatsApp.", impedimentos }, 409);

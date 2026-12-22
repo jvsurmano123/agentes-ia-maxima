@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Execucao } from "@maxima/governance-db";
 import { LiberacaoDetalheSchema, LiberacoesRespostaSchema, ConfiguracaoLiberacaoRespostaSchema } from "@maxima/shared-types";
+import { operadorSemLogin } from "../liberacao/operador-sem-login.js";
 import { HORA, MIN, montar } from "./liberacao-ambiente.js";
 
 let a: Awaited<ReturnType<typeof montar>>;
@@ -160,6 +161,29 @@ describe("reenvio e chave", () => {
     );
     expect((await a.chamar(a.ana, "PUT", "/liberacao/chave", { ligada: false })).corpo.ligada).toBe(false);
     expect(a.operacao.avisos.caidos).toHaveBeenCalledWith(a.fazenda, [expect.objectContaining({ pedido: expect.objectContaining({ id: p.id }), novo: expect.anything() })]);
+  });
+});
+
+describe("chave e responsáveis", () => {
+  it("mudar a chave relê quem decide: pedido aberto sem responsável passa a ter o indicado", async () => {
+    await a.ligar();
+    const p = await a.abrir({ responsaveis: [] });
+    await a.chamar(a.ana, "PUT", "/liberacao/chave", { ligada: false });
+    const abertos = (await a.store.liberacao.listarPedidos(a.fazenda, { status: "aberta" })).map((d) => d.pedido);
+    expect(abertos).toHaveLength(1);
+    expect(abertos[0]!.id).not.toBe(p.id);
+    expect(abertos[0]!.responsaveis.map((r) => r.usuarioId)).toContain(a.dono.usuarioId);
+  });
+});
+
+describe("sem login (desenvolvimento)", () => {
+  it("quem decide sozinho é um operador da Máxima com Nível 4 na Organização, nunca alguém da fazenda", async () => {
+    expect(await operadorSemLogin(a.store, a.fazenda)).toEqual({ userId: a.ana.usuarioId, organizationId: a.maxima });
+    const semCarteira = (await a.store.createOrganizacao({ slug: "sem-carteira", nome: "Fazenda sem Carteira", tipo: "cliente" })).id;
+    const papel = (await a.store.createPapel(semCarteira, { nome: "Dono", nivelPermissao: 4 })).id;
+    const { id } = await a.store.createUsuario(semCarteira, { nome: "Dono", telefoneWhatsapp: "5500099990001" });
+    await a.store.atribuirPapel(semCarteira, id, papel);
+    expect((await operadorSemLogin(a.store, semCarteira))?.organizationId).not.toBe(semCarteira);
   });
 });
 

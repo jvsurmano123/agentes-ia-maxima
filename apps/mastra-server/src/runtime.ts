@@ -118,6 +118,7 @@ import { MAXIMA_MENSAGEM_KEY, type MensagemEmAtendimento } from "./acoes/avisar.
 import type { DuvidaDoModelo } from "./acoes/prova.js";
 import type { EntradaDaConversa, RespostaDaConversa } from "./conversa/contrato.js";
 import { criarOperacao, pessoaDaConversa, type ConversaLigada } from "./operacao.js";
+import { registrarRecusa } from "./admin/avisos-concessao.js";
 import type { OperacaoDoAdmin } from "./admin/liberacao-routes.js";
 import { credencialDoOperador } from "./porteiro/credencial.js";
 import { guardaDoBanco } from "./porteiro/recibos.js";
@@ -505,7 +506,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
   /** Chave das referências da auditoria: a mesma em todas as instâncias. */
   const chaveDasReferencias = config.encryptionKeyEphemeral ? config.adminToken : config.encryptionKey;
 
-  const toolRegistry = options.toolRegistry ?? new ToolRegistry({ hitlVerifier: verificadorDeReserva(store, now) });
+  const toolRegistry = options.toolRegistry ?? new ToolRegistry({ hitlVerifier: verificadorDeReserva(store, now), aoRecusar: registrarRecusa(store) });
   const centralIa =
     options.centralIa ??
     new CentralIa({

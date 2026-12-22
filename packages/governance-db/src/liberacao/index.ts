@@ -4,7 +4,7 @@ import type { Alcance, Livro, Motor } from "./livro.js";
 import { motorMemoria } from "./memoria.js";
 import * as op from "./operacoes.js";
 import { motorPostgres } from "./postgres.js";
-import { ESPERA_MS, somar, validarNovoPedido } from "./regras.js";
+import { ESPERA_MS, somar, validarNovoPedido, validarResponsaveis } from "./regras.js";
 import type { ComandoDaPessoa, LiberacaoStore, PedidoCaido, RefPessoa, ResultadoComando } from "./tipos.js";
 
 export * from "./tipos.js";
@@ -132,7 +132,11 @@ function criarLiberacao(motor: Motor): LiberacaoStore {
     lerConfiguracao: motor.lerConfiguracao,
     caminhoDaDecisao: async (org) => ((await motor.lerConfiguracao(org)).ligada ? "whatsapp" : "admin"),
     impedimentosParaLigar: (org) => rodar(org, {}, op.impedimentosParaLigar),
-    definirChave: (org, { ligada, operador }) => rodar(org, { pessoas: [operador] }, (l) => op.definirChave(l, ligada, operador)),
+    async definirChave(org, { ligada, operador, responsaveis }) {
+      const relidos = [...(responsaveis?.values() ?? [])].flat();
+      validarResponsaveis(relidos);
+      return rodar(org, { pessoas: [operador, ...relidos] }, (l) => op.definirChave(l, ligada, operador, responsaveis));
+    },
 
     proporMudanca(org, nova) {
       const pessoas = [{ organizationId: nova.organizacaoDoOperador, usuarioId: nova.operador }];
