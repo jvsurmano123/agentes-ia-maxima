@@ -98,7 +98,10 @@ function encerrarEsperas(l: Livro, p: Pedido, soDe?: RefPessoa): void {
 
 function encerrar(l: Livro, p: Pedido, status: StatusPedido, motivo: MotivoEncerramento | null, substituidaPor: string | null = null): void {
   l.pedidos.mudar(p, { status, motivoEncerramento: motivo, substituidaPor });
-  encerrarEsperas(l, p);
+  // Vence em vez de fechar: o `SIM` que chegar logo depois ainda recebe a explicação do que houve com o pedido.
+  for (const e of l.esperas.todas()) {
+    if (e.pedidoId === p.id && !e.encerradaEm && e.tipo === "confirmar" && l.agora < e.expiraEm) l.esperas.mudar(e, { expiraEm: l.agora });
+  }
 }
 
 const vencido = (l: Livro, p: Pedido): boolean => l.agora >= p.expiraEm;
@@ -260,7 +263,11 @@ function incluirEspera(l: Livro, p: Pedido, pessoa: RefPessoa, tipo: "confirmar"
 
 export function confirmarSim(l: Livro, pedidoId: string, c: Comando): ResultadoComando | Recusa {
   const p = receber(l, pedidoId, c);
-  if (!ehPedido(p)) return p;
+  if (!ehPedido(p)) {
+    const encerrado = l.pedidos.obter(pedidoId);
+    if (encerrado && encerrado.status !== "aberta") encerrarEsperas(l, encerrado, c.pessoa);
+    return p;
+  }
   const espera = l.esperas
     .todas()
     .find((e) => e.pedidoId === p.id && e.pessoaId === c.pessoa.usuarioId && e.tipo === "confirmar" && !e.encerradaEm);
@@ -273,6 +280,7 @@ export function confirmarSim(l: Livro, pedidoId: string, c: Comando): ResultadoC
 export function negarPedido(l: Livro, pedidoId: string, c: Comando): ResultadoComando | Recusa {
   const p = receber(l, pedidoId, c);
   if (!ehPedido(p)) return p;
+  encerrarEsperas(l, p, c.pessoa); // quem negou não tem mais o que confirmar
   rejeitar(l, p, l.pessoa(c.pessoa)!, "whatsapp");
   incluirEspera(l, p, c.pessoa, "motivo");
   return { tipo: "negado", pedido: p };

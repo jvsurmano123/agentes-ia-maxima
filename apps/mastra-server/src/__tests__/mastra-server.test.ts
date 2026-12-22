@@ -523,7 +523,7 @@ describe("@maxima/mastra-server", () => {
       h.script.auditor = () => DIVERGENTE;
       const r = await h.runtime.handleInboundMessage(dm(PHONES.carlos, "Como está o consumo do trato no confinamento do curral 3?"));
       expect(r.status).toBe("aguardando_aprovacao");
-      expect(r.resposta).toContain("precisa de liberação");
+      expect(r.resposta).toContain("precisa da liberação da equipe Máxima");
       expect(r.resposta).not.toContain("1200");
 
       const tela = await h.store.getTelaVermelha(h.fx.boaVista, r.telaVermelhaId!);
@@ -621,7 +621,7 @@ describe("@maxima/mastra-server", () => {
     it("escrita travada na conversa comum e na rotina também vira pedido, e a resposta do agente fica retida", async () => {
       await travarCaixa(h);
       const r = await h.runtime.handleInboundMessage(dm(PHONES.bruno, "Qual a posição de caixa e o saldo hoje?", "maxima-interno"));
-      expect(r).toMatchObject({ status: "aguardando_aprovacao", resposta: "Isso precisa de liberação antes de seguir. Nada foi feito ainda." });
+      expect(r).toMatchObject({ status: "aguardando_aprovacao", resposta: "Essa ação precisa da liberação da equipe Máxima antes de seguir. Nada foi feito ainda." });
       const { pedido } = (await h.store.liberacao.obterPedido(h.fx.maxima, r.telaVermelhaId!))!;
       expect(pedido).toMatchObject({ ferramenta: "erp_caixa", agentId: "max-caixa-orcamento", origem: "privado", solicitante: { usuarioId: h.fx.users.bruno } });
 

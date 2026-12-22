@@ -26,7 +26,8 @@ describe("quem decide", () => {
     expect(a.operacao.executor.executar).not.toHaveBeenCalled();
   });
 
-  it("K02: a rota antiga também não decide o pedido", async () => {
+  it("K02: ligada, a rota antiga também não decide o pedido", async () => {
+    await a.ligar();
     const p = await a.abrir();
     const r = await a.chamar(a.ana, "POST", `/telas-vermelhas/${p.id}/decidir`, { decisao: "aprovada" });
     expect(r.status).toBeGreaterThanOrEqual(400);

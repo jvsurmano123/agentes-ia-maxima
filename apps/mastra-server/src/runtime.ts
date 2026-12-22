@@ -113,7 +113,8 @@ import {
   type CronJobContext,
   type CronJobOutput,
 } from "./scheduler/cron-dispatcher.js";
-import { criarGuardaMemoria, type GuardaDeProvas } from "./acoes/guarda.js";
+import { duvidaPeloAuditor } from "./acoes/duvida.js";
+import { guardaDeProvasDe, type GuardaDeProvas } from "./acoes/guarda.js";
 import { MAXIMA_MENSAGEM_KEY, type MensagemEmAtendimento } from "./acoes/avisar.js";
 import type { DuvidaDoModelo } from "./acoes/prova.js";
 import type { EntradaDaConversa, RespostaDaConversa } from "./conversa/contrato.js";
@@ -599,6 +600,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     memory,
     deterministicTools: ALL_DETERMINISTIC_TOOLS,
     architectTools,
+    now,
   };
   const agents = createHierarchyAgents(factoryDeps);
   const getAgent = (id: string): Agent => {
@@ -2503,10 +2505,16 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     ...(options.limiteEnvioRotinasMs !== undefined ? { limiteEnvioMs: options.limiteEnvioRotinasMs } : {}),
   });
 
+  // Modelo injetado (testes e simulador) só opina sobre a prova quando a dúvida também vem injetada.
+  const lerPeloAuditor = duvidaPeloAuditor(modelResolver);
+  const duvidaDoModelo: DuvidaDoModelo | undefined =
+    options.duvidaDoModelo ??
+    (options.modelResolver ? undefined : async (prova) => (await centralIa.temModelo("auditor")) && lerPeloAuditor(prova));
+
   const conversa: ConversaLigada = operacao.ligarConversa({
     executor: executorDeLiberacao,
-    guarda: options.guardaDeProvas ?? criarGuardaMemoria(),
-    ...(options.duvidaDoModelo ? { duvidaDoModelo: options.duvidaDoModelo } : {}),
+    guarda: options.guardaDeProvas ?? guardaDeProvasDe(config),
+    ...(duvidaDoModelo ? { duvidaDoModelo } : {}),
     escolhaDeFazenda: async ({ msg, pessoa }) =>
       !msg.isGroup && pessoa !== null && (await perguntaDeFazenda(pessoa.organizationId, [pessoa.organizationId, pessoa.usuarioId, msg.chatId].join(":"))) !== null,
     responderNoPrivado: ({ msg, correlationId }, textos) => responderNoPrivadoDe(msg, textos, correlationId),
