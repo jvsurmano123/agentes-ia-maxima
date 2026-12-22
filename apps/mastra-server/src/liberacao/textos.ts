@@ -122,7 +122,7 @@ export const TEXTOS_DE_LIBERACAO = {
   sem_acao: (d: ComCodigo) =>
     `A liberação do pedido *${d.codigo}* foi registrada. Não existe ação automática ligada a ele, então *nada foi executado* por mim.\nO que falta precisa ser feito por quem pediu.`,
   aguardando_banco: (d: ComCodigo) =>
-    `A liberação do pedido *${d.codigo}* foi registrada e o pagamento foi enviado ao banco. *Ainda não foi pago.*\nAguarda confirmação no aplicativo do banco. Não vou enviar de novo.`,
+    `A liberação do pedido *${d.codigo}* foi registrada e a solicitação de pagamento foi criada. *Ainda não foi pago.*\nFalta confirmar no aplicativo do banco. Não vou criar outra.`,
   M09: (d: Omit<Resumo, "destino"> & { aprovador: string; protocolo: string | null }) => {
     const quanto = reais(d.valor);
     return linhas(

@@ -49,6 +49,8 @@ export const LiberacaoDetalheSchema = LiberacaoResumoSchema.extend({
   /** Campos escolhidos pelo servidor, prontos para mostrar. */
   campos: z.array(z.object({ rotulo: z.string(), valor: z.string() })),
   resultado: z.string().nullable(),
+  /** Pagamento que o titular ainda confirma no banco. */
+  confirmacaoNoBanco: z.object({ solicitacao: z.string(), endereco: z.string().nullable() }).nullable().default(null),
   linhaDoTempo: z.array(z.object({ em: Instante, texto: z.string(), quem: z.string().nullable() })),
   /** O que o operador logado pode fazer agora. `motivo` explica quando não pode. */
   acoes: z.object({

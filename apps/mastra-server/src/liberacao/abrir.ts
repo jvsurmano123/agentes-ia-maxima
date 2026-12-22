@@ -1,7 +1,7 @@
 /** Abre os Pedidos de Liberação de um turno: um por ação travada (ADR-0019). Não avisa ninguém nem executa. */
 import type { AberturaPedido, GovernanceStore, NovoPedido, RefPessoa, TelaVermelhaMotivo } from "@maxima/governance-db";
 import { mascararTexto, type AcaoIrreversivelTipo, type RequestContextData } from "@maxima/shared-types";
-import { leituraDaEscrita } from "@maxima/tool-registry";
+import { leituraDaEscrita, RECEBEDOR_SEM_NOME } from "@maxima/tool-registry";
 import { effectiveOrganizationId, type ToolExecutionRecord } from "../context.js";
 import { limparCampo } from "../conversa/texto.js";
 import { escritasTravadas, type DeterministicValidationResult, type HitlRequest } from "../workflows/deterministic-validator.js";
@@ -30,6 +30,16 @@ export interface TurnoTravado {
   teste?: TesteDoPlayground;
 }
 
+/** `null` = tudo o que precisava de pedido foi aberto. */
+export function porQueNaoAbriu(toolLog: readonly ToolExecutionRecord[]): string | null {
+  const alvo = (r: ToolExecutionRecord) => `${r.toolId}:${String((r.input as { recipientId?: unknown } | null)?.recipientId)}`;
+  const saida = (r: ToolExecutionRecord) => r.output as { status?: unknown; code?: unknown } | null | undefined;
+  const abertos = new Set(toolLog.filter((r) => saida(r)?.status === "HITL_REQUIRED").map(alvo));
+  return toolLog.some((r) => saida(r)?.code === RECEBEDOR_SEM_NOME && !abertos.has(alvo(r))) ? PAGAMENTO_SEM_NOME : null;
+}
+export const PAGAMENTO_SEM_NOME =
+  "Não abri o pedido de pagamento: não consegui confirmar no banco o nome de quem vai receber. Nada foi feito.\nConfira o cadastro de quem recebe e peça de novo.";
+
 const SEM_NOME = "destinatário sem nome no cadastro";
 
 export async function abrirPedidosDoTurno(store: GovernanceStore, turno: TurnoTravado): Promise<AberturaPedido[]> {
@@ -45,6 +55,9 @@ export async function abrirPedidosDoTurno(store: GovernanceStore, turno: TurnoTr
   for (const novo of novos) {
     const responsaveis = turno.teste ? [] : await responsaveisDoPedido(store, organizationId, novo);
     const abertura = await store.liberacao.abrirPedido(organizationId, { ...novo, responsaveis });
+    // Trocado por outro do mesmo turno: só o último vale, e ele avisa por todos.
+    const trocado = aberturas.findIndex((a) => abertura.substituidos.some((s) => s.id === a.pedido.id));
+    if (trocado >= 0) abertura.substituidos.push(...aberturas.splice(trocado, 1)[0]!.substituidos);
     aberturas.push(abertura);
     if (turno.teste) {
       await store.appendAuditLog(organizationId, {
@@ -81,16 +94,17 @@ async function pedidoDaEscrita(store: GovernanceStore, organizationId: string, t
   const leitura = leituraDaEscrita(concessoes, h.toolKey, h.toolId);
   const payload = h.payload ?? {};
   const referencia = lerTexto(payload, leitura.campoReferencia);
-  const destino = lerTexto(payload, leitura.campoDestino);
+  const destino = leitura.destinoDaFerramenta ? (h.destino ?? null) : lerTexto(payload, leitura.campoDestino);
   const nome = destino === null ? "" : limparCampo(destino, 50);
   // Conta, chave ou id no lugar do nome: quem decide precisa saber que não há nome.
-  const legivel = /\p{L}{2}/u.test(nome) && !nome.includes("…");
+  const legivel = /\p{L}{2}/u.test(nome) && (leitura.destinoDaFerramenta === true || !nome.includes("…"));
   const acao = h.acaoIrreversivel;
   return {
     ...comum(turno, h.agentId, acao, h.toolId),
     ferramenta: h.toolId,
     payload,
     campoValor: leitura.campoValor,
+    ...(leitura.textosDoModelo ? { textosDoModelo: leitura.textosDoModelo } : {}),
     referencia: referencia !== null && referencia.length <= 200 ? referencia : null,
     apresentacao: {
       acao: acao ? NOME_DA_ACAO[acao] : "Registro em sistema externo",

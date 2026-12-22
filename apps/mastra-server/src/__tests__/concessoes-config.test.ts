@@ -74,7 +74,7 @@ describe("chamada recusada aparece para quem administra", () => {
     expect(eventos[0]!.payload).toEqual({ concessaoId: id, toolId: "erp_consultar", code: "ESCOPO_DO_SERVIDOR" });
     expect(JSON.stringify(eventos)).not.toContain("valor-pedido");
     expect(await avisos()).toEqual([
-      { concessaoId: id, recusadas: 3, parcial: false, motivos: [expect.stringContaining("camposDoModelo"), expect.stringContaining("tentou escolher")], configInvalida: null },
+      { concessaoId: id, recusadas: 3, parcial: false, motivos: [expect.stringContaining("camposDoModelo"), expect.stringContaining("tentou escolher")], configInvalida: null, liberacaoIncompleta: [] },
     ]);
     a.avancar(2 * HORA);
     expect(await avisos()).toMatchObject([{ recusadas: 2 }]);
@@ -86,6 +86,12 @@ describe("chamada recusada aparece para quem administra", () => {
     const { id } = await criar();
     for (let i = 0; i < 501; i += 1) await registrarRecusa(a.store)({ organizationId: a.fazenda, concessaoId: id, toolId: "erp_consultar", code: "ESCOPO_NAO_RESOLVIDO" });
     expect(await avisosDasConcessoes(a.store, a.fazenda, a.relogio.agora)).toMatchObject([{ recusadas: 500, parcial: true }]);
+  });
+
+  it("escrita sem os campos da liberação aparece no aviso, mesmo sem recusa", async () => {
+    const operations = [{ id: "pagar", description: "Paga um título", method: "POST", path: "/titulos" }];
+    const { corpo } = await a.chamar(a.ana, "POST", "/concessoes", { ...NOVA, modo: "escrita_hitl", config: { ...CONFIG, operations, liberacao: { pagar: { campoValor: "valor" } } } });
+    expect(await avisos()).toMatchObject([{ concessaoId: corpo.id, recusadas: 0, liberacaoIncompleta: ["erp_pagar sem campoReferencia, campoDestino"] }]);
   });
 
   it("falha ao registrar não muda a resposta", async () => {

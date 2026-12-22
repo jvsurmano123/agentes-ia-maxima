@@ -242,6 +242,19 @@ describe("quem é avisado", () => {
     expect((await m.escrever(m.dono, `LIBERA ${velho.codigo}`))?.[0]).toContain("já foi substituído");
   });
 
+  it("duas pessoas pedem a mesma coisa: a segunda ouve que o resultado vai para a primeira", async () => {
+    const igual = { referencia: "titulo-1", payload: { valor: 100 } };
+    const p = await m.abrir(igual);
+    expect(p.resposta).toContain("Te aviso aqui");
+    const outra = await m.abrir({ ...igual, solicitante: ref(m.gerente) });
+    expect(outra).toMatchObject({ id: p.id, resposta: TEXTOS_DO_AVISO.ja_pedido() });
+    expect((await m.abrir(igual)).resposta).toBe(p.resposta);
+    // Trocado pelo pedido de outra pessoa: quem pediu primeiro não fica esperando.
+    m.saiu();
+    await m.abrir({ ...igual, payload: { valor: 120 }, solicitante: ref(m.gerente) });
+    expect(m.saiu()).toContainEqual([m.vaqueiro.nome, TEXTOS_DO_AVISO.peca_de_novo(p)]);
+  });
+
   it("caiu sem pedido novo: responsáveis e quem pediu ficam sabendo, uma vez", async () => {
     const p = await m.abrir({ responsaveis: [m.vaga(m.dono), m.vaga(m.socia)] });
     m.saiu();

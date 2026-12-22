@@ -32,6 +32,8 @@ export interface HitlRequest {
   acaoIrreversivel: AcaoIrreversivelTipo | null;
   payload: unknown;
   payloadHash: string | null;
+  /** Quem recebe, quando a própria ferramenta leu na fonte. */
+  destino?: string;
   organizationId: string;
 }
 
@@ -70,6 +72,7 @@ export function escritasTravadas(toolLog: readonly ToolExecutionRecord[]): HitlR
         acaoIrreversivel: acao.success ? acao.data : null,
         payload: out.payload ?? rec.input,
         payloadHash: typeof out.payloadHash === "string" ? out.payloadHash : null,
+        ...(typeof out.destino === "string" ? { destino: out.destino } : {}),
         organizationId: rec.organizationId,
       },
     ];

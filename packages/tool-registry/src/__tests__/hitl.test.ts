@@ -3,7 +3,7 @@ import { createTool } from "@mastra/core/tools";
 import type { ConcessaoFerramenta } from "@maxima/shared-types";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { hashPayload, leituraDaEscrita, withHitlGuard, type AnyTool, type HitlApproval, type HitlGuardOptions } from "../index.js";
+import { camposDaLiberacaoQueFaltam, hashPayload, leituraDaEscrita, withHitlGuard, type AnyTool, type HitlApproval, type HitlGuardOptions } from "../index.js";
 
 const ORG = "11111111-1111-4111-8111-111111111111";
 const PAGAMENTO = { valor: 6200, favorecido: "Fornecedor Exemplo" };
@@ -78,6 +78,24 @@ describe("campos da liberação na concessão", () => {
     expect(leituraDaEscrita([{ ...boa, ativa: false }, { ...boa, modo: "leitura" }], "erp", "erp_pagar")).toEqual({ fonte: null, ...vazia });
   });
 
-  it("Pluggy: o campo do valor é o do próprio pagamento", () =>
-    expect(leituraDaEscrita([concessao({ tipo: "open_finance_pluggy" })], "erp", "pluggy_iniciar_pagamento").campoValor).toBe("valor"));
+  it("Pluggy: valor e recebedor são os do próprio pagamento; os textos não distinguem um pedido de outro", () =>
+    expect(leituraDaEscrita([concessao({ tipo: "open_finance_pluggy" })], "erp", "pluggy_iniciar_pagamento")).toMatchObject({
+      campoValor: "valor", campoReferencia: "recipientId", destinoDaFerramenta: true, textosDoModelo: ["descricao", "justificativa"],
+    }));
+
+  it("diz quais campos faltam em cada escrita", () => {
+    const op = (id: string, method: string) => ({ id, description: "Operação", method, path: `/${id}` });
+    const rest = (liberacao: object, campos = {}) =>
+      camposDaLiberacaoQueFaltam(concessao({ config: { baseUrl: "https://erp.test", operations: [op("pagar", "POST"), op("ver", "GET")], liberacao }, ...campos }));
+    const TODOS = { campoValor: "valor", campoReferencia: "id", campoDestino: "nome" };
+    expect(rest({})).toEqual(["erp_pagar sem campoValor, campoReferencia, campoDestino"]);
+    expect(rest(REGRA)).toEqual(["erp_pagar sem campoDestino"]);
+    expect(rest({ pagar: TODOS })).toEqual([]);
+    expect(rest({}, { ativa: false })).toEqual([]);
+    expect(rest({}, { modo: "leitura" })).toEqual([]);
+    const mcp = (config: Record<string, unknown>) => camposDaLiberacaoQueFaltam(concessao({ tipo: "mcp_http", config }));
+    expect(mcp({})).toEqual(["config.liberacao sem nenhuma ferramenta"]);
+    expect(mcp({ acaoIrreversivel: { pagar: "pagamento_bancario" }, liberacao: { baixar: TODOS } })).toEqual(["erp_pagar sem campoValor, campoReferencia, campoDestino"]);
+    expect(camposDaLiberacaoQueFaltam(concessao({ tipo: "open_finance_pluggy" }))).toEqual([]);
+  });
 });

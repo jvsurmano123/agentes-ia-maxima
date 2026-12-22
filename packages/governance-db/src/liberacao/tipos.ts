@@ -158,6 +158,8 @@ export interface NovoPedido {
   /** Caminho do valor em reais no payload, vindo da concessão (`"valor"`, `"dados.total"`), nunca do modelo. */
   campoValor: string | null;
   referencia?: string | null;
+  /** Campos do payload que o modelo escreve livremente: mudar só eles não faz outro pedido. */
+  textosDoModelo?: readonly string[];
   auditorDivergiu: boolean;
   /** Todas as fases e os superiores: a lista não muda depois que o pedido nasce; mudar a chave abre outro, com a lista relida. */
   responsaveis: Responsavel[];
@@ -170,6 +172,8 @@ export interface AberturaPedido {
   pedido: Pedido;
   /** Já havia um pedido aberto igual: não avise de novo. */
   reutilizado: boolean;
+  /** Reaproveitado, e foi outra pessoa que pediu primeiro: o resultado vai só para ela. */
+  pedidoDeOutro?: boolean;
   substituidos: Pedido[];
   /** Responsáveis que podem ser avisados já. Vazio = sem responsável ou sem número verificado. */
   aptos: Responsavel[];
@@ -221,6 +225,13 @@ export interface ResultadoExecucao {
   situacao: "concluido" | "falhou" | "incerto";
   /** Curto; telefones são mascarados ao gravar. */
   resultado?: string;
+  /** Pagamento que o titular ainda confirma no banco. Só a equipe vê, no Admin. */
+  confirmacao?: ConfirmacaoNoBanco;
+}
+
+export interface ConfirmacaoNoBanco {
+  solicitacao: string;
+  endereco: string | null;
 }
 
 export interface PedidoDetalhado {

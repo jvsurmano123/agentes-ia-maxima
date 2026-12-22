@@ -118,7 +118,7 @@ export async function criarCenario(store: GovernanceStore, outraInstancia: Gover
       },
     });
     const grants = await banco.listConcessoes(org, { agentId });
-    return (await registry.resolveToolsForContext({ requestContext: contexto, agentId, grants, hitlApprovals })).tools;
+    return (await registry.resolveToolsForContext({ requestContext: contexto, agentId, grants, hitlApprovals, decryptedSecrets: { pluggy: { apiKey: "chave-de-teste" } } })).tools;
   }
 
   const contexto = (quem: Pessoa = gente.vaqueiro, campos: Partial<RequestContextData> = {}): RequestContextData => ({

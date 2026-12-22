@@ -635,7 +635,7 @@ describe("normalizarAuthMe", () => {
 
 describe("avisos das concessões", () => {
   it("lê a lista e mostra quantas chamadas foram recusadas e por quê", async () => {
-    const bruto = { concessaoId: "c1", recusadas: 3, parcial: false, motivos: ["campo sem declaração"], configInvalida: null };
+    const bruto = { concessaoId: "c1", recusadas: 3, parcial: false, motivos: ["campo sem declaração"], configInvalida: null, liberacaoIncompleta: [] };
     const mock = async () => new Response(JSON.stringify({ avisos: [bruto, { semId: true }] }), { status: 200, headers: { "content-type": "application/json" } });
     const client = createApiClient({ baseUrl: BASE, adminToken: "t", fetchImpl: mock as unknown as FetchLike, now: () => AGORA });
     const avisos = await client.listAvisosDeConcessao("org-1");
@@ -644,11 +644,12 @@ describe("avisos das concessões", () => {
   });
 
   it("uma chamada, contagem no teto, configuração inválida e nenhum aviso", () => {
-    const base = { concessaoId: "c1", recusadas: 0, parcial: false, motivos: [], configInvalida: null };
+    const base = { concessaoId: "c1", recusadas: 0, parcial: false, motivos: [], configInvalida: null, liberacaoIncompleta: [] };
     expect(textosDoAviso(base)).toEqual([]);
     expect(textosDoAviso({ ...base, recusadas: 1 })).toEqual(["Recusou 1 chamada nas últimas 24 h"]);
     expect(textosDoAviso({ ...base, recusadas: 500, parcial: true, motivos: ["a", "b"] })).toEqual(["Recusou 500 ou mais chamadas nas últimas 24 h: a; b"]);
     expect(textosDoAviso({ ...base, configInvalida: "config.x: errado" })).toEqual(["Não carrega, configuração inválida: config.x: errado"]);
+    expect(textosDoAviso({ ...base, liberacaoIncompleta: ["erp_pagar sem campoDestino"] })).toEqual(["Pedido de liberação sai incompleto: erp_pagar sem campoDestino"]);
   });
 
   it("servidor sem resposta: nenhum aviso", async () => {

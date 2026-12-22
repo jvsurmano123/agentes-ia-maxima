@@ -58,6 +58,7 @@ export async function montar() {
         ferramenta: "pagar_titulo",
         payload: { valor: 100, titulo: randomUUID(), segredoDoPayload: "conteudo-cru" },
         campoValor: "valor",
+        referencia: randomUUID(),
         auditorDivergiu: false,
         responsaveis: [{ ...ref(dono), fase: "cliente", nivelMinimo: 2, superior: false }],
         apresentacao: { acao: "Pagamento", destino: `Fornecedor ${dono.telefone}` },
