@@ -77,7 +77,7 @@ import {
   type HierarchyAgents,
 } from "./agents/factory.js";
 import { loadConfig, assertCrossModelIndependence, type MaximaServerConfig } from "./config.js";
-import { redactSecrets, textoDoErro } from "./env.js";
+import { textoDoErro } from "./env.js";
 import {
   agentOrganizationId,
   attachRunEmitter,
@@ -2427,7 +2427,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     try {
       await entregar({ sessionId: destino.sessionId, chatId: destino.chatId, text: safe.text, correlationId, titulo: destino.titulo });
     } catch (err) {
-      deliveryError = redactSecrets(err instanceof Error ? err.message : String(err)).slice(0, 300);
+      deliveryError = textoDoErro(err).slice(0, 300);
       if (err instanceof SessaoNaoAtendeError) guardar = false;
       throw err;
     } finally {
