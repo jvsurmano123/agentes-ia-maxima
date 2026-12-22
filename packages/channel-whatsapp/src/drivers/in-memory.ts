@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   InboundChannelMessageSchema,
   exigirUrlDeMidiaPublica,
@@ -15,6 +16,8 @@ import {
   type CreateWhatsAppGroupInput,
   type DownloadedMedia,
   type EnsureSessionOptions,
+  type MessageReactionEvent,
+  type MessageReceiptEvent,
   type PairingCodeResult,
   type QrCodeResult,
   type SessionStatus,
@@ -32,6 +35,7 @@ import {
   type WhatsAppPresence,
   type WhatsAppSessionsConfig,
 } from "../types.js";
+import { documentoDaMensagem } from "../protecao.js";
 import {
   normalizeSessionStatus,
   verifyHmacSignature,
@@ -81,10 +85,21 @@ export interface SimulatedInboundInput {
   messageId?: string;
   timestamp?: string;
   riskProfile?: SessionRiskProfile;
+  senderLid?: string;
+  /** Padrão: `digitada` para texto puro, `desconhecida` para o resto. */
+  procedencia?: InboundChannelMessage["procedencia"];
+  /** Padrão: `true`, o driver faz o papel do provedor. */
+  horarioDoProvedor?: boolean;
+  /** Padrão: o próprio `messageId`. */
+  idDoProvedor?: string | null;
+  /** Padrão: `true`, menos com `senderLid`. */
+  remetenteResolvido?: boolean;
 }
 
 export interface SentChannelMessageRecord {
-  message: OutboundChannelMessage;
+  message: Omit<OutboundChannelMessage, "documento">;
+  /** Documento enviado: só a impressão do conteúdo, nunca os bytes. */
+  documento?: { nomeArquivo: string; mimeType: string; tamanho: number; sha256: string };
   result: ChannelSendResult;
   sentAt: number;
 }
@@ -299,7 +314,18 @@ export class InMemoryChannelDriver implements ChannelDriver {
       };
     }
 
+    if (eventName === "message.receipt" || eventName === "message.reaction") {
+      const event = asRecord(record.payload);
+      const sessionId = typeof event?.sessionId === "string" ? event.sessionId : undefined;
+      if (!event || !sessionId) return { type: "ignored", reason: "missing_session" };
+      if (!this.resolveRiskProfile(sessionId)) return { type: "ignored", reason: "unknown_session", sessionId };
+      return eventName === "message.receipt"
+        ? { type: "message.receipt", event: event as unknown as MessageReceiptEvent }
+        : { type: "message.reaction", event: event as unknown as MessageReactionEvent };
+    }
+
     if (typeof record.messageId === "string" && typeof record.chatId === "string") {
+      if (record.fromMe === true) return { type: "ignored", reason: "message_from_me" };
       const parsed = InboundChannelMessageSchema.safeParse(record);
       if (!parsed.success) {
         return { type: "ignored", reason: "invalid_inbound_message" };
@@ -337,8 +363,9 @@ export class InMemoryChannelDriver implements ChannelDriver {
       input.chatId ??
       `${input.senderPhone.replace(/[^0-9+]/g, "")}@c.us`;
     const isGroup = input.isGroup ?? chatId.toLowerCase().endsWith("@g.us");
+    const messageId = input.messageId ?? `inmem_msg_${++this.sequence}`;
     const parsed = InboundChannelMessageSchema.parse({
-      messageId: input.messageId ?? `inmem_msg_${++this.sequence}`,
+      messageId,
       sessionId: input.sessionId,
       riskProfile,
       chatId,
@@ -352,8 +379,34 @@ export class InMemoryChannelDriver implements ChannelDriver {
       ...(input.mentionedIds !== undefined ? { mentionedIds: input.mentionedIds } : {}),
       ...(input.quoted !== undefined ? { quoted: input.quoted } : {}),
       timestamp: input.timestamp ?? new Date(this.now()).toISOString(),
+      ...(input.senderLid !== undefined ? { senderLid: input.senderLid } : {}),
+      procedencia: input.procedencia ?? (input.text && !input.media ? "digitada" : "desconhecida"),
+      horarioDoProvedor: input.horarioDoProvedor ?? true,
+      idDoProvedor: input.idDoProvedor === undefined ? messageId : input.idDoProvedor,
+      remetenteResolvido: input.remetenteResolvido ?? input.senderLid === undefined,
     });
     return parsed;
+  }
+
+  /** Payload de entrega, leitura ou falha de uma mensagem enviada. */
+  simulateReceipt(input: Omit<MessageReceiptEvent, "em"> & { em?: string }): Record<string, unknown> {
+    return { event: "message.receipt", payload: { em: new Date(this.now()).toISOString(), ...input } };
+  }
+
+  /** Payload de reação de uma pessoa. */
+  simulateReaction(
+    input: Pick<MessageReactionEvent, "sessionId" | "messageId" | "senderPhone"> & Partial<MessageReactionEvent>,
+  ): Record<string, unknown> {
+    const payload: MessageReactionEvent = {
+      chatId: `${input.senderPhone}@c.us`,
+      isGroup: false,
+      emoji: "👍",
+      remetenteResolvido: input.senderLid === undefined,
+      idDoProvedor: `inmem_reaction_${++this.sequence}`,
+      em: new Date(this.now()).toISOString(),
+      ...input,
+    };
+    return { event: "message.reaction", payload };
   }
 
   /** Payload (formato do driver em memória) de entrada/saída de participantes. */
@@ -419,6 +472,8 @@ export class InMemoryChannelDriver implements ChannelDriver {
       throw error;
     }
     if (message.mediaUrl) exigirUrlDeMidiaPublica(message.mediaUrl);
+    const arquivo = documentoDaMensagem(message);
+    const { documento: _bytes, ...semDocumento } = message;
     const now = this.now();
     const result: ChannelSendResult = {
       providerMessageId: `inmem_${++this.sequence}`,
@@ -427,7 +482,17 @@ export class InMemoryChannelDriver implements ChannelDriver {
       timestamp: new Date(now).toISOString(),
     };
     this.sentRecords.push({
-      message: { ...message },
+      message: semDocumento,
+      ...(arquivo
+        ? {
+            documento: {
+              nomeArquivo: arquivo.nomeArquivo,
+              mimeType: arquivo.mimeType,
+              tamanho: arquivo.bytes.length,
+              sha256: createHash("sha256").update(arquivo.bytes).digest("hex"),
+            },
+          }
+        : {}),
       result,
       sentAt: now,
     });
@@ -741,6 +806,7 @@ export class InMemoryChannelDriver implements ChannelDriver {
       )
       .map((record) => ({
         message: { ...record.message },
+        ...(record.documento ? { documento: { ...record.documento } } : {}),
         result: { ...record.result },
         sentAt: record.sentAt,
       }));

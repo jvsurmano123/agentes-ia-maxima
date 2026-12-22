@@ -1,7 +1,6 @@
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import {
   InboundChannelMessageSchema,
-  exigirUrlDeMidiaPublica,
   mascararTexto,
   type InboundChannelMessage,
   type OutboundChannelMessage,
@@ -15,6 +14,7 @@ import {
   type CreateWhatsAppGroupInput,
   type DownloadedMedia,
   type EnsureSessionOptions,
+  type MessageReceiptEvent,
   type PairingCodeResult,
   type QrCodeResult,
   type SessionStatus,
@@ -32,7 +32,14 @@ import {
   type WhatsAppPresence,
   type WhatsAppSessionsConfig,
 } from "../types.js";
-import { exigirImagemPublica, mascararErro } from "../protecao.js";
+import {
+  conferirDestinoDaMidia,
+  documentoDaMensagem,
+  exigirImagemPublica,
+  mascararErro,
+  type RedeDeMidia,
+} from "../protecao.js";
+import { contextosDe, desembrulhar, horarioInformado, procedenciaDe, tipoDaCitada } from "./conteudo.js";
 import { verifyHmacSignature, type FetchLike } from "./waha-gows.js";
 
 export interface EvolutionApiDriverOptions {
@@ -53,6 +60,8 @@ export interface EvolutionApiDriverOptions {
   /** Identidades conhecidas do bot (JIDs/telefones) para detecção de menção/reply. */
   botIds?: readonly string[];
   fetch?: FetchLike;
+  /** Rede usada só para conferir o destino da mídia que a Evolution vai baixar. */
+  redeDeMidia?: RedeDeMidia;
   now?: () => number;
 }
 
@@ -184,45 +193,6 @@ export function normalizeEvolutionState(raw: unknown, statusReason?: unknown): S
   }
 }
 
-function unwrapMessageContent(rawMessage: Record<string, unknown> | undefined): Record<string, unknown> {
-  let current = rawMessage;
-  for (let depth = 0; depth < 4 && current; depth += 1) {
-    const ephemeral = asRecord(asRecord(current.ephemeralMessage)?.message);
-    if (ephemeral) {
-      current = ephemeral;
-      continue;
-    }
-    const viewOnce = asRecord(asRecord(current.viewOnceMessage)?.message);
-    if (viewOnce) {
-      current = viewOnce;
-      continue;
-    }
-    const viewOnceV2 = asRecord(asRecord(current.viewOnceMessageV2)?.message);
-    if (viewOnceV2) {
-      current = viewOnceV2;
-      continue;
-    }
-    const docCaption = asRecord(asRecord(current.documentWithCaptionMessage)?.message);
-    if (docCaption) {
-      current = docCaption;
-      continue;
-    }
-    break;
-  }
-  return current ?? {};
-}
-
-function extractEvolutionContextInfo(msg: Record<string, unknown>): Record<string, unknown> | undefined {
-  return (
-    asRecord(asRecord(msg.extendedTextMessage)?.contextInfo) ??
-    asRecord(asRecord(msg.imageMessage)?.contextInfo) ??
-    asRecord(asRecord(msg.audioMessage)?.contextInfo) ??
-    asRecord(asRecord(msg.documentMessage)?.contextInfo) ??
-    asRecord(asRecord(msg.videoMessage)?.contextInfo) ??
-    asRecord(msg.contextInfo)
-  );
-}
-
 function matchesBotIdentity(candidate: string, botIds: readonly string[]): boolean {
   const cDigits = jidToDigits(candidate);
   const cNorm = stripDeviceSuffix(candidate).toLowerCase();
@@ -255,6 +225,17 @@ function inferEvolutionMediaType(url: string): { mediatype: "image" | "document"
   if (clean.endsWith(".webp")) return { mediatype: "image", mimetype: "image/webp", fileName };
   return { mediatype: "image", mimetype: "image/jpeg", fileName: fileName.includes(".") ? fileName : "image.jpg" };
 }
+
+/** Mensagens que chegam como texto. A Evolution 2.3.7 troca `extendedTextMessage` por `conversation`. */
+const TIPOS_DE_TEXTO = new Set(["conversation", "extendedTextMessage", "ephemeralMessage"]);
+
+/** `status` de MESSAGES_UPDATE (src/utils/renderStatus.ts, 2.3.7). `PENDING` e `SERVER_ACK` não provam entrega. */
+const ESTADO_DO_RECIBO: Record<string, MessageReceiptEvent["estado"]> = {
+  ERROR: "falhou",
+  DELIVERY_ACK: "entregue",
+  READ: "lida",
+  PLAYED: "lida",
+};
 
 const PHONE_DIGITS_RE = /^\d{8,15}$/;
 
@@ -375,27 +356,6 @@ function normalizeParticipantInputs(participants: readonly string[]): string[] {
   return out;
 }
 
-function quotedKind(quotedMessage: Record<string, unknown> | undefined): {
-  kind: "text" | "audio" | "image" | "document" | "other";
-  text?: string;
-} {
-  const msg = unwrapMessageContent(quotedMessage);
-  const conversation = firstString(msg.conversation, asRecord(msg.extendedTextMessage)?.text);
-  if (conversation) return { kind: "text", text: conversation };
-  if (msg.audioMessage) return { kind: "audio" };
-  const image = asRecord(msg.imageMessage);
-  if (image) {
-    const caption = firstString(image.caption);
-    return { kind: "image", ...(caption ? { text: caption } : {}) };
-  }
-  const doc = asRecord(msg.documentMessage);
-  if (doc) {
-    const caption = firstString(doc.caption, doc.fileName);
-    return { kind: "document", ...(caption ? { text: caption } : {}) };
-  }
-  return { kind: "other" };
-}
-
 /**
  * Driver oficial para **Evolution API v2.3+** (multi-sessão open-source via Baileys).
  * Suporta QR Code, Pairing Code (8 dígitos), auto-descoberta de grupos, resolução de LIDs,
@@ -413,6 +373,7 @@ export class EvolutionApiDriver implements ChannelDriver {
   private readonly defaultRiskProfile: SessionRiskProfile | undefined;
   private readonly botIds: readonly string[];
   private readonly fetchImpl: FetchLike;
+  private readonly redeDeMidia: RedeDeMidia;
   private readonly now: () => number;
   /** Identidades aprendidas de cada número (LID), além do JID do dono da instância. */
   private readonly sessionBotIds = new Map<string, string[]>();
@@ -427,6 +388,7 @@ export class EvolutionApiDriver implements ChannelDriver {
     this.defaultRiskProfile = options.defaultRiskProfile;
     this.botIds = options.botIds ?? [];
     this.fetchImpl = options.fetch ?? ((input, init) => fetch(input, init));
+    this.redeDeMidia = options.redeDeMidia ?? {};
     this.now = options.now ?? (() => Date.now());
   }
 
@@ -604,13 +566,29 @@ export class EvolutionApiDriver implements ChannelDriver {
       };
     }
 
+    // whatsapp.baileys.service.ts (2.3.7), 'messages.update': { keyId, remoteJid, fromMe, participant, status }.
+    if (rawEvent === "messages.update" || rawEvent === "messages-update") {
+      const providerMessageId = firstString(data.keyId);
+      const chat = firstString(data.remoteJid)?.toLowerCase();
+      const estado = ESTADO_DO_RECIBO[firstString(data.status)?.toUpperCase() ?? ""];
+      if (!estado || !providerMessageId) return { type: "ignored", reason: "receipt_not_conclusive", sessionId };
+      if (data.fromMe !== true) return { type: "ignored", reason: "receipt_not_from_me", sessionId };
+      // Num grupo, uma pessoa que leu não quer dizer que o grupo leu.
+      if (!chat || /@(g\.us|broadcast|newsletter)$/.test(chat)) return { type: "ignored", reason: "receipt_not_private", sessionId };
+      // O evento não traz a hora do recibo, e `date_time` é a hora local do servidor escrita como UTC.
+      return {
+        type: "message.receipt",
+        event: { sessionId, providerMessageId, estado, em: new Date(this.now()).toISOString() },
+      };
+    }
+
     if (rawEvent !== "messages.upsert" && rawEvent !== "messages-upsert") {
       return { type: "ignored", reason: `unsupported_event:${rawEvent ?? "unknown"}`, sessionId };
     }
 
     const key = asRecord(data.key);
     if (!key) return { type: "ignored", reason: "missing_message_key", sessionId };
-    if (key.fromMe === true) return { type: "ignored", reason: "message_from_me", sessionId };
+    if (key.fromMe === true || key.fromMe === "true") return { type: "ignored", reason: "message_from_me", sessionId };
 
     const remoteJid = firstString(key.remoteJid);
     if (!remoteJid) return { type: "ignored", reason: "missing_chat_id", sessionId };
@@ -652,18 +630,48 @@ export class EvolutionApiDriver implements ChannelDriver {
     // Para responder DM, prefere o JID original (Evolution aceita tanto `@s.whatsapp.net` quanto `@lid`, ou `remoteJidAlt`).
     const replyChatId = isGroup ? remoteJid : (isPhoneJid(remoteJidAlt) ? remoteJidAlt! : remoteJid);
 
-    const rawMessage = unwrapMessageContent(asRecord(data.message));
+    const remetenteResolvido = isPhoneJid(senderJid);
+    const idDoProvedor = firstString(key.id) ?? null;
+    const horario = horarioInformado(data.messageTimestamp);
+
+    let rawMessage = desembrulhar(asRecord(data.message));
+    // Edição: o texto novo vem dentro de `protocolMessage.editedMessage`.
+    const protocolo =
+      asRecord(rawMessage.protocolMessage) ??
+      asRecord(asRecord(asRecord(rawMessage.editedMessage)?.message)?.protocolMessage);
+    const editado = asRecord(protocolo?.editedMessage);
+    if (editado) rawMessage = desembrulhar(editado);
     if (Object.keys(rawMessage).length === 0) {
       return { type: "ignored", reason: "empty_message_payload", sessionId };
     }
 
-    // Ignora mensagens de protocolo/reação/recibo sem texto nem mídia relevante
+    const reacao = asRecord(rawMessage.reactionMessage);
+    if (reacao) {
+      const alvo = firstString(asRecord(reacao.key)?.id);
+      if (!alvo) return { type: "ignored", reason: "invalid_reaction", sessionId };
+      return {
+        type: "message.reaction",
+        event: {
+          sessionId,
+          chatId: replyChatId,
+          isGroup,
+          messageId: alvo,
+          emoji: firstString(reacao.text) ?? null,
+          senderPhone,
+          ...(senderLid ? { senderLid } : {}),
+          remetenteResolvido,
+          idDoProvedor,
+          em: horario ?? new Date(this.now()).toISOString(),
+        },
+      };
+    }
+
+    // Ignora mensagens de protocolo/recibo sem texto nem mídia relevante
     if (
       rawMessage.protocolMessage ||
-      rawMessage.reactionMessage ||
       rawMessage.senderKeyDistributionMessage && Object.keys(rawMessage).length === 1
     ) {
-      return { type: "ignored", reason: "protocol_or_reaction", sessionId };
+      return { type: "ignored", reason: "protocol_message", sessionId };
     }
 
     const extText = asRecord(rawMessage.extendedTextMessage);
@@ -681,7 +689,7 @@ export class EvolutionApiDriver implements ChannelDriver {
         videoMsg?.caption,
       ) ?? "";
 
-    const messageId = firstString(key.id) ?? `evo_${randomUUID()}`;
+    const messageId = idDoProvedor ?? `evo_${randomUUID()}`;
     const base64Inline = firstString(rawMessage.base64, data.base64);
 
     let media: InboundChannelMessage["media"] | undefined;
@@ -712,6 +720,14 @@ export class EvolutionApiDriver implements ChannelDriver {
         ...(caption ? { caption } : {}),
         ...(base64Inline ? { base64: base64Inline } : {}),
       };
+    } else if (videoMsg?.caption) {
+      // Mesmo formato do WAHA: a legenda continua em `text`, mas a mensagem não é um texto puro.
+      media = {
+        kind: "document",
+        mimeType: firstString(videoMsg.mimetype) ?? "video/mp4",
+        mediaMessageId: messageId,
+        ...(text ? { caption: text } : {}),
+      };
     }
 
     if (!text && !media) {
@@ -722,7 +738,9 @@ export class EvolutionApiDriver implements ChannelDriver {
     const instanceOwner = firstString(root.sender, data.owner);
     const botIds = this.botIdentities(sessionId, instanceOwner);
 
-    const contextInfo = extractEvolutionContextInfo(rawMessage);
+    // A Evolution tira o `contextInfo` de dentro do texto e o põe em `data.contextInfo` (prepareMessage, 2.3.7).
+    const contextos = [...contextosDe(rawMessage), ...[data.contextInfo].map(asRecord).filter((c) => c !== undefined)];
+    const contextInfo = contextos.find((c) => c.stanzaId || c.quotedMessage) ?? contextos[0];
     const mentionedJids = Array.isArray(contextInfo?.mentionedJid)
       ? [...new Set(contextInfo.mentionedJid.filter((x): x is string => typeof x === "string" && x.length > 0))]
       : [];
@@ -740,12 +758,21 @@ export class EvolutionApiDriver implements ChannelDriver {
       ? {
           messageId: quotedId,
           ...(quotedParticipant ? { participant: stripDeviceSuffix(quotedParticipant) } : {}),
-          ...quotedKind(asRecord(contextInfo?.quotedMessage)),
+          ...tipoDaCitada(asRecord(contextInfo?.quotedMessage)),
         }
       : undefined;
 
     const senderName = firstString(data.pushName);
-    const timestamp = toIsoTimestamp(data.messageTimestamp ?? root.date_time, this.now);
+    const timestamp = horario ?? toIsoTimestamp(root.date_time, this.now);
+    // Sem `messageType` não dá para saber se a versão repassa o `contextInfo`; sem o id da citada, a
+    // citação não aparece em `quoted`. Nos dois casos o texto não pode passar por digitado.
+    const legivel = TIPOS_DE_TEXTO.has(firstString(data.messageType) ?? "") && key.fromMe === false && !(contextInfo?.quotedMessage && !quotedId);
+    const procedencia = procedenciaDe({
+      conteudo: legivel ? Object.fromEntries(Object.entries(rawMessage).filter(([parte]) => parte !== "contextInfo")) : undefined,
+      contextos,
+      editada: editado !== undefined,
+      temMidia: media !== undefined,
+    });
 
     const parsed = InboundChannelMessageSchema.parse({
       messageId,
@@ -764,6 +791,10 @@ export class EvolutionApiDriver implements ChannelDriver {
       ...(mentionedJids.length > 0 ? { mentionedIds: mentionedJids } : {}),
       ...(quoted ? { quoted } : {}),
       timestamp,
+      procedencia,
+      horarioDoProvedor: horario !== null,
+      idDoProvedor,
+      remetenteResolvido,
       rawPayload: data,
     });
 
@@ -783,6 +814,7 @@ export class EvolutionApiDriver implements ChannelDriver {
       // Eventos de grupo (ADR-0015). `GROUPS_UPDATE` fica de fora: a Evolution 2.3.x recusa o nome.
       events: [
         "MESSAGES_UPSERT",
+        "MESSAGES_UPDATE",
         "CONNECTION_UPDATE",
         "QRCODE_UPDATED",
         "GROUPS_UPSERT",
@@ -1164,7 +1196,14 @@ export class EvolutionApiDriver implements ChannelDriver {
     };
   }
 
+  /** A Evolution baixa a foto do endereço: confere o destino real antes. Base64 vai como está. */
+  private async imagemConferida(imagem: string): Promise<string> {
+    const aceita = exigirImagemPublica(imagem);
+    return /^https:/i.test(aceita) ? conferirDestinoDaMidia(aceita, this.redeDeMidia) : aceita;
+  }
+
   async sendMessage(message: OutboundChannelMessage): Promise<ChannelSendResult> {
+    const documento = documentoDaMensagem(message);
     const isMedia = typeof message.mediaUrl === "string" && message.mediaUrl.length > 0;
     // Num grupo, a citação só aparece com o autor (`participant`). Sem o texto, a Evolution
     // procura a mensagem no próprio banco e, se não achar, envia sem citar.
@@ -1188,8 +1227,26 @@ export class EvolutionApiDriver implements ChannelDriver {
       ),
     ];
 
+    if (documento) {
+      // sendMedia aceita base64 sem prefixo, com `fileName` obrigatório (sendMessage.controller.ts, 2.3.7).
+      return this.postSend(
+        `/message/sendMedia/${encodeURIComponent(message.sessionId)}`,
+        {
+          number: message.chatId,
+          mediatype: "document",
+          mimetype: documento.mimeType,
+          caption: message.text,
+          media: Buffer.from(documento.bytes).toString("base64"),
+          fileName: documento.nomeArquivo,
+          ...(quoted ? { quoted } : {}),
+          ...(mentioned.length > 0 ? { mentioned } : {}),
+        },
+        message,
+      );
+    }
+
     if (isMedia && message.mediaUrl) {
-      exigirUrlDeMidiaPublica(message.mediaUrl);
+      const media = await conferirDestinoDaMidia(message.mediaUrl, this.redeDeMidia);
       const info = inferEvolutionMediaType(message.mediaUrl);
       const path = `/message/sendMedia/${encodeURIComponent(message.sessionId)}`;
       const body: Record<string, unknown> = {
@@ -1197,7 +1254,7 @@ export class EvolutionApiDriver implements ChannelDriver {
         mediatype: info.mediatype,
         mimetype: info.mimetype,
         caption: message.text,
-        media: message.mediaUrl,
+        media,
         fileName: info.fileName,
         ...(quoted ? { quoted } : {}),
         ...(mentioned.length > 0 ? { mentioned } : {}),
@@ -1365,7 +1422,7 @@ export class EvolutionApiDriver implements ChannelDriver {
   async updateGroupPicture(sessionId: string, groupId: string, image: string): Promise<void> {
     await this.callJson(
       this.groupPath("updateGroupPicture", sessionId, groupId),
-      { method: "POST", body: { groupJid: groupId, image: exigirImagemPublica(image) } },
+      { method: "POST", body: { groupJid: groupId, image: await this.imagemConferida(image) } },
       45_000,
     );
   }
@@ -1387,7 +1444,7 @@ export class EvolutionApiDriver implements ChannelDriver {
   async updateProfilePicture(sessionId: string, picture: string): Promise<void> {
     await this.callJson(
       `/chat/updateProfilePicture/${encodeURIComponent(sessionId)}`,
-      { method: "POST", body: { picture: exigirImagemPublica(picture) } },
+      { method: "POST", body: { picture: await this.imagemConferida(picture) } },
       45_000,
     );
   }

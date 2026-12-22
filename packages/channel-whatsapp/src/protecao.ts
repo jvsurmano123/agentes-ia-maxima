@@ -1,5 +1,13 @@
 import { randomUUID } from "node:crypto";
-import { ehIpPublico, exigirUrlDeMidiaPublica, MENSAGEM_MIDIA_RECUSADA, mascararTexto } from "@maxima/shared-types";
+import {
+  DocumentoDeSaidaSchema,
+  ehIpPublico,
+  exigirUrlDeMidiaPublica,
+  MENSAGEM_MIDIA_RECUSADA,
+  mascararTexto,
+  type DocumentoDeSaida,
+  type OutboundChannelMessage,
+} from "@maxima/shared-types";
 import { conferirHost, type LookupLike } from "./enderecos.js";
 
 /**
@@ -41,21 +49,63 @@ export function exigirImagemPublica(imagem: string): string {
 
 const MAX_REDIRECIONAMENTOS = 3;
 
-/** Baixa uma mídia pública aplicando a mesma regra ao endereço, aos IPs do nome e a cada redirecionamento. */
-export async function baixarMidiaPublica(
+type FetchDeMidia = (input: string, init?: RequestInit) => Promise<Response>;
+
+/** Segue a mídia aplicando a mesma regra ao endereço, aos IPs do nome e a cada redirecionamento. */
+async function seguirMidiaPublica(
   endereco: string,
-  fetchImpl: (input: string, init?: RequestInit) => Promise<Response> = (input, init) => fetch(input, init),
+  fetchImpl: FetchDeMidia = (input, init) => fetch(input, init),
   lookup?: LookupLike,
-): Promise<Response> {
+  init: RequestInit = {},
+): Promise<{ resposta: Response; endereco: string }> {
   let atual = exigirUrlDeMidiaPublica(endereco);
   for (let salto = 0; salto <= MAX_REDIRECIONAMENTOS; salto += 1) {
     if ((await conferirHost(new URL(atual).hostname, (ip) => !ehIpPublico(ip), lookup)) !== "ok") throw new Error(MENSAGEM_MIDIA_RECUSADA);
-    const resposta = await fetchImpl(atual, { redirect: "manual" });
+    const resposta = await fetchImpl(atual, { ...init, redirect: "manual" });
     const destino = resposta.status >= 300 && resposta.status < 400 ? resposta.headers.get("location") : null;
-    if (!destino) return resposta;
+    if (!destino) return { resposta, endereco: atual };
     await resposta.body?.cancel().catch(() => undefined);
     // Resolve o destino relativo antes de conferir; destino inválido cai na mesma recusa.
     atual = exigirUrlDeMidiaPublica(URL.canParse(destino, atual) ? new URL(destino, atual).toString() : destino);
   }
   throw new Error("A mídia foi redirecionada vezes demais.");
+}
+
+/** Baixa uma mídia pública. */
+export async function baixarMidiaPublica(endereco: string, fetchImpl?: FetchDeMidia, lookup?: LookupLike): Promise<Response> {
+  return (await seguirMidiaPublica(endereco, fetchImpl, lookup)).resposta;
+}
+
+/** Rede usada para conferir a mídia que o provedor vai baixar (os testes não acessam a rede). */
+export interface RedeDeMidia {
+  fetch?: FetchDeMidia;
+  lookup?: LookupLike;
+}
+
+const PRAZO_CONFERENCIA_MS = 10_000;
+
+/**
+ * Confere o destino real antes de mandar o provedor baixar uma mídia: nome, IPs e redirecionamentos.
+ * Devolve o endereço final, para o provedor não passar pelos redirecionamentos.
+ */
+export async function conferirDestinoDaMidia(endereco: string, rede: RedeDeMidia = {}): Promise<string> {
+  exigirUrlDeMidiaPublica(endereco);
+  try {
+    const { resposta, endereco: final } = await seguirMidiaPublica(endereco, rede.fetch, rede.lookup, {
+      signal: AbortSignal.timeout(PRAZO_CONFERENCIA_MS),
+    });
+    await resposta.body?.cancel().catch(() => undefined);
+    return final;
+  } catch (error) {
+    throw mascararErro(error, null);
+  }
+}
+
+/** Documento da mensagem, conferido antes de qualquer chamada. O erro não repete nome nem conteúdo. */
+export function documentoDaMensagem(message: OutboundChannelMessage): DocumentoDeSaida | undefined {
+  if (!message.documento) return undefined;
+  if (message.mediaUrl) throw new Error("Envie o documento ou o endereço da mídia, não os dois.");
+  const lido = DocumentoDeSaidaSchema.safeParse(message.documento);
+  if (!lido.success) throw new Error(lido.error.issues[0]?.message ?? "Documento inválido.");
+  return lido.data;
 }

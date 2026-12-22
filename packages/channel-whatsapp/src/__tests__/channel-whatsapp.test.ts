@@ -54,6 +54,7 @@ function createWahaDriver(
     sessions: SESSION_DEFS,
     botIds: [BOT_ID],
     now: () => FIXED_NOW,
+    redeDeMidia: { fetch: async () => new Response("arquivo"), lookup: async () => [{ address: "93.184.216.34", family: 4 }] },
     fetch:
       options.fetch ??
       (async () => {

@@ -56,6 +56,7 @@ function driverEvolution(fetchImpl?: FetchLike): EvolutionApiDriver {
     apiKey: "k",
     webhookUrl: "https://api.example.com/webhooks/whatsapp",
     sessions: { [SESSAO]: "internal" },
+    redeDeMidia: { fetch: async () => new Response("arquivo"), lookup: async () => [{ address: "93.184.216.34", family: 4 }] },
     ...(fetchImpl ? { fetch: fetchImpl } : {}),
   });
 }
@@ -283,6 +284,7 @@ describe("EvolutionApiDriver — operações de grupo e envio", () => {
     const webhook = chamadas[0]!.body!.webhook as { events: string[] };
     expect(webhook.events).toEqual([
       "MESSAGES_UPSERT",
+      "MESSAGES_UPDATE",
       "CONNECTION_UPDATE",
       "QRCODE_UPDATED",
       "GROUPS_UPSERT",
