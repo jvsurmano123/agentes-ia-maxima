@@ -13,6 +13,7 @@ import { defaultTrainingConfigFor } from "../hierarchy/default-training.js";
 import {
   acoesParaCobrar,
   createMetodologiaTools,
+  EnvioNaoAutorizadoError,
   executarCobrancaPlanos,
   listarPlanos,
   NUCLEO_MAXIMA,
@@ -371,6 +372,139 @@ describe("Cobrança ativa", () => {
     );
     expect(d3.enviadas.find((e) => e.escalada)?.grupo).toBeUndefined();
     expect(enviados.slice(-2).map((e) => e.chatId).sort()).toEqual(["120363000000000301@g.us", "5565900000101@s.whatsapp.net"]);
+  });
+
+  describe("uma mensagem por pessoa (SAA-264)", () => {
+    const FONE = { gerente: "5565900000101" };
+    const pessoa = (nome: string, telefone: string, extra: Record<string, unknown> = {}) =>
+      exec("registrar_na_ficha", { tipo: "pessoa", pessoa: { cargo: nome, nome, telefone, reportaA: "Gerente", falaComIa: true, ...extra }, confirmado: true }, gerente());
+    const plano = (titulo: string, acoes: Array<{ oQue: string; quem: string }>, agentId?: string) =>
+      exec(
+        "registrar_plano_acao",
+        {
+          titulo,
+          problema: "Meta não atingida",
+          acoes: acoes.map(({ oQue, quem }) => ({ oQue, quem: { nome: quem }, quando: "2026-12-18", prioridade: "media", evidenciaEsperada: "foto" })),
+          confirmado: true,
+          ...(agentId ? { agentId } : {}),
+        },
+        gerente(),
+      );
+    const acoes = (quem: string, n: number, prefixo = "Ação") => Array.from({ length: n }, (_, i) => ({ oQue: `${prefixo} ${i + 1} de ${quem}`, quem }));
+    type Enviada = { chatId: string; text: string };
+    const cobrar = async (agora: Date, extra: { maxPessoas?: number; simular?: boolean } = {}, send?: (m: Enviada) => Promise<void>) => {
+      const enviados: Enviada[] = [];
+      const r = await executarCobrancaPlanos(
+        {
+          store: fx.store,
+          send: async (m) => {
+            await send?.(m);
+            enviados.push({ chatId: m.chatId, text: m.text });
+          },
+        },
+        { organizationId: fx.org, correlationId: "c", userId: "00000000-0000-4000-8000-00000000c120", agentId: "fazenda-pdca-resultado", agora, sessionId: "s", ...extra },
+      );
+      return { r, enviados };
+    };
+    const D = (dia: number) => new Date(`2026-12-${dia}T12:00:00Z`);
+    const listadas = (texto: string) => texto.split("\n").filter((l) => /^\d+\. /.test(l)).map((l) => l.replace(/^\d+\. /, "").split(/,| \(/)[0]);
+
+    beforeEach(async () => {
+      await pessoa("Gerente", FONE.gerente, { reportaA: undefined });
+    });
+
+    it("7 ações: uma mensagem com 5 e 'mais 2'; só as 5 contam como cobradas e as outras abrem a lista seguinte", async () => {
+      await pessoa("Dudu", "5565900000102");
+      await plano("Plano A", acoes("Dudu", 4, "A"));
+      await plano("Plano B", acoes("Dudu", 3, "B"));
+      const { r, enviados } = await cobrar(D(18));
+      expect(enviados).toHaveLength(1);
+      expect(enviados[0]!.chatId).toBe("5565900000102@c.us");
+      const primeira = listadas(enviados[0]!.text);
+      expect(primeira).toHaveLength(5);
+      expect(enviados[0]!.text).toContain("mais 2");
+      expect(r).toMatchObject({ mensagens: 1, pendentes: 7, adiadas: 0 });
+      const cobradas = async () =>
+        (await listarPlanos(fx.store, fx.org)).flatMap((p) => p.acoes.filter((a) => a.cobrancas.length > 0).map((a) => a.oQue)).sort();
+      expect(await cobradas()).toEqual([...primeira].sort());
+
+      const dia2 = listadas((await cobrar(D(19))).enviados[0]!.text);
+      expect(dia2.slice(0, 2).some((a) => primeira.includes(a!))).toBe(false);
+      expect(await cobradas()).toHaveLength(7);
+    });
+
+    it("o superior recebe uma mensagem só, com as ações de toda a equipe", async () => {
+      await pessoa("Ana", "5565900000103", { falaComIa: false });
+      await pessoa("Beto", "5565900000104", { falaComIa: false });
+      await plano("Plano A", [...acoes("Ana", 2), ...acoes("Beto", 1)]);
+      const { r, enviados } = await cobrar(D(18));
+      expect(enviados.map((e) => e.chatId)).toEqual([`${FONE.gerente}@c.us`]);
+      expect(listadas(enviados[0]!.text)).toHaveLength(3);
+      expect(enviados[0]!.text).toContain("de Ana");
+      expect(r.enviadas.every((e) => e.escalada && e.para === "Gerente")).toBe(true);
+    });
+
+    it("quem é responsável e superior ao mesmo tempo recebe uma mensagem só, com lugar para a equipe", async () => {
+      await pessoa("Ana", "5565900000103", { falaComIa: false });
+      await plano("Plano A", [...acoes("Gerente", 6), ...acoes("Ana", 3)]);
+      const { enviados } = await cobrar(D(18));
+      expect(enviados).toHaveLength(1);
+      expect(listadas(enviados[0]!.text)).toHaveLength(5);
+      expect(listadas(enviados[0]!.text).filter((a) => a!.includes("Ana"))).toHaveLength(2);
+      expect(enviados[0]!.text).toContain("mais 4");
+    });
+
+    it("12 pessoas: a execução automática cobra 10 e, na seguinte, começa por quem ficou de fora", async () => {
+      const nomes = Array.from({ length: 12 }, (_, i) => `Pessoa${String(i + 1).padStart(2, "0")}`);
+      for (const [i, n] of nomes.entries()) await pessoa(n, `55659000002${String(i).padStart(2, "0")}`, { reportaA: undefined });
+      await plano("Plano A", nomes.slice(0, 6).map((quem) => ({ oQue: `Tarefa de ${quem}`, quem })));
+      await plano("Plano B", nomes.slice(6).map((quem) => ({ oQue: `Tarefa de ${quem}`, quem })));
+      const d1 = await cobrar(D(18), { maxPessoas: 10 });
+      expect(d1.enviados).toHaveLength(10);
+      expect(d1.r.adiadas).toBe(2);
+      const cobrados = new Set(d1.enviados.map((e) => e.chatId));
+      const d2 = await cobrar(D(19), { maxPessoas: 10 });
+      expect(d2.enviados).toHaveLength(10);
+      expect(d2.enviados.slice(0, 2).every((e) => !cobrados.has(e.chatId))).toBe(true);
+      // "Executar agora" não tem limite.
+      expect((await cobrar(D(20))).enviados).toHaveLength(12);
+    });
+
+    it("simulação monta as mesmas mensagens e não conta como cobrança", async () => {
+      await pessoa("Dudu", "5565900000102");
+      await plano("Plano A", acoes("Dudu", 2));
+      const simulada = await cobrar(D(18), { simular: true });
+      expect((await listarPlanos(fx.store, fx.org)).flatMap((p) => p.acoes.flatMap((a) => a.cobrancas))).toEqual([]);
+      expect((await cobrar(D(18))).enviados).toEqual(simulada.enviados);
+    });
+
+    it("falha de uma pessoa não para as outras; envio não autorizado para tudo", async () => {
+      await pessoa("Dudu", "5565900000102", { reportaA: undefined });
+      await pessoa("Ana", "5565900000103", { reportaA: undefined });
+      await plano("Plano A", [...acoes("Dudu", 2), ...acoes("Ana", 1)]);
+      const { r, enviados } = await cobrar(D(18), {}, async (m) => {
+        if (m.chatId.startsWith("5565900000102")) throw new Error("fora do ar");
+      });
+      expect(enviados.map((e) => e.chatId)).toEqual(["5565900000103@c.us"]);
+      expect(r.falhas).toHaveLength(2);
+      await expect(
+        cobrar(D(19), {}, async () => {
+          throw new EnvioNaoAutorizadoError();
+        }),
+      ).rejects.toThrow(EnvioNaoAutorizadoError);
+    });
+
+    it("quem o porteiro não deixa receber sai antes do limite de pessoas", async () => {
+      await pessoa("Dudu", "5565900000102", { reportaA: undefined });
+      await pessoa("Ana", "5565900000103", { reportaA: undefined });
+      await plano("Plano A", [...acoes("Dudu", 1), ...acoes("Ana", 1)]);
+      const enviados: string[] = [];
+      await executarCobrancaPlanos(
+        { store: fx.store, send: async (m) => void enviados.push(m.chatId), podeReceber: async (c) => c.nome !== "Dudu" },
+        { organizationId: fx.org, correlationId: "c", userId: "00000000-0000-4000-8000-00000000c120", agentId: "fazenda-pdca-resultado", agora: D(18), sessionId: "s", maxPessoas: 1 },
+      );
+      expect(enviados).toEqual(["5565900000103@c.us"]);
+    });
   });
 
   it("quem não conversa com a IA é cobrado via o superior", async () => {

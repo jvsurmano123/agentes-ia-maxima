@@ -45,6 +45,18 @@ export interface CronJobContext {
   grupos?: readonly GrupoWhatsappRecord[];
   /** Chamado logo antes de CADA envio real; `false` = a rotina mudou ou a reserva venceu. */
   autorizarEnvio?: () => Promise<boolean>;
+  /** Simulação: recebe cada mensagem que seria enviada (a prévia mostra; a simulação só conta). */
+  aoSimular?: (mensagem: MensagemDaRotina) => void;
+}
+
+export interface MensagemDaRotina {
+  sessionId: string;
+  chatId: string;
+  text: string;
+  correlationId: string;
+  mentions?: string[];
+  /** Nome do grupo ou da pessoa, só para mostrar na prévia. */
+  titulo?: string | null;
 }
 
 export interface CronJobOutput {
@@ -174,7 +186,7 @@ export class CronDispatcher {
   private async devidasDaOrganizacao(orgId: string, agora: Date): Promise<Devida[]> {
     const { store } = this.options;
     const org = await store.getOrganizacao(orgId);
-    if (!org) return [];
+    if (!org?.ativa) return [];
     await store.interromperExecucoesVencidas(orgId, agora);
     const fuso = fusoDaOrganizacao(org.parametrosMetodologia);
     const devidas: Devida[] = [];

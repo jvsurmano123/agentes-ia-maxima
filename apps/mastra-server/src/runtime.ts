@@ -90,7 +90,7 @@ import {
 import { getAgentDefinition, requireAgentDefinition, type MaximaAgentDefinition } from "./hierarchy/catalog.js";
 import { detectIrreversibleAction, requiresCriticalWorkflow, routeDemand } from "./hierarchy/router.js";
 import { createMaximaMemory, hardenMastraStorageFunctions, type MaximaMemory } from "./memory/memory.js";
-import { executarCobrancaPlanos, resumoCobranca } from "./metodologia/index.js";
+import { EnvioNaoAutorizadoError, executarCobrancaPlanos, MAX_PESSOAS_POR_EXECUCAO, resumoCobranca } from "./metodologia/index.js";
 import { fusoDaOrganizacao } from "./metodologia/plano-acao.js";
 import { CentralIa, rotuloChamada } from "./models/central-ia.js";
 import { createCentralIaModelResolver, type ModelResolver } from "./models/model-resolver.js";
@@ -103,7 +103,15 @@ import {
   resolverEscolhaDesambiguacao,
   PROMPT_INJECTION_REFUSAL,
 } from "./processors/guardrails.js";
-import { CronDispatcher, createFollowUpWorkflow, FOLLOW_UP_WORKFLOW_ID, type CronJobContext } from "./scheduler/cron-dispatcher.js";
+import {
+  CronDispatcher,
+  createFollowUpWorkflow,
+  erroSeguro,
+  FOLLOW_UP_WORKFLOW_ID,
+  type CronJobContext,
+  type CronJobOutput,
+  type MensagemDaRotina,
+} from "./scheduler/cron-dispatcher.js";
 import { modoEfetivo } from "./scheduler/modo-envio.js";
 import {
   ARCHITECT_SANDBOX_WORKFLOW_ID,
@@ -190,6 +198,17 @@ export interface MaximaRuntimeOptions {
    * rajada (`null`).
    */
   esperaRajadaMs?: number | null;
+  /** Tempo de um ciclo de rotinas depois do qual nenhuma nova começa (função com limite de duração). */
+  limiteCicloRotinasMs?: number;
+  /**
+   * Ponto de ligação do porteiro de entrega (Missão 5). Sem ele, nenhuma rotina automática sai como
+   * `real` (ADR-0024 §2).
+   */
+  porteiroDasRotinas?: {
+    aplicando(organizationId: string): boolean | Promise<boolean>;
+    /** Quem não pode receber sai da cobrança antes do limite de pessoas. */
+    podeReceber?(organizationId: string, telefone: string): Promise<boolean>;
+  };
 }
 
 /** Estado do storage do Mastra (workflows suspensos, memória, traces). */
@@ -350,7 +369,9 @@ export interface MaximaRuntime {
   resumeCriticalWorkflow(input: ResumeCriticalInput): Promise<ResumeCriticalResult>;
   proposeAgent(proposal: ArchitectProposal): Promise<{ runId: string; status: string; result: ArchitectOutput | null; telaVermelhaId: string | null }>;
   activateAgent(input: { organizationId: string; agentId: string; aprovador: { userId: string; organizationId: string }; justificativa?: string }): Promise<ResumeCriticalResult>;
-  runScheduledJob(job: CronJobContext): Promise<{ text: string }>;
+  runScheduledJob(job: CronJobContext): Promise<CronJobOutput>;
+  /** Área atual do agente, como entra na versão da rotina (`""` = sem área). */
+  areaParaRotina(organizationId: string, agentId: string): Promise<string>;
   start(): Promise<void>;
   stop(): Promise<void>;
 }
@@ -701,12 +722,22 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     },
   });
   const architect = createArchitectSandboxWorkflow({ store, knownDeterministicTools: Object.keys(ALL_DETERMINISTIC_TOOLS) });
-  // ADR-0024 §2: até a SAA-177, nenhuma Organização tem o porteiro em `aplicar`, então nada sai como `real`.
-  const modoAutomatico = (rotina: ModoEnvioRotina | null) => modoEfetivo({ geral: config.rotinasModo, rotina, porteiroAplicando: false });
+  // ADR-0024 §2: sem porteiro em `aplicar` na Organização (Missão 5), nada automático sai como `real`.
+  const modoAutomatico = async (organizationId: string, rotina: ModoEnvioRotina | null) =>
+    modoEfetivo({
+      geral: config.rotinasModo,
+      rotina,
+      porteiroAplicando: (await options.porteiroDasRotinas?.aplicando(organizationId)) === true,
+    });
+  /** Área do agente para a versão da rotina: `""` = agente sem área (ou fora da equipe). */
+  const areaParaRotina = async (organizationId: string, agentId: string): Promise<string> => {
+    const def = await agentManager.getDefinition(organizationId, agentId);
+    return (def && areaDoAgente(def)) ?? "";
+  };
   const followUp = createFollowUpWorkflow({
     store,
     now,
-    modoEnvio: () => modoAutomatico(null),
+    modoEnvio: (organizationId) => modoAutomatico(organizationId, null),
     send: async (m) => {
       await channel.sendMessage({ sessionId: m.sessionId, chatId: m.chatId, text: m.text, correlationId: m.correlationId });
     },
@@ -2083,36 +2114,78 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     });
   }
 
-  async function runScheduledJob(job: CronJobContext): Promise<{ text: string }> {
-    const modo = job.origem === "manual" ? "real" : modoAutomatico(job.agendamento.modoEnvio);
-    if (modo !== "real") throw new Error(`Envio automático barrado pela trava geral das rotinas (modo ${modo}).`);
-    const agentId = job.agendamento.agentId;
-    const orgId = job.agendamento.organizationId;
-    // Cobrança ativa do Plano de Ação: rotina determinística (sem LLM) — a IA envia e cobra.
-    if (ehRotinaCobranca(job.agendamento.payload)) {
-      const sessao = job.agendamento.payload.sessionId;
-      const resultado = await executarCobrancaPlanos(
-        {
-          store,
-          send: (m) => channel.sendMessage(m),
-          areaDoAgente: async (id) => {
-            const d = await agentManager.getDefinition(orgId, id);
-            return d ? areaDoAgente(d) : null;
-          },
-          chatPrivado,
-        },
-        {
-          organizationId: orgId,
-          correlationId: job.requestContext.correlationId,
-          userId: job.requestContext.userId,
-          agentId,
-          agora: now(),
-          timezone: job.agendamento.timezone,
-          ...(typeof sessao === "string" ? { sessionId: sessao } : {}),
-        },
-      );
-      return { text: resumoCobranca(resultado) };
+  async function runScheduledJob(job: CronJobContext): Promise<CronJobOutput> {
+    const { agendamento } = job;
+    if (job.origem === "automatica") {
+      // Defesa em profundidade: o agendador já conferiu; o runtime confere de novo.
+      const permitido = await modoAutomatico(agendamento.organizationId, agendamento.modoEnvio);
+      if (permitido === "desligado" || (job.modo === "real" && permitido !== "real")) {
+        throw new Error(`Envio automático barrado pela trava geral das rotinas (modo ${permitido}).`);
+      }
     }
+    const simulacao = job.modo !== "real";
+    const mensagens = { total: 0, caracteres: 0 };
+    /** Única saída de mensagem da rotina: simula, ou confere a reserva e envia. */
+    const entregar = async (m: MensagemDaRotina): Promise<void> => {
+      if (simulacao) job.aoSimular?.(m);
+      else {
+        const { titulo: _titulo, ...mensagem } = m;
+        await channel.sendNow(mensagem, {
+          espacar: isRealGateway,
+          antesDeEnviar: async () => {
+            if (!(await job.autorizarEnvio?.())) throw new EnvioNaoAutorizadoError();
+          },
+        });
+      }
+      mensagens.total += 1;
+      mensagens.caracteres += m.text.length;
+    };
+    const texto = ehRotinaCobranca(agendamento.payload)
+      ? await cobrarPlanos(job, entregar, simulacao)
+      : await rodarAgenteDaRotina(job, entregar, simulacao);
+    return { text: texto, mensagens };
+  }
+
+  /** Cobrança ativa do Plano de Ação: rotina determinística (sem LLM) — a IA envia e cobra. */
+  async function cobrarPlanos(job: CronJobContext, entregar: (m: MensagemDaRotina) => Promise<void>, simular: boolean): Promise<string> {
+    const { organizationId, agentId, timezone, payload } = job.agendamento;
+    const sessao = payload.sessionId;
+    const { podeReceber } = options.porteiroDasRotinas ?? {};
+    const resultado = await executarCobrancaPlanos(
+      {
+        store,
+        send: entregar,
+        areaDoAgente: async (id) => {
+          const d = await agentManager.getDefinition(organizationId, id);
+          return d ? areaDoAgente(d) : null;
+        },
+        chatPrivado,
+        ...(podeReceber ? { podeReceber: (contato: { telefone: string }) => podeReceber(organizationId, contato.telefone) } : {}),
+      },
+      {
+        organizationId,
+        correlationId: job.requestContext.correlationId,
+        userId: job.requestContext.userId,
+        agentId,
+        agora: now(),
+        timezone,
+        simular,
+        ...(job.origem === "automatica" || simular ? { maxPessoas: MAX_PESSOAS_POR_EXECUCAO } : {}),
+        ...(typeof sessao === "string" ? { sessionId: sessao } : {}),
+      },
+    );
+    if (resultado.mensagens === 0 && resultado.falhas.length > 0) {
+      throw new Error(`Nenhuma cobrança saiu: ${resultado.falhas[0]!.erro}`);
+    }
+    return resumoCobranca(resultado);
+  }
+
+  async function rodarAgenteDaRotina(
+    job: CronJobContext,
+    entregar: (m: MensagemDaRotina) => Promise<void>,
+    simulacao: boolean,
+  ): Promise<string> {
+    const { agentId, organizationId: orgId } = job.agendamento;
     // Só agentes da equipe da Organização (ADR-0012): fora do catálogo, a rotina falha com motivo claro.
     const def = await agentManager.getDefinition(orgId, agentId);
     if (!def) {
@@ -2137,23 +2210,20 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
       score: 0,
       motivo: `Agendamento ${job.agendamento.id}.`,
     };
-    const runState = createRunState(job.requestContext.correlationId, routing);
+    const { correlationId } = job.requestContext;
+    const runState = createRunState(correlationId, routing);
     const agent = await agentManager.getAgent(orgId, agentId);
-    const out = await runAgent(agent, prompt, { ctx: job.requestContext, runState, useMemory: false });
+    const out = await runAgent(agent, prompt, { ctx: job.requestContext, runState, useMemory: false, semRastroNemEscrita: simulacao });
     const safe = enforceAntiHallucination(out.tripwire ? out.tripwire.reason : out.text, runState.toolLog);
-    if (safe.text) {
-      let deliveryError: string | null = null;
-      try {
-        await channel.sendMessage({
-          sessionId: destino.sessionId,
-          chatId: destino.chatId,
-          text: safe.text,
-          correlationId: job.requestContext.correlationId,
-        });
-      } catch (err) {
-        deliveryError = redactSecrets(err instanceof Error ? err.message : String(err)).slice(0, 300);
-        throw err;
-      } finally {
+    if (!safe.text) return safe.text;
+    let deliveryError: string | null = null;
+    try {
+      await entregar({ sessionId: destino.sessionId, chatId: destino.chatId, text: safe.text, correlationId, titulo: destino.titulo });
+    } catch (err) {
+      deliveryError = redactSecrets(err instanceof Error ? err.message : String(err)).slice(0, 300);
+      throw err;
+    } finally {
+      if (!simulacao) {
         await store
           .registrarMensagemWhatsapp(orgId, {
             sessionName: destino.sessionId,
@@ -2162,7 +2232,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
             ...(destino.titulo ? { titulo: destino.titulo } : {}),
             ...(destino.grupoId ? { grupoId: destino.grupoId } : {}),
             direcao: "outbound_rotina",
-            correlationId: job.requestContext.correlationId,
+            correlationId,
             texto: safe.text,
             statusExecucao: "respondido",
             statusEntrega: deliveryError ? "falha" : "enviada",
@@ -2172,7 +2242,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
           .catch(() => undefined);
       }
     }
-    return { text: safe.text };
+    return safe.text;
   }
 
   interface DestinoResolvido {
@@ -2205,7 +2275,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
       if (!numero) return { erro: "O Número da Máxima não está configurado." };
       return { sessionId: numero.sessionName, chatId: chatPrivado(usuario.telefoneWhatsapp), canal: "whatsapp_dm", grupoId: null, titulo: usuario.nome };
     }
-    const grupos = await store.listGruposWhatsapp(orgId).catch(() => []);
+    const grupos = job.grupos ?? (await store.listGruposWhatsapp(orgId).catch(() => []));
     if (destino.tipo === "grupo") {
       const grupo = grupos.find((g) => g.id === destino.grupoId && g.ativo && g.configuradoEm !== null);
       if (!grupo) return { erro: "O grupo escolhido como destino não existe, está pausado ou não foi configurado." };
@@ -2226,9 +2296,13 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
 
   const cron = new CronDispatcher({
     store,
-    listOrganizationIds: () => [...knownOrgs],
+    // Em ambiente sem estado, a Organização pode ter sido criada por outra instância.
+    listOrganizationIds: async () => [...new Set([...knownOrgs, ...(await store.listAllOrganizacoes()).map((o) => o.id)])],
     execute: (job) => runScheduledJob(job),
-    modoEnvio: (ag) => modoAutomatico(ag.modoEnvio),
+    modoEnvio: (ag) => modoAutomatico(ag.organizationId, ag.modoEnvio),
+    areaDoAgente: areaParaRotina,
+    onError: (error, onde) => console.error(`[rotinas] ${JSON.stringify(onde)} ${erroSeguro(error)}`),
+    ...(options.limiteCicloRotinasMs !== undefined ? { limiteCicloMs: options.limiteCicloRotinasMs } : {}),
     resolveDefinition: (orgId, agentId) => agentManager.getDefinition(orgId, agentId),
     now,
     tickMs: config.cronTickMs,
@@ -2397,6 +2471,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     proposeAgent,
     activateAgent,
     runScheduledJob,
+    areaParaRotina,
     start: async () => {
       await channel.start();
       if (config.cronTickMs > 0) cron.start();

@@ -87,6 +87,21 @@ export interface HierarchyAgents {
 
 /** Aprovações Humanas que liberam UMA execução de escrita (fornecidas pelo servidor, nunca pelo LLM). */
 export const MAXIMA_HITL_APPROVALS_KEY = "maxima__hitlApprovals";
+/** Simulação e prévia de rotina: ferramenta que grava ou age fora do Max responde sem executar. */
+export const MAXIMA_SOMENTE_LEITURA_KEY = "maxima__somenteLeitura";
+/** Ferramentas próprias do Max que só leem. O que não está aqui, nem é cálculo ou leitura concedida, não roda. */
+const LEITURAS_DO_MAX: ReadonlySet<string> = new Set(["consultar_ficha_organizacao", "consultar_planos_acao"]);
+
+export function impedirEscrita(tool: AnyTool): AnyTool {
+  const { id, description, inputSchema } = tool;
+  return createTool({
+    id,
+    description,
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    inputSchema: inputSchema as any,
+    execute: async () => ({ status: "SIMULACAO", mensagem: "Simulação de rotina: esta ação não foi executada e nada foi gravado." }),
+  }) as AnyTool;
+}
 
 /** Ferramentas Determinísticas entregues a TODO especialista (o CHECK do PDCA é universal). */
 export const METODOLOGIA_DETERMINISTIC_TOOL_IDS = ["avaliarDesvioMeta"] as const;
@@ -382,6 +397,13 @@ async function resolveSpecialistToolsUncached(
           ? "Ferramentas Determinísticas (cálculo)"
           : "Ficha e Plano de Ação da Organização",
     );
+  }
+  if (requestContext.get(MAXIMA_SOMENTE_LEITURA_KEY) === true) {
+    for (const [id, tool] of Object.entries(tools)) {
+      const concedida = resolved.meta[id];
+      const soLe = concedida ? concedida.operacao === "leitura" : id in deterministic || LEITURAS_DO_MAX.has(id);
+      if (!soLe) tools[id] = impedirEscrita(tool);
+    }
   }
   const resolution = {
     agentId: def.id,
@@ -797,7 +819,10 @@ export function buildArquiteto(deps: AgentFactoryDeps, spec: EffectiveAgentSpec)
     description: `${def.nome}: ${def.descricao}`,
     instructions: async ({ requestContext }) => blocos(estavel, await camadasDinamicas(deps, requestContext, { ficha: false, rota: false })),
     model: modelFor(deps, spec),
-    tools: deps.architectTools ?? {},
+    tools: ({ requestContext }: { requestContext: RequestContext }) =>
+      requestContext.get(MAXIMA_SOMENTE_LEITURA_KEY) === true
+        ? Object.fromEntries(Object.entries(deps.architectTools ?? {}).map(([id, tool]) => [id, impedirEscrita(tool)]))
+        : (deps.architectTools ?? {}),
     ...memoryConfigFor(deps),
     inputProcessors: [trailProcessor(def.id), rbacGuard(def)],
   });

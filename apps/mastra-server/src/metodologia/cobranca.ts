@@ -1,15 +1,16 @@
 /**
  * Cobrança ativa do Plano de Ação (a IA é ativa): rotina determinística, sem LLM.
  *
- * Disparada por um agendamento com `payload.rotina = "cobranca_plano_acao"`. Para cada ação
- * que vence hoje ou está atrasada (e ainda não foi cobrada hoje), envia WhatsApp ao
- * responsável; a partir da 3ª cobrança sem conclusão (ou se a pessoa não conversa com a IA),
- * escala para quem está acima no organograma (`reportaA`). Cada envio vira um evento
- * `cobranca_registrada` no histórico do plano.
+ * Disparada por um agendamento com `payload.rotina = "cobranca_plano_acao"`. Junta as ações que
+ * vencem hoje ou estão atrasadas (e ainda não foram cobradas hoje) e manda UMA mensagem por
+ * pessoa, com até 5 ações e "mais N". A partir da 3ª cobrança sem conclusão (ou se a pessoa não
+ * conversa com a IA), a ação vai para quem está acima no organograma (`reportaA`), também numa
+ * mensagem só. Só o que foi listado vira `cobranca_registrada` no histórico do plano; o resto
+ * entra na próxima, começando pelo que está há mais tempo sem cobrança.
  *
- * Pelo Número da Máxima (ADR-0015): o responsável é marcado no Grupo de Área do assunto
- * quando participa dele (as ações dele vão juntas numa mensagem); senão, no privado. A
- * escalada ao superior vai sempre no privado.
+ * Pelo Número da Máxima (ADR-0015): a pessoa é marcada no Grupo de Área quando todas as ações da
+ * mensagem são daquele grupo e ela participa dele; senão, no privado. O que é da equipe dela vai
+ * sempre no privado.
  */
 import type { GovernanceStore, GrupoWhatsappRecord, SessaoWahaRecord, UsuarioRecord } from "@maxima/governance-db";
 import { ROTINA_COBRANCA_PLANO_ACAO, type FichaOrganizacao, type OrganizacaoTipo, type PessoaOrganograma } from "@maxima/shared-types";
@@ -36,6 +37,26 @@ export interface CobrancaDeps {
   areaDoAgente?: (agentId: string) => Promise<string | null>;
   /** Chat privado de um telefone no formato do provedor (padrão `<dígitos>@c.us`). */
   chatPrivado?: (telefone: string) => string;
+  /**
+   * Ponto de ligação do porteiro (Missão 5): quem não pode receber sai antes do limite de pessoas.
+   * Sem ele, todos podem.
+   */
+  podeReceber?: (contato: { nome: string; telefone: string }) => Promise<boolean>;
+}
+
+/** Ações listadas numa mensagem; o resto vira "mais N". */
+export const MAX_ACOES_POR_MENSAGEM = 5;
+/** Pessoas por execução automática. */
+export const MAX_PESSOAS_POR_EXECUCAO = 10;
+/** Lugares garantidos às ações da equipe quando a pessoa também tem as próprias. */
+const LUGARES_DA_EQUIPE = 2;
+
+/** O envio deixou de ser permitido no meio da execução (rotina mudou ou reserva venceu): para tudo. */
+export class EnvioNaoAutorizadoError extends Error {
+  constructor(message = "O envio parou: a rotina mudou, saiu do horário ou a execução venceu.") {
+    super(message);
+    this.name = "EnvioNaoAutorizadoError";
+  }
 }
 
 export interface CobrancaInput {
@@ -49,6 +70,10 @@ export interface CobrancaInput {
   timezone?: string;
   /** Sessão explícita (padrão: o Número da Máxima; sem ele, a sessão ativa da Organização). */
   sessionId?: string;
+  /** Limite de pessoas (execução automática). Sem ele, cobra todas. */
+  maxPessoas?: number;
+  /** Simulação e prévia: monta e "envia", mas não registra cobrança. */
+  simular?: boolean;
 }
 
 export interface CobrancaEnvio {
@@ -63,7 +88,12 @@ export interface CobrancaEnvio {
 export interface CobrancaResultado {
   hoje: string;
   pendentes: number;
+  /** Mensagens que saíram: uma por pessoa. */
+  mensagens: number;
+  /** Ações listadas nas mensagens (só estas contam como cobradas). */
   enviadas: CobrancaEnvio[];
+  /** Pessoas que ficaram para a próxima execução pelo limite. */
+  adiadas: number;
   semContato: Array<{ planoId: string; acaoId: string; responsavel: string }>;
   falhas: Array<{ planoId: string; acaoId: string; erro: string }>;
   semSessao: boolean;
@@ -152,18 +182,81 @@ export function mensagemSuperior(item: AcaoParaCobrar, superior: Destinatario, m
   return `${primeiroNome(superior.nome)}, preciso do seu apoio: a ação "${acao.oQue}" (${acao.quem.nome}) do plano "${plano.titulo}" ${prazo} e já foi cobrada ${cobrancasDoCiclo(acao).length} vezes sem retorno. Pode ajudar a destravar?`;
 }
 
+const situacaoCurta = (item: AcaoParaCobrar): string => {
+  if (item.situacao === "vence_hoje") return `vence hoje (${dataBr(item.acao.quando)})`;
+  return `venceu em ${dataBr(item.acao.quando)} (${item.diasAtraso === 1 ? "1 dia" : `${item.diasAtraso} dias`} de atraso)`;
+};
+
+const linhaPropria = (item: AcaoParaCobrar, n: number): string =>
+  `${n}. ${item.acao.oQue} (plano "${item.plano.titulo}"): ${situacaoCurta(item)}.${item.acao.evidenciaEsperada ? ` Evidência: ${item.acao.evidenciaEsperada}.` : ""}`;
+
+function linhaDaEquipe({ item, motivo }: AcaoDaEquipe, n: number): string {
+  const vezes = cobrancasDoCiclo(item.acao).length;
+  const nota = motivo === "nao_fala_com_ia" ? "pode confirmar com a pessoa?" : `já cobrada ${vezes} vezes sem retorno.`;
+  return `${n}. ${item.acao.oQue}, de ${item.acao.quem.nome} (plano "${item.plano.titulo}"): ${situacaoCurta(item)}; ${nota}`;
+}
+
+export interface AcaoDaEquipe {
+  item: AcaoParaCobrar;
+  motivo: "escalada" | "nao_fala_com_ia";
+}
+
+/** Mensagem única da pessoa. `total` inclui o que não coube na lista. */
+export function mensagemDaPessoa(
+  dest: Destinatario,
+  proprias: readonly AcaoParaCobrar[],
+  daEquipe: readonly AcaoDaEquipe[],
+  total: number,
+  saudacao = primeiroNome(dest.nome),
+): string {
+  const listadas = proprias.length + daEquipe.length;
+  if (total === 1 && proprias[0]) return mensagemResponsavel(proprias[0], saudacao);
+  if (total === 1 && daEquipe[0]) return mensagemSuperior(daEquipe[0].item, dest, daEquipe[0].motivo);
+  const blocos: string[] = [];
+  if (proprias.length > 0) {
+    blocos.push(`${saudacao}, estas ações são suas:\n${proprias.map((item, i) => linhaPropria(item, i + 1)).join("\n")}`);
+  }
+  if (daEquipe.length > 0) {
+    const abertura = proprias.length > 0 ? "E preciso do seu apoio com a equipe:" : `${saudacao}, preciso do seu apoio com a equipe:`;
+    blocos.push(`${abertura}\n${daEquipe.map((a, i) => linhaDaEquipe(a, proprias.length + i + 1)).join("\n")}`);
+  }
+  if (total > listadas) blocos.push(`E mais ${total - listadas}, que mando depois.`);
+  blocos.push("Me responda aqui o que já foi feito, o que travou e o novo prazo.");
+  return blocos.join("\n\n");
+}
+
 // ---------------------------------------------------------------------------
 // Rotina
 // ---------------------------------------------------------------------------
+interface Pessoa {
+  dest: Destinatario;
+  proprias: AcaoParaCobrar[];
+  daEquipe: AcaoDaEquipe[];
+}
+
+/** Primeiro o que está há mais tempo sem cobrança (nunca cobrado vem antes); empate mantém a prioridade. */
+const ultimaCobrancaDaAcao = (item: AcaoParaCobrar): string => item.acao.cobrancas.at(-1)?.em ?? "";
+const porTempoSemCobranca = (a: AcaoParaCobrar, b: AcaoParaCobrar) => ultimaCobrancaDaAcao(a).localeCompare(ultimaCobrancaDaAcao(b));
+
+/** O que cabe na mensagem: até 5, com lugar garantido para a equipe quando há os dois tipos. */
+function escolherAcoes(p: Pessoa): Pick<Pessoa, "proprias" | "daEquipe"> {
+  const proprias = [...p.proprias].sort(porTempoSemCobranca);
+  const daEquipe = [...p.daEquipe].sort((a, b) => porTempoSemCobranca(a.item, b.item));
+  const reservados = Math.min(LUGARES_DA_EQUIPE, daEquipe.length);
+  const minhas = proprias.slice(0, MAX_ACOES_POR_MENSAGEM - reservados);
+  return { proprias: minhas, daEquipe: daEquipe.slice(0, MAX_ACOES_POR_MENSAGEM - minhas.length) };
+}
+
 export async function executarCobrancaPlanos(deps: CobrancaDeps, input: CobrancaInput): Promise<CobrancaResultado> {
   const { store } = deps;
   const orgId = input.organizationId;
   const { org, ficha } = await carregarFicha(store, orgId);
   const timeZone = input.timezone ?? fusoDaOrganizacao(org?.parametrosMetodologia);
   const hoje = hojeNoFuso(input.agora, timeZone);
-  const resultado: CobrancaResultado = { hoje, pendentes: 0, enviadas: [], semContato: [], falhas: [], semSessao: false };
+  const resultado: CobrancaResultado = { hoje, pendentes: 0, mensagens: 0, enviadas: [], adiadas: 0, semContato: [], falhas: [], semSessao: false };
   if (!org) return resultado;
-  const pendentes = acoesParaCobrar(await listarPlanos(store, orgId), hoje, { timeZone });
+  const planos = await listarPlanos(store, orgId);
+  const pendentes = acoesParaCobrar(planos, hoje, { timeZone });
   resultado.pendentes = pendentes.length;
   if (pendentes.length === 0) return resultado;
 
@@ -177,6 +270,40 @@ export async function executarCobrancaPlanos(deps: CobrancaDeps, input: Cobranca
   const autor: AutorEvento = { correlationId: input.correlationId, userId: input.userId, agentId: input.agentId, nome: "Cobrança automática" };
   const chatPrivado = deps.chatPrivado ?? ((telefone: string) => `${telefone}@c.us`);
 
+  // Uma entrada por telefone: quem é responsável por umas ações e superior em outras recebe uma mensagem só.
+  const pessoas = new Map<string, Pessoa>();
+  const pessoaDe = (dest: Destinatario): Pessoa => {
+    let p = pessoas.get(dest.telefone);
+    if (!p) pessoas.set(dest.telefone, (p = { dest, proprias: [], daEquipe: [] }));
+    return p;
+  };
+  for (const item of pendentes) {
+    const { responsavel, superior, responsavelFalaComIa } = resolverDestinatarios(item, ficha, usuarios);
+    const cobraResponsavel = responsavelFalaComIa && responsavel !== null;
+    const avisaSuperior = (!cobraResponsavel || item.escalar) && superior !== null && superior.telefone !== responsavel?.telefone;
+    if (!cobraResponsavel && !avisaSuperior) {
+      resultado.semContato.push({ planoId: item.plano.id, acaoId: item.acao.id, responsavel: item.acao.quem.nome });
+      continue;
+    }
+    if (cobraResponsavel) pessoaDe(responsavel).proprias.push(item);
+    if (avisaSuperior) pessoaDe(superior).daEquipe.push({ item, motivo: cobraResponsavel ? "escalada" : "nao_fala_com_ia" });
+  }
+
+  // Quem está há mais tempo sem ser cobrado vem primeiro; quem nunca foi, antes de todos.
+  const ultimaPorNome = new Map<string, string>();
+  for (const { em, para } of planos.flatMap((p) => p.acoes.flatMap((a) => a.cobrancas))) {
+    const nome = normalizar(para);
+    if (em > (ultimaPorNome.get(nome) ?? "")) ultimaPorNome.set(nome, em);
+  }
+  const ultima = (p: Pessoa) => ultimaPorNome.get(normalizar(p.dest.nome)) ?? "";
+  const elegiveis: Pessoa[] = [];
+  for (const p of pessoas.values()) if (!deps.podeReceber || (await deps.podeReceber(p.dest))) elegiveis.push(p);
+  elegiveis.sort((a, b) => ultima(a).localeCompare(ultima(b)));
+  const daVez = elegiveis.slice(0, input.maxPessoas ?? elegiveis.length);
+  resultado.adiadas = elegiveis.length - daVez.length;
+  // Os responsáveis recebem antes de quem está acima deles.
+  daVez.sort((a, b) => Number(a.proprias.length === 0) - Number(b.proprias.length === 0));
+
   // Grupo de Área do assunto (área do agente que criou o plano) e participação de cada pessoa.
   const grupos = (await store.listGruposWhatsapp(orgId).catch(() => [])).filter((g) => g.ativo && g.configuradoEm !== null);
   const areas = new Map<string, string | null>();
@@ -186,66 +313,45 @@ export async function executarCobrancaPlanos(deps: CobrancaDeps, input: Cobranca
     if (agentId && deps.areaDoAgente && !areas.has(agentId)) areas.set(agentId, await deps.areaDoAgente(agentId).catch(() => null));
     return grupoDaArea(grupos, agentId ? (areas.get(agentId) ?? null) : null);
   };
-  const participacoes = new Map<string, Set<string>>();
-  const participaDo = async (telefone: string, grupoId: string): Promise<boolean> => {
-    if (!participacoes.has(telefone)) {
-      const lista = await store.listParticipacoesPorTelefone(orgId, telefone).catch(() => []);
-      participacoes.set(telefone, new Set(lista.map((p) => p.grupoId)));
-    }
-    return participacoes.get(telefone)!.has(grupoId);
+  const grupoDaMensagem = async (telefone: string, proprias: readonly AcaoParaCobrar[], daEquipe: readonly AcaoDaEquipe[]) => {
+    if (daEquipe.length > 0) return null;
+    const candidatos = await Promise.all(proprias.map(grupoDoPlano));
+    const grupo = candidatos[0] ?? null;
+    if (!grupo || candidatos.some((g) => g?.id !== grupo.id)) return null;
+    const participacoes = await store.listParticipacoesPorTelefone(orgId, telefone).catch(() => []);
+    return participacoes.some((x) => x.grupoId === grupo.id) ? grupo : null;
   };
 
-  // No grupo, as ações da mesma pessoa vão juntas numa mensagem.
-  const noGrupo = new Map<string, { grupo: GrupoWhatsappRecord; dest: Destinatario; itens: AcaoParaCobrar[] }>();
-  const enviar = async (alvo: { chatId: string; sessionId: string; texto: string; mentions?: string[] }, itens: AcaoParaCobrar[], dest: Destinatario, escalada: boolean, grupo?: string) => {
+  for (const p of daVez) {
+    const { dest } = p;
+    const { proprias, daEquipe } = escolherAcoes(p);
+    const total = p.proprias.length + p.daEquipe.length;
+    const listadas = [...proprias.map((item) => ({ item, escalada: false })), ...daEquipe.map(({ item }) => ({ item, escalada: true }))];
     try {
+      const grupo = await grupoDaMensagem(dest.telefone, proprias, daEquipe);
       await deps.send({
-        sessionId: alvo.sessionId,
-        chatId: alvo.chatId,
-        text: alvo.texto,
+        ...(grupo
+          ? {
+              sessionId: grupo.sessionId,
+              chatId: grupo.wahaGroupId,
+              text: mensagemDaPessoa(dest, proprias, daEquipe, total, `@${dest.telefone}`),
+              mentions: [dest.telefone],
+            }
+          : { sessionId, chatId: chatPrivado(dest.telefone), text: mensagemDaPessoa(dest, proprias, daEquipe, total) }),
         correlationId: input.correlationId,
-        ...(alvo.mentions ? { mentions: alvo.mentions } : {}),
       });
-      for (const item of itens) {
-        await registrarCobranca(store, orgId, item.plano.id, item.acao.id, { para: dest.nome, escalada }, autor, input.agora);
-        resultado.enviadas.push({ planoId: item.plano.id, acaoId: item.acao.id, para: dest.nome, escalada, ...(grupo ? { grupo } : {}) });
+      resultado.mensagens += 1;
+      for (const { item, escalada } of listadas) {
+        if (!input.simular) await registrarCobranca(store, orgId, item.plano.id, item.acao.id, { para: dest.nome, escalada }, autor, input.agora);
+        resultado.enviadas.push({ planoId: item.plano.id, acaoId: item.acao.id, para: dest.nome, escalada, ...(grupo ? { grupo: grupo.nome } : {}) });
       }
     } catch (error) {
-      for (const item of itens) {
+      if (error instanceof EnvioNaoAutorizadoError) throw error;
+      for (const { item } of listadas) {
+        if (resultado.enviadas.some((e) => e.planoId === item.plano.id && e.acaoId === item.acao.id && e.para === dest.nome)) continue;
         resultado.falhas.push({ planoId: item.plano.id, acaoId: item.acao.id, erro: error instanceof Error ? error.message : String(error) });
       }
     }
-  };
-
-  for (const item of pendentes) {
-    const { responsavel, superior, responsavelFalaComIa } = resolverDestinatarios(item, ficha, usuarios);
-    const precisaSuperior = !responsavelFalaComIa || !responsavel || item.escalar;
-    const avisaSuperior = precisaSuperior && superior !== null && superior.telefone !== responsavel?.telefone;
-    if (!(responsavelFalaComIa && responsavel) && !avisaSuperior) {
-      resultado.semContato.push({ planoId: item.plano.id, acaoId: item.acao.id, responsavel: item.acao.quem.nome });
-      continue;
-    }
-    if (responsavelFalaComIa && responsavel) {
-      const grupo = await grupoDoPlano(item);
-      if (grupo && (await participaDo(responsavel.telefone, grupo.id))) {
-        const chave = `${grupo.id}:${responsavel.telefone}`;
-        const atual = noGrupo.get(chave) ?? { grupo, dest: responsavel, itens: [] };
-        atual.itens.push(item);
-        noGrupo.set(chave, atual);
-      } else {
-        await enviar({ sessionId, chatId: chatPrivado(responsavel.telefone), texto: mensagemResponsavel(item) }, [item], responsavel, false);
-      }
-    }
-    if (avisaSuperior && superior) {
-      const motivo = responsavelFalaComIa && responsavel ? "escalada" : "nao_fala_com_ia";
-      await enviar({ sessionId, chatId: chatPrivado(superior.telefone), texto: mensagemSuperior(item, superior, motivo) }, [item], superior, true);
-    }
-  }
-
-  for (const { grupo, dest, itens } of noGrupo.values()) {
-    const marca = `@${dest.telefone}`;
-    const texto = itens.map((item) => mensagemResponsavel(item, marca)).join("\n\n");
-    await enviar({ sessionId: grupo.sessionId, chatId: grupo.wahaGroupId, texto, mentions: [dest.telefone] }, itens, dest, false, grupo.nome);
   }
   return resultado;
 }
@@ -254,11 +360,12 @@ export async function executarCobrancaPlanos(deps: CobrancaDeps, input: Cobranca
 export function resumoCobranca(r: CobrancaResultado): string {
   if (r.pendentes === 0) return `Cobrança de planos (${r.hoje}): nenhuma ação vencendo ou atrasada.`;
   if (r.semSessao) return `Cobrança de planos (${r.hoje}): ${r.pendentes} ação(ões) a cobrar, mas a Organização não tem sessão de WhatsApp ativa.`;
-  const partes = [`Cobrança de planos (${r.hoje}): ${r.enviadas.length} mensagem(ns) enviada(s) para ${r.pendentes} ação(ões)`];
+  const partes = [`Cobrança de planos (${r.hoje}): ${r.mensagens} mensagem(ns) enviada(s) para ${r.pendentes} ação(ões)`];
   const escaladas = r.enviadas.filter((e) => e.escalada).length;
   if (escaladas > 0) partes.push(`${escaladas} escalada(s) ao superior`);
   const emGrupo = r.enviadas.filter((e) => e.grupo).length;
   if (emGrupo > 0) partes.push(`${emGrupo} no grupo da área`);
+  if (r.adiadas > 0) partes.push(`${r.adiadas} pessoa(s) ficam para a próxima execução`);
   if (r.semContato.length > 0) partes.push(`sem contato: ${r.semContato.map((s) => s.responsavel).join(", ")}`);
   if (r.falhas.length > 0) partes.push(`${r.falhas.length} falha(s) de envio`);
   return `${partes.join("; ")}.`;
