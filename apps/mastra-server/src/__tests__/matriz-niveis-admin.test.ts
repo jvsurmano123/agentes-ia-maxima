@@ -3,13 +3,14 @@
  *
  * Toda rota de escrita sob `/api/admin` precisa estar em `MATRIZ` ou em `ISENTAS`; uma rota nova sem
  * nível declarado falha aqui. Cada linha é exercitada: um degrau abaixo recebe 403 sem gravar nem
- * chamar provedor, e o nível exato passa pela autorização. Em ambos os casos há auditoria.
+ * chamar provedor, e o nível exato passa pela autorização. Em ambos os casos há auditoria. Roda em memória e no
+ * Postgres; o cenário é semeado uma vez por store.
  */
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import type { InMemoryGovernanceStore } from "@maxima/governance-db";
+import type { GovernanceStore } from "@maxima/governance-db";
 import type { NivelPermissao } from "@maxima/shared-types";
-import { criarInstancia, criarOperador, novoStore, pedir, semearOrganizacoes, type Instancia, type OperadorTeste } from "./autorizacao-harness.js";
+import { criarInstancia, criarOperador, emCadaStore, novoStore, pedir, semearOrganizacoes, type Ambiente, type Instancia, type OperadorTeste } from "./autorizacao-harness.js";
 
 /** I = Organização interna; O/C = Organização da rota; E = efetivo pelo store. */
 type Regra = "I4" | "O2" | "O3" | "O4" | "C4" | "E4";
@@ -176,15 +177,18 @@ it("toda escrita fora de /api/admin está declarada com o motivo", async () => {
   expect([...new Set(fora)].sort()).toEqual(Object.keys(FORA_DO_ADMIN).sort());
 });
 
-describe("Matriz de níveis das escritas do Admin (ADR-0023)", () => {
-  let store: InMemoryGovernanceStore;
+emCadaStore("Matriz de níveis das escritas do Admin (ADR-0023)", (novoAmbiente) => {
+  let store: GovernanceStore;
+  let estado: Ambiente["estado"];
   let instancia: Instancia;
   let orgs: { maxima: string; agua: string; luzia: string };
   let ids: Ids;
   let chamadasAoProvedor: () => string[];
 
   beforeAll(async () => {
-    store = novoStore();
+    const ambiente = await novoAmbiente();
+    store = ambiente.stores[0];
+    estado = ambiente.estado;
     instancia = await criarInstancia(store);
     orgs = await semearOrganizacoes(instancia, store);
     const { agua, maxima, luzia } = orgs;
@@ -268,17 +272,11 @@ describe("Matriz de níveis das escritas do Admin (ADR-0023)", () => {
       ...[...espioes].flatMap(([metodo, e]) => e.mock.calls.map(() => metodo)),
       ...instancia.fetch.mock.calls.map(() => "fetch"),
     ];
-  });
+  }, 60_000);
   afterAll(async () => {
     await instancia?.runtime.stop();
   });
 
-  /** Tudo o que o store guarda, menos a auditoria (append-only, conferida à parte). */
-  const estado = () => {
-    const { orgs: organizacoes, buckets } = store as unknown as { orgs: Map<string, unknown>; buckets: Map<string, Record<string, unknown>> };
-    const semAuditoria = [...buckets].map(([org, { audit: _audit, ...resto }]) => [org, resto]);
-    return JSON.stringify([organizacoes, semAuditoria], (_, v: unknown) => (v instanceof Map ? [...v] : v));
-  };
   const auditoria = async () => {
     const logs = await Promise.all(Object.values(orgs).map((o) => store.listAuditLogs(o, { limit: 1000 })));
     return logs.flat();
@@ -289,11 +287,12 @@ describe("Matriz de níveis das escritas do Admin (ADR-0023)", () => {
     const { metodo, url } = caminho(l, com);
     const jaAuditado = new Set((await auditoria()).map((a) => a.id));
     const jaChamado = chamadasAoProvedor().length;
-    const antes = estado();
+    const antes = await estado();
     const r = await pedir(instancia.app, login, metodo, url, l.corpo?.(com));
+    await instancia.segundoPlano();
     return {
       ...r,
-      gravou: estado() !== antes,
+      gravou: (await estado()) !== antes,
       provedor: chamadasAoProvedor().slice(jaChamado),
       auditoria: (await auditoria()).filter((a) => !jaAuditado.has(a.id)),
     };
@@ -405,7 +404,7 @@ describe("Matriz de níveis das escritas do Admin (ADR-0023)", () => {
   it.each(["POST", "PUT"])("%s de grupo com Unidade de outra Organização responde 404 sem gravar", async (metodo) => {
     const operador = await criarOperador(store, orgs.maxima, 0, { [orgs.agua]: 4 });
     const alheia = (await store.createUnidade(orgs.luzia, { nome: "Unidade alheia", tipo: "fazenda" })).id;
-    const antes = estado();
+    const antes = await estado();
     const base = `${PREFIXO}/organizacoes/${orgs.agua}/grupos`;
     const r =
       metodo === "POST"
@@ -417,7 +416,7 @@ describe("Matriz de níveis das escritas do Admin (ADR-0023)", () => {
           })
         : await pedir(instancia.app, operador.login, "PUT", `${base}/${ids.grupoId}`, { unidadeId: alheia });
     expect(r.status).toBe(404);
-    expect(estado()).toBe(antes);
+    expect(await estado()).toBe(antes);
   });
 
   it("remover pessoa dos grupos exige Nível 4 também na Organização de cada grupo", async () => {
@@ -443,5 +442,13 @@ describe("Matriz de níveis das escritas do Admin (ADR-0023)", () => {
       ["Editar agente", "permitido"],
       ["Publicar como 'ativo'", "negado"],
     ]);
+  });
+
+  it("a fotografia usada em `gravou` percebe uma gravação e ignora a auditoria", async () => {
+    const antes = await estado();
+    await store.appendAuditLog(orgs.luzia, { correlationId: "teste:fotografia", eventType: "teste.fotografia", payload: {} });
+    expect(await estado()).toBe(antes);
+    await store.createUnidade(orgs.luzia, { nome: "Unidade da fotografia", tipo: "fazenda" });
+    expect(await estado()).not.toBe(antes);
   });
 });

@@ -1,25 +1,27 @@
 /**
  * Mudança de acesso vale na requisição seguinte em qualquer instância (ADR-0023): duas instâncias
- * (app e manager próprios) sobre o mesmo store; a mudança entra por uma e é cobrada na outra.
+ * (app e manager próprios) sobre os mesmos dados; a mudança entra por uma e é cobrada na outra. No
+ * Postgres, cada instância tem o próprio store e o próprio pool, como em dois processos.
  */
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { InMemoryGovernanceStore } from "@maxima/governance-db";
-import { criarInstancia, criarOperador, novoStore, pedir, semearOrganizacoes, type Instancia, type OperadorTeste } from "./autorizacao-harness.js";
+import { afterEach, beforeEach, expect, it } from "vitest";
+import type { GovernanceStore } from "@maxima/governance-db";
+import { criarInstancia, criarOperador, emCadaStore, pedir, semearOrganizacoes, type Instancia, type OperadorTeste } from "./autorizacao-harness.js";
 
-describe("Acesso do operador entre instâncias", () => {
-  let store: InMemoryGovernanceStore;
+emCadaStore("Acesso do operador entre instâncias", (novoAmbiente) => {
+  let store: GovernanceStore;
   let a: Instancia;
   let b: Instancia;
   let orgs: { maxima: string; agua: string; luzia: string };
   let admin: OperadorTeste;
 
   beforeEach(async () => {
-    store = novoStore();
+    const { stores } = await novoAmbiente();
+    store = stores[0];
     a = await criarInstancia(store);
     orgs = await semearOrganizacoes(a, store);
-    b = await criarInstancia(store);
+    b = await criarInstancia(stores[1]);
     admin = await criarOperador(store, orgs.maxima, 4);
-  });
+  }, 60_000);
   afterEach(async () => {
     await a?.runtime.stop();
     await b?.runtime.stop();
