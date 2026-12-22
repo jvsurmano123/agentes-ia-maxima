@@ -750,6 +750,10 @@ export const AgendamentoResponseSchema = z.object({
 });
 export type AgendamentoResponse = z.infer<typeof AgendamentoResponseSchema>;
 
+/** "Executar agora" vale para a versão que a pessoa tinha na tela; se mudou, o servidor responde 409. */
+export const ExecutarAgendamentoRequestSchema = z.strictObject({ versao: z.string().min(1) });
+export type ExecutarAgendamentoRequest = z.input<typeof ExecutarAgendamentoRequestSchema>;
+
 export const ExecutarAgendamentoResponseSchema = z.object({
   ok: z.boolean(),
   agendamento: AgendamentoResponseSchema,
@@ -778,6 +782,8 @@ export const PreviaAgendamentoResponseSchema = z.object({
   ),
   /** Pessoas fora do limite do horário: ficam para a próxima execução. "Executar agora" manda para todas. */
   adiadas: z.number().int().nonnegative().optional(),
+  /** Quem não recebe e por quê, quando a rotina segue para os outros. */
+  avisos: z.array(z.string()).optional(),
   /** O que a rotina disse ao terminar, quando nenhuma mensagem sairia. */
   resumo: z.string().nullable(),
   erro: z.string().optional(),

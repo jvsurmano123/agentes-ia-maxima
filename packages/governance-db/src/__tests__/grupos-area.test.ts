@@ -391,6 +391,24 @@ function contratoGruposArea(nome: string, obterStore: () => GovernanceStore) {
       expect(await store.findMensagemWhatsappPorProviderId(m.fazA.id, m.sessao, chatId, "NAO")).toBeNull();
       expect(await store.findMensagemWhatsappPorProviderId(m.fazB.id, m.sessao, chatId, "OUT_1")).toBeNull();
     });
+
+    it("mensagem recebida pelo correlationId do atendimento; a auditoria da conversa guarda o chat mascarado", async () => {
+      const store = obterStore();
+      const m = await semear(store);
+      const chatId = `55000${randomInt(10_000_000, 99_999_999)}@s.whatsapp.net`;
+      const correlationId = randomUUID();
+      const base = { sessionName: m.sessao, chatId, canal: "whatsapp_dm", correlationId } as const;
+      const { conversa } = await store.registrarMensagemWhatsapp(m.fazA.id, { ...base, direcao: "inbound", texto: "Pedido", enviadoEm: "2020-01-01T00:00:00.000Z" });
+      await store.registrarMensagemWhatsapp(m.fazA.id, { ...base, direcao: "outbound_agente", texto: "Resposta do Max" });
+      expect((await store.findMensagemWhatsappPorCorrelationId(m.fazA.id, m.sessao, chatId, correlationId))?.texto).toBe("Pedido");
+      expect(await store.findMensagemWhatsappPorCorrelationId(m.fazA.id, m.sessao, chatId, randomUUID())).toBeNull();
+      expect(await store.findMensagemWhatsappPorCorrelationId(m.fazA.id, m.sessao, "5500011112222@s.whatsapp.net", correlationId)).toBeNull();
+      expect(await store.findMensagemWhatsappPorCorrelationId(m.fazB.id, m.sessao, chatId, correlationId)).toBeNull();
+
+      await store.updateWhatsappConversa(m.fazA.id, conversa.id, { agentePausado: true });
+      const [evento] = await store.listAuditLogs(m.fazA.id, { eventType: "whatsapp_conversa.atualizada" });
+      expect(evento!.payload).toMatchObject({ conversaId: conversa.id, chatId: `***${chatId.slice(9, 13)}` });
+    });
   });
 }
 

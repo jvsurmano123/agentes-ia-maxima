@@ -875,9 +875,11 @@ function contratoGovernanceStore(nome: string, obterStore: () => GovernanceStore
 
   describe(`${nome} — edição sensível devolve a rotina a bloqueada (SAA-237)`, () => {
     const inicial = { agentId: "fazenda-recria-suplementacao", sopId: "pop-a", cronExpr: "0 7 * * *", payload: { tema: "sal", destino: { tipo: "grupo_da_area" } } };
+    let pessoaId = "";
     const preparar = async (modo: "bloqueada" | "simulacao" | "real") => {
       const store = obterStore();
       const { fazA, diretorMaxima } = await semear(store);
+      pessoaId = (await store.listUsuarios(fazA.id))[0]!.id;
       const ag = await store.createAgendamento(fazA.id, inicial);
       if (modo !== "bloqueada") await store.alterarModoEnvioAgendamento(fazA.id, ag.id, modo, diretorMaxima.id);
       return {
@@ -891,14 +893,15 @@ function contratoGovernanceStore(nome: string, obterStore: () => GovernanceStore
 
     it.each([
       ["conteúdo", "real", "payload", { payload: { ...inicial.payload, tema: "ração" } }],
-      ["destinatário", "real", "payload", { payload: { ...inicial.payload, destino: { tipo: "privado", usuarioId: "u-1" } } }],
+      ["destinatário", "real", "payload", () => ({ payload: { ...inicial.payload, destino: { tipo: "privado", usuarioId: pessoaId } } })],
       ["agente", "real", "agentId", { agentId: "fazenda-campo-rotina" }],
       ["horário", "simulacao", "cronExpr", { cronExpr: "0 8 * * *" }],
       ["fuso", "simulacao", "timezone", { timezone: "America/Cuiaba" }],
       ["POP", "real", "sopId", { sopId: "pop-b" }],
       ["POP removido", "real", "sopId", { sopId: null }],
-    ] as const)("mudar %s em rotina %s bloqueia e audita", async (_caso, modo, campo, patch) => {
+    ] as const)("mudar %s em rotina %s bloqueia e audita", async (_caso, modo, campo, mudanca) => {
       const r = await preparar(modo);
+      const patch = typeof mudanca === "function" ? mudanca() : mudanca;
       expect(await r.editar(patch)).toMatchObject({ ...patch, modoEnvio: "bloqueada", modoAlteradoPor: r.autor });
       expect(await r.gravado()).toMatchObject({ ...patch, modoEnvio: "bloqueada" });
       expect(await r.rebaixamentos()).toMatchObject([

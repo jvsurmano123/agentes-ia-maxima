@@ -371,6 +371,22 @@ export const DestinoRotinaSchema = z.discriminatedUnion("tipo", [
 ]);
 export type DestinoRotina = z.infer<typeof DestinoRotinaSchema>;
 
+/** Destino como está gravado: o do contrato ou o endereço escrito no formato antigo `{ sessionId, chatId }`. */
+export type DestinoLido = DestinoRotina | { tipo: "endereco"; sessionId: string; chatId: string };
+
+/**
+ * Única leitura do destino de uma rotina de agente. `destino: null` vale o mesmo que ausente: endereço
+ * escrito, se houver; senão, o grupo da área. Devolve `null` quando o destino gravado é inválido.
+ */
+export function lerDestinoRotina(payload: Record<string, unknown> | null | undefined): DestinoLido | null {
+  const { destino, sessionId, chatId } = payload ?? {};
+  if (destino === undefined || destino === null) {
+    return typeof sessionId === "string" && typeof chatId === "string" ? { tipo: "endereco", sessionId, chatId } : { tipo: "grupo_da_area" };
+  }
+  const lido = DestinoRotinaSchema.safeParse(destino);
+  return lido.success ? lido.data : null;
+}
+
 export const DESTINO_ROTINA_LABELS: Record<DestinoRotina["tipo"], string> = {
   grupo_da_area: "Grupo da área (automático)",
   grupo: "Um grupo escolhido",

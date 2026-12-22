@@ -631,6 +631,8 @@ export async function createCanonicalScenarioFixture(
         "erp_compras_pedidos",
       ],
       config: {
+        // Identifica o produto, não a fazenda: o modelo pode preencher.
+        camposDoModelo: ["produtoCodigo"],
         acaoIrreversivel: {
           emitir_boleto: "emissao_boleto",
           fechar_pedido_compra: "fechamento_compra",

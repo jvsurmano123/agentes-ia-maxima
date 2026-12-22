@@ -458,7 +458,7 @@ describe("ToolRegistry — filtragem estrita e sinal de ferramenta ausente", () 
         modo,
         endpointUrl: "https://central.maxima.example/mcp",
         capabilities: ["lotes"],
-        config: { auth: { tipo: "bearer", secretKey: "token" } },
+        config: { auth: { tipo: "bearer", secretKey: "token" }, camposDoModelo: ["consultar_lotes.unidade", "registrar_pesagem.loteId"] },
       });
 
     it("modo leitura expõe só tools readOnly e injeta o token no MCPClient", async () => {

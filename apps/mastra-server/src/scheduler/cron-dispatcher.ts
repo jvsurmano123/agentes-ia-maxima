@@ -16,8 +16,9 @@ import type { AgendamentoOrgRecord, GovernanceStore, GrupoWhatsappRecord } from 
 import { mascararContato, mascararTexto, type NivelPermissao, type RequestContextData } from "@maxima/shared-types";
 import { z } from "zod";
 import { getAgentDefinition, type MaximaAgentDefinition } from "../hierarchy/catalog.js";
-import { redactSecrets } from "../env.js";
+import { textoDoErro } from "../env.js";
 import { fusoDaOrganizacao } from "../metodologia/plano-acao.js";
+import { recusaDoEndereco } from "../whatsapp/grupos.js";
 import type { RotinasModo } from "./modo-envio.js";
 import { JANELA_ATRASO_MS, dentroDaFaixaDeEnvio, planejarRotina } from "./ocorrencias.js";
 
@@ -67,6 +68,8 @@ export interface CronJobOutput {
   mensagens?: { total: number; caracteres: number };
   /** Pessoas que ficaram para a próxima execução (limite de pessoas ou de tempo). */
   adiadas?: number;
+  /** Quem não recebe e por quê, quando a rotina segue para os outros. */
+  avisos?: string[];
 }
 
 export interface CronJobResult {
@@ -101,7 +104,7 @@ export interface CronDispatcherOptions {
 
 /** Erro em texto curto, sem segredo e sem telefone, próprio para auditoria e log. */
 export function erroSeguro(error: unknown): string {
-  return mascararTexto(redactSecrets(error instanceof Error ? error.message : String(error))).slice(0, 500) || "Falha sem mensagem.";
+  return textoDoErro(error).slice(0, 500) || "Falha sem mensagem.";
 }
 
 export interface RotinaDevida {
@@ -393,6 +396,16 @@ export function createFollowUpWorkflow(deps: FollowUpDeps) {
           agentId: inputData.agentId,
           eventType: "follow_up.bloqueado",
           payload: { chatId: mascararContato(inputData.chatId), modo, ...(foraDaFaixa ? { foraDaFaixa } : {}) },
+        });
+        return { organizationId: inputData.organizationId, chatId: inputData.chatId, enviado: false, enviadoEm: now().toISOString() };
+      }
+      const recusa = await recusaDoEndereco(deps.store, inputData.organizationId, inputData);
+      if (recusa) {
+        await deps.store.appendAuditLog(inputData.organizationId, {
+          correlationId: inputData.correlationId,
+          agentId: inputData.agentId,
+          eventType: "follow_up.bloqueado",
+          payload: { chatId: mascararContato(inputData.chatId), modo, motivo: "destino_invalido" },
         });
         return { organizationId: inputData.organizationId, chatId: inputData.chatId, enviado: false, enviadoEm: now().toISOString() };
       }

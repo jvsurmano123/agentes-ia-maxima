@@ -13,7 +13,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { GovernanceError, isUuid, nivelMaximoDosPapeis, type EscopoNivel, type GovernanceStore } from "@maxima/governance-db";
-import type { NivelPermissao } from "@maxima/shared-types";
+import { mascararTexto, type NivelPermissao } from "@maxima/shared-types";
 import type { Context, MiddlewareHandler } from "hono";
 import type { DynamicAgentManager, OperadorStudio } from "../agents/dynamic-manager.js";
 
@@ -42,6 +42,8 @@ export interface RequireNivelOptions {
   readonly escopo?: EscopoNivel | ((c: Context) => EscopoNivel | undefined);
   /** Nome da ação para a auditoria e a mensagem de 403 (padrão: método + rota). */
   readonly acao?: string | ((c: Context) => string);
+  /** Campos extras da auditoria da decisão (ex.: origem e `correlationId` do turno do Playground). */
+  readonly detalhes?: Readonly<Record<string, string>>;
 }
 
 export interface DecisaoNivel {
@@ -52,6 +54,22 @@ export interface DecisaoNivel {
   readonly acao: string;
   /** Campos extras do payload (rota, alvo, motivo). */
   readonly extras?: Readonly<Record<string, string>>;
+}
+
+/**
+ * Caminho pedido, como vai para a auditoria: o id de conversa ou de grupo, que traz telefone, sai mascarado.
+ * Os ids internos (UUID) ficam. Cada trecho é decodificado antes, senão `%40` esconderia o contato da máscara.
+ */
+export function rotaParaAuditoria(c: Context): string {
+  return c.req.path.split("/").map((trecho) => {
+    let texto = trecho;
+    try {
+      for (let i = 0; i < 3 && texto.includes("%"); i += 1) texto = decodeURIComponent(texto);
+    } catch {
+      return "***";
+    }
+    return mascararTexto(texto).slice(0, 200);
+  }).join("/");
 }
 
 const escopoDaDecisao = (operador: OperadorEquipe, organizationId: string): "interno" | "organizacao" =>
@@ -87,6 +105,19 @@ async function organizacaoExiste(store: RequireNivelDeps["store"], organizationI
   return (await store.getOrganizacao(organizationId)) !== null;
 }
 
+/** `atendimento`: como `nivelDoOperador`, mas na Máxima vale também o Papel recortado por Unidade. */
+async function nivelDeAtendimento(
+  operador: OperadorEquipe,
+  organizationId: string,
+  deps: RequireNivelDeps,
+  escopo?: EscopoNivel,
+): Promise<number> {
+  const internaId = operador.ref.organizationId;
+  return organizationId === internaId
+    ? nivelMaximoDosPapeis(await deps.store.listPapeisDoUsuario(internaId, operador.ref.userId))
+    : deps.manager.nivelDoOperador(operador, organizationId, escopo);
+}
+
 /** Autoriza (e audita) ou lança: 403 abaixo do nível, 404 se a Organização não existe. */
 export async function exigirNivel(c: Context, nivel: NivelPermissao, deps: RequireNivelDeps, opts: RequireNivelOptions = {}): Promise<void> {
   const operador = c.get("operadorResolvido") ?? (await deps.manager.resolverOperador(null));
@@ -94,8 +125,8 @@ export async function exigirNivel(c: Context, nivel: NivelPermissao, deps: Requi
   const internaId = operador.ref.organizationId;
   const organizationId = typeof opts.organizationId === "function" ? opts.organizationId(c) : (opts.organizationId ?? internaId);
   const nivelExigido = organizationId === internaId ? (opts.nivelNaInterna ?? nivel) : nivel;
-  const acao = (typeof opts.acao === "function" ? opts.acao(c) : opts.acao) ?? `${c.req.method} ${c.req.path}`;
-  const rota = { metodo: c.req.method, rota: c.req.path };
+  const acao = (typeof opts.acao === "function" ? opts.acao(c) : opts.acao) ?? `${c.req.method} ${rotaParaAuditoria(c)}`;
+  const rota = { metodo: c.req.method, rota: rotaParaAuditoria(c), ...opts.detalhes };
   if (organizationId !== internaId && !(await organizacaoExiste(deps.store, organizationId))) {
     // Sem Organização não há onde gravar: a decisão fica na trilha da interna.
     await auditarDecisaoNivel(deps.store, operador, {
@@ -112,8 +143,8 @@ export async function exigirNivel(c: Context, nivel: NivelPermissao, deps: Requi
   const nivelEfetivo =
     opts.regra === "efetivo"
       ? ((await deps.store.resolverNivelEfetivo(operador.ref, organizationId, escopoAlvo)) ?? 0)
-      : opts.regra === "atendimento" && organizationId === internaId
-        ? nivelMaximoDosPapeis(await deps.store.listPapeisDoUsuario(internaId, operador.ref.userId))
+      : opts.regra === "atendimento"
+        ? await nivelDeAtendimento(operador, organizationId, deps, escopoAlvo)
         : await deps.manager.nivelDoOperador(operador, organizationId, escopoAlvo);
   const permitido = nivelEfetivo >= nivelExigido;
   if (permitido && opts.soNegativas) return;
@@ -140,4 +171,31 @@ export function requireNivel(nivel: NivelPermissao, deps: RequireNivelDeps, opts
     await exigirNivel(c, nivel, deps, opts);
     await next();
   };
+}
+
+/** Nível de quem lê telefone ou conversa de pessoas (o mesmo de quem atende). */
+const NIVEL_LEITURA: NivelPermissao = 2;
+
+/**
+ * Quais Organizações entram, para este operador, numa leitura que junta várias (mesma regra de
+ * `requireLeitura`). Serve para filtrar a resposta, não para recusar: não audita.
+ */
+export async function leituraPermitida(c: Context, deps: RequireNivelDeps): Promise<(organizationId: string) => Promise<boolean>> {
+  const operador = c.get("operadorResolvido") ?? (await deps.manager.resolverOperador(null));
+  if (operador.tipo === "dev") return async () => true;
+  return async (organizationId) => (await nivelDeAtendimento(operador, organizationId, deps)) >= NIVEL_LEITURA;
+}
+
+/** Quem cuida do Número da Máxima: Nível 4 interno, ou o desenvolvimento sem login. */
+export async function cuidaDoNumero(c: Context, deps: Pick<RequireNivelDeps, "manager">): Promise<boolean> {
+  const operador = c.get("operadorResolvido") ?? (await deps.manager.resolverOperador(null));
+  return operador.tipo === "dev" || operador.nivelInterno >= 4;
+}
+
+/**
+ * Leitura com telefone ou conversa de pessoas: Nível 2 na Organização da rota, também na Máxima, o mesmo
+ * de quem atende (ADR-0023, item 5). A tela repete a consulta, então só a recusa é auditada.
+ */
+export function requireLeitura(deps: RequireNivelDeps, acao: string): MiddlewareHandler {
+  return requireNivel(NIVEL_LEITURA, deps, { acao, regra: "atendimento", soNegativas: true, organizationId: (c) => c.req.param("orgId")! });
 }

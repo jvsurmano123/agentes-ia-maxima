@@ -55,7 +55,7 @@ describe("função publicada na Vercel", () => {
 
     const esperado = Object.fromEntries([...METODOS, "fetch"].map((nome) => [nome, "function"]));
     // Sem banco nem chaves no ambiente, o tick recusa o pedido antes de ler qualquer configuração. Com o
-    // segredo certo e tudo desligado, responde sem banco; ligado, é o banco que ele procura primeiro.
+    // segredo certo e tudo desligado, responde mesmo sem banco; ligado, é o banco que ele procura primeiro.
     expect(JSON.parse(carga.stdout.trim().split("\n").at(-1)!)).toEqual({
       ...esperado,
       semSegredo: 503,

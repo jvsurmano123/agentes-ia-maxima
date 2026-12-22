@@ -74,7 +74,8 @@ export const CriticalWorkflowInputSchema = z.object({
   requestedAction: AcaoIrreversivelTipoSchema.nullable().default(null),
   contexto: RequestContextDataSchema,
   useMemory: z.boolean().default(false),
-  sessionThreadId: z.string().min(1).max(160).optional(),
+  /** Conversa do Playground: `<operador>:<id recebido>`. */
+  sessionThreadId: z.string().min(1).max(400).optional(),
   /** Playground (teste direto): permite executar um agente em `sandbox`. */
   allowSandbox: z.boolean().default(false),
   /** Grupo de Área (ADR-0015): regras do grupo, como mensagem de sistema desta execução. */

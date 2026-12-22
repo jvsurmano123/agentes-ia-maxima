@@ -15,6 +15,15 @@ const MOTIVO = "Troca urgente do sal mineral 91cc";
 /** Diretor que delega a um Especialista: com memória ligada, o Mastra grava a delegação em uma conversa. */
 const DELEGACAO = { diretor: "dir-negocios-pecuaria", especialista: "fazenda-campo-rotina" };
 
+/** Chama a rotina como a tela: "Executar agora" leva a versão que está na lista. */
+async function chamarRotina(app: ReturnType<typeof createApp>, org: string, id: string, acao: string) {
+  const headers = { authorization: "Bearer test-admin-token", "content-type": "application/json" };
+  const base = `/api/admin/organizacoes/${org}/agendamentos`;
+  const { agendamentos } = (await (await app.request(base, { headers })).json()) as { agendamentos: Array<{ id: string; versao: string }> };
+  const corpo = acao === "executar" ? { versao: agendamentos.find((a) => a.id === id)!.versao } : {};
+  return app.request(`${base}/${id}/${acao}`, { method: "POST", headers, body: JSON.stringify(corpo) });
+}
+
 async function montar(delegando = false) {
   const store = novoStore();
   const config = createTestConfig({ cronTickMs: 0 });
@@ -55,8 +64,7 @@ async function montar(delegando = false) {
   const org = (await store.listAllOrganizacoes()).find((o) => o.slug === "fazenda-agua-chapada")!.id;
   const rotina = await store.createAgendamento(org, { agentId: delegando ? DELEGACAO.diretor : DELEGACAO.especialista, cronExpr: "0 9 * * *", payload: { nivelPermissao: 3 } });
   const app = createApp(runtime);
-  const chamar = (acao: string) =>
-    app.request(`/api/admin/organizacoes/${org}/agendamentos/${rotina.id}/${acao}`, { method: "POST", headers: { authorization: "Bearer test-admin-token" } });
+  const chamar = (acao: string) => chamarRotina(app, org, rotina.id, acao);
   /** Tudo o que o rastreio gravou. */
   const rastreio = async () => {
     await runtime.mastra.observability.getDefaultInstance()?.flush();
@@ -200,13 +208,13 @@ async function montarComFerramentas() {
   });
   const app = createApp(runtime);
   const rodar = async (org: string, agentId: string, acao: string) => {
-    const payload = { nivelPermissao: 4, sessionId: Object.keys(config.waha.sessions)[0]!, chatId: "5565900000100@c.us" };
+    const sessionId = Object.keys(config.waha.sessions)[0]!;
+    if (!(await store.findSessaoWahaByName(sessionId))) await store.registrarSessaoWaha(interna, { sessionName: sessionId, riskProfile: "internal" });
+    const telefone = org === interna ? "5565900000101" : "5565900000100";
+    await store.createUsuario(org, { nome: "Pessoa do destino", telefoneWhatsapp: telefone });
+    const payload = { nivelPermissao: 4, sessionId, chatId: `${telefone}@c.us` };
     const rotina = await store.createAgendamento(org, { agentId, cronExpr: "0 9 * * *", payload });
-    const res = await app.request(`/api/admin/organizacoes/${org}/agendamentos/${rotina.id}/${acao}`, {
-      method: "POST",
-      headers: { authorization: "Bearer test-admin-token" },
-    });
-    return (await res.json()) as unknown;
+    return (await (await chamarRotina(app, org, rotina.id, acao)).json()) as unknown;
   };
   const respostaDe = (toolName: string) => chamadas.at(-1)!.toolResults.find((r) => r.toolName === toolName)?.output;
   return { store, runtime, driver, fazenda, interna, pedidos, rodar, respostaDe };

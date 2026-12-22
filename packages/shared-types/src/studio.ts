@@ -594,7 +594,8 @@ export interface PlaygroundTurnoSalvo {
   enviadoEm: string;
   estado: PlaygroundTurnoEstado;
   resposta: PlaygroundSimulateResponse | null;
-  erro: { code: string; message: string } | null;
+  /** `organizacoes`: as que o turno sem resposta usou; só o servidor lê, para decidir quem abre a conversa. */
+  erro: { code: string; message: string; organizacoes?: string[] } | null;
   eventos: PlaygroundEventoGravado[];
   duracaoMs: number | null;
 }

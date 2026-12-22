@@ -1,7 +1,10 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { NextRequest } from "next/server";
-import { ROTINA_COBRANCA_PLANO_ACAO, type PreviaAgendamentoResponse } from "@maxima/shared-types";
+import { PreviaAgendamentoResponseSchema, ROTINA_COBRANCA_PLANO_ACAO, type PreviaAgendamentoResponse } from "@maxima/shared-types";
 import { POST } from "../app/api/studio/[...path]/route";
+import { ConteudoPrevia } from "../components/rotinas/ConteudoPrevia";
 import { createApiClient } from "../lib/api";
 import { normalizarAgendamento, normalizarPrevia, normalizarSimulacaoRotina } from "../lib/normalizadores-admin";
 import {
@@ -65,6 +68,60 @@ describe("Rotinas · normalização falha fechada", () => {
     const lida = normalizarSimulacaoRotina({ ok: true, versao: "v-1", correlationId: "c", mensagens: 2, caracteres: 90, texto: "conteúdo" });
     expect(lida).toEqual({ ok: true, versao: "v-1", correlationId: "c", mensagens: 2, caracteres: 90 });
     expect(normalizarSimulacaoRotina({ ok: true, mensagens: [MENSAGEM], caracteres: 1 })).toBeNull();
+  });
+});
+
+describe("Rotinas · quem não recebe", () => {
+  const AVISO = 'Sem mensagem para Pessoa Exemplo. O grupo "Retiro" usa um número de WhatsApp que não atende esta Organização.';
+
+  it("o aviso do servidor aparece na prévia, com telefone mascarado", () => {
+    const lida = normalizarPrevia({ ...previa(), avisos: [AVISO, "Ligar para 5565900001234"] })!;
+    expect(lida.avisos?.[0]).toBe(AVISO);
+    expect(lida.avisos?.[1]).not.toContain("5565900001234");
+    const html = renderToStaticMarkup(createElement(ConteudoPrevia, { previa: lida, impedimento: null }));
+    expect(html).toContain("Sem mensagem para Pessoa Exemplo.");
+    expect(html).toContain(MENSAGEM.texto);
+  });
+
+  it("sem aviso nada muda; aviso ilegível invalida a prévia", () => {
+    expect(normalizarPrevia({ ...previa(), avisos: [] })).toEqual(previa());
+    for (const avisos of ["texto", {}, [1], [null]]) expect(normalizarPrevia({ ...previa(), avisos }), JSON.stringify(avisos)).toBeNull();
+  });
+});
+
+describe("Rotinas · quem fica para o próximo horário", () => {
+  /** Corpo da rota `/previa`, como `rotinas-routes.ts` monta: `adiadas` vai sempre, mesmo zero. */
+  const doServidor = (adiadas: number, mensagens = [MENSAGEM]) =>
+    PreviaAgendamentoResponseSchema.parse({ ok: true, versao: "v-1", correlationId: "cron-previa:a-1:c", mensagens, adiadas, resumo: null });
+  const tela = async (corpo: PreviaAgendamentoResponse) => {
+    const fetchImpl = (async () => new Response(JSON.stringify(corpo))) as unknown as FetchLike;
+    const resposta = await createApiClient({ baseUrl: "http://mastra.local:4111", adminToken: "t", fetchImpl }).previaAgendamento("org", "a-1");
+    if (!resposta.ok) throw new Error(resposta.error.mensagem);
+    return renderToStaticMarkup(createElement(ConteudoPrevia, { previa: resposta.data, impedimento: null }));
+  };
+
+  it("a contagem do servidor é mantida", () => {
+    for (const adiadas of [0, 1, 7]) expect(normalizarPrevia(doServidor(adiadas))).toEqual(doServidor(adiadas));
+    expect(normalizarPrevia(previa())).not.toHaveProperty("adiadas");
+  });
+
+  it("contagem ilegível invalida a prévia", () => {
+    for (const adiadas of [-1, 1.5, "3", true, Number.NaN, [2], {}]) expect(normalizarPrevia({ ...doServidor(0), adiadas }), String(adiadas)).toBeNull();
+  });
+
+  it("a tela avisa quantas pessoas ficaram de fora", async () => {
+    expect(await tela(doServidor(7))).toContain("Mais 7 pessoas ficam para o próximo horário.");
+    const uma = await tela(doServidor(1));
+    expect(uma).toContain("Mais 1 pessoa fica para o próximo horário.");
+    expect(uma).toContain(MENSAGEM.texto);
+    expect(await tela(doServidor(0))).not.toContain("próximo horário");
+    expect(await tela(previa())).not.toContain("próximo horário");
+  });
+
+  it("avisa também quando nenhuma mensagem sairia agora", async () => {
+    const html = await tela(doServidor(2, []));
+    expect(html).toContain("Nada a enviar agora");
+    expect(html).toContain(">2 pessoas ficam para o próximo horário.");
   });
 });
 

@@ -15,3 +15,29 @@ Complementarmente, todas as **Ferramentas Determinísticas** da metodologia Máx
 - O valor proprietário do produto concentra-se integralmente na **padronização, metodologia Máxima, POPs, ferramentas determinísticas puras, governança, memória de contexto/decisões e auditoria em 3 camadas**.
 - O pool de `MCPClient` deve gerenciar conexões HTTP por Organização com TTL e cleanup explícito para evitar vazamento de sockets ou recriação desnecessária a cada requisição.
 - O Observer/Reflector da Observational Memory recebe instrução fixa para registrar decisões, preferências e combinados — nunca fixar saldos, estoques ou custos antigos como verdade permanente.
+
+## Escopo das integrações externas (REST e MCP)
+
+O servidor define a fazenda e a Organização de cada chamada, com os valores de `config` da concessão. O código não tenta listar todos os nomes que um campo pode ter; vale esta regra (`packages/tool-registry/src/escopo-servidor.ts`):
+
+- **A ferramenta recebe um valor do servidor** (campo do schema preenchido por `escopoServidor` ou `usarIdDaOrganizacao`, ou cabeçalho fixo de tenant na concessão): os demais identificadores do modelo seguem junto.
+- **Não recebe:** todo identificador escrito pelo modelo (`id`, `lote_id`, `codigo`, `cnpj`...), em qualquer nível, precisa estar em `camposDoModelo`. Numa ferramenta que acha fazendas ou Organizações, isso vale para qualquer texto. Sem declaração, a resposta é `ESCOPO_NAO_RESOLVIDO`, com o nome a declarar.
+- **`camposDoModelo`** aceita `campo` (vale em toda a concessão) ou `ferramenta.campo` (só naquela; prefira esta). Não aceita nome que só diz fazenda, tenant ou Organização com um qualificador (`fazenda_atual`). Declarado, o campo também leva texto comum que cita a fazenda, mas nunca consulta livre.
+- **`credencialRestrita: true`** dispensa a declaração e permite consulta livre. Só vale quando a credencial já enxerga apenas aquela fazenda.
+- O recurso não pode ser escolhido pelo valor (`/{recurso}/{id}` com `fazendas`, `{ "tipo": "fazenda", "id": "..." }`).
+- Uma chamada leva até 120 mil caracteres (`TEXTO_LONGO_DEMAIS`).
+
+Consequência: toda concessão ativa que receba identificadores sem valor do servidor precisa ser revista antes de publicar.
+
+## Checklist de seções
+
+- [x] Contexto e problema: dados de negócio ficam nas ferramentas da Organização; o escopo de cada chamada é do servidor.
+- [x] Decisão: tool-first, e identificador do modelo só com valor do servidor, declaração ou credencial restrita.
+- [x] Alternativas consideradas: espelho local e cálculo por ERP, acima; lista de nomes de campo, descartada por nunca ficar completa.
+- [x] Consequências e riscos: concessões ativas precisam de declaração antes de publicar; credencial marcada como restrita sem ser anula a regra.
+- [x] Dados/PII: não se aplica: nenhum dado novo é guardado.
+- [x] Acesso e permissões: `config` da concessão continua restrito ao Nível 4 da Máxima.
+- [x] Retenção e expurgo: não se aplica: nada novo é persistido.
+- [x] Rollback/reversão: reverter o código; os campos novos de `config` são ignorados pela versão anterior.
+- [x] Dependências e impacto: ADR-0023 (níveis) e `packages/tool-registry`.
+- [x] Plano de migração/adoção: sem migration; levantar as concessões REST e MCP e preencher `config` antes de publicar.

@@ -90,7 +90,9 @@ async function montar() {
   const tick = criarTickHandler({ segredo: () => SEGREDO, config: () => config, store: () => store, runtime: async () => runtime, now });
   return {
     runtime,
-    ensaiar: (acao: "previa" | "simular" | "executar") => pedir("POST", `/${rotina.id}/${acao}`),
+    store,
+    org,
+    ensaiar: (acao: "previa" | "simular" | "executar", versao = rotina.versao) => pedir("POST", `/${rotina.id}/${acao}`, acao === "executar" ? { versao } : undefined),
     /** Libera a rotina no modo pedido e dispara o agendador na hora marcada. */
     dispararNaHora: async (modoEnvio: "real" | "simulacao") => {
       expect((await pedir("PUT", `/${rotina.id}/modo-envio`, { modoEnvio, versao: rotina.versao })).status).toBe(200);
@@ -169,6 +171,31 @@ describe("rotina de cobrança pelo Admin e pelo agendador", () => {
     const listadas = tarefasEm(enviadas.map((m) => m.text));
     expect(listadas).toHaveLength(LIMITE - 1 + ACOES_POR_MENSAGEM);
     expect(await t.cobradas()).toEqual(listadas);
+  });
+
+  it("grupo com número que não atende a Organização: só quem seria cobrado nele fica sem, na prévia e no envio", async () => {
+    const outra = await t.store.createOrganizacao({ slug: "outra", nome: "Outra", tipo: "cliente" });
+    await t.store.registrarSessaoWaha(outra.id, { sessionName: "numero-b", riskProfile: "farm" });
+    const grupo = await t.store.registrarGrupoWhatsapp(t.org, { wahaGroupId: "1203630001@g.us", nome: "Grupo do Retiro", sessionId: "numero-b", todasAreas: true });
+    const [semNumero, ...outras] = pessoas;
+    await t.store.substituirParticipantesGrupo(t.org, grupo.id, [
+      { participante: `${semNumero!.telefone}@s.whatsapp.net`, telefone: semNumero!.telefone, nome: semNumero!.nome },
+    ]);
+    const aviso = expect.stringMatching(/Pessoa01.*Grupo do Retiro/);
+
+    const previa = PreviaAgendamentoResponseSchema.parse(JSON.parse((await t.ensaiar("previa")).texto));
+    expect(previa).toMatchObject({ ok: true, avisos: [aviso] });
+    expect(previa.mensagens.length).toBeGreaterThan(0);
+    expect(previa.mensagens.some((m) => m.texto.includes("Tarefa 01-"))).toBe(false);
+    await nadaAconteceu();
+
+    const r = await t.ensaiar("executar", previa.versao);
+    expect(r.status).toBe(200);
+    expect(r.texto).toContain("Grupo do Retiro");
+    expect(r.texto).not.toContain("numero-b");
+    expect(t.enviadas().map((m) => m.chatId.split("@")[0]).sort()).toEqual(outras.map((p) => p.telefone).sort());
+    const dela = (await listarPlanos(t.store, t.org)).flatMap((p) => p.acoes).filter((a) => a.quem.nome === semNumero!.nome).flatMap((a) => a.cobrancas);
+    expect(new Set(dela.map((c) => c.resultado))).toEqual(new Set(["falhou"]));
   });
 
   it("controle: o limite é da execução automática; o clique em executar cobra todos", async () => {

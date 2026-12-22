@@ -10,6 +10,7 @@ import { randomBytes, randomInt, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { mascararContato } from "@maxima/shared-types";
 import { GovernanceError } from "../rules.js";
 import {
   InMemoryGovernanceStore,
@@ -372,7 +373,7 @@ function contratoProdutoCompleto(nome: string, obterStore: () => GovernanceStore
       expect(novo.id).not.toBe(grupo.id);
       expect((await store.listAuditLogs(m.fazA.id, { eventType: "grupo_whatsapp.excluido" }))[0]?.payload).toEqual({
         grupoId: grupo.id,
-        wahaGroupId,
+        wahaGroupId: mascararContato(wahaGroupId),
       });
     });
   });

@@ -13,6 +13,7 @@
  * mensagem são daquele grupo e ela participa dele; senão, no privado. O que é da equipe dela vai
  * sempre no privado.
  */
+import { gerarVariantesTelefoneBr } from "@maxima/governance-db";
 import type { GovernanceStore, GrupoWhatsappRecord, SessaoWahaRecord, UsuarioRecord } from "@maxima/governance-db";
 import { ROTINA_COBRANCA_PLANO_ACAO, type FichaOrganizacao, type OrganizacaoTipo, type PessoaOrganograma } from "@maxima/shared-types";
 import { carregarFicha } from "./ficha.js";
@@ -27,7 +28,7 @@ import {
   type AutorEvento,
   type ResultadoCobranca,
 } from "./plano-acao.js";
-import { grupoDaArea, numeroDaMaxima } from "../whatsapp/grupos.js";
+import { grupoDaArea, numeroDaMaxima, recusaDoNumeroDoGrupo, SessaoNaoAtendeError } from "../whatsapp/grupos.js";
 
 /** Reexportado de shared-types (o Admin usa o mesmo valor para criar a rotina). */
 export { ROTINA_COBRANCA_PLANO_ACAO };
@@ -67,11 +68,17 @@ export class EnvioNaoAutorizadoError extends Error {
   }
 }
 
-/** O provedor recusou ou nem foi alcançado: a mensagem certamente não saiu. Na dúvida, `false`. */
+/**
+ * Respostas dadas antes de o provedor tentar enviar: chave recusada, acesso negado, instância inexistente.
+ * As outras 4xx não servem: a Evolution devolve 400 para qualquer erro do envio, até depois da entrega.
+ */
+const RECUSA_ANTES_DO_ENVIO: ReadonlySet<number> = new Set([401, 403, 404]);
+
+/** O provedor recusou de saída ou nem foi alcançado: a mensagem certamente não saiu. Na dúvida, `false`. */
 export function certamenteNaoSaiu(error: unknown): boolean {
   for (let e = error, i = 0; e instanceof Error && i < 5; e = e.cause, i += 1) {
     const { status, code } = e as { status?: unknown; code?: unknown };
-    if (typeof status === "number") return status >= 400 && status < 500 && status !== 408;
+    if (typeof status === "number") return RECUSA_ANTES_DO_ENVIO.has(status);
     if (typeof code === "string" && /^(ECONNREFUSED|ENOTFOUND|EAI_AGAIN|UND_ERR_CONNECT_TIMEOUT)$/.test(code)) return true;
   }
   return false;
@@ -115,8 +122,11 @@ export interface CobrancaResultado {
   /** Pessoas que saíram da lista durante a execução: ação concluída, repassada ou já cobrada, contato alterado. */
   dispensadas: number;
   semContato: Array<{ planoId: string; acaoId: string; responsavel: string }>;
-  /** `incerta`: o provedor não confirmou; a mensagem pode ter chegado e não se repete hoje. */
-  falhas: Array<{ planoId: string; acaoId: string; erro: string; incerta?: true }>;
+  /**
+   * `incerta`: o provedor não confirmou; a mensagem pode ter chegado e não se repete hoje.
+   * `numeroDoGrupo`: o número do grupo dessa pessoa não atende a Organização; só ela fica sem a mensagem.
+   */
+  falhas: Array<{ planoId: string; acaoId: string; erro: string; incerta?: true; numeroDoGrupo?: { grupo: string; para: string } }>;
   semSessao: boolean;
 }
 
@@ -133,11 +143,18 @@ function normalizar(s: string | undefined | null): string {
 }
 
 function digitos(s: string | undefined | null): string | undefined {
-  const d = (s ?? "").replace(/\D/g, "");
-  // Sem o 55 na frente (DDD + número), o mesmo telefone pareceria de outra pessoa.
-  const comPais = /^[1-9]\d{9,10}$/.test(d) ? `55${d}` : d;
+  const escrito = (s ?? "").replace(/\D/g, "");
+  // Zeros de discagem (0 + DDD, 00 + país, 55 + 0 + DDD) não fazem parte do número.
+  const d = escrito.replace(/^0+/, "").replace(/^550+(?=[1-9]\d{9,10}$)/, "55");
+  // Sem o 55 na frente (DDD + número), o mesmo telefone pareceria de outra pessoa. Com 00, o país já veio.
+  const comPais = !escrito.startsWith("00") && /^[1-9]\d{9,10}$/.test(d) ? `55${d}` : d;
   return /^\d{12,15}$/.test(comPais) ? comPais : undefined;
 }
+
+/** O mesmo celular com e sem o 9º dígito é uma pessoa só. */
+const chaveDoTelefone = (telefone: string): string => [...gerarVariantesTelefoneBr(telefone)].sort((a, b) => b.length - a.length)[0]!;
+const mesmoTelefone = (a: string | undefined, b: string | undefined): boolean =>
+  a !== undefined && b !== undefined && chaveDoTelefone(a) === chaveDoTelefone(b);
 
 export interface Destinatario {
   nome: string;
@@ -153,7 +170,7 @@ function telefoneDe(pessoa: { nome: string; usuarioId?: string; telefone?: strin
   if (!pessoa.usuarioId && !pessoa.telefone && ativos.length > 1) return undefined;
   const telefone = digitos(pessoa.telefone) ?? digitos(u?.telefoneWhatsapp);
   // Quem foi desativado no cadastro não recebe, nem pelo telefone anotado na ficha ou na ação.
-  const desativada = u?.ativo === false || usuarios.some((x) => !x.ativo && digitos(x.telefoneWhatsapp) === telefone);
+  const desativada = u?.ativo === false || usuarios.some((x) => !x.ativo && mesmoTelefone(digitos(x.telefoneWhatsapp), telefone));
   return desativada ? undefined : telefone;
 }
 
@@ -274,14 +291,15 @@ function agruparPorPessoa(pendentes: readonly AcaoParaCobrar[], ficha: FichaOrga
   const pessoas = new Map<string, Pessoa>();
   const semContato: CobrancaResultado["semContato"] = [];
   const pessoaDe = (dest: Destinatario): Pessoa => {
-    let p = pessoas.get(dest.telefone);
-    if (!p) pessoas.set(dest.telefone, (p = { dest, proprias: [], daEquipe: [] }));
+    const chave = chaveDoTelefone(dest.telefone);
+    let p = pessoas.get(chave);
+    if (!p) pessoas.set(chave, (p = { dest, proprias: [], daEquipe: [] }));
     return p;
   };
   for (const item of pendentes) {
     const { responsavel, superior, responsavelFalaComIa } = resolverDestinatarios(item, ficha, usuarios);
     const cobraResponsavel = responsavelFalaComIa && responsavel !== null;
-    const avisaSuperior = (!cobraResponsavel || item.escalar) && superior !== null && superior.telefone !== responsavel?.telefone;
+    const avisaSuperior = (!cobraResponsavel || item.escalar) && superior !== null && !mesmoTelefone(superior.telefone, responsavel?.telefone);
     if (!cobraResponsavel && !avisaSuperior) {
       semContato.push({ planoId: item.plano.id, acaoId: item.acao.id, responsavel: item.acao.quem.nome });
       continue;
@@ -373,7 +391,7 @@ export async function executarCobrancaPlanos(deps: CobrancaDeps, input: Cobranca
       ...plano,
       acoes: plano.acoes.map((a) => ({ ...a, cobrancas: a.cobrancas.filter((c) => c.em !== desta) })),
     }));
-    return agruparPorPessoa(acoesParaCobrar(semEsta, hoje, { timeZone }), atual.ficha, usuarios).pessoas.get(p.dest.telefone);
+    return agruparPorPessoa(acoesParaCobrar(semEsta, hoje, { timeZone }), atual.ficha, usuarios).pessoas.get(chaveDoTelefone(p.dest.telefone));
   };
 
   for (const [indice, daLista] of daVez.entries()) {
@@ -393,13 +411,14 @@ export async function executarCobrancaPlanos(deps: CobrancaDeps, input: Cobranca
       ({ item, escalada }) => ({ planoId: item.plano.id, acaoId: item.acao.id, escalada }),
     );
     let registrada = false;
+    let grupo: GrupoWhatsappRecord | null = null;
     const registrar = async (situacao: ResultadoCobranca) => {
       if (input.simular) return;
       await registrarCobrancas(store, orgId, itens, { para: dest.nome, resultado: situacao }, autor, input.agora);
       registrada = true;
     };
     try {
-      const grupo = await grupoDaMensagem(dest.telefone, proprias, daEquipe);
+      grupo = await grupoDaMensagem(dest.telefone, proprias, daEquipe);
       const mensagem = {
         ...(grupo
           ? {
@@ -417,14 +436,28 @@ export async function executarCobrancaPlanos(deps: CobrancaDeps, input: Cobranca
       for (const i of itens) resultado.enviadas.push({ ...i, para: dest.nome, ...(grupo ? { grupo: grupo.nome } : {}) });
     } catch (error) {
       if (error instanceof EnvioNaoAutorizadoError) throw error;
+      // Pelo número do grupo, só esta pessoa fica sem (nunca vai para o privado: não foi o que se revisou).
+      // Pelo número da própria cobrança, ninguém receberia: para tudo.
+      const semNumero = error instanceof SessaoNaoAtendeError;
+      if (semNumero && !grupo) throw error;
+      const numeroDoGrupo = semNumero && grupo ? { grupo: grupo.nome, para: dest.nome } : null;
       const incerta = registrada && !certamenteNaoSaiu(error);
       // Se esta correção falhar, fica a cobrança já gravada: melhor não repetir do que repetir.
       await registrar(incerta ? "incerta" : "falhou").catch(() => undefined);
-      const erro = error instanceof Error ? error.message : String(error);
-      for (const { planoId, acaoId } of itens) resultado.falhas.push({ planoId, acaoId, erro, ...(incerta ? { incerta: true as const } : {}) });
+      const erro = numeroDoGrupo ? recusaDoNumeroDoGrupo(numeroDoGrupo.grupo) : error instanceof Error ? error.message : String(error);
+      for (const { planoId, acaoId } of itens) {
+        resultado.falhas.push({ planoId, acaoId, erro, ...(incerta ? { incerta: true as const } : {}), ...(numeroDoGrupo ? { numeroDoGrupo } : {}) });
+      }
     }
   }
   return resultado;
+}
+
+/** Uma linha por grupo com número que não atende a Organização, com quem ficou sem a mensagem. */
+export function avisosDeGrupo(r: CobrancaResultado): string[] {
+  const porGrupo = new Map<string, Set<string>>();
+  for (const { numeroDoGrupo: n } of r.falhas) if (n) porGrupo.set(n.grupo, (porGrupo.get(n.grupo) ?? new Set()).add(n.para));
+  return [...porGrupo].map(([grupo, pessoas]) => `Sem mensagem para ${[...pessoas].join(", ")}. ${recusaDoNumeroDoGrupo(grupo)}`);
 }
 
 /** Resumo legível para o resultado do agendamento. */
@@ -442,5 +475,5 @@ export function resumoCobranca(r: CobrancaResultado): string {
   const incertas = r.falhas.filter((f) => f.incerta).length;
   if (incertas > 0) partes.push(`${incertas} sem confirmação do WhatsApp (podem ter chegado; não se repetem hoje)`);
   if (r.falhas.length > incertas) partes.push(`${r.falhas.length - incertas} falha(s) de envio`);
-  return `${partes.join("; ")}.`;
+  return [`${partes.join("; ")}.`, ...avisosDeGrupo(r)].join(" ");
 }

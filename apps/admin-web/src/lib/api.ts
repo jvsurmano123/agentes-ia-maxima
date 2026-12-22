@@ -125,6 +125,7 @@ import type {
   CreatePapelRequest,
   CreateSessaoWahaRequest,
   CreateUsuarioRequest,
+  ExecutarAgendamentoRequest,
   ExecutarAgendamentoResponse,
   McpOAuthStartRequest,
   McpOAuthStartResponse,
@@ -320,6 +321,23 @@ function previewResult<T>(data: T, fallbackReason?: string): ApiResult<T> {
 
 function liveResult<T>(data: T): ApiResult<T> {
   return { data, source: "live" };
+}
+
+/** 403: o servidor respondeu que o operador não pode ler. Lista vazia com o motivo, nunca demonstração. */
+function semAcessoResult<T>(res: Extract<RawResult, { ok: false }>): ApiResult<T[]> | null {
+  if (res.status !== 403) return null;
+  const mensagem = isRecord(res.body) && typeof res.body.mensagem === "string" ? res.body.mensagem : "Seu Nível de Permissão não alcança esta Organização.";
+  return { data: [], source: "live", fallbackReason: mensagem };
+}
+
+/** Motivo do 403 de uma leitura (`null` quando o operador pode ler): sem acesso não é o mesmo que lista vazia. */
+export function motivoSemAcesso(res: ApiResult<unknown>): string | null {
+  return res.source === "live" ? (res.fallbackReason ?? null) : null;
+}
+
+/** Quantas Telas Vermelhas estão abertas; `null` quando o operador não pode lê-las. */
+export function contarTelasAbertas(res: ApiResult<TelaVermelha[]>): number | null {
+  return motivoSemAcesso(res) ? null : res.data.filter((tela) => tela.status === "aberta").length;
 }
 
 /** Camada do Studio na query (`?escopo=modelo_fazenda`); a própria Organização é o padrão (ADR-0012). */
@@ -1649,7 +1667,7 @@ export class AdminApiClient {
 
   async listTelasVermelhas(orgId: string): Promise<ApiResult<TelaVermelha[]>> {
     const res = await this.rawRequest(`${this.orgPath(orgId)}/telas-vermelhas`);
-    if (!res.ok) return previewResult(getPreviewTelasVermelhas(orgId), res.reason);
+    if (!res.ok) return semAcessoResult<TelaVermelha>(res) ?? previewResult(getPreviewTelasVermelhas(orgId), res.reason);
     const lista = extrairArray<unknown>(res.data, ["telasVermelhas", "telas", "items"]);
     if (!lista) {
       return previewResult(getPreviewTelasVermelhas(orgId), "Resposta sem Telas Vermelhas");
@@ -1953,7 +1971,7 @@ export class AdminApiClient {
 
   async listPersonas(orgId: string): Promise<ApiResult<PlaygroundPersona[]>> {
     const res = await this.rawRequest(`${this.orgPath(orgId)}/personas`);
-    if (!res.ok) return previewResult(getPreviewPersonas(orgId), res.reason);
+    if (!res.ok) return semAcessoResult<PlaygroundPersona>(res) ?? previewResult(getPreviewPersonas(orgId), res.reason);
     const lista = extrairArray<unknown>(res.data, ["personas", "usuarios", "items"]);
     if (!lista) return previewResult(getPreviewPersonas(orgId), "Resposta sem personas");
     const personas = lista
@@ -2555,7 +2573,8 @@ export class AdminApiClient {
     agendamento: AgendamentoResponse,
   ): Promise<StudioResult<ExecutarAgendamentoResponse>> {
     const agoraIso = this.now().toISOString();
-    return this.rodarRotina(orgId, agendamento.id, "executar", (data) => normalizarExecucao(data, agendamento, agoraIso));
+    const pedido: ExecutarAgendamentoRequest = { versao: agendamento.versao };
+    return this.rodarRotina(orgId, agendamento.id, "executar", (data) => normalizarExecucao(data, agendamento, agoraIso), pedido);
   }
 
   private rodarRotina<T>(
@@ -2563,9 +2582,10 @@ export class AdminApiClient {
     agendamentoId: string,
     acao: "previa" | "simular" | "executar",
     parse: (data: unknown) => T | null,
+    pedido?: ExecutarAgendamentoRequest,
   ): Promise<StudioResult<T>> {
     const path = `${this.orgPath(orgId)}/agendamentos/${encodeURIComponent(agendamentoId)}/${acao}`;
-    return this.escrita(path, "POST", undefined, parse, this.timeoutRotinaMs);
+    return this.escrita(path, "POST", pedido, parse, this.timeoutRotinaMs);
   }
 
   // Auditoria ----------------------------------------------------------------------

@@ -1,7 +1,8 @@
 /**
  * Admin do Número da Máxima e dos Grupos de Área (ADR-0015).
  *
- * Leitura: qualquer operador do Admin. Escrita, por `requireNivel` (ADR-0023): o Nível 4 da Máxima
+ * Leitura: grupos e participantes pedem Nível 2 na Organização; o número e as Áreas, qualquer
+ * operador do Admin. Escrita, por `requireNivel` (ADR-0023): o Nível 4 da Máxima
  * faz tudo; o CLC configura os grupos, os membros e o kit das Organizações da Carteira dele com
  * Nível 2 e tira grupo ou pessoa com Nível 4 (os grupos da Máxima ficam com o Nível 4). Falhas do provedor de WhatsApp respondem 502 com a mensagem.
  */
@@ -20,9 +21,9 @@ import {
   type PermissoesWhatsapp,
 } from "@maxima/shared-types";
 import type { z } from "zod";
-import { redactSecrets } from "../env.js";
+import { textoDoErro } from "../env.js";
 import type { MaximaRuntime } from "../runtime.js";
-import { exigirNivel, requireNivel } from "./require-nivel.js";
+import { cuidaDoNumero, exigirNivel, leituraPermitida, requireLeitura, requireNivel } from "./require-nivel.js";
 import {
   areasDaOrganizacao,
   atualizarGrupo,
@@ -176,7 +177,10 @@ export function registerWhatsappRoutes(admin: Hono, runtime: MaximaRuntime, body
   // -------------------------------------------------------------------------
   admin.get("/whatsapp/visao-geral", async (c) => {
     const op = await operadorDe(c);
-    const visao = await visaoGeral(deps, op.permissoes);
+    const visao = await visaoGeral(deps, op.permissoes, {
+      podeLer: await leituraPermitida(c, nivelDeps),
+      gravarSessao: op.permissoes.gerenciarNumero,
+    });
     for (const kit of visao.kitsEmAndamento) {
       // Só anda o kit que este operador poderia criar.
       const podeCriar = op.permissoes.todasOrganizacoes || op.permissoes.organizacoes.includes(kit.organizationId);
@@ -185,7 +189,7 @@ export function registerWhatsappRoutes(admin: Hono, runtime: MaximaRuntime, body
     return c.json(visao);
   });
 
-  admin.get("/whatsapp/numero", async (c) => c.json((await numeroAtual(deps, { sincronizar: true })).numero));
+  admin.get("/whatsapp/numero", async (c) => c.json((await numeroAtual(deps, { gravar: await cuidaDoNumero(c, nivelDeps) })).numero));
 
   admin.put(
     "/whatsapp/numero/perfil",
@@ -226,7 +230,7 @@ export function registerWhatsappRoutes(admin: Hono, runtime: MaximaRuntime, body
             lastError: null,
           })) ?? sessao;
       } catch (error) {
-        const detalhe = redactSecrets(error instanceof Error ? error.message : String(error)).slice(0, 480);
+        const detalhe = textoDoErro(error).slice(0, 480);
         sessao =
           (await store
             .atualizarStatusSessaoWaha(sessao.sessionName, "FAILED", now(), { driver: driverKind, lastError: detalhe })
@@ -263,7 +267,7 @@ export function registerWhatsappRoutes(admin: Hono, runtime: MaximaRuntime, body
     }),
   );
 
-  admin.get("/organizacoes/:orgId/whatsapp/grupos", async (c) =>
+  admin.get("/organizacoes/:orgId/whatsapp/grupos", requireLeitura(nivelDeps, "Listar grupos"), async (c) =>
     c.json({ grupos: await gruposDaOrganizacao(deps, c.req.param("orgId")) }),
   );
 
@@ -273,7 +277,7 @@ export function registerWhatsappRoutes(admin: Hono, runtime: MaximaRuntime, body
     return c.json({ areas: await areasDaOrganizacao(deps, orgId) });
   });
 
-  admin.get("/organizacoes/:orgId/whatsapp/grupos/:grupoId", async (c) =>
+  admin.get("/organizacoes/:orgId/whatsapp/grupos/:grupoId", requireLeitura(nivelDeps, "Ver grupo"), async (c) =>
     c.json(await detalheDoGrupo(deps, c.req.param("orgId"), c.req.param("grupoId"))),
   );
 
@@ -352,10 +356,10 @@ export function registerWhatsappRoutes(admin: Hono, runtime: MaximaRuntime, body
   // -------------------------------------------------------------------------
   // Pessoa desativada: sair dos grupos
   // -------------------------------------------------------------------------
-  admin.get("/organizacoes/:orgId/usuarios/:usuarioId/grupos-whatsapp", async (c) => {
+  admin.get("/organizacoes/:orgId/usuarios/:usuarioId/grupos-whatsapp", requireLeitura(nivelDeps, "Ver grupos da pessoa"), async (c) => {
     const usuario = await store.getUsuario(c.req.param("orgId"), c.req.param("usuarioId"));
     if (!usuario) throw new GovernanceError("NAO_ENCONTRADO", "Usuário não encontrado nesta Organização.");
-    return c.json({ grupos: await gruposDaPessoa(deps, usuario) });
+    return c.json({ grupos: await gruposDaPessoa(deps, usuario, await leituraPermitida(c, nivelDeps)) });
   });
 
   admin.post("/organizacoes/:orgId/usuarios/:usuarioId/remover-dos-grupos", nivelNoGrupo(4, ACAO_REMOVER_DOS_GRUPOS), async (c) => {

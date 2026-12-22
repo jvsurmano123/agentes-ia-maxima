@@ -7,6 +7,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { InMemoryChannelDriver, InMemoryMessageQueue } from "@maxima/channel-whatsapp";
 import { InMemoryGovernanceStore, type SessaoWahaStatus } from "@maxima/governance-db";
+import { mascararContato } from "@maxima/shared-types";
 import type {
   AreaGrupo,
   AtualizarMembrosResultado,
@@ -332,7 +333,7 @@ describe("Admin do WhatsApp — visão geral e configuração", () => {
 
     const audit = await h.store.listAuditLogs(h.fx.agua, { eventType: "whatsapp.grupo_configurado" });
     expect(audit).toHaveLength(1);
-    expect(audit[0]!.payload).toMatchObject({ wahaGroupId: GRUPO_PEC, areas: [area1!.id], nivelNaoCadastrado: 1, por: "Renan (CLC)" });
+    expect(audit[0]!.payload).toMatchObject({ wahaGroupId: mascararContato(GRUPO_PEC), areas: [area1!.id], nivelNaoCadastrado: 1, por: "Renan (CLC)" });
 
     // Mudar a configuração não repete a apresentação.
     const edit = await configurar(h, GRUPO_PEC, { organizationId: h.fx.agua, areas: [area1!.id, area2!.id], unidadeId: h.fx.retiro }, LOGIN.renan);
@@ -499,6 +500,35 @@ describe("Admin do WhatsApp — membros, convite e saída dos grupos", () => {
     const s = await call<{ error: string }>(h, "POST", orgPath(h.fx.agua, `/whatsapp/grupos/${sumido.id}/sincronizar`));
     expect(s.status).toBe(502);
     expect(s.body.error).toBe("GATEWAY_WHATSAPP_ERRO");
+  });
+
+  it("o número do grupo precisa atender a Organização: ações pelo WhatsApp são recusadas e o cadastro continua editável", async () => {
+    const h = await criarHarness();
+    const pec = await configurar(h, GRUPO_PEC, { organizationId: h.fx.agua, todasAreas: true, apresentar: false });
+    await h.store.registrarSessaoWaha(h.fx.luzia, { sessionName: "numero-vizinho", riskProfile: "farm" });
+    await h.store.updateGrupoWhatsapp(h.fx.agua, pec.body.id, { sessionId: "numero-vizinho" });
+    const [antes, leitura] = [h.driver.getGroupOperations().length, vi.spyOn(h.driver, "getGroupParticipants")];
+    const caminho = orgPath(h.fx.agua, `/whatsapp/grupos/${pec.body.id}`);
+    for (const [metodo, rota, corpo] of [
+      ["POST", "/sincronizar", undefined],
+      ["GET", "/convite", undefined],
+      ["POST", "/membros", { adicionar: [TEL.novo] }],
+    ] as const) {
+      const r = await call<{ mensagem: string }>(h, metodo, `${caminho}${rota}`, corpo);
+      expect(r.status, rota).toBe(409);
+      expect(r.body.mensagem, rota).toContain("não atende esta Organização");
+      expect(JSON.stringify(r.body), rota).not.toMatch(/numero-vizinho|Santa Luzia/);
+    }
+    const saida = await call<RemoverDosGruposResultado>(h, "POST", orgPath(h.fx.agua, `/usuarios/${h.fx.users.vitor}/remover-dos-grupos`), {
+      grupos: [{ organizationId: h.fx.agua, grupoId: pec.body.id }],
+    });
+    expect(saida.body).toMatchObject({ removidos: [], falhas: [{ grupoId: pec.body.id, erro: expect.stringContaining("não atende esta Organização") }] });
+    expect(h.driver.getGroupOperations()).toHaveLength(antes);
+    expect(leitura).not.toHaveBeenCalled();
+
+    expect((await call(h, "GET", caminho)).status).toBe(200);
+    expect((await call(h, "PATCH", caminho, { ativo: false })).status).toBe(200);
+    expect((await call(h, "DELETE", caminho)).status).toBe(200);
   });
 
   it("pessoa desativada: lista os grupos dela e remove onde o número é administrador", async () => {

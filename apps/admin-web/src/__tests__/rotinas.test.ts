@@ -120,6 +120,13 @@ describe("Rotinas — destino da mensagem (ADR-0015)", () => {
     expect(formDeAgendamento(agendamento({ payload: { destino: { tipo: "outro" } } })).destino).toEqual({ tipo: "grupo_da_area" });
   });
 
+  it("destino nulo é lido como ausente", () => {
+    expect(formDeAgendamento(agendamento({ payload: { destino: null } })).destino).toEqual({ tipo: "grupo_da_area" });
+    const comEndereco = { destino: null, sessionId: "agua-chapada", chatId: "123@g.us" };
+    expect(formDeAgendamento(agendamento({ payload: comEndereco })).destino).toEqual({ tipo: "legado", sessionId: "agua-chapada", chatId: "123@g.us" });
+    expect(resumoDestino({ destino: null })).toBe(resumoDestino({}));
+  });
+
   it("o formato antigo { sessionId, chatId } é preservado ao editar", () => {
     const original = agendamento({ payload: { foco: "estoque", sessionId: "agua-chapada", chatId: "123@g.us" } });
     const form = formDeAgendamento(original);

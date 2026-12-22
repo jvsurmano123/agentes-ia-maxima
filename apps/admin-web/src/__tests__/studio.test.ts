@@ -11,7 +11,7 @@ import {
   type EffectiveAgent,
   type StudioModelosResponse,
 } from "@maxima/shared-types";
-import { createApiClient, mapearErroApi, normalizarSimulacao } from "../lib/api";
+import { contarTelasAbertas, createApiClient, mapearErroApi, motivoSemAcesso, normalizarSimulacao } from "../lib/api";
 import { FERRAMENTAS_DETERMINISTICAS, FERRAMENTA_DETERMINISTICA_IDS } from "../lib/deterministic-tools";
 import {
   CENARIOS_RAPIDOS,
@@ -413,6 +413,24 @@ describe("api client — Studio: POPs, personas, Playground e Telas Vermelhas", 
       expect(fallback.error.offline).toBe(true);
       expect(fallback.error.code).toBe("OFFLINE");
     }
+  });
+
+  it("403 em personas e Telas Vermelhas: lista vazia com o motivo do servidor, nunca demonstração", async () => {
+    const mensagem = "Listar personas exige Nível de Permissão 2 (o operador tem Nível 0).";
+    const { client } = cliente(() => json({ error: "NIVEL_INSUFICIENTE", mensagem }, 403));
+    const esperado = { data: [], source: "live", fallbackReason: mensagem };
+    expect(await client.listPersonas(ORG)).toEqual(esperado);
+    expect(await client.listTelasVermelhas(ORG)).toEqual(esperado);
+  });
+
+  it("contador de Telas Vermelhas: sem acesso não vira zero", async () => {
+    const mensagem = "Listar Telas Vermelhas exige Nível de Permissão 2 (o operador tem Nível 1).";
+    const negado = await cliente(() => json({ error: "NIVEL_INSUFICIENTE", mensagem }, 403)).client.listTelasVermelhas(ORG);
+    expect(contarTelasAbertas(negado)).toBeNull();
+    expect(motivoSemAcesso(negado)).toBe(mensagem);
+    const vazio = await cliente(() => json({ telas: [] })).client.listTelasVermelhas(ORG);
+    expect(contarTelasAbertas(vazio)).toBe(0);
+    expect(motivoSemAcesso(vazio)).toBeNull();
   });
 
   it("POST /decidir envia o corpo simplificado e expõe NIVEL_INSUFICIENTE", async () => {
