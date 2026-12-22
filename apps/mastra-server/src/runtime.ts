@@ -739,7 +739,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     now,
     modoEnvio: (organizationId) => modoAutomatico(organizationId, null),
     send: async (m) => {
-      await channel.sendMessage({ sessionId: m.sessionId, chatId: m.chatId, text: m.text, correlationId: m.correlationId });
+      await channel.sendNow({ sessionId: m.sessionId, chatId: m.chatId, text: m.text, correlationId: m.correlationId }, { espacar: isRealGateway });
     },
   });
 

@@ -488,7 +488,7 @@ describe("Equipes por tipo de Organização + Modelo Fazenda (ADR-0012)", () => 
       const ag = await h.store.createAgendamento(h.fx.agua, { agentId: "fazenda-questionador", cronExpr: "0 6 * * *", timezone: "America/Sao_Paulo" });
       await call(h, "DELETE", orgPath(h.fx.agua, "/agentes/fazenda-questionador"));
       const ctx = (await h.runtime.cron.buildCronContext(ag, new Date()))!;
-      await expect(h.runtime.runScheduledJob({ agendamento: ag, requestContext: ctx, firedAt: new Date(), origem: "manual" })).rejects.toMatchObject({
+      await expect(h.runtime.runScheduledJob({ agendamento: ag, requestContext: ctx, firedAt: new Date(), origem: "manual", modo: "real", autorizarEnvio: async () => true })).rejects.toMatchObject({
         code: "NAO_ENCONTRADO",
       });
     });

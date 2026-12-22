@@ -44,7 +44,7 @@ describe("follow-up respeita a trava na hora de disparar (C4)", () => {
     const send = vi.fn(async () => {});
     const modoEnvio = vi.fn(() => modo);
     const chatId = "5562999990000@c.us";
-    const run = await createFollowUpWorkflow({ store, send, modoEnvio }).createRun();
+    const run = await createFollowUpWorkflow({ store, send, modoEnvio, now: () => new Date("2099-12-17T12:00:00Z") }).createRun();
     const res = await run.start({
       inputData: { correlationId: "fu-212", organizationId: org.id, agentId: "fazenda-compras-cotacoes", sessionId: "maxima-fazendas", chatId, mensagem: "Lembrete.", followUpAt: new Date(Date.now() + 20).toISOString() },
     });
@@ -53,6 +53,19 @@ describe("follow-up respeita a trava na hora de disparar (C4)", () => {
     expect(res.status === "success" && res.result.enviado).toBe(enviado);
     expect(send).toHaveBeenCalledTimes(enviado ? 1 : 0);
     const bloqueio = await store.listAuditLogs(org.id, { eventType: "follow_up.bloqueado" });
-    expect(bloqueio.map((l) => l.payload)).toEqual(enviado ? [] : [{ chatId, modo }]);
+    expect(bloqueio.map((l) => l.payload)).toEqual(enviado ? [] : [{ chatId: "***0000", modo }]);
   });
+});
+
+it("follow-up liberado não sai fora das 7h às 19h da Organização", async () => {
+  const store = new InMemoryGovernanceStore({ vaultKey: randomBytes(32).toString("hex") });
+  const org = await store.createOrganizacao({ slug: "org-264", nome: "Org 264", tipo: "cliente" });
+  const send = vi.fn(async () => {});
+  // 19h00 em São Paulo.
+  const run = await createFollowUpWorkflow({ store, send, modoEnvio: () => "real", now: () => new Date("2099-12-17T22:00:00Z") }).createRun();
+  await run.start({
+    inputData: { correlationId: "fu-264", organizationId: org.id, agentId: "fazenda-compras-cotacoes", sessionId: "maxima-fazendas", chatId: "5562999990000@c.us", mensagem: "Lembrete.", followUpAt: new Date(Date.now() + 20).toISOString() },
+  });
+  expect(send).not.toHaveBeenCalled();
+  expect(await store.listAuditLogs(org.id, { eventType: "follow_up.bloqueado" })).toMatchObject([{ payload: { modo: "real", foraDaFaixa: true } }]);
 });

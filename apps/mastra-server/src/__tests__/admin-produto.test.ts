@@ -83,6 +83,9 @@ const fakeLookup: LookupLike = async (host) => {
   return [{ address: "93.184.216.34", family: 4 }];
 };
 
+/** Rotina sai direto pelo provedor, sem fila (ADR-0024): conta o que chegou nele. */
+const enviadasPeloProvedor = (h: Harness) => (h.runtime.driver as InMemoryChannelDriver).getSentMessages();
+
 async function createHarness(opts: HarnessOptions = {}): Promise<Harness> {
   const store = opts.store ?? new InMemoryGovernanceStore({ vaultKey: randomBytes(32).toString("hex") });
   const config = createTestConfig({ cronTickMs: 0, ...(opts.config ?? {}) });
@@ -377,26 +380,26 @@ describe("API de Administração completa", () => {
     expect((await call(h, "POST", org(h.orgs.agua, "/agendamentos"), { agentId: "fazenda-campo-rotina", cronExpr: "0 7 * *" })).status).toBe(400);
     expect((await call(h, "POST", org(h.orgs.agua, "/agendamentos"), { agentId: "fazenda-campo-rotina", cronExpr: "0 7 * * *", timezone: "Marte/Olympus" })).status).toBe(400);
 
-    const criado = await call(h, "POST", org(h.orgs.agua, "/agendamentos"), { agentId: "fazenda-campo-rotina", cronExpr: "30 6 * * 1-5", payload: { prompt: "Rotina das 6h30." } });
+    const criado = await call(h, "POST", org(h.orgs.agua, "/agendamentos"), { agentId: "fazenda-campo-rotina", cronExpr: "30 7 * * 1-5", payload: { prompt: "Rotina das 7h30." } });
     expect(criado.status).toBe(201);
     const ag = AgendamentoResponseSchema.parse(criado.body);
     expect(ag).toMatchObject({ timezone: "America/Sao_Paulo", ativo: true, ultimaExecucaoEm: null });
 
-    // SAA-212: a rotina nasce bloqueada e o cron não a dispara às 06:30 de Brasília (09:30Z).
+    // SAA-212: a rotina nasce bloqueada e o cron não a dispara às 07:30 de Brasília (10:30Z).
     expect(ag.modoEnvio).toBe("bloqueada");
-    expect(await h.runtime.cron.tick(new Date("2026-12-16T09:30:00Z"))).toEqual([]);
+    expect(await h.runtime.cron.tick(new Date("2099-12-16T10:30:00Z"))).toEqual([]);
 
     const upd = await call(h, "PUT", org(h.orgs.agua, `/agendamentos/${ag.id}`), { ativo: false, cronExpr: "0 9 * * *", modoEnvio: "real" });
     // SAA-226: a edição comum ignora `modoEnvio`; só a rota própria, de Nível 4, muda o modo.
     expect(AgendamentoResponseSchema.parse(upd.body)).toMatchObject({ ativo: false, cronExpr: "0 9 * * *", modoEnvio: "bloqueada" });
-    expect(await h.runtime.cron.tick(new Date("2026-12-16T12:00:00Z"))).toEqual([]);
+    expect(await h.runtime.cron.tick(new Date("2099-12-16T12:00:00Z"))).toEqual([]);
     expect((await call(h, "PUT", org(h.orgs.agua, `/agendamentos/${ag.id}`), { agentId: "nao-existe" })).status).toBe(400);
 
     // C3: "Executar agora" na rotina bloqueada, sem MAXIMA_ROTINAS_MODO, envia uma vez.
-    const enviadas = h.queue.getOutboundJobs().length;
+    const enviadas = enviadasPeloProvedor(h).length;
     const exec = await call(h, "POST", org(h.orgs.agua, `/agendamentos/${ag.id}/executar`));
     expect(exec.status).toBe(200);
-    expect(h.queue.getOutboundJobs().length - enviadas).toBe(1);
+    expect(enviadasPeloProvedor(h).length - enviadas).toBe(1);
     const out = ExecutarAgendamentoResponseSchema.parse(exec.body);
     expect(out.ok).toBe(true);
     expect(out.texto).toContain("Rotina de campo pronta");
@@ -533,11 +536,12 @@ describe("Trava geral das rotinas (SAA-212)", () => {
       const h = await createHarness({ config: rotinasModo ? { rotinasModo } : {} });
       try {
         expect(h.config.rotinasModo).toBe(rotinasModo ?? "desligado");
-        for (const [orgId, cronExpr] of [[h.orgs.agua, "* * * * *"], [h.orgs.agua, "30 6 * * *"], [h.orgs.luzia, "* * * * *"]] as const) {
+        for (const [orgId, cronExpr] of [[h.orgs.agua, "* * * * *"], [h.orgs.agua, "30 7 * * *"], [h.orgs.luzia, "* * * * *"]] as const) {
           await h.store.createAgendamento(orgId, { agentId: "fazenda-campo-rotina", cronExpr });
         }
-        expect(await h.runtime.cron.tick(new Date("2026-12-16T09:30:00Z"))).toEqual([]);
+        expect(await h.runtime.cron.tick(new Date("2099-12-16T10:30:00Z"))).toEqual([]);
         expect(h.queue.getOutboundJobs()).toEqual([]);
+        expect(enviadasPeloProvedor(h)).toEqual([]);
         for (const orgId of [h.orgs.agua, h.orgs.luzia]) {
           const rotinas = await h.store.listAgendamentos(orgId, { somenteAtivos: true });
           expect(rotinas.map((a) => [a.modoEnvio, a.ultimaExecucaoEm])).toEqual(rotinas.map(() => ["bloqueada", null]));
@@ -546,9 +550,10 @@ describe("Trava geral das rotinas (SAA-212)", () => {
         // Defesa em profundidade: o runtime recusa a execução automática mesmo fora do dispatcher.
         const [ag] = await h.store.listAgendamentos(h.orgs.luzia, { somenteAtivos: true });
         const requestContext = (await h.runtime.cron.buildCronContext(ag!, new Date()))!;
-        const job = { agendamento: ag!, requestContext, firedAt: new Date(), origem: "automatica" as const };
+        const job = { agendamento: ag!, requestContext, firedAt: new Date(), origem: "automatica" as const, modo: "real" as const };
         await expect(h.runtime.runScheduledJob(job)).rejects.toThrow("trava geral das rotinas");
         expect(h.queue.getOutboundJobs()).toEqual([]);
+        expect(enviadasPeloProvedor(h)).toEqual([]);
       } finally {
         await h.runtime.stop();
       }
@@ -774,16 +779,18 @@ describe("SAA-226 · modo de envio da rotina só com Nível 4", () => {
         const { agendamentos } = (await call(h, "GET", org(h.orgs.agua, "/agendamentos"), undefined, N4)).body as { agendamentos: Array<{ id: string; modoEnvio: string }> };
         return agendamentos.find((a) => a.id === ag.id)?.modoEnvio;
       };
+      const { agendamentos } = (await call(h, "GET", org(h.orgs.agua, "/agendamentos"), undefined, N4)).body as { agendamentos: Array<{ id: string; versao: string }> };
+      const versao = agendamentos.find((a) => a.id === ag.id)!.versao;
 
-      expect(await mudar(h.orgs.agua, N3, { modoEnvio: "simulacao" })).toBe(403);
-      expect(await mudar(h.orgs.luzia, N4, { modoEnvio: "simulacao" })).toBe(404);
-      for (const invalido of [{ modoEnvio: "ligado" }, {}, { modoEnvio: "real", ativo: true }]) expect(await mudar(h.orgs.agua, N4, invalido)).toBe(400);
+      expect(await mudar(h.orgs.agua, N3, { modoEnvio: "simulacao", versao })).toBe(403);
+      expect(await mudar(h.orgs.luzia, N4, { modoEnvio: "simulacao", versao })).toBe(404);
+      for (const invalido of [{ modoEnvio: "ligado", versao }, {}, { modoEnvio: "real", versao, ativo: true }, { modoEnvio: "real" }]) expect(await mudar(h.orgs.agua, N4, invalido)).toBe(400);
       // Carteira Nível 4 só nesta fazenda não vale pelo caminho de outra.
       await h.store.updateCarteira(h.orgs.maxima, carteira.id, 4);
-      expect(await mudar(h.orgs.luzia, N3, { modoEnvio: "simulacao" })).toBe(403);
+      expect(await mudar(h.orgs.luzia, N3, { modoEnvio: "simulacao", versao })).toBe(403);
       expect(await modoNoGet()).toBe("bloqueada");
 
-      expect(await mudar(h.orgs.agua, N4, { modoEnvio: "simulacao" })).toBe(200);
+      expect(await mudar(h.orgs.agua, N4, { modoEnvio: "simulacao", versao })).toBe(200);
       expect(await modoNoGet()).toBe("simulacao");
       expect(await h.store.listAuditLogs(h.orgs.agua, { eventType: "agendamento.modo_alterado" })).toMatchObject([
         { userId: marcelo.id, payload: { agendamentoId: ag.id, autor: marcelo.id, anterior: "bloqueada", novo: "simulacao" } },
@@ -830,10 +837,10 @@ describe("SAA-237 · criar, editar, apagar e executar rotina só com Nível 4 na
     it.each([0, 1, 2, 3] as const)("Nível %i recebe 403 e nada é gravado ou executado", async (nivel) => {
       await nivelNaFazenda(nivel);
       const antes = await h.store.listAgendamentos(h.orgs.agua);
-      const enviadas = h.queue.getOutboundJobs().length;
+      const enviadas = enviadasPeloProvedor(h).length;
       expect(await chamar(h.orgs.agua, metodo, sufixo, payload)).toMatchObject({ status: 403, body: { error: "NIVEL_INSUFICIENTE" } });
       expect(await h.store.listAgendamentos(h.orgs.agua)).toEqual(antes);
-      expect(h.queue.getOutboundJobs()).toHaveLength(enviadas);
+      expect(enviadasPeloProvedor(h)).toHaveLength(enviadas);
     });
 
     it("Nível 4 passa", async () => {

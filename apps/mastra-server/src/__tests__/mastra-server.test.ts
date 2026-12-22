@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { InMemoryChannelDriver, InMemoryMessageQueue } from "@maxima/channel-whatsapp";
 import { ALL_DETERMINISTIC_TOOLS } from "@maxima/deterministic-tools";
 import { GovernanceError, InMemoryGovernanceStore } from "@maxima/governance-db";
-import { CANONICAL_AGENT_IDS, DIRECTOR_TO_SUBORDINATES, type InboundChannelMessage, type NivelPermissao } from "@maxima/shared-types";
+import { CANONICAL_AGENT_IDS, DIRECTOR_TO_SUBORDINATES, mascararContato, type InboundChannelMessage, type NivelPermissao } from "@maxima/shared-types";
 import { ToolRegistry } from "@maxima/tool-registry";
 import { createApp } from "../app.js";
 import { createTestConfig } from "../config.js";
@@ -723,8 +723,8 @@ describe("@maxima/mastra-server", () => {
         nome: "Máxima · Financeiro",
         sessionId: "maxima-interno",
       });
-      await criarRotinaReal(h, h.fx.boaVista, { agentId: "fazenda-recria-suplementacao", cronExpr: "0 6 * * *", timezone: "America/Sao_Paulo" });
-      await criarRotinaReal(h, h.fx.maxima, { agentId: "max-caixa-orcamento", cronExpr: "0 6 * * 1-5", timezone: "America/Sao_Paulo" });
+      await criarRotinaReal(h, h.fx.boaVista, { agentId: "fazenda-recria-suplementacao", cronExpr: "0 7 * * *", timezone: "America/Sao_Paulo" });
+      await criarRotinaReal(h, h.fx.maxima, { agentId: "max-caixa-orcamento", cronExpr: "0 7 * * 1-5", timezone: "America/Sao_Paulo" });
       const seen: Array<{ org: string; ctxOrg: string; target: string | null; carteira: number; user: string }> = [];
       // Trava aberta só neste dispatcher: o teste cobre o roteamento, que é o mesmo do "Executar agora".
       const dispatcher = new CronDispatcher({
@@ -742,8 +742,8 @@ describe("@maxima/mastra-server", () => {
           return h.runtime.runScheduledJob({ ...job, origem: "manual" });
         },
       });
-      // 2026-12-17 (quinta) 06:00 em São Paulo = 09:00Z.
-      const results = await dispatcher.tick(new Date("2026-12-17T09:00:00Z"));
+      // 2099-12-17 (quinta) 07:00 em São Paulo = 10:00Z, sempre depois da liberação.
+      const results = await dispatcher.tick(new Date("2099-12-17T10:00:00Z"));
       expect(results.map((r) => r.ok)).toEqual([true, true]);
       expect(seen).toHaveLength(2);
       for (const s of seen) {
@@ -760,7 +760,7 @@ describe("@maxima/mastra-server", () => {
       expect(chatsMaxima).not.toContain("120363000000000090@g.us");
       expect(h.driver.getSentMessages("maxima-fazendas").map((m) => m.chatId)).toContain(GRUPO_BOA_VISTA);
       // Mesmo minuto: não duplica.
-      expect(await dispatcher.tick(new Date("2026-12-17T09:00:30Z"))).toEqual([]);
+      expect(await dispatcher.tick(new Date("2099-12-17T10:00:30Z"))).toEqual([]);
       expect(cronMatches(parseCron("*/15 8-18 * * 1-5"), new Date("2026-12-19T12:15:00Z"), "America/Sao_Paulo")).toBe(false);
     });
 
@@ -772,9 +772,9 @@ describe("@maxima/mastra-server", () => {
         execute: (job) => h.runtime.runScheduledJob({ ...job, origem: "manual" }),
       });
       // A Máxima não tem Grupo de Área: a rotina falha antes de chamar o modelo.
-      await criarRotinaReal(h, h.fx.maxima, { agentId: "max-caixa-orcamento", cronExpr: "0 6 * * *", timezone: "America/Sao_Paulo" });
+      await criarRotinaReal(h, h.fx.maxima, { agentId: "max-caixa-orcamento", cronExpr: "0 7 * * *", timezone: "America/Sao_Paulo" });
       const antes = h.executorCalls.length;
-      const [falha] = await dispatcher.tick(new Date("2026-12-17T09:00:00Z"));
+      const [falha] = await dispatcher.tick(new Date("2099-12-17T10:00:00Z"));
       expect(falha?.ok).toBe(false);
       expect(falha?.erro).toContain("Nenhum Grupo de Área atende a área");
       expect(falha?.erro).toContain("A rotina não foi executada.");
@@ -784,11 +784,11 @@ describe("@maxima/mastra-server", () => {
       await h.store.registrarSessaoWaha(h.fx.maxima, { sessionName: "maxima-interno", riskProfile: "internal" });
       await criarRotinaReal(h, h.fx.maxima, {
         agentId: "max-caixa-orcamento",
-        cronExpr: "0 7 * * *",
+        cronExpr: "0 8 * * *",
         timezone: "America/Sao_Paulo",
         payload: { destino: { tipo: "privado", usuarioId: h.fx.users.bruno } },
       });
-      const [privado] = await dispatcher.tick(new Date("2026-12-17T10:00:00Z"));
+      const [privado] = await dispatcher.tick(new Date("2099-12-17T11:00:00Z"));
       expect(privado?.ok).toBe(true);
       expect(h.driver.getSentMessages("maxima-interno").map((m) => m.chatId)).toContain(`${PHONES.bruno}@c.us`);
 
@@ -802,11 +802,11 @@ describe("@maxima/mastra-server", () => {
       });
       await criarRotinaReal(h, h.fx.boaVista, {
         agentId: "fazenda-recria-suplementacao",
-        cronExpr: "0 8 * * *",
+        cronExpr: "0 9 * * *",
         timezone: "America/Sao_Paulo",
         payload: { destino: { tipo: "grupo", grupoId: pausado.id } },
       });
-      const [grupoPausado] = await dispatcher.tick(new Date("2026-12-17T11:00:00Z"));
+      const [grupoPausado] = await dispatcher.tick(new Date("2099-12-17T12:00:00Z"));
       expect(grupoPausado?.ok).toBe(false);
       expect(grupoPausado?.erro).toContain("O grupo escolhido como destino não existe, está pausado ou não foi configurado.");
     });
@@ -828,7 +828,7 @@ describe("@maxima/mastra-server", () => {
       await h.queue.flush();
       expect(h.driver.getSentMessages("maxima-fazendas").map((m) => m.text)).not.toContain("Lembrete: a cotação de sal vence hoje.");
       const bloqueio = await h.store.listAuditLogs(h.fx.boaVista, { eventType: "follow_up.bloqueado" });
-      expect(bloqueio.map((l) => l.payload)).toEqual([{ chatId: `${PHONES.carlos}@c.us`, modo: "desligado" }]);
+      expect(bloqueio.map((l) => l.payload)).toMatchObject([{ chatId: mascararContato(`${PHONES.carlos}@c.us`), modo: "desligado" }]);
     });
   });
 

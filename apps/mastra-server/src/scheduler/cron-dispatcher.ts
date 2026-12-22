@@ -13,7 +13,7 @@
 import { randomUUID } from "node:crypto";
 import { createStep, createWorkflow } from "@mastra/core/workflows";
 import type { AgendamentoOrgRecord, GovernanceStore, GrupoWhatsappRecord } from "@maxima/governance-db";
-import { mascararTexto, type NivelPermissao, type RequestContextData } from "@maxima/shared-types";
+import { mascararContato, mascararTexto, type NivelPermissao, type RequestContextData } from "@maxima/shared-types";
 import { z } from "zod";
 import { getAgentDefinition, type MaximaAgentDefinition } from "../hierarchy/catalog.js";
 import { redactSecrets } from "../env.js";
@@ -344,7 +344,7 @@ export function createFollowUpWorkflow(deps: FollowUpDeps) {
         correlationId: inputData.correlationId,
         agentId: inputData.agentId,
         eventType: "follow_up.agendado",
-        payload: { chatId: inputData.chatId, followUpAt: inputData.followUpAt },
+        payload: { chatId: mascararContato(inputData.chatId), followUpAt: inputData.followUpAt },
       });
       return { ...inputData, agendadoEm: now().toISOString() };
     },
@@ -362,7 +362,7 @@ export function createFollowUpWorkflow(deps: FollowUpDeps) {
           correlationId: inputData.correlationId,
           agentId: inputData.agentId,
           eventType: "follow_up.bloqueado",
-          payload: { chatId: inputData.chatId, modo, ...(foraDaFaixa ? { foraDaFaixa } : {}) },
+          payload: { chatId: mascararContato(inputData.chatId), modo, ...(foraDaFaixa ? { foraDaFaixa } : {}) },
         });
         return { organizationId: inputData.organizationId, chatId: inputData.chatId, enviado: false, enviadoEm: now().toISOString() };
       }
@@ -376,7 +376,7 @@ export function createFollowUpWorkflow(deps: FollowUpDeps) {
         correlationId: inputData.correlationId,
         agentId: inputData.agentId,
         eventType: "follow_up.enviado",
-        payload: { chatId: inputData.chatId },
+        payload: { chatId: mascararContato(inputData.chatId) },
       });
       return { organizationId: inputData.organizationId, chatId: inputData.chatId, enviado: true, enviadoEm: now().toISOString() };
     },
