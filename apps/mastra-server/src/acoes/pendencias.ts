@@ -12,7 +12,7 @@ import { acoesAbertas, lerCadastro, nivelNaOrganizacao, textoDoPedido, type Acao
 import { TEXTOS_DE_ACAO, type PendenciasDaPessoa } from "./textos.js";
 
 const AcaoNoContextoSchema = z.object({ planoId: z.string(), acaoId: z.string(), codigo: z.number() });
-/** O que uma pergunta desta frente guarda. Da mensagem original fica só o que permite achá-la de novo, sem telefone. */
+/** O que uma pergunta desta frente guarda. Da mensagem original fica só o que permite achá-la de novo, sem o remetente. */
 export const ContextoDaInteracaoSchema = z.object({
   acao: AcaoNoContextoSchema.optional(),
   /** Quem pode ser escolhido, na ordem mostrada. */
