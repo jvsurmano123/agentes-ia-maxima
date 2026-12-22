@@ -92,9 +92,9 @@ export function roteiro(agora = new Date()) {
     cena("regras-pedir-mudanca", secao, { passos: [clicar("button", "Pedir mudança de regras"), esperar("Pedir duas pessoas acima de")] }),
 
     cena("usuarios-aguardando-segundo", usuarios, { passos: [esperar("Aguardando segundo operador")] }),
-    cena("usuarios-editar", usuarios, { passos: [clicar("button", "Editar Pessoa Exemplo Dois"), esperar("Pedir troca de número")] }),
+    cena("usuarios-editar", usuarios, { passos: [clicar("button", "Editar Pessoa Exemplo Dois"), esperar("Verificar ou trocar número")] }),
     cena("usuarios-pedir-troca", usuarios, {
-      passos: [clicar("button", "Editar Pessoa Exemplo Dois"), clicar("button", "Pedir troca de número"), preencher("Número novo", "5500000000199"), preencher("Motivo", "Trocou de aparelho.")],
+      passos: [clicar("button", "Editar Pessoa Exemplo Dois"), clicar("button", "Verificar ou trocar número"), preencher("Número", "5500000000199"), preencher("Motivo", "Trocou de aparelho.")],
     }),
     cena("usuarios-pedir-nivel4", usuarios, {
       passos: [clicar("button", "Editar Pessoa Exemplo Dois"), clicar("button", "Pedir Nível 4"), escolher("Papel de Nível 4", "Diretoria"), preencher("Motivo", "Passa a aprovar propostas.")],

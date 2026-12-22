@@ -697,7 +697,7 @@ function UsuarioModal({
                 disabled={enviando || offline || !podePedir}
                 aria-describedby="usuario-telefone-dica"
               >
-                Pedir troca de número
+                Verificar ou trocar número
               </button>
             </span>
             <p className="field-hint" id="usuario-telefone-dica">

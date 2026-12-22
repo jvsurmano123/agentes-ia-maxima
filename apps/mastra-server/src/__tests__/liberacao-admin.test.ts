@@ -114,6 +114,11 @@ describe("o que a equipe vê", () => {
     const p = await a.abrir({ responsaveis: [{ ...a.ref(a.gerente), fase: "cliente", nivelMinimo: 2, superior: false }] });
     expect(await ver(p.id)).toMatchObject({ situacao: "sem_responsavel", acoes: { reenviar: { pode: false } } });
     expect((await ver((await a.abrir()).id)).situacao).toBe("aguardando");
+    // Precisa de duas pessoas e só uma pode: falta gente, e o Admin mostra.
+    const vaga = (p: typeof a.dono) => ({ ...a.ref(p), fase: "cliente" as const, nivelMinimo: 2 as const, superior: false });
+    const deDuas = await a.abrir({ payload: { valor: 50_000.01 }, responsaveis: [vaga(a.dono), vaga(a.gerente)] });
+    expect(deDuas.liberacoesExigidas).toBe(2);
+    expect((await ver(deDuas.id)).situacao).toBe("sem_responsavel");
   });
 
   it("G04: execução que passou do prazo sem resposta aparece como incerta", async () => {
