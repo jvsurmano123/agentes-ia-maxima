@@ -5460,7 +5460,12 @@ const toOrganizacao = (r: OrganizacaoRow): OrganizacaoRecord => ({
   criadoEm: iso(r.criadoEm),
 });
 const toUnidade = (r: UnidadeRow): UnidadeRecord => ({ ...r, criadoEm: iso(r.criadoEm) });
-const toUsuario = (r: UsuarioRow): UsuarioRecord => ({ ...r, criadoEm: iso(r.criadoEm) });
+const toUsuario = (r: UsuarioRow): UsuarioRecord => ({
+  ...r,
+  telefoneVerificadoEm: isoOrNull(r.telefoneVerificadoEm),
+  elegivelEm: isoOrNull(r.elegivelEm),
+  criadoEm: iso(r.criadoEm),
+});
 const toPapel = (r: PapelRow): PapelRecord => ({ ...r, nivelPermissao: r.nivelPermissao as NivelPermissao });
 const toCarteira = (r: CarteiraRow): CarteiraRecord => ({ ...r, nivelPermissao: r.nivelPermissao as NivelPermissao });
 const toSessao = (r: SessaoWahaRow): SessaoWahaRecord => ({
@@ -5533,8 +5538,20 @@ const toPedido = (r: SolicitacaoAgenteRow): PedidoAgenteRecord => ({
   criadoEm: iso(r.criadoEm),
   atualizadoEm: iso(r.atualizadoEm),
 });
+/** Código, responsáveis e apresentação do Pedido de Liberação só saem por `store.liberacao`. */
 const toTela = (r: TelaVermelhaRow): TelaVermelhaRecord => ({
-  ...r,
+  id: r.id,
+  organizationId: r.organizationId,
+  workflowRunId: r.workflowRunId,
+  agentId: r.agentId,
+  sopId: r.sopId,
+  motivo: r.motivo,
+  resumo: r.resumo,
+  payloadExecutor: r.payloadExecutor,
+  parecerAuditor: r.parecerAuditor,
+  status: r.status,
+  requiredApprovers: r.requiredApprovers,
+  payloadHash: r.payloadHash,
   acaoIrreversivel: r.acaoIrreversivel as TelaVermelhaRecord["acaoIrreversivel"],
   minNivelAprovador: r.minNivelAprovador as NivelPermissao,
   aprovacoes: r.aprovacoes as TelaVermelhaRecord["aprovacoes"],

@@ -23,6 +23,7 @@
  */
 import { sql } from "drizzle-orm";
 import {
+  bigint,
   boolean,
   check,
   foreignKey,
@@ -41,6 +42,7 @@ import {
 import { NOMES_ACOES, tabelasAcoes } from "./acoes/schema.js";
 import { NOMES_ENVIOS, tabelasEnvios } from "./envios/schema.js";
 import { NOMES_LIBERACAO, tabelasLiberacao } from "./liberacao/schema.js";
+import type { Responsavel } from "./liberacao/tipos.js";
 import type {
   AgentDefinition,
   AgentOrigin,
@@ -64,6 +66,8 @@ export interface AprovacaoJson {
   justificativa?: string;
   nivelPermissaoEfetivo: number;
   decididoEm: string;
+  /** Caminho da decisão do Pedido de Liberação; o banco recusa aprovação de pedido sem ele (0015). */
+  via?: "whatsapp" | "admin";
 }
 
 // ---------------------------------------------------------------------------
@@ -129,6 +133,11 @@ export const usuarios = pgTable(
     criadoEm: tstz("criado_em").notNull().defaultNow(),
     /** Vínculo com `auth.users.id` do Supabase Auth (migration 0003). Único quando presente. */
     authUserId: uuid("auth_user_id"),
+    /** Número que provou posse (migration 0015). Se o cadastro mudar por outro caminho, deixa de coincidir e não decide. */
+    telefoneVerificado: text("telefone_verificado"),
+    telefoneVerificadoEm: tstz("telefone_verificado_em"),
+    /** A partir de quando a pessoa decide pedidos com este número. */
+    elegivelEm: tstz("elegivel_em"),
   },
   (t) => [
     unique("usuarios_telefone_whatsapp_key").on(t.telefoneWhatsapp),
@@ -599,7 +608,7 @@ export const telasVermelhas = pgTable(
     resumo: text("resumo").notNull(),
     payloadExecutor: jsonb("payload_executor").$type<unknown>(),
     parecerAuditor: text("parecer_auditor"),
-    status: text("status", { enum: ["aberta", "aprovada", "rejeitada", "expirada"] })
+    status: text("status", { enum: ["aberta", "aprovada", "rejeitada", "expirada", "substituida"] })
       .notNull()
       .default("aberta"),
     requiredApprovers: smallint("required_approvers").notNull().default(1),
@@ -607,8 +616,39 @@ export const telasVermelhas = pgTable(
     aprovacoes: jsonb("aprovacoes").$type<AprovacaoJson[]>().notNull().default(sql`'[]'::jsonb`),
     criadoEm: tstz("criado_em").notNull().defaultNow(),
     atualizadoEm: tstz("atualizado_em").notNull().defaultNow(),
+    // Pedido de Liberação (migration 0015). Nulas na trava antiga, que não tem `payload_hash` e nunca executa por aqui.
+    // O código é único entre os pedidos abertos de todas as Organizações: `telas_vermelhas_codigo_aberto_excl`, só no SQL.
+    codigo: text("codigo"),
+    payloadHash: text("payload_hash"),
+    ferramenta: text("ferramenta"),
+    referencia: text("referencia"),
+    valorCentavos: bigint("valor_centavos", { mode: "number" }),
+    valorSituacao: text("valor_situacao", { enum: ["legivel", "ilegivel", "nao_se_aplica"] }),
+    solicitanteUsuarioId: uuid("solicitante_usuario_id"),
+    solicitanteOrganizationId: uuid("solicitante_organization_id"),
+    origem: text("origem", { enum: ["privado", "grupo", "rotina"] }),
+    auditorDivergiu: boolean("auditor_divergiu"),
+    fase: text("fase", { enum: ["auditor", "cliente"] }),
+    pedidoAnteriorId: uuid("pedido_anterior_id"),
+    substituidaPor: uuid("substituida_por"),
+    responsaveis: jsonb("responsaveis").$type<Responsavel[]>(),
+    apresentacao: jsonb("apresentacao").$type<Record<string, string>>(),
+    lembreteEm: tstz("lembrete_em"),
+    subidaEm: tstz("subida_em"),
+    expiraEm: tstz("expira_em"),
+    motivoEncerramento: text("motivo_encerramento"),
   },
   (t) => [
+    unique("telas_vermelhas_org_id_key").on(t.organizationId, t.id),
+    index("telas_vermelhas_org_codigo_idx").on(t.organizationId, t.codigo),
+    check(
+      "telas_vermelhas_pedido_completo_check",
+      sql`(${t.codigo} is null) = (${t.payloadHash} is null) and (${t.codigo} is null or (${t.codigo} ~ '^[2-9A-HJKMNP-Z]{4}$' and ${t.valorSituacao} is not null and (${t.valorSituacao} = 'legivel') = (${t.valorCentavos} is not null) and ${t.fase} is not null and ${t.responsaveis} is not null and ${t.lembreteEm} is not null and ${t.subidaEm} is not null and ${t.expiraEm} is not null))`,
+    ),
+    check("telas_vermelhas_valor_centavos_check", sql`${t.valorCentavos} is null or ${t.valorCentavos} >= 0`),
+    check("telas_vermelhas_valor_situacao_check", sql`${t.valorSituacao} in ('legivel', 'ilegivel', 'nao_se_aplica')`),
+    check("telas_vermelhas_origem_check", sql`${t.origem} in ('privado', 'grupo', 'rotina')`),
+    check("telas_vermelhas_fase_check", sql`${t.fase} in ('auditor', 'cliente')`),
     index("telas_vermelhas_org_status_criado_idx").on(t.organizationId, t.status, t.criadoEm),
     index("telas_vermelhas_org_workflow_run_idx").on(t.organizationId, t.workflowRunId),
     check(
@@ -617,7 +657,7 @@ export const telasVermelhas = pgTable(
     ),
     check(
       "telas_vermelhas_status_check",
-      sql`${t.status} in ('aberta', 'aprovada', 'rejeitada', 'expirada')`,
+      sql`${t.status} in ('aberta', 'aprovada', 'rejeitada', 'expirada', 'substituida')`,
     ),
     check("telas_vermelhas_required_approvers_check", sql`${t.requiredApprovers} between 1 and 5`),
     check("telas_vermelhas_min_nivel_check", sql`${t.minNivelAprovador} between 0 and 4`),
