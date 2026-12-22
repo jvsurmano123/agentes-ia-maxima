@@ -773,6 +773,10 @@ function contrato(nome: string, obter: () => GovernanceStore) {
         await expect(store.liberacao.confirmarMudanca(m.org, mudanca.id, ref(m.operador))).rejects.toMatchObject({ code: "APROVADOR_DUPLICADO" });
         await expect(store.liberacao.confirmarMudanca(m.org, mudanca.id, ref(m.socio))).rejects.toMatchObject({ code: "NAO_AUTORIZADO" });
         await expect(propor({})).rejects.toMatchObject({ code: "CONFLITO" });
+        for (const p of [m.dono, m.vaqueiro]) {
+          const proposta = propor({ usuarioId: m.socio.usuarioId, operador: p.usuarioId, organizacaoDoOperador: p.organizationId });
+          await expect(proposta).rejects.toMatchObject({ code: "NAO_AUTORIZADO" });
+        }
         await expect(store.liberacao.cancelarMudanca(m.org, mudanca.id, ref(m.socio))).rejects.toMatchObject({ code: "NAO_AUTORIZADO" });
         expect((await store.liberacao.cancelarMudanca(m.org, mudanca.id, ref(m.consultor))).situacao).toBe("cancelada");
         await expect(store.liberacao.cancelarMudanca(m.org, mudanca.id, ref(m.consultor))).rejects.toMatchObject({ code: "CONFLITO" });
