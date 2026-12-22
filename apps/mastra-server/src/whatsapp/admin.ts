@@ -24,6 +24,7 @@ import {
   type UsuarioRecord,
 } from "@maxima/governance-db";
 import {
+  ehUrlDeMidiaPublica,
   lerFichaOrganizacao,
   NOME_GRUPO_WHATSAPP_MAX,
   PERFIL_NUMERO_MAXIMA,
@@ -1070,7 +1071,7 @@ async function processarItem(deps: WhatsappAdminDeps, kit: KitWhatsappRecord, in
   if (updateGroupSetting) {
     await updateGroupSetting.call(deps.driver, sessao.sessionName, wahaGroupId, "locked").catch(() => avisos.push("as permissões"));
   }
-  const logo = deps.logoUrl?.startsWith("https://") ? deps.logoUrl : null;
+  const logo = deps.logoUrl && ehUrlDeMidiaPublica(deps.logoUrl) ? deps.logoUrl : null;
   if (logo && updateGroupPicture) {
     await updateGroupPicture.call(deps.driver, sessao.sessionName, wahaGroupId, logo).catch(() => avisos.push("a foto"));
   }

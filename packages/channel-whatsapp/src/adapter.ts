@@ -1,8 +1,10 @@
-import type {
-  InboundChannelMessage,
-  OutboundChannelMessage,
-  SessionRiskProfile,
+import {
+  exigirUrlDeMidiaPublica,
+  type InboundChannelMessage,
+  type OutboundChannelMessage,
+  type SessionRiskProfile,
 } from "@maxima/shared-types";
+import { mascararErro } from "./protecao.js";
 import {
   EXPLICIT_POP_COMMAND_PATTERN,
   PacingPolicy,
@@ -396,8 +398,12 @@ export class WhatsAppChannelAdapter {
   private async deliverOutbound(
     message: OutboundChannelMessage,
   ): Promise<void> {
-    const result = await this.driver.sendMessage(message);
-    this.sentResults.push(result);
+    try {
+      this.sentResults.push(await this.driver.sendMessage(message));
+    } catch (error) {
+      // A fila grava o erro do envio: ele sai daqui sem telefone e com o correlationId.
+      throw mascararErro(error, message.correlationId);
+    }
   }
 
   /**
@@ -408,6 +414,8 @@ export class WhatsAppChannelAdapter {
     message: OutboundChannelMessage,
   ): Promise<OutboundEnqueueResult> {
     const riskProfile = this.requireRiskProfile(message.sessionId);
+    // Recusa antes da fila: endereço ruim não melhora com nova tentativa.
+    if (message.mediaUrl) exigirUrlDeMidiaPublica(message.mediaUrl);
     const now = this.now();
     const existing = this.scheduledBySession.get(message.sessionId) ?? [];
     const activeTimestamps = existing.filter(

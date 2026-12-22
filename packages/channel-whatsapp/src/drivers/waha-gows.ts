@@ -1,6 +1,9 @@
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import {
   InboundChannelMessageSchema,
+  ehUrlDeMidiaPublica,
+  exigirUrlDeMidiaPublica,
+  mascararTexto,
   type InboundChannelMessage,
   type OutboundChannelMessage,
   type SessionRiskProfile,
@@ -10,6 +13,7 @@ import {
   type ChannelDriver,
   type ChannelSendResult,
   type ChannelWebhookEvent,
+  type DownloadedMedia,
   type EnsureSessionOptions,
   type QrCodeResult,
   type SessionStatus,
@@ -20,6 +24,7 @@ import {
   type WhatsAppPresence,
   type WhatsAppSessionsConfig,
 } from "../types.js";
+import { mascararErro } from "../protecao.js";
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -53,11 +58,12 @@ export class WahaApiError extends Error {
   readonly body: string;
 
   constructor(message: string, status: number, url: string, body: string) {
-    super(message);
+    // Rota, corpo e mensagem do provedor trazem telefone e conversa.
+    super(mascararTexto(message));
     this.name = "WahaApiError";
     this.status = status;
-    this.url = url;
-    this.body = body;
+    this.url = mascararTexto(url);
+    this.body = mascararTexto(body);
   }
 }
 
@@ -641,8 +647,11 @@ export class WahaGowsDriver implements ChannelDriver {
   ): Promise<Response> {
     const url = `${this.baseUrl}${path}`;
     const signal = init.signal ?? AbortSignal.timeout(timeoutMs);
-    const response = await this.fetchImpl(url, { ...init, signal });
-    return response;
+    try {
+      return await this.fetchImpl(url, { ...init, signal });
+    } catch (error) {
+      throw mascararErro(error, null);
+    }
   }
 
   private async readErrorBody(response: Response): Promise<string> {
@@ -758,6 +767,7 @@ export class WahaGowsDriver implements ChannelDriver {
     const isMedia = typeof message.mediaUrl === "string" && message.mediaUrl.length > 0;
 
     if (isMedia && message.mediaUrl) {
+      exigirUrlDeMidiaPublica(message.mediaUrl);
       const body: Record<string, unknown> = {
         session: message.sessionId,
         chatId: message.chatId,
@@ -783,6 +793,33 @@ export class WahaGowsDriver implements ChannelDriver {
       body.reply_to = message.replyToMessageId;
     }
     return this.sendRequest("/api/sendText", body, message);
+  }
+
+  /**
+   * Arquivo recebido que o próprio WAHA guarda (`/api/files/...`). O endereço que ele informa é
+   * interno (`http://localhost:3000/...`), então só o caminho é usado, sempre no `baseUrl`
+   * configurado. Qualquer outro endereço fica com a regra de mídia pública.
+   */
+  async downloadMedia(_sessionId: string, message: InboundChannelMessage): Promise<DownloadedMedia | null> {
+    const media = message.media;
+    if (!media?.url || !URL.canParse(media.url)) return null;
+    const url = new URL(media.url);
+    const base = new URL(this.baseUrl);
+    const prefixo = base.pathname.replace(/\/+$/, "");
+    const caminho = prefixo && url.pathname.startsWith(`${prefixo}/`) ? url.pathname.slice(prefixo.length) : url.pathname;
+    const doProvedor = url.origin === base.origin || !ehUrlDeMidiaPublica(media.url);
+    if (!/^https?:$/.test(url.protocol) || !caminho.startsWith("/api/files/") || !doProvedor) return null;
+    const response = await this.request(`${caminho}${url.search}`, {
+      method: "GET",
+      headers: this.headers({ Accept: "*/*" }),
+      redirect: "error",
+    });
+    if (!response.ok) return null;
+    return {
+      buffer: Buffer.from(await response.arrayBuffer()),
+      mimeType: response.headers.get("content-type") || media.mimeType,
+      ...(media.filename ? { filename: media.filename } : {}),
+    };
   }
 
   private async sendRequest(
@@ -1099,7 +1136,7 @@ export class WahaGowsDriver implements ChannelDriver {
     } catch (error) {
       return {
         ok: false,
-        detail: `WAHA inacessível: ${error instanceof Error ? error.message : String(error)}`,
+        detail: `WAHA inacessível: ${mascararTexto(error instanceof Error ? error.message : String(error))}`,
       };
     }
   }
