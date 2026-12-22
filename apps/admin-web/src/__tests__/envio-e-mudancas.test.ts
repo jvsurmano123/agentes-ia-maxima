@@ -1,7 +1,7 @@
 import { createElement as h } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import type { ConfiguracaoEnvioResposta, ConfiguracaoLiberacaoResposta, EnvioResumo, ExcecaoCobranca, MudancaResumo } from "@maxima/shared-types";
+import type { AgendamentoResponse, ConfiguracaoEnvioResposta, ConfiguracaoLiberacaoResposta, EnvioResumo, ExcecaoCobranca, MudancaResumo } from "@maxima/shared-types";
 import { ORG, dados, uuid } from "../../prova/saa-257-dados.mjs";
 import { ListaIncertos, ListaSemDestino, PainelVolume } from "../components/envios/PartesEnvios";
 import { CodigoDePosseModal } from "../components/governanca/CodigoDePosseModal";
@@ -10,6 +10,7 @@ import { ItemMudanca } from "../components/governanca/PartesMudancas";
 import { PedirMudancaModal } from "../components/governanca/PedirMudancaModal";
 import { RegrasLiberacaoModal } from "../components/governanca/RegrasLiberacaoModal";
 import { AvisoDestinatarios } from "../components/rotinas/AvisoDestinatarios";
+import { ConfirmarExecucao } from "../components/rotinas/ConfirmarExecucao";
 import { abaPelaTecla } from "../components/Tabs";
 import { avisosDestinatarios, horaDoDia, lerHorario, resumoVolume } from "../lib/envios";
 import { corpoDaEdicao, emAndamento, erroJustificativa, formRegrasDe, lerRegras, lerTelefoneNovo } from "../lib/mudancas";
@@ -64,6 +65,25 @@ describe("Rotinas · quem pediu para parar", () => {
     expect(aviso(null)).toContain("Conferindo");
     expect(aviso({ ok: true, data: d.destinatarios(false), source: "live" })).toContain("Ninguém que recebe pediu para parar ou pausou.");
     expect(avisosDestinatarios({ total: 0, parados: [], pausados: [] })).toEqual([]);
+  });
+  it("Executar agora espera a consulta e avisa antes do clique", () => {
+    const rotina = { id: uuid(501), agentId: "agente", cronExpr: "0 7 * * *", payload: {} } as unknown as AgendamentoResponse;
+    const janela = (consulta: Parameters<typeof AvisoDestinatarios>[0]["consulta"], motivoOffline: string | null = null) =>
+      renderToStaticMarkup(h(ConfirmarExecucao, { rotina, agente: "Agente", destino: null, consulta, motivoOffline, onClose: nada, onConfirmar: nada }));
+    const conferindo = janela(null);
+    expect(conferindo).toContain("Conferindo quem pediu para parar…");
+    expect(botao(conferindo, "Executar e enviar")).toContain("disabled");
+    expect(botao(conferindo, "Executar e enviar")).toContain('title="Conferindo quem pediu para parar."');
+
+    const parou = { ok: true, data: d.destinatarios(true), source: "live" } as const;
+    const avisado = janela(parou);
+    expect(avisado).toContain("1 pessoa pediu para parar: Pessoa Exemplo Três");
+    expect(avisado).toContain("Se enviar agora, elas recebem mesmo assim.");
+    expect(botao(avisado, "Executar e enviar")).not.toContain("disabled");
+    // Um Enter sem querer cancela.
+    expect(botao(avisado, "Cancelar")).toContain("data-autofocus");
+    expect(botao(avisado, "Executar e enviar")).not.toContain("data-autofocus");
+    expect(botao(janela(parou, "Sem conexão"), "Executar e enviar")).toContain("disabled");
   });
 });
 
