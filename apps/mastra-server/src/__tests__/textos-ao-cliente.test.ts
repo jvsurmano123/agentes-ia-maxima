@@ -124,7 +124,10 @@ function arquivosTs(relativo: string): string[] {
 function textosLiterais(origem: string, codigo: string): Texto[] {
   const textos: Texto[] = [];
   const visitar = (no: unknown): void => {
-    if (Array.isArray(no)) return no.forEach(visitar);
+    if (Array.isArray(no)) {
+      no.forEach(visitar);
+      return;
+    }
     if (no === null || typeof no !== "object") return;
     const { type, ...campos } = no as Record<string, unknown> & { type?: string };
     if (type === "TSLiteralType" || type === "ImportDeclaration" || type === "ExportAllDeclaration") return;
