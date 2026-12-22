@@ -16,26 +16,41 @@ Os prompts, POPs e exemplos anteriores não vieram do time da Máxima e foram de
    - Cada gravação é auditada (`ficha.<tipo>`).
    - Itens inválidos já existentes são preservados para o Admin corrigir.
    - Sem meta cadastrada, o agente calcula, não julga, pergunta a meta e oferece gravá-la.
-4. **O Plano de Ação é persistido como eventos append-only no audit log** (`plano_acao.evento`). Cada evento carrega o delta e o **retrato versionado** do plano; na leitura vale o retrato de maior versão de cada plano. Não criamos tabela nova.
+4. **O Plano de Ação é persistido como eventos append-only no audit log** (`plano_acao.evento`). Cada evento carrega o delta e o **retrato versionado** do plano; na leitura vale o retrato de maior versão de cada plano. O que a ação ganha além do plano fica nas tabelas da migration `0016_acoes`.
 5. **A Cobrança Ativa é uma rotina determinística, sem LLM**, disparada por agendamento com `payload.rotina = "cobranca_plano_acao"`.
-   - Envia WhatsApp ao responsável no dia do prazo e a cada dia de atraso, no máximo uma vez por dia no fuso da Organização.
-   - A partir da 3ª cobrança sem conclusão, também escala para o superior (`reportaA` no organograma da Ficha).
-   - Prazo novo, responsável novo ou reabertura iniciam um novo ciclo de cobrança: o histórico fica, mas só as cobranças do ciclo atual contam para escalar (justiça na cobrança).
-   - Quem não conversa com a IA é cobrado pelo superior.
-   - Concluir uma ação exige a evidência combinada; mudar prazo ou responsável, cancelar ou reabrir exige Nível ≥ 2. O prazo novo não pode ser no passado.
+   - **Destino:** só usuário ativo cadastrado, pelo Porteiro de Envio (ADR-0020). Telefone anotado na ação ou no organograma nunca recebe.
+   - **Quando:** no dia do prazo e a cada dia de atraso, uma vez por dia por ação e pessoa, no fuso da Organização. Cada pessoa recebe uma mensagem só, com até 5 ações e "mais N".
+   - **Escalada:** a partir da 3ª cobrança sem conclusão, a ação vai também ao superior (`reportaA` no organograma da Ficha). Só conta a mensagem que o canal aceitou.
+   - **Novo ciclo:** prazo novo, responsável novo ou reabertura recomeçam a contagem; o histórico fica.
+   - **Sem quem receber:** se o dono não tem cadastro, parou ou pausou, a cobrança vai ao superior e abre exceção no Admin. Sem superior que possa receber, fica só a exceção. Quem não conversa com a IA é cobrado pelo superior, sem exceção.
+   - **O que houve:** cada cobrança mostra se foi aceita, entregue, lida, respondida, falhou ou ficou incerta. "Lida" só com recibo do provedor; sem ele, "sem confirmação".
+   - **Resposta:** é ligada à ação pelo código, pela mensagem citada, pela pergunta em aberto ou por ser a única cobrada. Na dúvida, o Max pergunta.
+6. **A pessoa cuida das próprias ações por mensagem, sem modelo.** Cada ação tem um código fixo na Organização, como `A17`.
+   - `pendências` ou `minhas ações` lista só o que espera aquela pessoa: liberações, confirmações e ações.
+   - `feito A17`, `prazo A17 25/12` e `passar A17 Maria` concluem, pedem prazo e passam adiante, no privado.
+   - Quem tem Nível 2 muda prazo e responsável na hora. Os outros geram um pedido (`P9`) ao gestor, o primeiro acima no organograma com Nível 2, que responde `aceita P9` ou `recusa P9`. Até lá nada muda. Sem gestor, a equipe Máxima responde.
+   - Pedido de prazo ou prova em análise suspende a escalada por no máximo 1 dia útil. Pedir de novo não estica.
+   - **A posse é do usuário cadastrado, nunca do nome.** Havendo homônimo, a ação fica sem dono até alguém com alçada confirmar de quem é; ninguém a recebe nem altera.
+7. **Concluir exige prova ligada à mensagem original:** foto, documento, áudio, número ou texto, com a data. As ferramentas do agente não concluem ação.
+   - É duvidosa, por regra fixa, a prova de tipo diferente do combinado, de tipo combinado que a regra não reconhece, já usada em outra ação ou anterior à criação do plano. O modelo pode levantar outra dúvida, nunca reprovar.
+   - Sem dúvida, a ação é concluída. Com dúvida, o gestor confere e a ação segue aberta.
+   - O arquivo, de até 15 MB, fica em local privado que só o servidor alcança. A localização embutida na foto é retirada antes; se não der, a foto não é guardada. Vídeo não é aceito.
+8. **"Avisa o Fulano":** o agente só propõe. O Max mostra texto e destinatário, e envia depois da confirmação, pelo Porteiro, só a usuário cadastrado da mesma Organização e com o nome de quem pediu.
 
 ## Considered Options
 
 - **Benchmarks fixos nos POPs** (ex.: "GMD bom acima de X", "desvio aceitável de 15 kg"): é simples, mas as metas variam por fazenda, sistema e época. Cobrar contra um padrão alheio é injusto e foi exatamente o que o time rejeitou.
 - **Metas e organograma na Working Memory do Mastra:** a memória é por pessoa/conversa, não é compartilhada entre os agentes e as pessoas da mesma Organização, não é editável nem auditável no Admin e tende a cristalizar valores antigos. A Ficha é configuração da metodologia, não dado de negócio, então não contradiz o ADR-0008.
-- **Tabela nova para planos de ação:** exigiria migration, RLS e telas novas. O audit log já é append-only, isolado por Organização e auditável, e o histórico completo de cada plano (quem mudou o quê e quando) vem de graça. Vale revisitar se o volume de planos crescer.
+- **Tabela nova para planos de ação:** o audit log já é append-only, isolado por Organização e auditável, e o histórico de cada plano vem de graça. Têm tabela própria só os registros que precisam de unicidade ou busca: código e dono da ação, provas, pedidos ao gestor, cobranças e perguntas em aberto.
+- **O modelo aprovar ou reprovar a prova:** erraria contra quem fez o serviço; a dúvida vai a uma pessoa.
 - **Cobrança redigida por um agente LLM agendado:** custaria tokens a cada execução, não seria determinística e correria o risco de "lembrar" status errado. Cobrança é regra simples: data, responsável, superior e contagem.
 
 ## Consequences
 
 - A leitura de planos traz o retrato mais recente de cada plano, sem janela de eventos: um plano aberto antigo continua aparecendo e podendo ser alterado.
 - As escritas nos planos travam a Organização no banco e releem o estado antes de gravar, então duas instâncias juntas não perdem mudança. A Ficha continua serializada **dentro do processo**: entre instâncias, vale a última gravação.
-- Cobrar exige sessão de WhatsApp ativa na Organização e telefone do responsável (organograma da Ficha ou cadastro de usuários). Sem isso, a rotina reporta "sem sessão" ou "sem contato" em vez de falhar em silêncio.
+- Cobrar exige número de WhatsApp conectado e responsáveis com cadastro ativo e ligados ao organograma da Ficha. Sem isso, a rotina informa "sem sessão" ou abre exceção, em vez de falhar em silêncio.
+- Uma cobrança com envio incerto não se repete no mesmo dia nem conta para a escalada.
 - Todo especialista recebe as ferramentas da metodologia, além de `avaliarDesvioMeta`:
   - `consultar_ficha_organizacao`;
   - `registrar_na_ficha`;
@@ -51,13 +66,13 @@ Os prompts, POPs e exemplos anteriores não vieram do time da Máxima e foram de
 
 ## Checklist de seções
 
-- [x] Contexto e problema: no início deste ADR; o ajuste de 12/2026 troca só as consequências sobre leitura e gravação de planos.
-- [x] Decisão: a leitura usa o retrato mais recente de cada plano e a gravação trava a Organização.
+- [x] Contexto e problema: no início deste ADR.
+- [x] Decisão: itens 1 a 8.
 - [x] Alternativas consideradas: acima, em "Considered Options".
-- [x] Consequências e riscos: a Ficha ainda pode perder uma gravação concorrente entre instâncias.
-- [x] Dados/PII: não se aplica: o ajuste não guarda dado novo.
-- [x] Acesso e permissões: não se aplica: nenhum nível muda.
-- [x] Retenção e expurgo: não se aplica: eventos continuam só de acréscimo.
-- [x] Rollback/reversão: reverter o código; os eventos gravados seguem legíveis pela versão anterior.
-- [x] Dependências e impacto: `store.acoes`, em `packages/governance-db`.
-- [x] Plano de migração/adoção: não se aplica: planos existentes são lidos como estão.
+- [x] Consequências e riscos: acima, em "Consequences"; a Ficha ainda pode perder uma gravação concorrente entre instâncias.
+- [x] Dados/PII: item 7; a prova pode ter imagem ou voz de pessoas, sem localização e em local privado. O plano não guarda telefone.
+- [x] Acesso e permissões: itens 3, 6 e 7; tabelas da `0016_acoes` com RLS forçada.
+- [x] Retenção e expurgo: cada prova registra até quando deve ser guardada, 12 meses; nada é apagado sozinho, e excluir segue o ADR-0022.
+- [x] Rollback/reversão: bloquear a rotina de cobrança e voltar o código; os planos seguem legíveis pela versão anterior.
+- [x] Dependências e impacto: ADR-0020 e ADR-0024, `store.acoes` em `packages/governance-db` e o bucket privado das provas.
+- [x] Plano de migração/adoção: a `0016_acoes` só acrescenta; ações existentes recebem código na primeira leitura. Passos em `docs/06-deploy-e-operacao.md`.
