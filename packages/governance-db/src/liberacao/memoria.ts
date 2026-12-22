@@ -220,7 +220,7 @@ export function motorMemoria(ctx: ContextoMemoria): Motor {
     },
 
     async consultarMudancas(org) {
-      return copias(dados(org).mudancas).reverse();
+      return copias(dados(org).mudancas).sort((a, b) => b.criadaEm.getTime() - a.criadaEm.getTime() || (a.id < b.id ? 1 : -1));
     },
   };
 }

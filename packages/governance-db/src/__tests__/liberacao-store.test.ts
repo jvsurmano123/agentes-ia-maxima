@@ -794,7 +794,7 @@ function contrato(nome: string, obter: () => GovernanceStore) {
         avancar(DIA);
         expect(await store.liberacao.provarPosse({ telefone, codigo })).toBeNull();
         await store.liberacao.trabalhoDoRelogio(m.org);
-        expect((await store.liberacao.listarMudancas(m.org))[0]).toMatchObject({ id: mudanca.id, situacao: "expirada" });
+        expect((await store.liberacao.listarMudancas(m.org)).find((x) => x.id === mudanca.id)).toMatchObject({ situacao: "expirada" });
         expect((await store.getUsuario(m.org, m.dono.usuarioId))!.telefoneWhatsapp).toBe(m.dono.telefone);
       });
 

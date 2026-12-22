@@ -472,7 +472,7 @@ export function motorPostgres(ctx: ContextoPostgres): Motor {
 
     consultarMudancas: (org) =>
       ctx.withTenant(org, (tx) =>
-        tx.select().from(mudancasCadastro).where(eq(mudancasCadastro.organizationId, org)).orderBy(desc(mudancasCadastro.criadaEm)),
+        tx.select().from(mudancasCadastro).where(eq(mudancasCadastro.organizationId, org)).orderBy(desc(mudancasCadastro.criadaEm), desc(mudancasCadastro.id)),
       ),
   };
 }
