@@ -62,10 +62,35 @@ describe("download de mídia recebida", () => {
   const texto = (corpo: string) => new Response(corpo, { headers: { "content-type": "text/plain" } });
   const irPara = (location: string) => new Response(null, { status: 302, headers: { location } });
 
+  const lookup = async () => [{ address: "93.184.216.34", family: 4 }];
+
+  it.each([
+    ["127.0.0.1.exemplo.com", ["127.0.0.1"]], ["interno.exemplo.com", ["10.0.0.5"]], ["metadados.exemplo.com", ["169.254.169.254"]], ["cgnat.exemplo.com", ["100.64.0.1"]],
+    ["v6.exemplo.com", ["::1"]], ["mapeado.exemplo.com", ["::ffff:10.0.0.5"]], ["ula.exemplo.com", ["fd00::1"]], ["misto.exemplo.com", ["93.184.216.34", "192.168.0.2"]], ["vazio.exemplo.com", []],
+  ])("não busca %s, que resolve para %j", async (host, ips) => {
+    const resolver = vi.fn(async (nome: string) => (nome === host ? ips : ["93.184.216.34"]).map((address) => ({ address, family: address.includes(":") ? 6 : 4 })));
+    const fetch = vi.fn(async (url: string) => (url === PUBLICO ? irPara(`https://${host}/a`) : texto("interno")));
+    await expect(processInboundMedia({ driver: semDownload, message: recebida(`https://${host}/a`), fetch, lookup: resolver })).rejects.toThrow(RECUSA);
+    expect(fetch).not.toHaveBeenCalled();
+    // Também depois de um redirecionamento.
+    await expect(processInboundMedia({ driver: semDownload, message: recebida(PUBLICO), fetch, lookup: resolver })).rejects.toThrow(RECUSA);
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([PUBLICO]);
+  });
+
+  it("nome que não resolve é recusado; IP público escrito na URL não consulta o DNS", async () => {
+    const semDns = vi.fn(async () => { throw new Error("ENOTFOUND"); });
+    const fetch = vi.fn(async () => texto("conteúdo"));
+    await expect(processInboundMedia({ driver: semDownload, message: recebida(PUBLICO), fetch, lookup: semDns })).rejects.toThrow(RECUSA);
+    expect(fetch).not.toHaveBeenCalled();
+    for (const host of ["8.8.8.8", "[2606:4700:4700::1111]"]) await processInboundMedia({ driver: semDownload, message: recebida(`https://${host}/a`), fetch, lookup: semDns });
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(semDns).toHaveBeenCalledOnce();
+  });
+
   it("busca o endereço público e segue redirecionamento público, inclusive relativo", async () => {
     const fetch = vi.fn(async (url: string) =>
       url === PUBLICO ? irPara("/v2/arquivo") : url.endsWith("/v2/arquivo") ? irPara("https://cdn.exemplo.com/final") : texto("conteúdo"));
-    const out = await processInboundMedia({ driver: semDownload, message: recebida(PUBLICO), fetch });
+    const out = await processInboundMedia({ driver: semDownload, message: recebida(PUBLICO), fetch, lookup });
     expect(out?.extractedText).toContain("conteúdo");
     expect(fetch.mock.calls.map(([url]) => url)).toEqual([PUBLICO, "https://exemplo.com/v2/arquivo", "https://cdn.exemplo.com/final"]);
   });
@@ -73,19 +98,19 @@ describe("download de mídia recebida", () => {
   it.each(["http://127.0.0.1/a", "https://10.0.0.1/a", "http://exemplo.com/a", "file:///etc/hosts", "//localhost/a"])(
     "não segue redirecionamento para %s", async (destino) => {
       const fetch = vi.fn(async () => irPara(destino));
-      await expect(processInboundMedia({ driver: semDownload, message: recebida(PUBLICO), fetch })).rejects.toThrow(RECUSA);
+      await expect(processInboundMedia({ driver: semDownload, message: recebida(PUBLICO), fetch, lookup })).rejects.toThrow(RECUSA);
       expect(fetch).toHaveBeenCalledOnce();
     });
 
   it("desiste de redirecionamento sem fim", async () => {
     const fetch = vi.fn(async () => irPara(PUBLICO));
-    await expect(processInboundMedia({ driver: semDownload, message: recebida(PUBLICO), fetch })).rejects.toThrow("vezes demais");
+    await expect(processInboundMedia({ driver: semDownload, message: recebida(PUBLICO), fetch, lookup })).rejects.toThrow("vezes demais");
     expect(fetch.mock.calls.length).toBeLessThan(6);
   });
 
   it("não busca endereço interno", async () => {
     const fetch = vi.fn(async () => texto("x"));
-    const out = await processInboundMedia({ driver: semDownload, message: recebida("http://10.0.0.5/a"), fetch });
+    const out = await processInboundMedia({ driver: semDownload, message: recebida("http://10.0.0.5/a"), fetch, lookup });
     expect(out?.summary).toBe("document:download_failed");
     expect(fetch).not.toHaveBeenCalled();
   });
@@ -95,7 +120,7 @@ describe("download de mídia recebida", () => {
       const provedor = vi.fn(async (_url: string, _init?: RequestInit) => texto("áudio do campo"));
       const externo = vi.fn(async () => texto("externo"));
       const driver = new WahaGowsDriver({ baseUrl, apiKey: "chave", sessions, fetch: provedor });
-      const out = await processInboundMedia({ driver, message: recebida(url), fetch: externo });
+      const out = await processInboundMedia({ driver, message: recebida(url), fetch: externo, lookup });
       return { out, provedor, externo };
     };
 

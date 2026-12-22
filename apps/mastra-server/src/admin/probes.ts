@@ -9,13 +9,13 @@
  * - Segredos são usados apenas no cabeçalho da requisição de saída: NUNCA aparecem em
  *   mensagens, respostas, logs ou audit log.
  */
-import { lookup as dnsLookup } from "node:dns/promises";
 import { isIP } from "node:net";
+import { conferirHost, isBlockedAddress, resolverPeloDns, type LookupLike } from "@maxima/channel-whatsapp";
 import type { ConcessaoFerramentaRecord } from "@maxima/governance-db";
 import { LLM_PROVIDER_ENDPOINT_PADRAO, type LlmProvider, type TestarConexaoResponse } from "@maxima/shared-types";
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
-export type LookupLike = (hostname: string) => Promise<Array<{ address: string; family: number }>>;
+export { isBlockedAddress, type LookupLike };
 
 export interface ProbeDeps {
   fetch?: FetchLike;
@@ -32,40 +32,10 @@ export const PLUGGY_DEFAULT_ENDPOINT = "https://api.pluggy.ai";
 /** Endpoint padrão de cada tipo de Conexão de IA (`null`: é obrigatório informar). */
 export const PROVIDER_DEFAULT_BASE_URL: Record<LlmProvider, string | null> = LLM_PROVIDER_ENDPOINT_PADRAO;
 
-const defaultLookup: LookupLike = (hostname) => dnsLookup(hostname, { all: true, verbatim: true });
-
 // ---------------------------------------------------------------------------
 // Anti-SSRF
 // ---------------------------------------------------------------------------
 const BLOCKED_HOSTNAMES = new Set(["metadata.google.internal", "metadata", "metadata.azure.internal", "instance-data", "instance-data.ec2.internal"]);
-
-function ipv4ToInt(ip: string): number | null {
-  const parts = ip.split(".").map(Number);
-  if (parts.length !== 4 || parts.some((p) => !Number.isInteger(p) || p < 0 || p > 255)) return null;
-  return ((parts[0]! << 24) >>> 0) + (parts[1]! << 16) + (parts[2]! << 8) + parts[3]!;
-}
-
-/** Endereço proibido para o probe (link-local/metadados/não roteável). */
-export function isBlockedAddress(address: string): boolean {
-  let ip = address.trim().toLowerCase().replace(/^\[|\]$/g, "");
-  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(ip);
-  if (mapped) ip = mapped[1]!;
-  if (isIP(ip) === 4) {
-    const n = ipv4ToInt(ip);
-    if (n === null) return true;
-    if (n >>> 16 === ((169 << 8) | 254)) return true; // 169.254.0.0/16 (link-local + metadados)
-    if (n >>> 24 === 0) return true; // 0.0.0.0/8
-    if (ip === "100.100.100.200") return true; // metadados Alibaba Cloud
-    return false;
-  }
-  if (isIP(ip) === 6) {
-    if (ip === "::" || ip === "::0") return true;
-    if (/^fe[89ab][0-9a-f]?:/.test(ip)) return true; // fe80::/10
-    if (ip.startsWith("fd00:ec2::254")) return true; // metadados AWS (IPv6)
-    return false;
-  }
-  return false;
-}
 
 export class ProbeBlockedError extends Error {
   constructor(message: string) {
@@ -75,7 +45,7 @@ export class ProbeBlockedError extends Error {
 }
 
 /** Valida a URL de destino (protocolo + host literal + resolução DNS). */
-export async function assertSafeProbeUrl(rawUrl: string, lookup: LookupLike = defaultLookup): Promise<URL> {
+export async function assertSafeProbeUrl(rawUrl: string, lookup: LookupLike = resolverPeloDns): Promise<URL> {
   let url: URL;
   try {
     url = new URL(rawUrl);
@@ -90,14 +60,8 @@ export async function assertSafeProbeUrl(rawUrl: string, lookup: LookupLike = de
     if (isBlockedAddress(host)) throw new ProbeBlockedError("Endpoint bloqueado: endereço link-local/metadados não é permitido.");
     return url;
   }
-  let addrs: Array<{ address: string }>;
-  try {
-    addrs = await lookup(host);
-  } catch {
-    // DNS indisponível: o próprio fetch reportará a falha de resolução.
-    return url;
-  }
-  if (addrs.some((a) => isBlockedAddress(a.address))) {
+  // DNS indisponível segue: o próprio fetch reportará a falha de resolução.
+  if ((await conferirHost(host, isBlockedAddress, lookup)) === "bloqueado") {
     throw new ProbeBlockedError("Endpoint bloqueado: o nome resolve para endereço link-local/metadados.");
   }
   return url;
