@@ -190,10 +190,11 @@ export interface ResumoDeVolume {
   alerta: boolean;
 }
 
+export const ESTADOS_RECIBO = ["entregue", "lida", "falhou"] as const;
 export interface ReciboDeEnvio {
   sessao: string;
   providerMessageId: string;
-  estado: "entregue" | "lida" | "falhou";
+  estado: (typeof ESTADOS_RECIBO)[number];
   em: Date;
 }
 
@@ -243,4 +244,12 @@ export interface EnviosStore {
   ): Promise<ConfiguracaoEnvio>;
   /** Acha o envio em qualquer Organização pela chave exata. `null` = nenhum (guarde o recibo e tente após a entrega). */
   registrarRecibo(recibo: ReciboDeEnvio): Promise<EnvioRecord | null>;
+  /** Guarda o recibo sem envio, na Organização dona da sessão. Repetido, não muda nada. */
+  guardarRecibo(organizationId: string, recibo: ReciboDeEnvio, agora: Date): Promise<void>;
+  /** Os guardados há menos de 7 dias desta mensagem, na ordem em que aconteceram. */
+  lerRecibosGuardados(
+    organizationId: string,
+    mensagem: Pick<ReciboDeEnvio, "sessao" | "providerMessageId">,
+    agora: Date,
+  ): Promise<ReciboDeEnvio[]>;
 }

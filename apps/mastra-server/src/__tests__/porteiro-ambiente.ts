@@ -72,7 +72,7 @@ export async function criarAmbiente([a, b]: readonly [GovernanceStore, Governanc
     ...extra,
   });
   return {
-    store: a, relogio, interna, org, outra, sessao, sessaoDaOutra: `numero-outra-${s}`, operadorId, ana, pessoa, grupo, driver, historico, pedido,
+    store: a, stores: [a, b] as const, relogio, interna, org, outra, sessao, sessaoDaOutra: `numero-outra-${s}`, operadorId, ana, pessoa, grupo, driver, historico, pedido,
     abrirPorta,
     porta: abrirPorta(a),
     porta2: abrirPorta(b),
