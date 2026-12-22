@@ -21,6 +21,7 @@ import {
   type VolumeResposta,
 } from "@maxima/shared-types";
 import type { Hono } from "hono";
+import { enviosJuntados, situacaoDasCobrancas, type SituacaoDaCobranca } from "../acoes/recibos.js";
 import { lerFuso } from "../porteiro/contexto.js";
 import { HORARIO_PADRAO, type ClasseDeEnvio } from "../porteiro/contrato.js";
 import { MOTIVO_DO_ENVIO } from "../porteiro/motivos.js";
@@ -95,17 +96,36 @@ export function registerEnviosRoutes(
     };
   }
 
+  /** As cobranças de cada mensagem, pelo envio que as levou. */
+  async function cobrancasDos(orgId: string, envios: readonly EnvioRecord[], porId: ReadonlyMap<string, EnvioRecord>): Promise<Map<string, SituacaoDaCobranca[]>> {
+    const ids = envios.filter((e) => e.referencia?.cobrancas).map((e) => e.id).concat(envios.flatMap(enviosJuntados));
+    const porEnvio = new Map<string, SituacaoDaCobranca[]>();
+    if (ids.length === 0) return porEnvio;
+    // Os envios já lidos não voltam ao banco.
+    const lidos = { ...store.envios, obterEnvio: async (org: string, id: string) => porId.get(id) ?? store.envios.obterEnvio(org, id) };
+    for (const s of await situacaoDasCobrancas({ acoes: store.acoes, envios: lidos }, orgId, { envioId: [...new Set(ids)] })) {
+      const envioId = s.cobranca.envioId!;
+      porEnvio.set(envioId, [...(porEnvio.get(envioId) ?? []), s]);
+    }
+    return porEnvio;
+  }
+
   async function resumir(orgId: string, envios: EnvioRecord[]): Promise<EnvioResumo[]> {
     const resumoDa = cadastro();
     const grupos = envios.some((e) => e.destinoTipo === "grupo") ? await store.listGruposWhatsapp(orgId) : [];
     const porId = new Map(envios.map((e) => [e.id, e]));
+    const cobrancas = await cobrancasDos(orgId, envios, porId);
     const saida: EnvioResumo[] = [];
     for (const envio of envios) {
       // Saiu dentro de outra mensagem: o que aconteceu com ela é o que vale.
       const entregue = envio.agrupadaEm ? (porId.get(envio.agrupadaEm) ?? (await store.envios.obterEnvio(orgId, envio.agrupadaEm))) : envio;
       if (entregue) porId.set(entregue.id, entregue);
-      const situacao = entregue && situacaoDe(entregue);
-      if (!entregue || !situacao) continue;
+      const entrega = entregue && situacaoDe(entregue);
+      if (!entregue || !entrega) continue;
+      const levadas = [envio.id, ...enviosJuntados(envio)].flatMap((id) => cobrancas.get(id) ?? []).filter((s) => s.leitura !== null);
+      const respondidas = levadas.filter((s) => s.estado === "respondida").length;
+      // Resposta não confirma a entrega que ficou incerta nem desfaz a falha.
+      const situacao = respondidas > 0 && (entrega === "enviado" || entrega === "entregue" || entrega === "lido") ? "respondido" : entrega;
       const pessoa = envio.pessoaId && envio.pessoaOrganizationId ? { id: envio.pessoaId, organizationId: envio.pessoaOrganizationId } : null;
       const destinatario = pessoa
         ? (await resumoDa(pessoa)).nome
@@ -121,7 +141,8 @@ export function registerEnviosRoutes(
         destinatario,
         situacao,
         motivo: avisouFalha ? "O WhatsApp avisou que a mensagem não chegou" : entregue.motivo ? (MOTIVO_DO_ENVIO[entregue.motivo] ?? "Motivo não informado") : null,
-        confirmacao: situacao === "enviado" ? "sem confirmação" : null,
+        confirmacao: situacao === "enviado" ? "sem confirmação" : situacao === "respondido" && !entregue.lidaEm ? "sem confirmação de leitura" : null,
+        respostas: levadas.length > 0 ? { respondidas, total: levadas.length } : null,
         em: (entregue.enviadoEm ?? entregue.decididoEm).toISOString(),
         adiadoAte: situacao === "adiado" ? (envio.adiadoAte?.toISOString() ?? null) : null,
         pessoaId: envio.pessoaId,

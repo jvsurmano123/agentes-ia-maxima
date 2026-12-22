@@ -30,6 +30,7 @@ export function roteiro(agora = new Date()) {
     "GET /envio/configuracao": ok(d.configuracaoEnvio("registrar")),
     "GET /mudancas": ok({ mudancas: d.mudancas }),
     "GET /envios?aba=incertos": ok({ envios: d.envios }),
+    "GET /envios?aba=recentes": ok({ envios: d.recentes }),
     "GET /envios?aba=sem_destino": ok({ excecoes: d.excecoes }),
     "GET /envios/volume": ok(d.volume(true)),
     "GET /usuarios": ok({ usuarios: d.usuarios }),
@@ -73,6 +74,7 @@ export function roteiro(agora = new Date()) {
     cena("endereco-antigo", `/telas-vermelhas?id=${uuid(1)}`, { passos: [esperar("Reenviar aviso")] }),
 
     cena("envios-incertos", "/envios", { passos: [esperar("Entrega incerta")] }),
+    cena("envios-recentes", "/envios?aba=recentes", { passos: [esperar("Respondida")] }),
     cena("envios-sem-destino", "/envios?aba=sem_destino", { passos: [esperar("Pediu para parar")] }),
     cena("envios-volume-alerta", "/envios?aba=volume", { passos: [esperar("Alerta: mais de 10%")] }),
     cena("envios-volume-normal", "/envios?aba=volume", { respostas: { "GET /envios/volume": ok(d.volume(false)) }, passos: [esperar("Volume dentro do esperado")] }),

@@ -158,7 +158,7 @@ describe("prova: dados falsos e roteiro de capturas", () => {
     ConfiguracaoEnvioRespostaSchema.parse(d.configuracaoEnvio("aplicar"));
     for (const mudanca of d.mudancas) MudancaResumoSchema.parse(mudanca);
     ConfirmacaoMudancaRespostaSchema.parse(d.confirmacao);
-    EnviosRespostaSchema.parse({ envios: d.envios });
+    EnviosRespostaSchema.parse({ envios: [...d.envios, ...d.recentes] });
     ExcecoesRespostaSchema.parse({ excecoes: d.excecoes });
     expect(JSON.stringify([d.lista(true), d.mudancas, d.confirmacao, d.envios, d.volume(true)])).not.toMatch(/\d{10,}(?!["\d-])/);
     for (const { telefoneWhatsapp } of d.usuarios) expect(telefoneWhatsapp).toMatch(/^(55000\d+)?$/);

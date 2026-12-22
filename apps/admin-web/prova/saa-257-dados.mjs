@@ -132,9 +132,14 @@ export function dados(agora = new Date()) {
 
   const envio = (n, extra) => ({
     id: uuid(n), tipo: "Cobrança de ação", destinatario: dono.nome, situacao: "incerto", motivo: "O canal não respondeu",
-    confirmacao: null, em: em(-n), adiadoAte: null, pessoaId: dono.id, ...extra,
+    confirmacao: null, respostas: null, em: em(-n), adiadoAte: null, pessoaId: dono.id, ...extra,
   });
   const envios = [envio(301), envio(302, { tipo: "Rotina", destinatario: "Grupo Exemplo da Pecuária", motivo: null, pessoaId: null })];
+  const recentes = [
+    envio(303, { situacao: "respondido", motivo: null, confirmacao: "sem confirmação de leitura", respostas: { respondidas: 1, total: 3 } }),
+    envio(304, { situacao: "lido", motivo: null, respostas: { respondidas: 0, total: 1 } }),
+    envio(305, { situacao: "enviado", motivo: null, confirmacao: "sem confirmação" }),
+  ];
   const excecao = (n, motivo, extra = {}) => ({
     id: `excecao-${n}`, acao: "Conferir o estoque de núcleo", responsavel: vendedor.nome, motivo, subiuPara: null, em: em(-n), usuarioId: vendedor.id, ...extra,
   });
@@ -185,6 +190,6 @@ export function dados(agora = new Date()) {
     ocorrencia, concessao, avisoDaConcessao,
     lista, detalhe, configuracaoLiberacao, configuracaoEnvio, mudancas,
     confirmacao: { mudanca: confirmada, codigoDePosse: "EXEMPLO-000", pedidosCaidos: 1 },
-    envios, excecoes, volume, destinatarios, usuarios, papeis, agente, rotina, organizacao,
+    envios, recentes, excecoes, volume, destinatarios, usuarios, papeis, agente, rotina, organizacao,
   };
 }

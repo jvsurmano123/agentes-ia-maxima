@@ -142,6 +142,8 @@ emCadaStore(
       as("2027-03-02", "09:00");
       expect(linhas(await s.diz(s.vaqueiro, "", { foto: jpeg("bebedouro"), citando: cobranca.id }))).toEqual(["Bento: A1 concluída: Lavar os bebedouros."]);
       expect((await acoes()).map((a) => a.status)).toEqual(["concluida", "aberta", "aberta"]);
+      const depoisDaFoto = (await s.ok(s.b.admin(s.operador1, "GET", s.naOrg("/envios?aba=recentes")))).envios as { destinatario: string }[];
+      expect(depoisDaFoto.find((e) => e.destinatario === s.vaqueiro.nome)).toMatchObject({ situacao: "respondido", confirmacao: null, respostas: { respondidas: 1, total: 1 } });
 
       // ---- Terça, 15h: pede prazo em outra ação. Só muda quando a gerente aceita.
       as("2027-03-02", "15:00");

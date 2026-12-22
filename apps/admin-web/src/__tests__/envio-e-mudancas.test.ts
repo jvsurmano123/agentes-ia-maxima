@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { AgendamentoResponse, ConfiguracaoEnvioResposta, ConfiguracaoLiberacaoResposta, EnvioResumo, ExcecaoCobranca, MudancaResumo } from "@maxima/shared-types";
 import { ORG, dados, uuid } from "../../prova/saa-257-dados.mjs";
-import { ListaIncertos, ListaSemDestino, PainelVolume } from "../components/envios/PartesEnvios";
+import { ListaIncertos, ListaRecentes, ListaSemDestino, PainelVolume } from "../components/envios/PartesEnvios";
 import { CodigoDePosseModal } from "../components/governanca/CodigoDePosseModal";
 import { CartaoEnvio, CartaoLiberacao, efeitoDaChave } from "../components/governanca/PartesEnvioLiberacao";
 import { ItemMudanca } from "../components/governanca/PartesMudancas";
@@ -28,6 +28,22 @@ describe("Envios", () => {
     expect(html.match(/<li/g)).toHaveLength(2);
     expect(html).not.toContain("<button");
     expect(renderToStaticMarkup(h(ListaIncertos, { envios: [] }))).toContain("Nenhum envio incerto.");
+  });
+  it("recentes: respondida aparece, com quantas ações e sem afirmar leitura que o WhatsApp não confirmou", () => {
+    const [respondida, lida, enviada] = d.recentes as EnvioResumo[];
+    const item = (envio: EnvioResumo | undefined) => renderToStaticMarkup(h(ListaRecentes, { envios: [envio!] })).split("<ul")[1]!;
+    expect(item(respondida)).toMatch(/resposta em 1 de 3 ações · sem confirmação de leitura.*Respondida</s);
+    expect(item(respondida)).not.toContain("Lida");
+    expect(item({ ...respondida!, confirmacao: null, respostas: { respondidas: 1, total: 1 } })).toContain("a pessoa respondeu<");
+    expect(item(lida)).toContain("Lida<");
+    expect(item(enviada)).toMatch(/· sem confirmação<.*Enviada</s);
+    for (const envio of [lida, enviada]) expect(item(envio)).not.toMatch(/respond|resposta/i);
+    expect(renderToStaticMarkup(h(ListaRecentes, { envios: [] }))).toContain("Nenhuma mensagem automática ainda.");
+  });
+  it("incerto com resposta continua incerto, e diz que a pessoa respondeu", () => {
+    const html = renderToStaticMarkup(h(ListaIncertos, { envios: [{ ...(d.envios[0] as EnvioResumo), respostas: { respondidas: 1, total: 1 } }] }));
+    expect(html).toContain("a pessoa respondeu");
+    expect(html).toContain("Entrega incerta");
   });
   it("sem destino: motivo em palavras, para quem subiu e link do cadastro", () => {
     const html = renderToStaticMarkup(h(ListaSemDestino, { excecoes: d.excecoes as ExcecaoCobranca[] }));
