@@ -184,8 +184,12 @@ describe("porta única", () => {
   });
 
   it("credencial de operador só nasce nas rotas do Admin", () => {
-    const usa = ARQUIVOS.filter((a) => /credencialDoOperador/.test(limpar(ler(a)).texto)).map((a) => a.replace(SERVIDOR, ""));
-    expect(usa.filter((a) => a !== "porteiro/credencial.ts" && a !== "app.ts" && !a.startsWith("admin/"))).toEqual([]);
+    const usa = (padrao: RegExp) => ARQUIVOS.filter((a) => padrao.test(limpar(ler(a)).texto)).map((a) => a.replace(SERVIDOR, ""));
+    const foraDasRotas = (arquivos: string[]) => arquivos.filter((a) => a !== "porteiro/credencial.ts" && !a.startsWith("admin/"));
+    // O runtime só entrega a função às rotas; quem emite é a rota, com o pedido do operador na mão.
+    expect(foraDasRotas(usa(/credencialDoOperador/))).toEqual(["runtime.ts"]);
+    expect(foraDasRotas(usa(/credencialDoOperador\s*\(/))).toEqual([]);
+    expect(foraDasRotas(usa(/(?<![\w$])credencial\s*(?:\?\.)?\(/))).toEqual([]);
   });
 
   it.each([
