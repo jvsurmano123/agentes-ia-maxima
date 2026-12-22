@@ -637,7 +637,7 @@ describe("@maxima/mastra-server", () => {
         store: h.store,
         listOrganizationIds: () => [h.fx.maxima],
         modoEnvio: () => "real",
-        execute: (job) => h.runtime.runScheduledJob({ ...job, origem: "manual" }),
+        execute: (job) => h.runtime.runScheduledJob({ ...job, origem: "manual", credencial: credencialDe(h.fx.users.ana, h.fx.maxima) }),
       });
       expect((await dispatcher.tick(new Date("2099-12-17T11:00:00Z")))[0]?.ok).toBe(true);
       expect(h.driver.getSentMessages("maxima-interno").at(-1)!.text).toBe("Isso precisa de liberação antes de seguir. Nada foi feito ainda.");
