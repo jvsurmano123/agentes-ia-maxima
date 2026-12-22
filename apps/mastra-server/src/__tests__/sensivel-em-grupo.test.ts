@@ -210,10 +210,22 @@ describe("conteúdo sensível em grupo", () => {
 });
 
 it("data, peso, valor e menção não parecem dado sensível; documento, telefone e conta, sim", () => {
-  for (const t of ["Pesagem de 22/12/2026: 1500 kg", "Entre 01/12/2026 31/12/2026", "Conta de 10/12 vence hoje: R$ 1.240.000,00", "@Bento confere o cocho às 9h", "@5500900000257, falta a nota.", "Lote 12: 450, 380, 510 kg"]) {
+  for (const t of ["Pesagem de 22/12/2026: 1500 kg", "Entre 01/12/2026 31/12/2026", "Conta de 10/12 vence hoje: R$ 1.240.000,00", "@Bento confere o cocho às 9h", "@5500900000257, falta a nota.", "Lote 12: 450, 380, 510 kg",
+    "Pesos: 412 398 405 420", "Pesos 1.250 1.310 1.298", "Conta 3.1 Nutrição", "Conta 2.01.03.0004 Insumos", "chave 3 do curral", "2026-12-22 1500 kg",
+    "Conta 12500,00 a pagar", "Cochos 1250 1310 1298 1406", "Safra 2026-2027", "A senha mudou, peça ao gerente", "Pix de R$ 12.500.000,00", "Agência de Defesa às 9h", "(@Max) confere"]) {
     expect(temDadoSensivel(t), t).toBe(false);
   }
-  for (const t of ["CPF 123.456.789-09", "Fale no (00) 90000-0257, 55 00 90000-0257", "Conta 12345-6", "Pix 00011122233", "Senha abcd1234"]) {
+  for (const t of ["CPF 123.456.789-09", "Fale no (00) 90000-0257, 55 00 90000-0257", "Conta 12345-6", "Pix 00011122233", "Senha abcd1234",
+    "CPF 12345678909", "Documento 529 982 247 25", "CNPJ 12.345.678/0001-90", "12.ABC.345/01DE-35", "Cartão 4111 1111 1111 1111", "Cartão 4111111111111111",
+    "+55 (00) 90000-0257", "00 90000 0257", "00 3322-1100", "(00) 3322 1100", "90000-0257", "Telefone: 3322-1100", "Conta corrente nº 12.345-6", "conta: 1234567", "Ag. 0001", "agência 1234-5",
+    "Pix: 12.345.678", "chave 3f0c6a52-8d1e-4b7a-9c55-0a1b2c3d4e5f", "pix fulano@exemplo.test", "A senha do sistema é porteira", "senha do wifi - boi2026", "*Senha*: porteira", "se\u200bnha: porteira"]) {
     expect(temDadoSensivel(t), t).toBe(true);
   }
+});
+
+it.each(["1 ", "412 398 405 420 ", "senha ", "senha a b c d ", "a@", "a.", "conta 1.", "pix 1 ", "55 9", "3", "f0-", "@"])("texto longo de %j não trava a leitura", (pedaco) => {
+  const texto = pedaco.repeat(100_000 / pedaco.length);
+  const inicio = performance.now();
+  temDadoSensivel(texto);
+  expect(performance.now() - inicio).toBeLessThan(1_000);
 });

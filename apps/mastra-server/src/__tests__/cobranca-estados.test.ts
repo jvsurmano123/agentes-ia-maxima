@@ -181,7 +181,7 @@ describe("mensagem que esperou o horário", () => {
     await avisos(2);
     c.as(dia(19, 10));
     await c.porta.sairAdiadas(c.org);
-    expect(c.enviadas[0]!.text).toContain("Ação A1");
+    expect(c.enviadas[0]!.text).toContain("Lavar o cocho");
     await recibo("lida");
     expect(await situacoes()).toEqual([["lida", "lida"]]);
     expect(await doCiclo()).toBe(1);
@@ -210,7 +210,7 @@ describe("mensagem que esperou o horário", () => {
     expect([await situacoes(), await doCiclo()]).toEqual([[["aceita", "sem confirmação"]], 1]);
   });
 
-  it("junta com três na frente: ficou em 'e mais N', não foi cobrada e pode sair no mesmo dia", async () => {
+  it("junta com três na frente: segue esperando e sai no ciclo seguinte, uma vez", async () => {
     await umaAcao();
     NOITE();
     await c.cobrar();
@@ -223,8 +223,14 @@ describe("mensagem que esperou o horário", () => {
     c.as(dia(19, 10));
     await c.porta.sairAdiadas(c.org);
     expect(c.enviadas[0]!.text).not.toContain("A1");
-    expect(await situacoes()).toEqual([["falhou", null]]);
+    expect(await situacoes()).toEqual([["aguardando", null]]);
     c.as(dia(19));
+    await c.cobrar();
+    expect(c.enviadas).toHaveLength(1);
+    await c.porta.sairAdiadas(c.org);
+    expect(c.enviadas).toHaveLength(2);
+    expect(c.enviadas[1]!.text).toContain("Lavar o cocho");
+    expect(await situacoes()).toEqual([["aceita", "sem confirmação"]]);
     await c.cobrar();
     expect(c.enviadas).toHaveLength(2);
     expect(await doCiclo()).toBe(1);

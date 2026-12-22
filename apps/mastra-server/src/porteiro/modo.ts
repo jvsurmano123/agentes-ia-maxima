@@ -26,9 +26,12 @@ export type ContextoDaPorta = Omit<ContextoDeEnvio, "horario"> & { horario: { ab
 const DIA_INTEIRO = { ...HORARIO_PADRAO, abre: 0, fecha: 24 * 60 };
 
 function semHorarioNemFreio(pedido: PedidoDeEnvio, contexto: ContextoDaPorta, agora: Date): DecisaoDeEnvio {
-  const { fuso, ...resto } = contexto;
-  const preferencia = resto.preferencia && { ...resto.preferencia, soTarde: false };
-  const decisao = decidirEnvio(pedido, { ...resto, preferencia, horario: DIA_INTEIRO, enviosNaUltimaHora: 0 }, agora);
+  const { fuso, horario, ...resto } = contexto;
+  // "Só à tarde" vale em qualquer modo, com a janela que a confirmação prometeu. Sem fuso, não há como contar a hora.
+  const soTarde = fuso !== null && resto.preferencia?.soTarde === true;
+  const preferencia = resto.preferencia && { ...resto.preferencia, soTarde };
+  const daPessoa = soTarde && pedido.destino.tipo === "pessoa";
+  const decisao = decidirEnvio(pedido, { ...resto, preferencia, horario: daPessoa ? { ...horario, fuso } : DIA_INTEIRO, enviosNaUltimaHora: 0 }, agora);
   return decisao.tipo === "enviar" && fuso === null && usaHorario(pedido.classe) ? { tipo: "bloquear", motivo: "fuso_invalido" } : decisao;
 }
 
@@ -48,7 +51,7 @@ export function darParecer(
   const calculada = regraInteira(pedido, contexto, agora);
   if (dependeDoModo(pedido.classe)) return { efetivo: modo === "aplicar" && rotinasLigadas, decisao: calculada };
   if (pedido.classe !== "aviso_sistema" || modo === "aplicar") return { efetivo: true, decisao: calculada };
-  // Em `registrar` o aviso sai como sempre saiu: horário, freio e nível só são medidos.
+  // Em `registrar` o aviso sai como sempre saiu: horário da Organização, freio e nível só são medidos.
   const decisao = semHorarioNemFreio({ ...pedido, nivelMinimo: 0 }, contexto, agora);
   const igual = JSON.stringify(decisao) === JSON.stringify(calculada);
   return { efetivo: true, decisao, ...(igual ? {} : { calculada }) };

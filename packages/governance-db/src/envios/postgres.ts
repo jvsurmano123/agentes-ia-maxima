@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, asc, count, desc, eq, gt, gte, inArray, isNotNull, lte, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, count, desc, eq, gt, gte, inArray, isNotNull, lte, notInArray, or, sql, type SQL } from "drizzle-orm";
 import type { ContextoPostgres, GovernanceTx } from "../contexto.js";
 import { GovernanceError, assertUuid } from "../rules.js";
 import { organizacoes } from "../schema.js";
@@ -86,6 +86,9 @@ const travarLinhas = (tx: GovernanceTx, org: string, cond: SQL | undefined): Pro
     .for("update");
 
 const adiadas = and(eq(tabela.efetivo, true), eq(tabela.decisao, "adiar"));
+/** O mesmo que `regras.podeSairNoModo`. */
+const noModo = (modo: ConfiguracaoEnvio["modo"]) =>
+  modo === "aplicar" ? undefined : notInArray(tabela.classe, [...regras.CLASSES_QUE_DEPENDEM_DO_MODO]);
 const adiadasVencidas = (agora: Date) => and(adiadas, lte(tabela.adiadoDesde, new Date(agora.getTime() - regras.SEMANA_MS)));
 const entregasVencidas = (agora: Date) =>
   or(
@@ -144,7 +147,7 @@ export function criarEnviosPostgres(ctx: ContextoPostgres): EnviosStore {
         const mudanca = linha && regras.mudancaAoConcluir(linha, resultado, agora);
         if (!mudanca) return null;
         const depois = await mudar(tx, linha, mudanca);
-        await ctx.audit(tx, org, regras.auditDaEntrega(depois));
+        await ctx.audit(tx, org, regras.auditDaMudanca(depois));
         return regras.semConteudo(depois);
       });
     },
@@ -167,9 +170,9 @@ export function criarEnviosPostgres(ctx: ContextoPostgres): EnviosStore {
       return ctx.withTenant(org, async (tx) => {
         await travar(tx, regras.travaDoDestino(org, destino));
         const configuracao = await lerConfiguracao(tx, org);
-        if (configuracao?.modo !== "aplicar") return null;
+        if (!configuracao) return null;
         const doDestino = and(eq(tabela.destinoTipo, destino.tipo), eq(tabela.destinoId, destino.id));
-        const linhas = await travarLinhas(tx, org, and(adiadas, doDestino, lte(tabela.adiadoAte, agora)));
+        const linhas = await travarLinhas(tx, org, and(adiadas, noModo(configuracao.modo), doDestino, lte(tabela.adiadoAte, agora)));
         if (linhas.length === 0) return null;
         // O destino é um só: a pessoa também.
         const preferencia = await preferenciaDe(tx, org, regras.pessoaDe(linhas[0]!));
@@ -191,6 +194,22 @@ export function criarEnviosPostgres(ctx: ContextoPostgres): EnviosStore {
           await ctx.audit(tx, org, regras.auditDaDecisao(depois, depois.decisao));
         }
         return plano.saida;
+      });
+    },
+
+    async tirarDaConjunta(org, conjuntaId, filhas, agora) {
+      assertUuid(conjuntaId, "conjuntaId");
+      await ctx.withTenant(org, async (tx) => {
+        const motivos = new Map(filhas.map((f) => [f.id, f.motivo]));
+        const linhas = await travarLinhas(tx, org, inArray(tabela.id, [conjuntaId, ...motivos.keys()]));
+        const conjunta = linhas.find((l) => l.id === conjuntaId);
+        const saem = linhas.filter((l) => l.agrupadaEm === conjuntaId);
+        if (!conjunta || saem.length === 0) return;
+        for (const linha of saem) {
+          const depois = await mudar(tx, linha, regras.mudancaAoTirar(motivos.get(linha.id)!, agora));
+          await ctx.audit(tx, org, regras.auditDaDecisao(depois, "bloquear"));
+        }
+        await mudar(tx, conjunta, regras.semAsTiradas(conjunta, saem.map((l) => l.id)));
       });
     },
 
@@ -216,14 +235,14 @@ export function criarEnviosPostgres(ctx: ContextoPostgres): EnviosStore {
             .limit(regras.LIMITE_LISTA);
           return rows.filter(regras.temConteudo);
         };
-        const aplicando = (await lerConfiguracao(tx, org))?.modo === "aplicar";
-        const naHora = and(adiadas, lte(tabela.adiadoAte, agora), gt(tabela.adiadoDesde, new Date(agora.getTime() - regras.SEMANA_MS)));
+        const configuracao = await lerConfiguracao(tx, org);
+        const naHora = and(adiadas, noModo(configuracao?.modo ?? "registrar"), lte(tabela.adiadoAte, agora), gt(tabela.adiadoDesde, new Date(agora.getTime() - regras.SEMANA_MS)));
         const [vencidas] = await tx
           .select({ total: count() })
           .from(tabela)
           .where(and(eq(tabela.organizationId, org), or(adiadasVencidas(agora), entregasVencidas(agora))));
         return {
-          adiadas: aplicando ? await buscar(naHora) : [],
+          adiadas: await buscar(naHora),
           aRepetir: await buscar(and(lte(tabela.proximaTentativaEm, agora), gt(tabela.valeAte, agora))),
           vencidas: vencidas?.total ?? 0,
         };
@@ -247,7 +266,7 @@ export function criarEnviosPostgres(ctx: ContextoPostgres): EnviosStore {
           const daPessoa = and(eq(tabela.destinoTipo, "pessoa"), eq(tabela.destinoId, usuarioId));
           for (const linha of await travarLinhas(tx, org, and(daPessoa, or(adiadas, isNotNull(tabela.proximaTentativaEm))))) {
             const mudanca = regras.mudancaAoParar(linha, em);
-            if (mudanca) await ctx.audit(tx, org, regras.auditDaParada(await mudar(tx, linha, mudanca)));
+            if (mudanca) await ctx.audit(tx, org, regras.auditDaMudanca(await mudar(tx, linha, mudanca)));
           }
         }
         return { aplicada: true, preferencia: nova };

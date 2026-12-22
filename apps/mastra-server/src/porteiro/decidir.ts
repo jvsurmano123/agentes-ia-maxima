@@ -1,11 +1,10 @@
 import { ehChatDeGrupo } from "@maxima/shared-types";
-import { CLASSES_DE_ENVIO, PedidoDeEnvioSchema } from "./contrato.js";
+import { CLASSES_DE_ENVIO, janelaDaTarde, PedidoDeEnvioSchema } from "./contrato.js";
 import type { ClasseDeEnvio, ContextoDeEnvio, DecisaoDoPorteiro, HorarioPermitido } from "./contrato.js";
 import type { MotivoBloqueio, PedidoDeEnvio } from "./contrato.js";
 
 const MAX_ENVIOS_POR_HORA = 10;
 const VALIDADE_DO_ADIADO_MS = 7 * 24 * 60 * 60 * 1000;
-const MEIO_DIA = 12 * 60;
 
 /** Menor número sai primeiro (ADR-0020 §3.7). */
 export const prioridadeNaFila = (classe: ClasseDeEnvio): number => CLASSES_DE_ENVIO.indexOf(classe);
@@ -31,8 +30,7 @@ export function decidirEnvio(pedido: PedidoDeEnvio, contexto: ContextoDeEnvio, a
   if (!isenta && pedido.destino.tipo === "pessoa" && preferencia) {
     if (preferencia.paradoEm) return bloquear("pessoa_pediu_parar");
     if (preferencia.pausadoAte && preferencia.pausadoAte > agora) return bloquear("pessoa_pausou");
-    const tarde = { ...horario, abre: Math.max(horario.abre, MEIO_DIA) };
-    const ate = preferencia.soTarde && proximaAbertura(tarde, agora);
+    const ate = preferencia.soTarde && proximaAbertura(janelaDaTarde(horario), agora);
     if (ate) return { tipo: "adiar", ate, motivo: "preferencia_pessoa" };
   }
 

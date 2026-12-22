@@ -2,9 +2,10 @@ import type { ConteudoDoEnvio, EnvioRecord, PessoaRef, ResultadoDaEntrega } from
 import type { WhatsAppChannelAdapter } from "@maxima/channel-whatsapp";
 import type { OutboundChannelMessage } from "@maxima/shared-types";
 import { textoDoErro } from "../env.js";
-import { lerFuso, marcarPessoas, resolverDestino, type DepsDoContexto, type DestinoResolvido } from "./contexto.js";
+import { lerFuso, marcar, marcarPessoas, resolverDestino, type DepsDoContexto, type DestinoResolvido } from "./contexto.js";
 import { HORARIO_PADRAO, type ClasseDeEnvio, type PedidoDeEnvio } from "./contrato.js";
 import { darParecer } from "./modo.js";
+import { conteudoConjunto } from "./conjunta.js";
 import type { Ganchos, ResultadoDoPorteiro } from "./porta.js";
 
 /** Mensagem que o canal aceitou, para o histórico da conversa. Nunca é de liberação. */
@@ -43,6 +44,12 @@ export interface DepsDoPorteiro extends DepsDoContexto {
 }
 
 class Veto extends Error {}
+/** O horário fechou durante o ritmo do número. */
+class Espera extends Error {
+  constructor(readonly ate: Date, readonly motivo: string) {
+    super(motivo);
+  }
+}
 class NaoComecou extends Error {}
 
 /** Respostas do provedor que não garantem nada: 408 é demora, e a Evolution devolve 400 até depois de entregar. */
@@ -62,12 +69,12 @@ export const ehDeLiberacao = (classe: ClasseDeEnvio): boolean => classe === "lib
 
 /**
  * O que impede o pedido de sair agora, pelo banco deste instante. `espera`: pode voltar a valer (horário,
- * modo desligado). Não repete a decisão gravada: serve de veto.
+ * modo desligado); `ate`: quando o horário abre. Não repete a decisão gravada: serve de veto.
  */
 export async function impedimentoAgora(
   deps: DepsDoPorteiro,
   pedido: PedidoDeEnvio,
-): Promise<{ destino: DestinoResolvido | null; impedimento: { motivo: string; espera: boolean } | null }> {
+): Promise<{ destino: DestinoResolvido | null; impedimento: { motivo: string; espera: boolean; ate?: Date } | null }> {
   const org = await deps.store.getOrganizacao(pedido.organizationId);
   if (!org) return { destino: null, impedimento: { motivo: "destino_invalido", espera: false } };
   const destino = await resolverDestino(deps, org, pedido);
@@ -90,20 +97,42 @@ export async function impedimentoAgora(
   const { decisao } = parecer;
   if (decisao.tipo === "bloquear") return { destino, impedimento: { motivo: decisao.motivo, espera: false } };
   if (!parecer.efetivo) return { destino, impedimento: { motivo: "envio_desligado", espera: true } };
-  if (decisao.tipo === "adiar") return { destino, impedimento: { motivo: decisao.motivo, espera: true } };
+  if (decisao.tipo === "adiar") return { destino, impedimento: { motivo: decisao.motivo, espera: true, ate: decisao.ate } };
   return { destino, impedimento: null };
 }
 
-export async function envioAindaVale(deps: DepsDoPorteiro, envio: EnvioRecord): Promise<boolean> {
+const filhaDaParte = async ({ store }: DepsDoPorteiro, conjunta: EnvioRecord, envioId: string): Promise<EnvioRecord | null> => {
+  const filha = await store.envios.obterEnvio(conjunta.organizationId, envioId);
+  return filha?.agrupadaEm === conjunta.id ? filha : null;
+};
+
+/** A conjunta vale enquanto alguma parte valer. */
+export async function envioAindaVale(deps: DepsDoPorteiro, envio: EnvioRecord, { partes }: ConteudoDoEnvio): Promise<boolean> {
   if (!deps.aindaVale) return true;
-  const filhas = envio.referencia?.envios;
-  // Mensagem montada com várias adiadas: vale enquanto todas valerem.
-  if (envio.origem !== "adiadas" || !Array.isArray(filhas)) return deps.aindaVale(envio);
-  for (const id of filhas) {
-    const filha = typeof id === "string" ? await deps.store.envios.obterEnvio(envio.organizationId, id) : null;
-    if (!filha || !(await deps.aindaVale(filha))) return false;
+  if (!partes) return deps.aindaVale(envio);
+  for (const { envioId } of partes) {
+    const filha = await filhaDaParte(deps, envio, envioId);
+    if (filha && (await deps.aindaVale(filha))) return true;
   }
-  return true;
+  return false;
+}
+
+/** Tira da conjunta só as partes que deixaram de valer. Sem nenhuma, veta. */
+async function soAsQueValem(deps: DepsDoPorteiro, conjunta: EnvioRecord, conteudo: ConteudoDoEnvio): Promise<ConteudoDoEnvio> {
+  const partes: NonNullable<ConteudoDoEnvio["partes"]> = [];
+  const saem: { id: string; motivo: string }[] = [];
+  for (const parte of conteudo.partes ?? []) {
+    const filha = await filhaDaParte(deps, conjunta, parte.envioId);
+    if (!filha) continue;
+    const { impedimento } = await impedimentoAgora(deps, pedidoDaLinha(filha, { texto: parte.texto }));
+    // O horário é o mesmo para todas e já foi conferido na conjunta.
+    if (impedimento && !impedimento.ate) saem.push({ id: filha.id, motivo: impedimento.motivo });
+    else if (deps.aindaVale && !(await deps.aindaVale(filha))) saem.push({ id: filha.id, motivo: "deixou_de_valer" });
+    else partes.push(parte);
+  }
+  if (partes.length === 0) throw new Veto(saem[0]?.motivo ?? "deixou_de_valer");
+  if (saem.length > 0) await deps.store.envios.tirarDaConjunta(conjunta.organizationId, conjunta.id, saem, deps.now());
+  return conteudoConjunto(partes, conteudo.resto ?? 0);
 }
 
 /** Entrega uma linha já reservada. Nenhuma transação fica aberta durante a chamada ao canal. */
@@ -146,7 +175,10 @@ export async function entregar(
 
   if (!endereco) return (await store.envios.iniciarEntrega(org, envio.id, now())) ? cancelar("destino_invalido") : naoComecou();
 
-  const textoMarcado = () => marcarPessoas(deps, org, conteudo.texto, pedido.mencionados ?? [], destino.chatEhGrupo);
+  let { texto: aEnviar } = conteudo;
+  // Parte retirada da conjunta leva junto a marcação dela.
+  const mencionados = () => (pedido.mencionados ?? []).filter((id) => !conteudo.partes || aEnviar.includes(marcar(id)));
+  const textoMarcado = () => marcarPessoas(deps, org, aEnviar, mencionados(), destino.chatEhGrupo);
   const mensagem: OutboundChannelMessage = {
     sessionId: endereco.sessao,
     chatId: endereco.chatId,
@@ -162,9 +194,11 @@ export async function entregar(
     if (!(await store.envios.iniciarEntrega(org, envio.id, now()))) throw new NaoComecou();
     etapa = "iniciada";
     const { destino: atual, impedimento } = await impedimentoAgora(deps, pedido);
+    if (impedimento?.ate) throw new Espera(impedimento.ate, impedimento.motivo);
     if (impedimento) throw new Veto(impedimento.motivo);
     if (atual?.endereco?.chatId !== endereco.chatId || atual.endereco.sessao !== endereco.sessao) throw new Veto("destino_mudou");
-    if (esperou && !(await envioAindaVale(deps, envio))) throw new Veto("deixou_de_valer");
+    if (conteudo.partes) aEnviar = (await soAsQueValem(deps, envio, conteudo)).texto;
+    else if (esperou && !(await envioAindaVale(deps, envio, conteudo))) throw new Veto("deixou_de_valer");
     if (ganchos.autorizar && !(await ganchos.autorizar())) throw new Veto("nao_autorizado");
     // Quem pediu para parar durante a espera já não é marcado.
     const { texto, mentions } = await textoMarcado();
@@ -181,6 +215,11 @@ export async function entregar(
   } catch (error) {
     if (error instanceof NaoComecou) return naoComecou();
     if (error instanceof Veto) return cancelar(error.message);
+    if (error instanceof Espera) {
+      const { ate, motivo } = error;
+      await concluir({ tipo: "adiada", ate, motivo, conteudo });
+      return { tipo: "adiado", envioId: envio.id, ate, motivo };
+    }
     // Recusa antes de começar também gasta uma tentativa: sem isso, repetiria até o fim do prazo.
     if ((etapa as string) === "antes" && !(await store.envios.iniciarEntrega(org, envio.id, now()))) return naoComecou();
     if ((etapa as string) !== "no_canal" || recusaCerta(error)) {
@@ -228,7 +267,7 @@ export async function entregar(
 }
 
 /** Pedido de volta a partir da linha gravada (adiada ou repetição). */
-export const pedidoDaLinha = (envio: EnvioRecord, conteudo: ConteudoDoEnvio): PedidoDeEnvio => ({
+export const pedidoDaLinha = (envio: EnvioRecord, { partes, resto: _resto, ...conteudo }: ConteudoDoEnvio): PedidoDeEnvio => ({
   organizationId: envio.organizationId,
   classe: envio.classe,
   destino:
@@ -238,7 +277,8 @@ export const pedidoDaLinha = (envio: EnvioRecord, conteudo: ConteudoDoEnvio): Pe
   conteudo,
   ...(envio.mencionados.length > 0 ? { mencionados: envio.mencionados.slice(0, 20).map((m) => m.id) } : {}),
   sensivel: envio.sensivel,
-  nivelMinimo: envio.nivelMinimo,
+  // Na conjunta, cada parte é conferida com o próprio Nível.
+  nivelMinimo: partes ? 0 : envio.nivelMinimo,
   chaveIdempotencia: envio.chaveIdempotencia,
   origem: envio.origem,
   correlationId: envio.correlationId,

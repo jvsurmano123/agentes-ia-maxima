@@ -29,7 +29,10 @@ const enviar = (): ParecerDeEnvio => ({ efetivo: true, decisao: { tipo: "enviar"
 const adiar = (ate = apos(60 * MIN)) => (): ParecerDeEnvio => ({ efetivo: true, decisao: { tipo: "adiar", ate, motivo: "fora_do_horario" } });
 const bloquear = (motivo: string) => (): ParecerDeEnvio => ({ efetivo: true, decisao: { tipo: "bloquear", motivo } });
 const sai = (): DecisaoDeEnvio => ({ tipo: "enviar" });
-const juntar = (envios: EnvioComConteudo[]) => ({ texto: envios.map((e) => e.conteudo.texto).join(" | ") });
+const juntar = (envios: EnvioComConteudo[]) => {
+  const juntas = envios.slice(0, 3);
+  return { quantas: juntas.length, conteudo: { texto: juntas.map((e) => e.conteudo.texto).join(" | "), partes: juntas.map((e) => ({ envioId: e.id, texto: e.conteudo.texto })) } };
+};
 
 function contrato(nome: string, obter: () => GovernanceStore) {
   describe(`${nome} — envios`, () => {
@@ -272,6 +275,50 @@ function contrato(nome: string, obter: () => GovernanceStore) {
         await store.envios.concluirEntrega(org, envio.id, { tipo: "falhou" }, ABRE);
         const repetir = (await store.envios.trabalhoDeEnvio(org, apos(ESPERA_ENTRE_TENTATIVAS_MS, ABRE))).aRepetir;
         expect(repetir).toMatchObject([{ id: envio.id, conteudo: { texto: "maior | menor | sem valor" } }]);
+      });
+
+      it("a que não coube segue adiada, com o texto, e sai na próxima", async () => {
+        await aplicando();
+        for (const [i, texto] of ["a", "b", "c", "d"].entries()) await adiada(texto, { valorReais: 100 - i });
+        const primeira = await sair(ABRE);
+        expect(primeira?.conteudo.texto).toBe("a | b | c");
+        expect((await store.envios.trabalhoDeEnvio(org, ABRE)).adiadas).toMatchObject([{ decisao: "adiar", adiadoDesde: AGORA, conteudo: { texto: "d" } }]);
+        expect(await sair(ABRE)).toMatchObject({ conteudo: { texto: "d" } });
+        expect(await sair(ABRE)).toBeNull();
+      });
+
+      it("tirar da conjunta bloqueia só a escolhida, uma vez", async () => {
+        await aplicando();
+        const [a, b] = [await adiada("a", { valorReais: 9 }), await adiada("b")];
+        const { envio } = (await sair(ABRE))!;
+        for (let i = 0; i < 2; i += 1) await store.envios.tirarDaConjunta(org, envio.id, [{ id: b.id, motivo: "deixou_de_valer" }], ABRE);
+        expect(await ver(b.id)).toMatchObject({ decisao: "bloquear", motivo: "deixou_de_valer", agrupadaEm: null });
+        expect(await ver(a.id)).toMatchObject({ decisao: "enviar", agrupadaEm: envio.id });
+        expect(await ver(envio.id)).toMatchObject({ entrega: "pendente", referencia: { envios: [a.id] } });
+        const solta = await adiada("solta");
+        await store.envios.tirarDaConjunta(org, envio.id, [{ id: solta.id, motivo: "x" }], ABRE);
+        expect((await ver(solta.id)).decisao).toBe("adiar");
+      });
+
+      it("horário que fecha depois de iniciar devolve à fila, com texto e o primeiro adiamento; liberação não guarda", async () => {
+        await aplicando();
+        for (const classe of ["cobranca", "liberacao_relogio"] as const) {
+          const { envio } = await reservar({ classe });
+          const espera = { tipo: "adiada", ate: ABRE, motivo: "fora_do_horario", conteudo: { texto: "Bom dia" } } as const;
+          expect(await store.envios.concluirEntrega(org, envio.id, espera, AGORA)).toBeNull();
+          await store.envios.iniciarEntrega(org, envio.id, AGORA);
+          expect(await store.envios.concluirEntrega(org, envio.id, espera, AGORA)).toMatchObject({ decisao: "adiar", entrega: null, adiadoDesde: AGORA, adiadoAte: ABRE, tentativas: 0 });
+        }
+        expect((await store.envios.trabalhoDeEnvio(org, ABRE)).adiadas).toMatchObject([{ classe: "cobranca", conteudo: { texto: "Bom dia" } }]);
+        expect(await sair(ABRE)).toMatchObject({ envio: { entrega: "pendente" }, conteudo: { texto: "Bom dia" } });
+      });
+
+      it("em `registrar` só sai o que não depende do modo", async () => {
+        await adiada("rotina");
+        await adiada("aviso", { classe: "aviso_sistema" });
+        expect((await store.envios.trabalhoDeEnvio(org, ABRE)).adiadas).toMatchObject([{ classe: "aviso_sistema" }]);
+        expect((await sair(ABRE))?.conteudo.texto).toBe("aviso");
+        expect(await sair(ABRE)).toBeNull();
       });
 
       it("uma só sai com o texto original; com anexo sai sozinha", async () => {

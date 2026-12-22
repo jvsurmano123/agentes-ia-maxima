@@ -81,6 +81,18 @@ it.each<[string, object, Contexto, object, string?]>([
   expect(decidir(p, c, agora)).toEqual(esperado);
 });
 
+it.each([
+  [420, 660, 600], [420, 720, 660], [420, 750, 690], [420, 780, 720], [420, 1140, 720], [630, 660, 630], [840, 1140, 840],
+])("só à tarde com horário de %i a %i minutos: abre em %i e sempre sobra janela", (abre, fecha, esperado) => {
+  const horario = { ...HORARIO_PADRAO, abre, fecha };
+  const as = (min: number) => new Date(em("2026-12-21T03:00Z").getTime() + min * 60_000).toISOString();
+  const saida = as(esperado);
+  expect(decidir({}, { ...soTarde, horario }, as(esperado - 1))).toEqual(adiado("preferencia_pessoa", saida));
+  expect(decidir({}, { ...soTarde, horario }, saida)).toEqual(ENVIAR);
+  expect(decidir({}, { ...soTarde, horario }, as(fecha - 1))).toEqual(ENVIAR);
+  expect(decidir({}, { ...soTarde, horario }, as(fecha)).tipo).toBe("adiar");
+});
+
 const REPETIDA: Contexto = { registroAnterior: { id: "r1", modo: "aplicar", decisao: "enviar" } };
 const VENCIDA = adiadoEm("2026-12-14T15:00:00Z");
 const INATIVA: Contexto = { destino: { ...PESSOA, ativo: false } };
