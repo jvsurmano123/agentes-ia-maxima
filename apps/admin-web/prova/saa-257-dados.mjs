@@ -172,8 +172,17 @@ export function dados(agora = new Date()) {
   const organizacao = {
     id: ORG, slug: "fazenda-exemplo", nome: "Fazenda Exemplo", tipo: "cliente", ativa: true, criadoEm: em(-100_000), parametrosMetodologia: { margemMinimaPct: 18 },
   };
+  const ocorrencia = (situacao, motivo) => ({
+    em: em(-60), origem: "automatica", situacao, motivo, contagens: { enviadas: 4, falhas: 1, incertas: 1, adiadas: 0, excecoes: 0 },
+  });
+  const concessao = {
+    id: uuid(601), organizationId: ORG, agentId: "fazenda-gerente", toolKey: "erp", nome: "ERP da Fazenda", tipo: "rest_api", modo: "leitura",
+    capabilities: [], minNivelPermissao: 2, ativo: true, config: {}, temSegredo: true, criadoEm: em(-5000),
+  };
+  const avisoDaConcessao = { concessaoId: concessao.id, recusadas: 3, parcial: false, motivos: ["parâmetro fora da configuração"], configInvalida: null };
 
   return {
+    ocorrencia, concessao, avisoDaConcessao,
     lista, detalhe, configuracaoLiberacao, configuracaoEnvio, mudancas,
     confirmacao: { mudanca: confirmada, codigoDePosse: "EXEMPLO-000", pedidosCaidos: 1 },
     envios, excecoes, volume, destinatarios, usuarios, papeis, agente, rotina, organizacao,

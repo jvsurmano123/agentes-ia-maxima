@@ -111,6 +111,19 @@ export function roteiro(agora = new Date()) {
       passos: [clicar("button", /^Executar agora a Rotina/), esperar("Não deu para conferir quem pediu para parar")],
     }),
 
+    cena("rotina-com-falhas", "/rotinas", {
+      respostas: { "GET /agendamentos": ok({ agendamentos: [{ ...d.rotina, ultimaOcorrencia: d.ocorrencia("com_falhas", null) }] }) },
+      passos: [esperar("Concluída com falhas")],
+    }),
+    cena("rotina-nao-saiu", "/rotinas", {
+      respostas: { "GET /agendamentos": ok({ agendamentos: [{ ...d.rotina, ultimaOcorrencia: d.ocorrencia("nao_executada", "Conteúdo restrito não vai a grupo") }] }) },
+      passos: [esperar("Não saiu")],
+    }),
+    cena("concessoes-recusas", "/ferramentas", {
+      respostas: { "GET /concessoes": ok({ concessoes: [d.concessao] }), "GET /concessoes/avisos": ok({ avisos: [d.avisoDaConcessao] }) },
+      passos: [esperar("Recusou 3 chamadas nas últimas 24 h")],
+    }),
+
     cena("visao-geral", "/", { passos: [esperar("Pedidos de liberação abertos")] }),
     cena("visao-geral-sem-permissao", "/", { respostas: { "GET /liberacoes": semAcesso }, passos: [esperar("Você não tem acesso")] }),
   ];
