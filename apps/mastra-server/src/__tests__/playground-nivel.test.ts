@@ -165,10 +165,11 @@ describe("Nível para simular uma conversa", () => {
     expect((await simular(operador.login, { senderPhone: OPERACAO })).status).toBe(200);
     const novas = (await todaAuditoria()).filter((a) => !antes.has(a.id));
     expect(novas.length).toBeGreaterThan(1);
-    // A Tela Vermelha é gravada pelo próprio store: liga-se à origem pelo `correlationId` do turno.
-    const doTurno = novas.filter((a) => a.eventType !== "tela_vermelha.aberta");
+    // O pedido é auditado pelo próprio store: liga-se à origem por `liberacao.teste`.
+    const doTurno = novas.filter((a) => a.eventType !== "liberacao.aberta");
     for (const a of doTurno) expect(a.payload).toMatchObject({ origem: "playground", operadorId: operador.id });
-    for (const a of novas) expect(doTurno.map((t) => t.correlationId)).toContain(a.correlationId);
+    const pedidosDe = (tipo: string) => novas.filter((a) => a.eventType === tipo).map((a) => (a.payload as { pedidoId: string }).pedidoId);
+    expect(pedidosDe("liberacao.teste")).toEqual(pedidosDe("liberacao.aberta"));
   });
 });
 

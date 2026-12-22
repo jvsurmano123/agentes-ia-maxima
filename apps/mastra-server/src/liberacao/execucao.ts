@@ -8,7 +8,7 @@ import { hashPayload, type HitlApproval, type HitlApprovalVerifier, type ToolSet
 import type { DesfechoDaExecucao, ExecutorDeLiberacao } from "./contrato.js";
 
 /** `incerto` com este resultado: a solicitação foi criada e o titular ainda confirma no banco. */
-export const RESULTADO_AGUARDA_BANCO = "aguarda confirmação no aplicativo do banco";
+export const RESULTADO_AGUARDA_BANCO = "aguardando_banco";
 export const FERRAMENTA_ATIVAR_AGENTE = "ativar_agente";
 export const NIVEL_PARA_ATIVAR_AGENTE = 4;
 
