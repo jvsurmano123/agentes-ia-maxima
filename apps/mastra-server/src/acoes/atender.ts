@@ -444,7 +444,7 @@ class Atendimento {
     }
   }
 
-  /** Sem telefone nem bytes: o arquivo é baixado de novo do provedor quando a pessoa confirmar. */
+  /** Sem remetente nem bytes: o arquivo é baixado de novo do provedor quando a pessoa confirmar. */
   private guardarMensagem(): NonNullable<ContextoDaInteracao["mensagem"]> {
     const { messageId, sessionId, idDoProvedor, timestamp, media } = this.entrada.msg;
     const id = idDoProvedor ?? messageId;

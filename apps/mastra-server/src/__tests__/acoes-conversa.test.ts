@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { beforeEach, describe, expect, it } from "vitest";
 import { termosProibidosAoCliente } from "@maxima/sop-engine";
 import { TEXTOS_DA_CONVERSA } from "../acoes/atender.js";
-import { avisoPeloPorteiro } from "../acoes/servico.js";
+import { avisoPeloPorteiro, concluirComProva, passarAdiante, pedirPrazo } from "../acoes/servico.js";
 import type { PedidoDeEnvio } from "../porteiro/contrato.js";
 import { PedidoDeEnvioSchema } from "../porteiro/contrato.js";
 import type { ResultadoDoPorteiro } from "../porteiro/porta.js";
@@ -44,6 +44,7 @@ emCadaStore("ações pela conversa", (novoAmbiente) => {
       const lista = await c.manda(c.carla, "pendências");
       expect(lista).toContain("*Confirmar*\nPedido P1, sobre a A1");
       expect(await c.manda(c.carla, "mostrar")).toBe(c.avisos[0]!.texto);
+      expect(await c.manda(c.rui, "pendências")).toBe("Nada pendente com você agora.");
       await c.cobrar(c.dudu, a!.ref);
       await c.foto(c.dudu, jpeg("x"));
       expect(await c.manda(c.dudu, "mostrar")).toContain("Isso é a prova da *A1*");
@@ -287,6 +288,30 @@ emCadaStore("ações pela conversa", (novoAmbiente) => {
     });
   });
 
+  describe("a mudança confere de novo, com o estado relido", () => {
+    const quemE = (p: typeof c.dudu) => ({ organizationId: c.org, organizacaoDaPessoa: c.org, usuarioId: p.usuarioId, nome: p.nome, correlationId: "c", agora: depois(1) });
+    it("a ação trocou de dono depois de lida: prazo, repasse e prova não entram", async () => {
+      const [a] = await c.plano({});
+      const alvo = { ref: a!.ref, codigo: 1, acao: await c.estado(a!.ref) };
+      for (const p of [c.ana, c.carla]) {
+        expect(await pedirPrazo(c.deps, quemE(p), alvo, "2026-12-28")).toEqual({ tipo: "nao_encontrada" });
+        expect(await passarAdiante(c.deps, quemE(p), alvo, c.rui.usuarioId)).toEqual({ tipo: "nao_encontrada" });
+        expect(await concluirComProva(c.deps, quemE(p), alvo, { msg: c.mensagem(p, "pronto"), texto: "pronto" })).toEqual({ tipo: "nao_encontrada" });
+      }
+      expect(await c.estado(a!.ref)).toMatchObject({ status: "aberta", quando: HOJE, quem: { usuarioId: c.dudu.usuarioId } });
+      expect([await c.pedidos(), await c.provas(a!.ref), c.avisos]).toEqual([[], [], []]);
+    });
+
+    it("a mesma mensagem em duas ações: a segunda é repetida e vai ao gestor", async () => {
+      const [a, b] = await c.plano({}, {});
+      const original = { msg: c.mensagem(c.dudu, "pronto"), texto: "pronto" };
+      const usar = async (x: typeof a, codigo: number) => concluirComProva(c.deps, quemE(c.dudu), { ref: x!.ref, codigo, acao: await c.estado(x!.ref) }, original);
+      expect(await usar(a, 1)).toEqual({ tipo: "concluida" });
+      expect(await usar(b, 2)).toMatchObject({ tipo: "pedido", gestor: "Carla Souza" });
+      expect((await c.estado(b!.ref)).status).toBe("aberta");
+    });
+  });
+
   describe("item 22: prova", () => {
     const enviaFoto = (semente = "x") => c.foto(c.dudu, jpeg(semente), "feito A1");
     const texto = (t: string) => c.manda(c.dudu, `feito A1 ${t}`);
@@ -386,7 +411,9 @@ emCadaStore("ações pela conversa", (novoAmbiente) => {
       expect(await c.provas(a!.ref)).toHaveLength(1);
 
       const duvidosa = randomUUID();
-      for (let i = 0; i < 2; i += 1) expect(await c.manda(c.dudu, "feito A2 pronto", { messageId: duvidosa })).toContain("conferir");
+      const baixadas = c.baixadas.length;
+      for (let i = 0; i < 2; i += 1) expect(await c.foto(c.dudu, jpeg("x"), "feito A2", { messageId: duvidosa })).toContain("conferir");
+      expect(c.baixadas).toHaveLength(baixadas + 1);
       const prazo = randomUUID();
       for (let i = 0; i < 2; i += 1) await c.manda(c.dudu, "prazo A2 28/12", { messageId: prazo });
       expect((await c.pedidos()).map((p) => p.tipo).sort()).toEqual(["prazo", "prova"]);
@@ -431,10 +458,14 @@ emCadaStore("ações pela conversa", (novoAmbiente) => {
     it("a pergunta não guarda telefone", async () => {
       const [a] = await c.plano({ prova: "foto" });
       await c.cobrar(c.dudu, a!.ref);
-      await c.foto(c.dudu, jpeg("x"), "", { idDoProvedor: "ABC" });
+      const messageId = `false_${c.dudu.telefone}@c.us_ABC`;
+      await c.foto(c.dudu, jpeg("x"), "", { messageId, idDoProvedor: "ABC", media: { kind: "image", mimeType: "image/jpeg", mediaMessageId: "ABC" } });
       const abertas = await c.store.acoes.interacoesAbertas(c.org, c.dudu.usuarioId, depois(2));
       expect(abertas).toHaveLength(1);
       expect(JSON.stringify(abertas)).not.toContain(c.dudu.telefone);
+      c.midias.set("ABC", { bytes: jpeg("x"), mimeType: "image/jpeg" });
+      expect(await c.manda(c.dudu, "sim", { agora: depois(2) })).toContain("*A1* concluída");
+      expect((await c.provas(a!.ref))[0]!.providerMessageId).toBe("ABC");
     });
 
     it("mais de uma cobrada: pergunta qual, e o código ou o número liga a foto", async () => {
