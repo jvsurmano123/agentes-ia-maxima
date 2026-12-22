@@ -429,15 +429,22 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
   // -------------------------------------------------------------------------
   // Grupos WhatsApp
   // -------------------------------------------------------------------------
+  /** O grupo só usa número da própria Organização ou da Máxima. Mesma resposta para inexistente e alheio. */
+  async function assertSessaoAtende(orgId: string, sessionName: string): Promise<void> {
+    if (await store.sessaoAtendeOrganizacao(orgId, sessionName)) return;
+    throw new GovernanceError("NAO_ENCONTRADO", "Sessão WhatsApp não encontrada nesta Organização.");
+  }
   admin.get("/organizacoes/:orgId/grupos", async (c) => c.json({ grupos: await store.listGruposWhatsapp(c.req.param("orgId")) }));
   admin.post("/organizacoes/:orgId/grupos", exigirNaOrg(4, "Criar grupo"), async (c) => {
     const input = await body(c, CreateGrupoWhatsappRequestSchema);
+    await assertSessaoAtende(c.req.param("orgId"), input.sessionId);
     return c.json(await store.registrarGrupoWhatsapp(c.req.param("orgId"), input), 201);
   });
   admin.put("/organizacoes/:orgId/grupos/:grupoId", exigirNaOrg(4, "Editar grupo"), async (c) => {
     const orgId = c.req.param("orgId");
     const input = await body(c, UpdateGrupoWhatsappRequestSchema);
     await requireOrg(orgId);
+    if (input.sessionId !== undefined) await assertSessaoAtende(orgId, input.sessionId);
     return c.json(toGrupo(await store.updateGrupoWhatsapp(orgId, c.req.param("grupoId"), input)));
   });
   admin.delete("/organizacoes/:orgId/grupos/:grupoId", exigirNaOrg(4, "Excluir grupo"), async (c) => {

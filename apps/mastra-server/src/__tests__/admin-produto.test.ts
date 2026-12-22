@@ -397,7 +397,7 @@ describe("API de Administração completa", () => {
 
     // C3: "Executar agora" na rotina bloqueada, sem MAXIMA_ROTINAS_MODO, envia uma vez.
     const enviadas = enviadasPeloProvedor(h).length;
-    const exec = await call(h, "POST", org(h.orgs.agua, `/agendamentos/${ag.id}/executar`));
+    const exec = await call(h, "POST", org(h.orgs.agua, `/agendamentos/${ag.id}/executar`), { versao: AgendamentoResponseSchema.parse(upd.body).versao });
     expect(exec.status).toBe(200);
     expect(enviadasPeloProvedor(h).length - enviadas).toBe(1);
     const out = ExecutarAgendamentoResponseSchema.parse(exec.body);
@@ -561,6 +561,9 @@ describe("Trava geral das rotinas (SAA-212)", () => {
   );
 });
 
+const versaoDe = async (h: Harness, id: string): Promise<string> =>
+  ((await call(h, "GET", org(h.orgs.agua, "/agendamentos"))).body as { agendamentos: Array<{ id: string; versao: string }> }).agendamentos.find((a) => a.id === id)!.versao;
+
 describe("Rotina com falha de LLM", () => {
   it("POST /executar devolve ok=false com erro (HTTP 200) sem derrubar o servidor", async () => {
     const h = await createHarness({
@@ -570,7 +573,8 @@ describe("Rotina com falha de LLM", () => {
     });
     try {
       const ag = (await h.store.listAgendamentos(h.orgs.agua))[0]!;
-      const res = await call(h, "POST", org(h.orgs.agua, `/agendamentos/${ag.id}/executar`));
+      const versao = await versaoDe(h, ag.id);
+      const res = await call(h, "POST", org(h.orgs.agua, `/agendamentos/${ag.id}/executar`), { versao });
       expect(res.status).toBe(200);
       const out = ExecutarAgendamentoResponseSchema.parse(res.body);
       expect(out.ok).toBe(false);
@@ -847,7 +851,8 @@ describe("SAA-237 · criar, editar, apagar e executar rotina só com Nível 4 na
 
     it("Nível 4 passa", async () => {
       await nivelNaFazenda(4);
-      expect((await chamar(h.orgs.agua, metodo, sufixo, payload)).status).toBe(sucesso);
+      const corpo = sufixo.endsWith("/executar") ? { versao: await versaoDe(h, agId) } : payload;
+      expect((await chamar(h.orgs.agua, metodo, sufixo, corpo)).status).toBe(sucesso);
     });
   });
 

@@ -31,6 +31,8 @@ interface Servidor {
   subidas: () => number;
   tick: (segredo?: string) => Promise<{ status: number; corpo: Record<string, unknown> }>;
   pedir: (metodo: string, caminho: string, corpo?: unknown) => Promise<{ status: number; corpo: unknown }>;
+  /** Qualquer rota do Admin dentro da Organização. */
+  naOrg: (metodo: string, caminho: string, corpo?: unknown) => Promise<{ status: number; corpo: unknown }>;
 }
 
 function contrato(nome: string, criarStores: () => Promise<[GovernanceStore, GovernanceStore]>, pular = false) {
@@ -48,7 +50,7 @@ function contrato(nome: string, criarStores: () => Promise<[GovernanceStore, Gov
       stores = await criarStores();
     }, 60_000);
 
-    async function subir(original: GovernanceStore, sessionId: string, limiteEnvioRotinasMs?: number): Promise<Servidor> {
+    async function subir(original: GovernanceStore, sessionId: string, limiteEnvioRotinasMs?: number, porteiro = true): Promise<Servidor> {
       // O banco do CI é dividido com outras suítes: aqui o ciclo só enxerga a Organização deste teste.
       const store = new Proxy(original, {
         get(alvo, chave) {
@@ -72,7 +74,7 @@ function contrato(nome: string, criarStores: () => Promise<[GovernanceStore, Gov
         enableMemory: false,
         enableObservability: false,
         env: {},
-        porteiroDasRotinas: { aplicando: () => true },
+        ...(porteiro ? { porteiroDasRotinas: { aplicando: () => true } } : {}),
         ...(limiteEnvioRotinasMs !== undefined ? { limiteEnvioRotinasMs } : {}),
       });
       let subidas = 0;
@@ -87,6 +89,14 @@ function contrato(nome: string, criarStores: () => Promise<[GovernanceStore, Gov
         now,
       });
       const app = createApp(runtime, { now });
+      const naOrg: Servidor["naOrg"] = async (metodo, caminho, corpo) => {
+        const res = await app.request(`/api/admin/organizacoes/${org}${caminho}`, {
+          method: metodo,
+          headers: { authorization: "Bearer test-admin-token", "content-type": "application/json" },
+          ...(corpo !== undefined ? { body: JSON.stringify(corpo) } : {}),
+        });
+        return { status: res.status, corpo: await res.json() };
+      };
       return {
         runtime,
         driver,
@@ -95,14 +105,8 @@ function contrato(nome: string, criarStores: () => Promise<[GovernanceStore, Gov
           const res = await handler(new Request(`https://max.test${ROTA_TICK}`, { headers: { authorization: `Bearer ${segredo}` } }));
           return { status: res.status, corpo: (await res.json()) as Record<string, unknown> };
         },
-        pedir: async (metodo, caminho, corpo) => {
-          const res = await app.request(`/api/admin/organizacoes/${org}/agendamentos${caminho}`, {
-            method: metodo,
-            headers: { authorization: "Bearer test-admin-token", "content-type": "application/json" },
-            ...(corpo !== undefined ? { body: JSON.stringify(corpo) } : {}),
-          });
-          return { status: res.status, corpo: await res.json() };
-        },
+        naOrg,
+        pedir: (metodo, caminho, corpo) => naOrg(metodo, `/agendamentos${caminho}`, corpo),
       };
     }
 
@@ -137,6 +141,9 @@ function contrato(nome: string, criarStores: () => Promise<[GovernanceStore, Gov
     const atual = async (id: string) =>
       (((await a.pedir("GET", "")).corpo as { agendamentos: AgendamentoResponse[] }).agendamentos.find((r) => r.id === id))!;
 
+    const executar = async (servidor: Servidor, id: string, versao?: string) =>
+      servidor.pedir("POST", `/${id}/executar`, { versao: versao ?? (await atual(id)).versao });
+
     it("ao fim do ciclo, uma única mensagem saiu e todo o resto está explicado na auditoria", async () => {
       const rotina = await criar();
       expect(rotina.modoEnvio).toBe("bloqueada");
@@ -160,7 +167,7 @@ function contrato(nome: string, criarStores: () => Promise<[GovernanceStore, Gov
         await new Promise((r) => setTimeout(r, 60));
         return TEXTO;
       };
-      const [, , clique] = await Promise.all([a.tick(), b.tick(), b.pedir("POST", `/${rotina.id}/executar`)]);
+      const [, , clique] = await Promise.all([a.tick(), b.tick(), executar(b, rotina.id, rotina.versao)]);
       expect(enviadas()).toMatchObject([{ chatId: chat, text: TEXTO }]);
       const execucoes = [...(await eventos("cron.execucao")), ...(await eventos("agendamento.execucao_manual"))];
       expect(execucoes).toMatchObject([{ ok: true, mensagens: 1 }]);
@@ -196,7 +203,7 @@ function contrato(nome: string, criarStores: () => Promise<[GovernanceStore, Gov
       void a.tick();
       await comecou;
       relogio = as("09:03", 3);
-      expect((await b.pedir("POST", `/${rotina.id}/executar`)).status).toBe(409);
+      expect((await executar(b, rotina.id)).status).toBe(409);
       responderModelo = async () => TEXTO;
       relogio = as("09:15", 3);
       expect((await b.tick()).corpo).toMatchObject({ devidas: 0 });
@@ -236,7 +243,7 @@ function contrato(nome: string, criarStores: () => Promise<[GovernanceStore, Gov
       const rotina = await criar();
       await liberar(rotina.id, rotina.versao);
       relogio = as("08:30");
-      expect((await a.pedir("POST", `/${rotina.id}/executar`)).status).toBe(200);
+      expect((await executar(a, rotina.id)).status).toBe(200);
       expect(await eventos("rotina.pulada")).toMatchObject([{ previstaEm: as("09:00").toISOString() }]);
       relogio = as("09:00");
       expect((await a.tick()).corpo).toMatchObject({ devidas: 0 });
@@ -249,7 +256,7 @@ function contrato(nome: string, criarStores: () => Promise<[GovernanceStore, Gov
       const rotina = await criar();
       await liberar(rotina.id, rotina.versao);
       relogio = as("11:00");
-      expect((await a.pedir("POST", `/${rotina.id}/executar`)).status).toBe(200);
+      expect((await executar(a, rotina.id)).status).toBe(200);
       expect((await a.tick()).corpo).toMatchObject({ devidas: 0 });
       expect(await eventos("rotina.perdida")).toMatchObject([{ ultima: as("09:00").toISOString(), quantidade: 1 }]);
       expect(enviadas()).toHaveLength(1);
@@ -261,7 +268,7 @@ function contrato(nome: string, criarStores: () => Promise<[GovernanceStore, Gov
         await stores[1].updateAgendamento(org, rotina.id, { payload: { prompt: "outro texto" } });
         return TEXTO;
       };
-      expect((await a.pedir("POST", `/${rotina.id}/executar`)).corpo).toMatchObject({ ok: false, erro: expect.stringContaining("O envio parou") });
+      expect((await executar(a, rotina.id)).corpo).toMatchObject({ ok: false, erro: expect.stringContaining("O envio parou") });
       expect(enviadas()).toEqual([]);
       expect(await eventos("agendamento.execucao_manual")).toMatchObject([{ ok: false, envios: 0 }]);
     });
@@ -274,7 +281,7 @@ function contrato(nome: string, criarStores: () => Promise<[GovernanceStore, Gov
           await new Promise((r) => setTimeout(r, 400));
           return TEXTO;
         };
-        expect((await curto.pedir("POST", `/${rotina.id}/executar`)).corpo).toMatchObject({ ok: false });
+        expect((await executar(curto, rotina.id)).corpo).toMatchObject({ ok: false });
         expect(curto.driver.getSentMessages()).toEqual([]);
         expect(await eventos("agendamento.execucao_manual")).toMatchObject([{ ok: false, envios: 0 }]);
       } finally {
@@ -283,10 +290,68 @@ function contrato(nome: string, criarStores: () => Promise<[GovernanceStore, Gov
     });
 
     it("formato antigo apontando para grupo pausado não envia, nem no clique", async () => {
-      const rotina = await criar("0 9 * * *", { sessionId: "sessao-antiga", chatId: chat });
+      const rotina = await criar("0 9 * * *", { sessionId: (await stores[0].listGruposWhatsapp(org))[0]!.sessionId, chatId: chat });
       await stores[0].updateGrupoWhatsapp(org, grupoId, { ativo: false });
-      expect((await a.pedir("POST", `/${rotina.id}/executar`)).corpo).toMatchObject({ ok: false, erro: expect.stringContaining("pausado") });
+      expect((await executar(a, rotina.id)).corpo).toMatchObject({ ok: false, erro: expect.stringContaining("pausado") });
       expect(enviadas()).toEqual([]);
+    });
+
+    it("destino de outra Organização é recusado no cadastro da rotina e do grupo", async () => {
+      const sufixo = randomUUID().slice(0, 8);
+      const outra = await stores[0].createOrganizacao({ slug: `saa264-b-${sufixo}`, nome: `Fazenda B ${sufixo}`, tipo: "cliente" });
+      const sessaoB = `sessao-b-${sufixo}`;
+      await stores[0].registrarSessaoWaha(outra.id, { sessionName: sessaoB, riskProfile: "farm" });
+      const chatB = `1203633${randomInt(1e9, 9e9)}@g.us`;
+      await stores[0].registrarGrupoWhatsapp(outra.id, { wahaGroupId: chatB, nome: "Grupo B", sessionId: sessaoB, todasAreas: true });
+      const { sessionId } = (await stores[0].listGruposWhatsapp(org))[0]!;
+      for (const payload of [{ sessionId: sessaoB, chatId: chatB }, { sessionId, chatId: chatB }, { sessionId: sessaoB, chatId: chat }, { rotina: "cobranca_plano_acao", sessionId: sessaoB }]) {
+        const r = await a.pedir("POST", "", { agentId: "fazenda-campo-rotina", cronExpr: "0 9 * * *", payload });
+        expect(r.status, JSON.stringify(payload)).toBe(400);
+      }
+      const novo = { wahaGroupId: `1203634${randomInt(1e9, 9e9)}@g.us`, nome: "Grupo novo", sessionId: sessaoB };
+      expect((await a.naOrg("POST", "/grupos", novo)).status).toBe(404);
+      expect((await a.naOrg("PUT", `/grupos/${grupoId}`, { sessionId: sessaoB })).status).toBe(404);
+      expect((await stores[0].listGruposWhatsapp(org)).map((g) => g.sessionId)).toEqual([sessionId]);
+      expect((await a.naOrg("POST", "/grupos", { ...novo, sessionId })).status).toBe(201);
+
+      // Grupo gravado antes desta regra: na hora de sair, o número é conferido de novo.
+      const rotina = await criar();
+      await stores[0].updateGrupoWhatsapp(org, grupoId, { sessionId: sessaoB });
+      expect((await a.pedir("POST", `/${rotina.id}/previa`)).corpo).toMatchObject({ ok: false, mensagens: [] });
+      expect((await executar(a, rotina.id)).corpo).toMatchObject({ ok: false, erro: expect.stringContaining("não atende esta Organização") });
+      expect(enviadas()).toEqual([]);
+    });
+
+    it("chave geral e rotina em real, sem porteiro ligado: nada sai sozinho", async () => {
+      const { sessionId } = (await stores[0].listGruposWhatsapp(org))[0]!;
+      const semPorteiro = await subir(stores[0], sessionId, undefined, false);
+      try {
+        const rotina = await criar();
+        await liberar(rotina.id, rotina.versao);
+        relogio = as("09:00");
+        expect((await semPorteiro.tick()).status).toBe(200);
+        // Direto no agendador, sem passar pela pergunta do tick.
+        await semPorteiro.runtime.cron.tick();
+        expect(semPorteiro.driver.getSentMessages()).toEqual([]);
+        expect((await eventos("cron.execucao")).filter((e) => e.ok === true && e.mensagens !== 0)).toEqual([]);
+        // A mesma rotina sai no servidor com porteiro: é ele que faz a diferença.
+        relogio = as("09:00", 2);
+        await a.tick();
+        expect(enviadas()).toHaveLength(1);
+      } finally {
+        await semPorteiro.runtime.stop();
+      }
+    });
+
+    it("clique com a tela desatualizada: 409, nada sai e a recusa fica na auditoria", async () => {
+      const rotina = await criar();
+      await stores[0].updateAgendamento(org, rotina.id, { payload: { prompt: "outro texto" } });
+      expect((await executar(a, rotina.id, rotina.versao)).status).toBe(409);
+      expect((await a.pedir("POST", `/${rotina.id}/executar`, {})).status).toBe(400);
+      expect(enviadas()).toEqual([]);
+      expect(await eventos("agendamento.execucao_manual_recusada")).toMatchObject([{ motivo: "desatualizada" }]);
+      expect((await executar(a, rotina.id)).status).toBe(200);
+      expect(enviadas()).toHaveLength(1);
     });
 
     it("área do agente trocada entre a reserva e o disparo: nada sai", async () => {
@@ -416,7 +481,9 @@ function contrato(nome: string, criarStores: () => Promise<[GovernanceStore, Gov
     });
 
     it("erro em uma rotina não segura a outra", async () => {
-      const semDestino = { destino: { tipo: "grupo", grupoId: randomUUID() } };
+      const { sessionId } = (await stores[0].listGruposWhatsapp(org))[0]!;
+      const pausado = await stores[0].registrarGrupoWhatsapp(org, { wahaGroupId: `1203632${randomInt(1e9, 9e9)}@g.us`, nome: "Pausado", sessionId, ativo: false });
+      const semDestino = { destino: { tipo: "grupo", grupoId: pausado.id } };
       const [ruim, boa] = [await criar("0 9 * * *", semDestino), await criar("5 9 * * *")];
       await liberar(ruim.id, ruim.versao);
       await liberar(boa.id, boa.versao);

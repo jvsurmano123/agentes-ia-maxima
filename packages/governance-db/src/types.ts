@@ -391,8 +391,10 @@ export interface ReservarExecucaoInput {
   agora: Date;
   /** Manual: quando o clique chegou. Execução encerrada depois disso atende o mesmo pedido. */
   pedidoEm?: Date;
-  /** Automática: área atual do agente (`""` = sem área). */
+  /** Área atual do agente (`""` = sem área). */
   area?: string | null;
+  /** Manual: versão que a pessoa tinha na tela. Se mudou, a reserva é recusada. */
+  versao?: string;
 }
 
 export type MotivoReservaRecusada =
@@ -402,6 +404,8 @@ export type MotivoReservaRecusada =
   | "pausada"
   | "bloqueada"
   | "desatualizada"
+  /** O destino escrito na rotina não é desta Organização. */
+  | "destino_invalido"
   | "ja_tratada";
 
 export type ReservaExecucaoRotina =

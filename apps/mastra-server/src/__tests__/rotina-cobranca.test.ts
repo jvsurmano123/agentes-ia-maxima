@@ -90,7 +90,7 @@ async function montar() {
   const tick = criarTickHandler({ segredo: () => SEGREDO, config: () => config, store: () => store, runtime: async () => runtime, now });
   return {
     runtime,
-    ensaiar: (acao: "previa" | "simular" | "executar") => pedir("POST", `/${rotina.id}/${acao}`),
+    ensaiar: (acao: "previa" | "simular" | "executar") => pedir("POST", `/${rotina.id}/${acao}`, acao === "executar" ? { versao: rotina.versao } : undefined),
     /** Libera a rotina no modo pedido e dispara o agendador na hora marcada. */
     dispararNaHora: async (modoEnvio: "real" | "simulacao") => {
       expect((await pedir("PUT", `/${rotina.id}/modo-envio`, { modoEnvio, versao: rotina.versao })).status).toBe(200);

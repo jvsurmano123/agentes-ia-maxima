@@ -87,7 +87,7 @@ const MATRIZ: readonly Linha[] = [
   { rota: `PUT ${O}/agendamentos/:agendamentoId`, regra: "O4", corpo: () => ({ ativo: false }) },
   { rota: `PUT ${O}/agendamentos/:agendamentoId/modo-envio`, regra: "O4", corpo: () => ({ modoEnvio: "bloqueada" }) },
   { rota: `DELETE ${O}/agendamentos/:agendamentoId`, regra: "O4" },
-  { rota: `POST ${O}/agendamentos/:agendamentoId/executar`, regra: "O4" },
+  { rota: `POST ${O}/agendamentos/:agendamentoId/executar`, regra: "O4", corpo: () => ({ versao: "outra-versao" }) },
   { rota: `POST ${O}/agendamentos/:agendamentoId/previa`, regra: "O4" },
   { rota: `POST ${O}/agendamentos/:agendamentoId/simular`, regra: "O4" },
   // central-ia-routes.ts

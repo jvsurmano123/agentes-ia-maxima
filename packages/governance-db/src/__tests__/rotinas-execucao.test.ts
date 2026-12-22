@@ -76,8 +76,95 @@ function contrato(nome: string, obter: () => GovernanceStore) {
       sessao = `numero-${s}`;
       org = (await store.createOrganizacao({ slug: `rotina-a-${s}`, nome: "Fazenda A", tipo: "cliente" })).id;
       outraOrg = (await store.createOrganizacao({ slug: `rotina-b-${s}`, nome: "Fazenda B", tipo: "cliente" })).id;
+      await store.registrarSessaoWaha(org, { sessionName: sessao, riskProfile: "internal" });
       doAssunto = await novoGrupo({ areas: [AREA] });
       outraArea = await novoGrupo({ areas: ["dir-financeiro"] });
+    });
+
+    describe("o destino é da Organização da rotina", () => {
+      const recusa = { code: "ENTRADA_INVALIDA" };
+      const deFora = async () => {
+        const s = `numero-b-${randomBytes(4).toString("hex")}`;
+        await store.registrarSessaoWaha(outraOrg, { sessionName: s, riskProfile: "farm" });
+        const grupo = await store.registrarGrupoWhatsapp(outraOrg, { wahaGroupId: `1203631${randomInt(1e9)}${randomInt(1e6)}@g.us`, nome: "Grupo B", sessionId: s, todasAreas: true });
+        const telefone = `55119${randomInt(1e7, 1e8)}`;
+        const pessoa = await store.createUsuario(outraOrg, { nome: "Pessoa B", telefoneWhatsapp: telefone });
+        return { sessao: s, grupo, telefone, pessoa };
+      };
+
+      it("criar, editar e religar recusam sessão, grupo e pessoa que não são dela", async () => {
+        const b = await deFora();
+        const boa = await criar({}, "bloqueada");
+        const casos: Record<string, unknown>[] = [
+          { sessionId: b.sessao, chatId: b.grupo.wahaGroupId },
+          { sessionId: sessao, chatId: b.grupo.wahaGroupId },
+          { sessionId: b.sessao, chatId: doAssunto.wahaGroupId },
+          { sessionId: sessao, chatId: `${b.telefone}@c.us` },
+          { sessionId: sessao, chatId: "5511900000000@c.us" },
+          { sessionId: sessao, chatId: "123456789012345@lid" },
+          { sessionId: "nao-registrada", chatId: doAssunto.wahaGroupId },
+          { destino: { tipo: "grupo", grupoId: b.grupo.id } },
+          { destino: { tipo: "privado", usuarioId: b.pessoa.id } },
+          { destino: { tipo: "qualquer" } },
+          { rotina: "cobranca_plano_acao", sessionId: b.sessao },
+        ];
+        for (const payload of casos) {
+          await expect(criar(payload, "bloqueada"), JSON.stringify(payload)).rejects.toMatchObject(recusa);
+          await expect(store.updateAgendamento(org, boa.id, { payload }), JSON.stringify(payload)).rejects.toMatchObject(recusa);
+        }
+        expect((await store.getAgendamento(org, boa.id))!.payload).toEqual({});
+        expect(await store.listAgendamentos(org)).toHaveLength(1);
+      });
+
+      it("aceita os números dela e o da Organização interna, e a pessoa com ou sem o 9º dígito", async () => {
+        const interna = await store.createOrganizacao({ slug: `rotina-i-${randomBytes(4).toString("hex")}`, nome: "Interna", tipo: "interna" });
+        const daMaxima = `numero-i-${randomBytes(4).toString("hex")}`;
+        await store.registrarSessaoWaha(interna.id, { sessionName: daMaxima, riskProfile: "internal" });
+        const local = `9${randomInt(1e6, 1e7)}`;
+        await store.createUsuario(org, { nome: "Pessoa A", telefoneWhatsapp: `55119${local}` });
+        for (const payload of [
+          { sessionId: sessao, chatId: doAssunto.wahaGroupId },
+          { sessionId: daMaxima, chatId: doAssunto.wahaGroupId },
+          { sessionId: daMaxima, chatId: `55119${local}@c.us` },
+          { sessionId: daMaxima, chatId: `5511${local}@c.us` },
+          { rotina: "cobranca_plano_acao", sessionId: daMaxima },
+          { rotina: "cobranca_plano_acao" },
+        ]) {
+          expect((await criar(payload)).modoEnvio, JSON.stringify(payload)).toBe("real");
+        }
+        expect(await store.sessaoAtendeOrganizacao(org, daMaxima)).toBe(true);
+        expect(await store.sessaoAtendeOrganizacao(org, "nao-registrada")).toBe(false);
+        expect(await store.sessaoAtendeOrganizacao(outraOrg, sessao)).toBe(false);
+      });
+
+      it("o número mudou de dono depois do cadastro: liberar, reservar e enviar recusam; pausar continua possível", async () => {
+        const numero = `numero-x-${randomBytes(4).toString("hex")}`;
+        await store.registrarSessaoWaha(org, { sessionName: numero, riskProfile: "farm" });
+        const payload = { sessionId: numero, chatId: doAssunto.wahaGroupId };
+        const [liberada, bloqueada, emCurso] = [await criar(payload), await criar(payload, "bloqueada"), await criar(payload)];
+        const r = await reservada(automatica(emCurso.id));
+        await store.deleteSessaoWaha(org, numero);
+        await store.registrarSessaoWaha(outraOrg, { sessionName: numero, riskProfile: "farm" });
+        await expect(store.alterarModoEnvioAgendamento(org, bloqueada.id, "real", null, { area: AREA })).rejects.toMatchObject(recusa);
+        expect(await manual(liberada.id)).toEqual({ ok: false, motivo: "destino_invalido" });
+        expect(await modo(liberada.id)).toBe("real");
+        expect(await automatica(liberada.id)).toEqual({ ok: false, motivo: "destino_invalido" });
+        expect(await modo(liberada.id)).toBe("bloqueada");
+        expect(await store.autorizarEnvioRotina(org, r.execucao.id, min(1))).toBe(false);
+        await expect(store.updateAgendamento(org, liberada.id, { cronExpr: "0 8 * * *" })).rejects.toMatchObject(recusa);
+        expect(await store.updateAgendamento(org, liberada.id, { ativo: false })).toMatchObject({ ativo: false });
+        await expect(store.updateAgendamento(org, liberada.id, { ativo: true })).rejects.toMatchObject(recusa);
+      });
+    });
+
+    it("clique com a versão da tela: vale só enquanto a rotina e o destino são os mesmos", async () => {
+      const ag = await criar();
+      const versao = versaoDaRotina(ag, { grupos: await store.listGruposWhatsapp(org), usuarios: await store.listUsuarios(org) }, AREA);
+      await store.updateGrupoWhatsapp(org, outraArea.id, { areas: [AREA] });
+      expect(await manual(ag.id, { versao, area: AREA })).toEqual({ ok: false, motivo: "desatualizada" });
+      await store.updateGrupoWhatsapp(org, outraArea.id, { areas: ["dir-financeiro"] });
+      const agora = versaoDaRotina(ag, { grupos: await store.listGruposWhatsapp(org), usuarios: await store.listUsuarios(org) }, AREA);
+      expect((await manual(ag.id, { versao: agora, area: AREA })).ok).toBe(true);
     });
 
     describe("mudança de destino", () => {
@@ -90,7 +177,7 @@ function contrato(nome: string, obter: () => GovernanceStore) {
         const daArea = await criar();
         const doGrupo = await criar({ destino: { tipo: "grupo", grupoId: doAssunto.id } }, "simulacao");
         const deOutroGrupo = await criar({ destino: { tipo: "grupo", grupoId: outraArea.id } });
-        const antigo = await criar({ sessionId: "s", chatId: "120363@g.us" });
+        const antigo = await criar({ sessionId: sessao, chatId: outraArea.wahaGroupId });
         const nuncaLiberada = await criar({}, "bloqueada");
         await store.updateGrupoWhatsapp(org, doAssunto.id, patch);
         expect(await Promise.all([daArea, doGrupo, deOutroGrupo, antigo].map((r) => modo(r.id)))).toEqual(["bloqueada", "bloqueada", "real", "real"]);

@@ -13,6 +13,7 @@
  * mensagem são daquele grupo e ela participa dele; senão, no privado. O que é da equipe dela vai
  * sempre no privado.
  */
+import { gerarVariantesTelefoneBr } from "@maxima/governance-db";
 import type { GovernanceStore, GrupoWhatsappRecord, SessaoWahaRecord, UsuarioRecord } from "@maxima/governance-db";
 import { ROTINA_COBRANCA_PLANO_ACAO, type FichaOrganizacao, type OrganizacaoTipo, type PessoaOrganograma } from "@maxima/shared-types";
 import { carregarFicha } from "./ficha.js";
@@ -67,11 +68,17 @@ export class EnvioNaoAutorizadoError extends Error {
   }
 }
 
-/** O provedor recusou ou nem foi alcançado: a mensagem certamente não saiu. Na dúvida, `false`. */
+/**
+ * Respostas dadas antes de o provedor tentar enviar: chave recusada, acesso negado, instância inexistente.
+ * As outras 4xx não servem: a Evolution devolve 400 para qualquer erro do envio, até depois da entrega.
+ */
+const RECUSA_ANTES_DO_ENVIO: ReadonlySet<number> = new Set([401, 403, 404]);
+
+/** O provedor recusou de saída ou nem foi alcançado: a mensagem certamente não saiu. Na dúvida, `false`. */
 export function certamenteNaoSaiu(error: unknown): boolean {
   for (let e = error, i = 0; e instanceof Error && i < 5; e = e.cause, i += 1) {
     const { status, code } = e as { status?: unknown; code?: unknown };
-    if (typeof status === "number") return status >= 400 && status < 500 && status !== 408;
+    if (typeof status === "number") return RECUSA_ANTES_DO_ENVIO.has(status);
     if (typeof code === "string" && /^(ECONNREFUSED|ENOTFOUND|EAI_AGAIN|UND_ERR_CONNECT_TIMEOUT)$/.test(code)) return true;
   }
   return false;
@@ -139,6 +146,11 @@ function digitos(s: string | undefined | null): string | undefined {
   return /^\d{12,15}$/.test(comPais) ? comPais : undefined;
 }
 
+/** O mesmo celular com e sem o 9º dígito é uma pessoa só. */
+const chaveDoTelefone = (telefone: string): string => [...gerarVariantesTelefoneBr(telefone)].sort((a, b) => b.length - a.length)[0]!;
+const mesmoTelefone = (a: string | undefined, b: string | undefined): boolean =>
+  a !== undefined && b !== undefined && chaveDoTelefone(a) === chaveDoTelefone(b);
+
 export interface Destinatario {
   nome: string;
   telefone: string;
@@ -153,7 +165,7 @@ function telefoneDe(pessoa: { nome: string; usuarioId?: string; telefone?: strin
   if (!pessoa.usuarioId && !pessoa.telefone && ativos.length > 1) return undefined;
   const telefone = digitos(pessoa.telefone) ?? digitos(u?.telefoneWhatsapp);
   // Quem foi desativado no cadastro não recebe, nem pelo telefone anotado na ficha ou na ação.
-  const desativada = u?.ativo === false || usuarios.some((x) => !x.ativo && digitos(x.telefoneWhatsapp) === telefone);
+  const desativada = u?.ativo === false || usuarios.some((x) => !x.ativo && mesmoTelefone(digitos(x.telefoneWhatsapp), telefone));
   return desativada ? undefined : telefone;
 }
 
@@ -274,14 +286,15 @@ function agruparPorPessoa(pendentes: readonly AcaoParaCobrar[], ficha: FichaOrga
   const pessoas = new Map<string, Pessoa>();
   const semContato: CobrancaResultado["semContato"] = [];
   const pessoaDe = (dest: Destinatario): Pessoa => {
-    let p = pessoas.get(dest.telefone);
-    if (!p) pessoas.set(dest.telefone, (p = { dest, proprias: [], daEquipe: [] }));
+    const chave = chaveDoTelefone(dest.telefone);
+    let p = pessoas.get(chave);
+    if (!p) pessoas.set(chave, (p = { dest, proprias: [], daEquipe: [] }));
     return p;
   };
   for (const item of pendentes) {
     const { responsavel, superior, responsavelFalaComIa } = resolverDestinatarios(item, ficha, usuarios);
     const cobraResponsavel = responsavelFalaComIa && responsavel !== null;
-    const avisaSuperior = (!cobraResponsavel || item.escalar) && superior !== null && superior.telefone !== responsavel?.telefone;
+    const avisaSuperior = (!cobraResponsavel || item.escalar) && superior !== null && !mesmoTelefone(superior.telefone, responsavel?.telefone);
     if (!cobraResponsavel && !avisaSuperior) {
       semContato.push({ planoId: item.plano.id, acaoId: item.acao.id, responsavel: item.acao.quem.nome });
       continue;
@@ -373,7 +386,7 @@ export async function executarCobrancaPlanos(deps: CobrancaDeps, input: Cobranca
       ...plano,
       acoes: plano.acoes.map((a) => ({ ...a, cobrancas: a.cobrancas.filter((c) => c.em !== desta) })),
     }));
-    return agruparPorPessoa(acoesParaCobrar(semEsta, hoje, { timeZone }), atual.ficha, usuarios).pessoas.get(p.dest.telefone);
+    return agruparPorPessoa(acoesParaCobrar(semEsta, hoje, { timeZone }), atual.ficha, usuarios).pessoas.get(chaveDoTelefone(p.dest.telefone));
   };
 
   for (const [indice, daLista] of daVez.entries()) {
