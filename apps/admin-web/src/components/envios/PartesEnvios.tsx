@@ -1,10 +1,60 @@
-/** Partes sem estado de "Envios": entrega incerta, cobrança sem destino e volume por pessoa. */
+/** Partes sem estado de "Envios": mensagens recentes, entrega incerta, cobrança sem destino e volume por pessoa. */
 import Link from "next/link";
-import { CheckCircle2, CircleHelp, Info, TriangleAlert, UserX } from "lucide-react";
+import { Ban, Check, CheckCheck, CheckCircle2, CircleHelp, Clock, Info, Reply, TriangleAlert, UserX, XCircle, type LucideIcon } from "lucide-react";
 import type { EnvioResumo, ExcecaoCobranca, PessoaResumo, VolumeResposta } from "@maxima/shared-types";
 import { Vazio } from "@/components/operacao/Estados";
-import { MOTIVOS_SEM_DESTINO, plural, resumoVolume } from "@/lib/envios";
+import { MOTIVOS_SEM_DESTINO, SITUACOES_ENVIO, plural, resumoRespostas, resumoVolume } from "@/lib/envios";
 import { formatarDataHora } from "@/lib/labels";
+
+const ICONES: Record<EnvioResumo["situacao"], LucideIcon> = {
+  enviado: Check,
+  entregue: CheckCheck,
+  lido: CheckCheck,
+  respondido: Reply,
+  falhou: XCircle,
+  incerto: CircleHelp,
+  adiado: Clock,
+  bloqueado: Ban,
+  cancelado: Ban,
+  so_medido: Info,
+};
+
+function ItemEnvio({ envio }: { envio: EnvioResumo }) {
+  const Icone = ICONES[envio.situacao];
+  const { rotulo, tom } = SITUACOES_ENVIO[envio.situacao];
+  const quando = [formatarDataHora(envio.em), envio.adiadoAte ? `sai a partir de ${formatarDataHora(envio.adiadoAte)}` : null, resumoRespostas(envio), envio.confirmacao];
+  return (
+    <li className="op-item">
+      <div className="op-item-corpo">
+        <strong>{envio.destinatario}</strong>
+        <span>
+          {envio.tipo}
+          {envio.motivo ? ` · ${envio.motivo}` : ""}
+        </span>
+        <span className="text-3">{quando.filter(Boolean).join(" · ")}</span>
+      </div>
+      <span className={`badge op-selo ${tom}`}>
+        <Icone size={12} aria-hidden="true" /> {rotulo}
+      </span>
+    </li>
+  );
+}
+
+export function ListaRecentes({ envios }: { envios: EnvioResumo[] }) {
+  if (envios.length === 0) return <Vazio icone={<CheckCircle2 size={20} aria-hidden="true" />} titulo="Nenhuma mensagem automática ainda." />;
+  return (
+    <>
+      <p className="op-nota">
+        <Info size={14} aria-hidden="true" /> Entrega e leitura só aparecem quando o WhatsApp confirma. Sem confirmação não quer dizer que a pessoa não leu.
+      </p>
+      <ul className="card op-lista">
+        {envios.map((envio) => (
+          <ItemEnvio key={envio.id} envio={envio} />
+        ))}
+      </ul>
+    </>
+  );
+}
 
 export function ListaIncertos({ envios }: { envios: EnvioResumo[] }) {
   if (envios.length === 0) return <Vazio icone={<CheckCircle2 size={20} aria-hidden="true" />} titulo="Nenhum envio incerto." />;
@@ -15,22 +65,7 @@ export function ListaIncertos({ envios }: { envios: EnvioResumo[] }) {
       </p>
       <ul className="card op-lista">
         {envios.map((envio) => (
-          <li key={envio.id} className="op-item">
-            <div className="op-item-corpo">
-              <strong>{envio.destinatario}</strong>
-              <span>
-                {envio.tipo}
-                {envio.motivo ? ` · ${envio.motivo}` : ""}
-              </span>
-              <span className="text-3">
-                {formatarDataHora(envio.em)}
-                {envio.confirmacao ? ` · ${envio.confirmacao}` : ""}
-              </span>
-            </div>
-            <span className="badge op-selo is-amber">
-              <CircleHelp size={12} aria-hidden="true" /> Entrega incerta
-            </span>
-          </li>
+          <ItemEnvio key={envio.id} envio={envio} />
         ))}
       </ul>
     </>

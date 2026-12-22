@@ -1,14 +1,14 @@
-/** Liberações, confirmações e ações na mesma lista (SAA-257, itens 19 e 09). Só memória: o relógio do Pedido é injetado. */
-import { randomBytes, randomUUID } from "node:crypto";
-import { beforeEach, describe, expect, it } from "vitest";
-import { InMemoryGovernanceStore } from "@maxima/governance-db";
+/** Liberações, confirmações e ações na mesma lista (SAA-257, itens 19 e 09). O relógio do Pedido é injetado. */
+import { randomUUID } from "node:crypto";
+import { beforeEach, expect, it } from "vitest";
 import { AGORA, cenario, depois, jpeg, type Cenario, type Pessoa } from "./acoes-cenario.js";
+import { emCadaStore } from "./autorizacao-harness.js";
 
+let relogio: Date;
 const ref = (p: Pessoa) => ({ organizationId: p.organizationId, usuarioId: p.usuarioId });
 
-describe("pendências com liberação", () => {
+emCadaStore("pendências com liberação", (novoAmbiente) => {
   let c: Cenario;
-  let relogio: Date;
   let operador: Pessoa;
   let conferente: Pessoa;
 
@@ -44,7 +44,7 @@ describe("pendências com liberação", () => {
 
   beforeEach(async () => {
     relogio = new Date(AGORA.getTime() - 48 * 3_600_000);
-    c = await cenario(new InMemoryGovernanceStore({ vaultKey: randomBytes(32).toString("hex"), now: () => relogio }));
+    c = await cenario(...(await novoAmbiente()).stores);
     [operador, conferente] = [await c.pessoa("Operador Um", 4, c.maxima), await c.pessoa("Operador Dois", 4, c.maxima)];
     for (const p of [operador, conferente]) {
       await c.store.createCarteira(c.maxima, { usuarioId: p.usuarioId, targetOrganizationId: c.org, nivelPermissao: 4 });
@@ -66,6 +66,8 @@ describe("pendências com liberação", () => {
     expect(lista).toContain("(3)");
     expect(lista).toContain(`Responda *LIBERA ${pedido.codigo}*`);
     expect(["*Liberar*", "*Confirmar*", "*Fazer*"].map((t) => lista.indexOf(t)).every((n, i, v) => n >= 0 && (i === 0 || n > v[i - 1]!))).toBe(true);
+    // A outra instância lê a mesma lista.
+    expect(await c.manda(c.rui, "pendências", { em: c.outra })).toBe(lista);
     const so = (await c.manda(c.rui, "pendências liberar"))!;
     expect(so).toContain(pedido.codigo);
     expect(so).not.toContain("A1");
@@ -90,4 +92,4 @@ describe("pendências com liberação", () => {
     expect(lista.match(/e mais 2/g)).toHaveLength(2);
     expect(lista.length).toBeLessThanOrEqual(1200);
   });
-});
+}, { now: () => relogio });

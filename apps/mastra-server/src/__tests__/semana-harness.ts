@@ -104,7 +104,7 @@ export function criarErp() {
 const texto = (saida: unknown): string =>
   typeof saida === "string" ? saida : typeof (saida as { text?: unknown } | null)?.text === "string" ? (saida as { text: string }).text : JSON.stringify(saida);
 
-/** O agente entende "pagar o título X de R$ Y para Z" e chama a ferramenta; o resto só conversa. */
+/** O agente entende "pagar o título X de R$ Y para Z" e "avisa o Fulano que ..." e chama a ferramenta; o resto só conversa. */
 function responder(chamada: ScriptedCall): ScriptedReply {
   const { system, toolResults, toolNames, lastUserText } = chamada;
   const ultima = toolResults.at(-1);
@@ -118,7 +118,13 @@ function responder(chamada: ScriptedCall): ScriptedReply {
     return { toolCalls: [{ toolName: ferramenta, input: { titulo, valor: Number(`${inteiro!.replaceAll(".", "")}.${centavos}`), favorecido: favorecido!.trim() } }] };
   }
   const alvo = /Diretor de Nível 1 "/.test(system) ? rota?.[2] : system.includes("Você é o `orquestrador`") ? rota?.[1] : undefined;
+  if (ultima?.toolName === "propor_aviso") {
+    const { previa, mensagem } = ultima.output as { previa?: string; mensagem?: string };
+    return { text: previa ?? mensagem ?? "" };
+  }
   if (ultima) return { text: texto(ultima.output) };
+  const aviso = /avisa [oa] (.+?) que (.+)/i.exec(lastUserText);
+  if (aviso && toolNames.includes("propor_aviso")) return { toolCalls: [{ toolName: "propor_aviso", input: { para: aviso[1], texto: aviso[2] } }] };
   return alvo && toolNames.includes(`agent-${alvo}`) ? { toolCalls: [{ toolName: `agent-${alvo}`, input: { prompt: lastUserText } }] } : { text: "Certo. Pode detalhar melhor?" };
 }
 

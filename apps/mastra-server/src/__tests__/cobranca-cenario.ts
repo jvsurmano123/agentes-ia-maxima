@@ -1,6 +1,6 @@
 /** Fazenda fictícia para os testes de cobrança: Bento (vaqueiro) responde a Carla (gerente), que responde a Otto (dono). */
 import { randomBytes } from "node:crypto";
-import { InMemoryGovernanceStore } from "@maxima/governance-db";
+import { InMemoryGovernanceStore, type GovernanceStore } from "@maxima/governance-db";
 import type { AcaoPlano, PessoaOrganograma } from "@maxima/shared-types";
 import { criarPlano, executarCobrancaPlanos, listarPlanos, type CobrancaInput } from "../metodologia/index.js";
 import { aplicarPessoa } from "../metodologia/ficha.js";
@@ -10,9 +10,12 @@ import { portaDeTeste, type EnviadaNoTeste } from "./cobranca-porta.js";
 export const dia = (d: number, hora = 12) => new Date(Date.UTC(2026, 11, d, hora));
 export const autor = { correlationId: "teste", userId: null, agentId: null, nome: "Teste" };
 
-export async function cenario() {
-  let relogio = dia(18);
-  const store = new InMemoryGovernanceStore({ vaultKey: randomBytes(32).toString("hex"), now: () => relogio });
+let relogio = dia(18);
+/** O relógio do cenário, para o store que nasce fora dele (`emCadaStore`). */
+export const now = () => relogio;
+
+export async function cenario(store: GovernanceStore = new InMemoryGovernanceStore({ vaultKey: randomBytes(32).toString("hex"), now })) {
+  relogio = dia(18);
   const org = (await store.createOrganizacao({ slug: "fazenda", nome: "Fazenda Teste", tipo: "cliente" })).id;
   await store.envios.definirConfiguracaoEnvio(org, { modo: "aplicar" }, "00000000-0000-4000-8000-0000000000aa");
   let fone = 0;
