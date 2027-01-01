@@ -67,7 +67,8 @@ const porTema: Record<Tema, Record<string, Acabamento>> = {
   },
 };
 
-const acabamento = (slot: string, tema: Tema): Acabamento => porTema[tema][slot] ?? comuns[slot] ?? { cor: "#ff00ff", aspereza: 1 };
+const acabamento = (slot: string, tema: Tema): Acabamento =>
+  porTema[tema][slot] ?? comuns[slot] ?? { cor: "#ff00ff", aspereza: 1 };
 /** Partes que recebem a cor própria de cada peça (setor, caneca, boneco de brinquedo). */
 const COM_TINTA = new Set(["tinta", "ledTinta"]);
 
@@ -112,7 +113,10 @@ export function vestirMovel(g: THREE.BufferGeometry, slots: readonly string[], t
   const acab = new Float32Array(n * 4);
   const pronto = slots.map((nome) => {
     const a = acabamento(nome, tema);
-    return { c: new THREE.Color(a.cor), a: [a.aspereza, a.metal ?? 0, (a.luz ?? 0) * (tema === "light" ? 0.7 : 1), COM_TINTA.has(nome) ? 1 : 0] };
+    return {
+      c: new THREE.Color(a.cor),
+      a: [a.aspereza, a.metal ?? 0, (a.luz ?? 0) * (tema === "light" ? 0.7 : 1), COM_TINTA.has(nome) ? 1 : 0],
+    };
   });
   for (let i = 0; i < n; i += 1) {
     const p = pronto[s.getX(i)]!;

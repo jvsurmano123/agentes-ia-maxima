@@ -68,7 +68,11 @@ class Almoxarifado {
   private base = new THREE.Matrix4();
 
   em(x: number, y: number, z: number, ry = 0): this {
-    this.base.compose(new THREE.Vector3(x, y, z), new THREE.Quaternion().setFromAxisAngle(DIREITO, ry), new THREE.Vector3(1, 1, 1));
+    this.base.compose(
+      new THREE.Vector3(x, y, z),
+      new THREE.Quaternion().setFromAxisAngle(DIREITO, ry),
+      new THREE.Vector3(1, 1, 1),
+    );
     return this;
   }
 
@@ -416,7 +420,8 @@ function soTela(g: THREE.BufferGeometry, slots: readonly string[]): THREE.Buffer
   const s = g.getAttribute("slot");
   const idx = g.getIndex()!;
   const quais: number[] = [];
-  for (let i = 0; i < idx.count; i += 3) if (s.getX(idx.getX(i)) === tela) quais.push(idx.getX(i), idx.getX(i + 1), idx.getX(i + 2));
+  for (let i = 0; i < idx.count; i += 3)
+    if (s.getX(idx.getX(i)) === tela) quais.push(idx.getX(i), idx.getX(i + 1), idx.getX(i + 2));
   const r = new THREE.BufferGeometry();
   for (const n of ["position", "normal", "uv"]) r.setAttribute(n, g.getAttribute(n).clone());
   r.setIndex(quais);
@@ -435,7 +440,10 @@ function estacao(o: Oficina, m: Movel, modelo: "mesa" | "mesa_diretor" | "mesa_m
   o.brilho(m.x, m.z, modelo === "mesa" ? 2.5 : 3.3, 2.4, cor, modelo === "mesa" ? 0.3 : 0.42);
 
   const primeira = Math.floor(r() * 8);
-  const tela = new THREE.Mesh(telaDe(o.acervo, modelo === "mesa_max" ? "telas_max" : "telas", primeira, primeira + 3), o.telaEspera);
+  const tela = new THREE.Mesh(
+    telaDe(o.acervo, modelo === "mesa_max" ? "telas_max" : "telas", primeira, primeira + 3),
+    o.telaEspera,
+  );
   tela.position.set(m.x, 0, m.z);
   tela.rotation.y = rot;
   o.raiz.add(tela);
@@ -476,7 +484,10 @@ function telao(o: Oficina, m: Movel, titulo: string, cor: string, suspenso: bool
   const g = soTela(o.acervo.moveis.get("telao")!, o.acervo.materiais).scale(escala, escala, escala);
   const malha = new THREE.Mesh(
     g,
-    new THREE.MeshBasicMaterial({ map: texturaTelao(titulo, cor), color: new THREE.Color().setScalar(o.tema === "dark" ? 1.2 : 1) }),
+    new THREE.MeshBasicMaterial({
+      map: texturaTelao(titulo, cor),
+      color: new THREE.Color().setScalar(o.tema === "dark" ? 1.2 : 1),
+    }),
   );
   malha.position.set(m.x, y, m.z + 0.003);
   o.raiz.add(malha);
@@ -542,7 +553,15 @@ function mobilia(m: Movel, o: Oficina): void {
     }
     case "console": {
       const naSala = m.salaId === "calculo";
-      a.em(m.x, 0, m.z, m.d > m.w ? -Math.PI / 2 : 0).por("console", naSala ? "#b58cff" : "#4fc8ff", 0, 0, 0, 0, naSala ? 1 : 1.1);
+      a.em(m.x, 0, m.z, m.d > m.w ? -Math.PI / 2 : 0).por(
+        "console",
+        naSala ? "#b58cff" : "#4fc8ff",
+        0,
+        0,
+        0,
+        0,
+        naSala ? 1 : 1.1,
+      );
       if (!naSala) break;
       // Cálculo em cima do terminal, como projeção
       const holo = new THREE.Mesh(
@@ -595,7 +614,14 @@ function mobilia(m: Movel, o: Oficina): void {
       for (let i = 0; i < 6; i += 1) {
         const s = i < 3 ? -1 : 1;
         const x = ((i % 3) - 1) * 1.05;
-        a.por("cadeira", misturar(p.cadeira, "#5e6ad2", 0.3), x, 0, s * (m.d / 2 + 0.34), (s > 0 ? Math.PI : 0) + Math.sin(i * 7) * 0.3);
+        a.por(
+          "cadeira",
+          misturar(p.cadeira, "#5e6ad2", 0.3),
+          x,
+          0,
+          s * (m.d / 2 + 0.34),
+          (s > 0 ? Math.PI : 0) + Math.sin(i * 7) * 0.3,
+        );
         if (i % 2 === 0) a.por("notebook", "#ffffff", x, 0.725, s * 0.44, s > 0 ? 0 : Math.PI);
         else a.por("papeis", "#ffffff", x, 0.725, s * 0.46, s * 0.15);
         if (i % 3 === 1) a.por("caneca", CORES_DETALHE[i], x + 0.26, 0.725, s * 0.36);

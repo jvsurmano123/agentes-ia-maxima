@@ -14,7 +14,19 @@ export interface Vestida {
 
 const PELES = ["#f2c6a2", "#e9b48d", "#d39a72", "#a86f4a", "#7a4c33", "#f7d6bb"];
 const CABELOS = ["#2b211d", "#4a3024", "#73462b", "#a8703f", "#dcb15f", "#8f9199", "#6f2e20", "#1d1e23", "#3b2a24"];
-const ROUPAS = ["#4a78b8", "#b9564b", "#4c8f6b", "#d79b42", "#7864ad", "#3f97a8", "#b3b7bf", "#4a5160", "#bb7391", "#87694f", "#cfc8ba"];
+const ROUPAS = [
+  "#4a78b8",
+  "#b9564b",
+  "#4c8f6b",
+  "#d79b42",
+  "#7864ad",
+  "#3f97a8",
+  "#b3b7bf",
+  "#4a5160",
+  "#bb7391",
+  "#87694f",
+  "#cfc8ba",
+];
 const TERNOS = ["#2f3440", "#3b3f4a", "#4a3d36", "#26334a", "#343a35"];
 const CALCAS = ["#2f3d59", "#33373f", "#465b82", "#5a4a3c", "#26282e"];
 const TENIS = ["#c6c8cd", "#3a3d45", "#b9564b", "#4a78b8", "#8b6a4d"];
@@ -27,7 +39,7 @@ const COMPRIDOS = ["cabelo_chanel", "cabelo_longo", "cabelo_coque", "cabelo_rabo
 export function vestir(l: Pick<Lugar, "agenteId" | "papel">): Vestida[] {
   const r = sorteio(hashUnitario(`${l.agenteId}:rosto`));
   for (let i = 0; i < 3; i += 1) r();
-  const um = <T,>(lista: readonly T[]): T => lista[Math.floor(r() * lista.length) % lista.length] as T;
+  const um = <T>(lista: readonly T[]): T => lista[Math.floor(r() * lista.length) % lista.length] as T;
   const pele = um(PELES);
   const cabelo = um(CABELOS);
   const roupa = um(ROUPAS);
@@ -48,7 +60,12 @@ export function vestir(l: Pick<Lugar, "agenteId" | "papel">): Vestida[] {
     if (tipo < 0.1) return astronauta("#a8adb8", "#8b93a1", "#62e0ff");
     if (tipo < 0.17) return lata(um(["#8f97a3", "#6d7f95", "#a08c74"]));
     if (tipo < 0.25) {
-      const [peca, cor, claro] = bicho < 0.34 ? ["urso", "#8a5f40", "#d6b28c"] : bicho < 0.67 ? ["coelho", "#efb3c6", "#fbe3ea"] : ["gato", "#c9c5be", "#d99aa6"];
+      const [peca, cor, claro] =
+        bicho < 0.34
+          ? ["urso", "#8a5f40", "#d6b28c"]
+          : bicho < 0.67
+            ? ["coelho", "#efb3c6", "#fbe3ea"]
+            : ["gato", "#c9c5be", "#d99aa6"];
       return [
         { peca: `${peca}_cabeca`, cor, aspereza: 0.72 },
         { peca: `${peca}_claro`, cor: claro, aspereza: 0.75 },
@@ -72,7 +89,11 @@ export function vestir(l: Pick<Lugar, "agenteId" | "papel">): Vestida[] {
   const fio = (peca: string) => v.push({ peca, cor: cabelo, aspereza: 0.42 });
   if (l.papel === "auditor") {
     fio("cabelo_base");
-    v.push({ peca: "chapeu", cor: "#8b7a66", aspereza: 0.82 }, { peca: "chapeu_fita", cor: "#332c27", aspereza: 0.6 }, { peca: "oculos", cor: "#17181b", aspereza: 0.2 });
+    v.push(
+      { peca: "chapeu", cor: "#8b7a66", aspereza: 0.82 },
+      { peca: "chapeu_fita", cor: "#332c27", aspereza: 0.6 },
+      { peca: "oculos", cor: "#17181b", aspereza: 0.2 },
+    );
     return [...v, ...terno("#4b4238", "#35548c"), ...embaixo("#39332d", "#4a3528")];
   }
   if (l.papel === "arquiteto") {
@@ -91,14 +112,21 @@ export function vestir(l: Pick<Lugar, "agenteId" | "papel">): Vestida[] {
     fio(penteado);
     if (fone && penteado !== "cabelo_coque" && penteado !== "cabelo_espetado") {
       const claro = r() < 0.35;
-      v.push({ peca: "fone_arco", cor: claro ? "#dfe2e8" : "#24262c", aspereza: 0.35 }, { peca: "fone_almofada", cor: claro ? "#7b63b8" : "#4a4e58", aspereza: 0.6 });
+      v.push(
+        { peca: "fone_arco", cor: claro ? "#dfe2e8" : "#24262c", aspereza: 0.35 },
+        { peca: "fone_almofada", cor: claro ? "#7b63b8" : "#4a4e58", aspereza: 0.6 },
+      );
       if (r() < 0.5) v.push({ peca: "fone_mic", cor: "#1d1f24", aspereza: 0.4 });
     }
   }
   if (barba) v.push({ peca: "barba", cor: escurecer(cabelo, 0.92), aspereza: 0.55 });
   if (oculos) v.push({ peca: "oculos", cor: um(["#17181b", "#17181b", "#5a3a28"]), aspereza: 0.2 });
   if (l.papel === "diretor") return [...v, ...terno(um(TERNOS), um(GRAVATAS)), ...embaixo("#272a31", "#2a211c")];
-  return [...v, ...roupaDeCima(blusa < 0.34 ? "camiseta" : blusa < 0.6 ? "sueter" : blusa < 0.84 ? "moletom" : "camisa", roupa), ...embaixo(calca, tenis)];
+  return [
+    ...v,
+    ...roupaDeCima(blusa < 0.34 ? "camiseta" : blusa < 0.6 ? "sueter" : blusa < 0.84 ? "moletom" : "camisa", roupa),
+    ...embaixo(calca, tenis),
+  ];
 }
 
 function olhar(cor: string, brilho = 1): Vestida[] {
@@ -157,7 +185,14 @@ function lata(cor: string): Vestida[] {
 }
 
 const canais = (hex: string) => [1, 3, 5].map((i) => Number.parseInt(hex.slice(i, i + 2), 16));
-const juntar = (c: number[]) => `#${c.map((x) => Math.round(Math.min(255, Math.max(0, x))).toString(16).padStart(2, "0")).join("")}`;
+const juntar = (c: number[]) =>
+  `#${c
+    .map((x) =>
+      Math.round(Math.min(255, Math.max(0, x)))
+        .toString(16)
+        .padStart(2, "0"),
+    )
+    .join("")}`;
 const escurecer = (hex: string, f: number) => juntar(canais(hex).map((c) => c * f));
 const corar = (pele: string) => {
   const [r = 0, g = 0, b = 0] = canais(pele);

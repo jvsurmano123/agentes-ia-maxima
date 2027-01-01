@@ -323,8 +323,16 @@ export function texturaJanela(tema: Tema): THREE.CanvasTexture {
   const noite = tema === "dark";
   const ceu = g.createLinearGradient(0, 0, 0, 330);
   for (const [t, cor] of noite
-    ? ([[0, "#0c1730"], [0.6, "#24406b"], [1, "#6b6f93"]] as const)
-    : ([[0, "#6fb4e6"], [0.7, "#bfe0f2"], [1, "#fdeccb"]] as const))
+    ? ([
+        [0, "#0c1730"],
+        [0.6, "#24406b"],
+        [1, "#6b6f93"],
+      ] as const)
+    : ([
+        [0, "#6fb4e6"],
+        [0.7, "#bfe0f2"],
+        [1, "#fdeccb"],
+      ] as const))
     ceu.addColorStop(t, cor);
   g.fillStyle = ceu;
   g.fillRect(0, 0, 1024, 512);
@@ -339,7 +347,11 @@ export function texturaJanela(tema: Tema): THREE.CanvasTexture {
     g.fill();
   } else {
     g.fillStyle = "rgba(255,255,255,.85)";
-    for (const [x, y] of [[170, 90], [560, 130], [860, 70]] as const)
+    for (const [x, y] of [
+      [170, 90],
+      [560, 130],
+      [860, 70],
+    ] as const)
       for (let k = 0; k < 5; k += 1) {
         g.beginPath();
         g.ellipse(x + k * 28, y + Math.sin(k * 2) * 9, 36, 18, 0, 0, 7);
