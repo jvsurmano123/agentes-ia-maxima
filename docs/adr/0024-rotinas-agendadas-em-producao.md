@@ -19,6 +19,7 @@ O Max roda em funções sem estado: não existe um processo ligado o tempo todo 
 - Cabe no plano atual: intervalo mínimo de 15 minutos e 5.000 execuções por mês ([limites](https://vercel.com/docs/schedules/limits)). Função de até 300 s ([duração](https://vercel.com/docs/functions/configuring-functions/duration)).
 - A rota exige `Authorization: Bearer <CRON_SECRET>`, que a Vercel envia sozinha. Segredo ausente ou com menos de 16 caracteres responde 503; errado, 401. A comparação é em tempo constante.
 - Antes de subir o Max, a rota lê só o banco. Sem rotina para agora, responde e termina. Registra contagens, duração e se a instância era nova.
+- Todo ciclo autenticado, em qualquer modo, escreve e apaga uma linha no banco, para o plano gratuito do Supabase não pausar o projeto por falta de uso. Nada fica gravado e nada é enviado. Falha no ping entra na contagem e não segura as rotinas.
 - Cada ciclo começa rotinas novas por até 180 s, da mais atrasada para a mais nova. O que sobra fica para o próximo. Depois de 240 s contados desde o pedido, nenhum envio novo começa: a cobrança para antes da próxima pessoa e o agente que ainda escreve é interrompido.
 
 ### 2. Três chaves para o envio automático

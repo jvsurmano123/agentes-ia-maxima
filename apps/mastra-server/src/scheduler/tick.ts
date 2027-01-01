@@ -62,6 +62,9 @@ export function criarTickHandler(deps: TickDeps): (request: Request) => Promise<
       try {
         const store = deps.store(config);
         const ids = (await store.listAllOrganizacoes()).map((o) => o.id);
+        // Mexe no banco em todo ciclo, com ou sem rotina: sem uso, o plano gratuito do Supabase pausa o projeto.
+        const [primeira] = ids;
+        if (primeira) await store.pingBanco(primeira).catch((e: unknown) => onError(e, { organizationId: primeira }));
         esperas = await levantarEsperas(store, ids, now, onError);
         // Com as rotinas desligadas nenhuma é devida, mas "Executar agora" vale: a execução que caiu no meio é encerrada aqui.
         devidas = await levantarDevidas(

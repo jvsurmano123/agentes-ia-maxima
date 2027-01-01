@@ -110,6 +110,23 @@ describe("tick do agendador", () => {
     expect(t.logs.join("\n")).not.toContain(TELEFONE);
   });
 
+  it.each(["desligado", "real"] as const)("modo %s: movimenta o banco uma vez por ciclo, mesmo sem rotina", async (modo) => {
+    const t = montar({ modo });
+    await t.base.createOrganizacao({ slug: "org-a", nome: "Org A", tipo: "cliente" });
+    await t.base.createOrganizacao({ slug: "org-b", nome: "Org B", tipo: "cliente" });
+    const ping = vi.spyOn(t.base, "pingBanco");
+    expect((await t.chamar(`Bearer ${SEGREDO}`)).corpo).toMatchObject({ ok: true, falhas: 0 });
+    expect(ping).toHaveBeenCalledOnce();
+  });
+
+  it("ping que falha aparece na contagem e não segura a rotina", async () => {
+    const t = montar();
+    await rotinaDevida(t.base);
+    vi.spyOn(t.base, "pingBanco").mockRejectedValue(new Error("banco fora"));
+    expect((await t.chamar(`Bearer ${SEGREDO}`)).corpo).toMatchObject({ ok: false, devidas: 1, falhas: 1 });
+    expect(t.tick).toHaveBeenCalledOnce();
+  });
+
   it("falha geral: 500 sem detalhe na resposta", async () => {
     const t = montar();
     vi.spyOn(t.base, "listAllOrganizacoes").mockRejectedValue(new Error(`segredo ${TELEFONE}`));
