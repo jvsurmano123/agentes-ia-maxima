@@ -52,13 +52,15 @@ export function Palco({ agentes, atendimentos, tema, calmo, seguir, escolhido, n
     setSituacao("carregando");
     void (async () => {
       try {
-        const [{ CenaEscritorio: Cena }, { Maestro: Regente }] = await Promise.all([
+        const [{ CenaEscritorio: Cena }, { Maestro: Regente }, acervo] = await Promise.all([
           import("./cena/CenaEscritorio"),
           import("./cena/maestro"),
+          import("./cena/acervo").then((m) => m.carregarAcervo()),
         ]);
         if (desmontado) return;
         nova = new Cena(el, {
           planta: montarPlanta(agentesRef.current),
+          acervo,
           tema,
           calmo,
           nomeDe: (id) => vivo.current.nomeDe(id),
