@@ -621,7 +621,7 @@ export function messageText(message: MastraDBMessage): string {
   return text;
 }
 
-function lastUserText(messages: readonly MastraDBMessage[]): string {
+export function lastUserText(messages: readonly MastraDBMessage[]): string {
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i]!;
     if (m.role === "user") return messageText(m);

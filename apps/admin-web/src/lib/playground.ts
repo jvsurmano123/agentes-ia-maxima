@@ -593,7 +593,8 @@ export function aplicarEventoStream(
         routing: evento.routing,
       }));
     case "agent": {
-      if (estado.trilha[estado.trilha.length - 1] === evento.agentId) return estado;
+      // O fim da parte do agente interessa só ao Escritório 3D; aqui a trilha mostra quem começou.
+      if (evento.fase === "fim" || estado.trilha[estado.trilha.length - 1] === evento.agentId) return estado;
       const delegacao = estado.trilha.length > 0;
       return comPasso({ ...estado, trilha: [...estado.trilha, evento.agentId] }, (chave) => ({
         tipo: "agente",

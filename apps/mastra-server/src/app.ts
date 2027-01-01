@@ -49,6 +49,7 @@ import {
 import { z, ZodError } from "zod";
 import { textoDoErro } from "./env.js";
 import { registerCentralIaRoutes } from "./admin/central-ia-routes.js";
+import { registerEscritorioRoutes } from "./admin/escritorio-routes.js";
 import { exigirNivel, leituraPermitida, requireLeitura, requireNivel, rotaParaAuditoria } from "./admin/require-nivel.js";
 import { registerWhatsappRoutes, type WhatsappRoutesOptions } from "./admin/whatsapp-routes.js";
 import { exigirDecisaoPeloAdmin } from "./admin/liberacao-routes.js";
@@ -658,6 +659,7 @@ export function createApp(runtime: MaximaRuntime, options: CreateAppOptions = {}
   });
 
   const admin = new Hono();
+  registerEscritorioRoutes(admin, runtime, { nivelDeps, operadorDe });
   const manager = runtime.agentManager;
   const orgDaRota = (c: Context) => c.req.param("orgId")!;
   const lerPessoas = (acao: string) => requireLeitura(nivelDeps, acao);

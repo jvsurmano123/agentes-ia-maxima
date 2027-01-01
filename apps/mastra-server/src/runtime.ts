@@ -64,6 +64,7 @@ import type { AnyWorkflow } from "@mastra/core/workflows";
 import { loadCanonicalSkills } from "@maxima/sop-engine";
 import { ToolRegistry, type ToolSet } from "@maxima/tool-registry";
 import { z } from "zod";
+import { criarAndamento } from "./admin/andamento.js";
 import { DynamicAgentManager } from "./agents/dynamic-manager.js";
 import { runAgent } from "./agents/execution.js";
 import { registrarPedidoAgente } from "./agents/pedidos-agente.js";
@@ -1239,11 +1240,15 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
     let historyContatoNome: string | null = msg.senderName?.trim() || null;
     let historyContatoTelefone: string | null = msg.isGroup ? null : msg.senderPhone;
     let skipHistoryPersistence = false;
-    let inboundPersisted = opts.chamadaDoGrupo?.inboundJaRegistrado === true;
+    /** Uma gravação só: quem chega depois espera a mesma, para a resposta nunca entrar antes do pedido. */
+    let inboundPersisted: Promise<void> | null = opts.chamadaDoGrupo?.inboundJaRegistrado === true ? Promise.resolve() : null;
 
-    const persistInboundHistory = async (orgId: string) => {
-      if (!shouldPersistHistory || skipHistoryPersistence || inboundPersisted) return;
-      inboundPersisted = true;
+    const persistInboundHistory = (orgId: string): Promise<void> => {
+      if (!shouldPersistHistory || skipHistoryPersistence) return Promise.resolve();
+      inboundPersisted ??= gravarInbound(orgId);
+      return inboundPersisted;
+    };
+    const gravarInbound = async (orgId: string) => {
       try {
         await store.registrarMensagemWhatsapp(orgId, {
           sessionName: msg.sessionId,
@@ -1275,6 +1280,13 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
       }
     };
 
+    // Andamento ao vivo para o Escritório 3D. É acessório: falha aqui nunca atrasa nem derruba o atendimento.
+    const andamento = criarAndamento(async (eventos) => {
+      if (!historyOrgId || skipHistoryPersistence) return false;
+      await persistInboundHistory(historyOrgId);
+      return store.definirAndamentoWhatsapp(historyOrgId, correlationId, eventos);
+    });
+
     // Playground ao vivo + gravador de timeline para histórico real do WhatsApp.
     const userOnEvent = opts.onEvent;
     const onEvent: RunEventListener | undefined =
@@ -1282,6 +1294,7 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
         ? (event) => {
             if (shouldPersistHistory && event.type !== "text-delta") {
               recordedEvents.push({ t: Math.max(0, Date.now() - startedAt), evento: event });
+              andamento.avisar(recordedEvents);
             }
             if (userOnEvent) safeEmit(userOnEvent, event);
           }
@@ -1455,6 +1468,8 @@ export async function createMaximaRuntime(options: MaximaRuntimeOptions = {}): P
           }
         }
       }
+
+      await andamento.encerrar();
 
       if (result.effectiveOrganizationId ?? result.organizationId) {
         await store.appendAuditLog((result.effectiveOrganizationId ?? result.organizationId)!, {

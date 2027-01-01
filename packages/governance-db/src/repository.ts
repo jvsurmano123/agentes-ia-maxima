@@ -79,6 +79,7 @@ import {
   type KitItem,
   type NivelPermissao,
   type PapelAtribuicao,
+  type PlaygroundEventoGravado,
   type PlaygroundTurnoSalvo,
   type TelaVermelhaStatus,
 } from "@maxima/shared-types";
@@ -182,6 +183,7 @@ import type {
   AgenteDinamicoRecord,
   AppendAuditLogInput,
   AprovadorRef,
+  AtendimentoWhatsappRecord,
   AtualizarStatusSessaoExtra,
   AuditLogRecord,
   CarteiraRecord,
@@ -356,6 +358,25 @@ export interface GovernanceStore {
     mensagemId: string,
     textoTranscrito: string,
   ): Promise<WhatsappMensagemRecord | null>;
+  /**
+   * Grava, na mensagem recebida do atendimento, o que os agentes já fizeram (`[]` apaga). É o que deixa o
+   * Escritório 3D acompanhar ao vivo; a resposta do Max guarda a lista definitiva. Devolve se achou a mensagem.
+   */
+  definirAndamentoWhatsapp(
+    organizationId: string,
+    correlationId: string,
+    eventos: readonly PlaygroundEventoGravado[],
+  ): Promise<boolean>;
+  /**
+   * Atendimentos respondidos desde `desde` e os que ainda estão em andamento, do mais antigo ao mais novo.
+   * Mensagem de grupo que não chamou o Max não entra.
+   */
+  listAtendimentosWhatsapp(
+    organizationId: string,
+    filtro: { desde: string; limit?: number },
+  ): Promise<AtendimentoWhatsappRecord[]>;
+  /** Execuções de rotina reservadas desde `desde`, da mais antiga à mais nova. */
+  listExecucoesRotina(organizationId: string, filtro: { desde: string; limit?: number }): Promise<ExecucaoRotinaRecord[]>;
   /** Troca a lista de participantes do grupo pela lida do WhatsApp e marca a hora da leitura. */
   substituirParticipantesGrupo(
     organizationId: string,
@@ -2367,6 +2388,64 @@ function erroKitNaoEncontrado(): GovernanceError {
   return new GovernanceError("NAO_ENCONTRADO", "Kit de grupos não encontrado.");
 }
 
+/** Atendimento parado há mais que isto caiu no meio: não conta como em andamento. */
+const MAX_ATENDIMENTO_EM_ANDAMENTO_MS = 10 * 60_000;
+
+function prepararFiltroAtendimentos(filtro: { desde: string; limit?: number }, agora: Date) {
+  const desde = new Date(filtro.desde);
+  if (Number.isNaN(desde.getTime())) throw new GovernanceError("ENTRADA_INVALIDA", "desde deve ser uma data ISO-8601.");
+  const limit = Math.min(Math.max(Math.trunc(filtro.limit ?? 50) || 1, 1), 200);
+  return {
+    desde,
+    emAndamentoDesde: new Date(agora.getTime() - MAX_ATENDIMENTO_EM_ANDAMENTO_MS),
+    limit,
+  };
+}
+
+type LinhaAtendimento = Pick<
+  WhatsappMensagemRecord,
+  | "correlationId"
+  | "remetenteNome"
+  | "texto"
+  | "textoTranscrito"
+  | "statusExecucao"
+  | "agenteId"
+  | "latenciaMs"
+  | "eventos"
+  | "enviadoEm"
+> & { direcao: string };
+
+/** Junta pedido e resposta pelo `correlationId`. A resposta gravada vale mais que o andamento que ela substitui. */
+function montarAtendimentosWhatsapp(
+  achadas: ReadonlyArray<{
+    m: LinhaAtendimento;
+    canal: AtendimentoWhatsappRecord["canal"];
+    titulo: string;
+  }>,
+  pedidos: readonly LinhaAtendimento[],
+): AtendimentoWhatsappRecord[] {
+  const respondidos = new Set(achadas.filter(({ m }) => m.direcao === "outbound_agente").map(({ m }) => m.correlationId));
+  return achadas
+    .filter(({ m }) => m.direcao === "outbound_agente" || !respondidos.has(m.correlationId))
+    .map(({ m, canal, titulo }) => {
+      const pedido = pedidos.find((p) => p.correlationId === m.correlationId);
+      const respondido = m.direcao === "outbound_agente";
+      return {
+        correlationId: m.correlationId!,
+        canal,
+        solicitante: pedido?.remetenteNome ?? (canal === "whatsapp_dm" ? titulo : null),
+        pedido: pedido?.textoTranscrito ?? pedido?.texto ?? "",
+        resposta: respondido ? m.texto : null,
+        statusExecucao: m.statusExecucao,
+        agenteId: m.agenteId,
+        latenciaMs: m.latenciaMs,
+        eventos: m.eventos,
+        em: m.enviadoEm,
+      };
+    })
+    .sort((a, b) => Date.parse(a.em) - Date.parse(b.em));
+}
+
 function limiteMensagensRecentes(limit: number | undefined): number {
   if (limit === undefined) return 20;
   if (!Number.isInteger(limit) || limit < 1) throw new GovernanceError("ENTRADA_INVALIDA", "limit inválido.");
@@ -3398,6 +3477,60 @@ export class InMemoryGovernanceStore implements GovernanceStore {
       }
     }
     return null;
+  }
+
+  async definirAndamentoWhatsapp(
+    organizationId: string,
+    correlationId: string,
+    eventos: readonly PlaygroundEventoGravado[],
+  ): Promise<boolean> {
+    for (const entrada of this.escrever(organizationId).whatsappConversas.values()) {
+      const m = entrada.mensagens.find((x) => x.direcao === "inbound" && x.correlationId === correlationId);
+      if (m) {
+        m.eventos = clone([...eventos]);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  async listAtendimentosWhatsapp(
+    organizationId: string,
+    filtro: { desde: string; limit?: number },
+  ): Promise<AtendimentoWhatsappRecord[]> {
+    const { desde, emAndamentoDesde, limit } = prepararFiltroAtendimentos(filtro, new Date(this.iso()));
+    const linhas = [...this.ler(organizationId).whatsappConversas.values()].flatMap((e) =>
+      e.mensagens.map((m) => ({
+        m,
+        canal: e.record.canal,
+        titulo: e.record.titulo,
+      })),
+    );
+    const achadas = linhas
+      .filter(({ m }) =>
+        m.direcao === "outbound_agente"
+          ? Date.parse(m.enviadoEm) >= desde.getTime() &&
+            !!m.correlationId &&
+            !m.correlationId.startsWith(PREFIXO_CORRELACAO_APRESENTACAO)
+          : m.direcao === "inbound" &&
+            !!m.correlationId &&
+            m.eventos.length > 0 &&
+            Date.parse(m.enviadoEm) >= emAndamentoDesde.getTime(),
+      )
+      .sort((a, b) => Date.parse(b.m.enviadoEm) - Date.parse(a.m.enviadoEm))
+      .slice(0, limit);
+    const ids = new Set(achadas.map(({ m }) => m.correlationId));
+    const pedidos = linhas.filter(({ m }) => m.direcao === "inbound" && ids.has(m.correlationId)).map(({ m }) => m);
+    return montarAtendimentosWhatsapp(achadas, pedidos).map(clone);
+  }
+
+  async listExecucoesRotina(organizationId: string, filtro: { desde: string; limit?: number }): Promise<ExecucaoRotinaRecord[]> {
+    const { desde, limit } = prepararFiltroAtendimentos(filtro, new Date(this.iso()));
+    return [...this.ler(organizationId).execucoes.values()]
+      .filter((e) => Date.parse(e.reservadaEm) >= desde.getTime())
+      .sort((a, b) => Date.parse(a.reservadaEm) - Date.parse(b.reservadaEm))
+      .slice(-limit)
+      .map(clone);
   }
 
   async listGruposDaSessaoWhatsapp(sessionName: string): Promise<GrupoWhatsappRecord[]> {
@@ -6492,6 +6625,120 @@ export class PostgresGovernanceStore implements GovernanceStore {
         .returning();
       return row ? toWhatsappMensagem(row) : null;
     });
+  }
+
+  async definirAndamentoWhatsapp(
+    organizationId: string,
+    correlationId: string,
+    eventos: readonly PlaygroundEventoGravado[],
+  ): Promise<boolean> {
+    return this.withTenant(organizationId, async (tx) => {
+      const rows = await tx
+        .update(whatsappMensagens)
+        .set({ eventos: [...eventos] })
+        .where(
+          and(
+            eq(whatsappMensagens.organizationId, organizationId),
+            eq(whatsappMensagens.correlationId, correlationId),
+            eq(whatsappMensagens.direcao, "inbound"),
+          ),
+        )
+        .returning({ id: whatsappMensagens.id });
+      return rows.length > 0;
+    });
+  }
+
+  async listAtendimentosWhatsapp(
+    organizationId: string,
+    filtro: { desde: string; limit?: number },
+  ): Promise<AtendimentoWhatsappRecord[]> {
+    const { desde, emAndamentoDesde, limit } = prepararFiltroAtendimentos(filtro, this.now());
+    // Sem o Raio-X, que é grande e a tela repete esta consulta a cada poucos segundos.
+    const campos = {
+      direcao: whatsappMensagens.direcao,
+      correlationId: whatsappMensagens.correlationId,
+      remetenteNome: whatsappMensagens.remetenteNome,
+      texto: whatsappMensagens.texto,
+      textoTranscrito: whatsappMensagens.textoTranscrito,
+      statusExecucao: whatsappMensagens.statusExecucao,
+      agenteId: whatsappMensagens.agenteId,
+      latenciaMs: whatsappMensagens.latenciaMs,
+      eventos: whatsappMensagens.eventos,
+      enviadoEm: whatsappMensagens.enviadoEm,
+    };
+    const comIso = <T extends { enviadoEm: Date }>(m: T) => ({
+      ...m,
+      enviadoEm: m.enviadoEm.toISOString(),
+    });
+    return this.withTenant(organizationId, async (tx) => {
+      const achadas = await tx
+        .select({
+          m: campos,
+          canal: whatsappConversas.canal,
+          titulo: whatsappConversas.titulo,
+        })
+        .from(whatsappMensagens)
+        .innerJoin(
+          whatsappConversas,
+          and(
+            eq(whatsappConversas.organizationId, whatsappMensagens.organizationId),
+            eq(whatsappConversas.id, whatsappMensagens.conversaId),
+          ),
+        )
+        .where(
+          and(
+            eq(whatsappMensagens.organizationId, organizationId),
+            isNotNull(whatsappMensagens.correlationId),
+            or(
+              and(
+                eq(whatsappMensagens.direcao, "outbound_agente"),
+                gte(whatsappMensagens.enviadoEm, desde),
+                sql`${whatsappMensagens.correlationId} not like ${`${PREFIXO_CORRELACAO_APRESENTACAO}%`}`,
+              ),
+              and(
+                eq(whatsappMensagens.direcao, "inbound"),
+                gte(whatsappMensagens.enviadoEm, emAndamentoDesde),
+                sql`${whatsappMensagens.eventos} <> '[]'::jsonb`,
+              ),
+            ),
+          ),
+        )
+        .orderBy(desc(whatsappMensagens.enviadoEm))
+        .limit(limit);
+      const ids = [...new Set(achadas.flatMap(({ m }) => (m.correlationId ? [m.correlationId] : [])))];
+      const pedidos = ids.length
+        ? await tx
+            .select(campos)
+            .from(whatsappMensagens)
+            .where(
+              and(
+                eq(whatsappMensagens.organizationId, organizationId),
+                eq(whatsappMensagens.direcao, "inbound"),
+                inArray(whatsappMensagens.correlationId, ids),
+              ),
+            )
+        : [];
+      return montarAtendimentosWhatsapp(
+        achadas.map((a) => ({ ...a, m: comIso(a.m) })),
+        pedidos.map(comIso),
+      );
+    });
+  }
+
+  async listExecucoesRotina(organizationId: string, filtro: { desde: string; limit?: number }): Promise<ExecucaoRotinaRecord[]> {
+    const { desde, limit } = prepararFiltroAtendimentos(filtro, this.now());
+    return this.withTenant(organizationId, async (tx) =>
+      (
+        await tx
+          .select()
+          .from(execucoesRotina)
+          .where(and(eq(execucoesRotina.organizationId, organizationId), gte(execucoesRotina.reservadaEm, desde)))
+          .orderBy(desc(execucoesRotina.reservadaEm))
+          .limit(limit)
+      )
+        .map(toExecucao)
+        .reverse(),
+    );
   }
 
   async listGruposDaSessaoWhatsapp(sessionName: string): Promise<GrupoWhatsappRecord[]> {

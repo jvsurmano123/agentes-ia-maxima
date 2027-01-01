@@ -16,7 +16,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { Agent, type AgentInstructions, type MastraDBMessage } from "@mastra/core/agent";
-import type { InputProcessor } from "@mastra/core/processors";
+import type { InputProcessor, OutputProcessor } from "@mastra/core/processors";
 import type { RequestContext } from "@mastra/core/request-context";
 import type { AgentSkillsResolver } from "@mastra/core/skills";
 import { createTool } from "@mastra/core/tools";
@@ -25,6 +25,7 @@ import { CHAVES_RESERVADAS_DA_FICHA, type GovernanceStore } from "@maxima/govern
 import {
   type AgentTrainingConfig,
   type ConcessaoFerramenta,
+  MAX_FALA_ENTRE_AGENTES,
   type RequestContextData,
   type SkillPopDocument,
 } from "@maxima/shared-types";
@@ -48,6 +49,7 @@ import { roleForAgent, type ModelResolver } from "../models/model-resolver.js";
 import {
   antiHallucinationOutputGuard,
   carteiraDisambiguationGuard,
+  lastUserText,
   promptInjectionGuard,
   rbacGuard,
 } from "../processors/guardrails.js";
@@ -239,14 +241,54 @@ async function camadasDinamicas(
 // ---------------------------------------------------------------------------
 // Processor de trilha (registra a execução de cada agente na árvore)
 // ---------------------------------------------------------------------------
-function trailProcessor(agentId: string): InputProcessor {
+const cortarFala = (texto: string): string => {
+  const limpo = texto.replace(/\s+/g, " ").trim();
+  return limpo.length > MAX_FALA_ENTRE_AGENTES ? `${limpo.slice(0, MAX_FALA_ENTRE_AGENTES - 1)}…` : limpo;
+};
+
+/** Quem chamou o agente nesta requisição: o Diretor dele, se já entrou na trilha, ou o Max. */
+function quemDelegou(def: MaximaAgentDefinition, trail: readonly string[]): string | undefined {
+  if (def.parentDirectorId && trail.includes(def.parentDirectorId)) return def.parentDirectorId;
+  return def.id !== "orquestrador" && trail.includes("orquestrador") ? "orquestrador" : undefined;
+}
+
+function trailProcessor(def: MaximaAgentDefinition): InputProcessor {
   return {
     id: "maxima-trail",
-    name: `Trilha (${agentId})`,
+    name: `Trilha (${def.id})`,
     processInput: ({ messages, requestContext }) => {
       const run = getRunState(requestContext);
-      run?.trail.push(agentId);
-      emitRun(run, { type: "agent", agentId });
+      const de = quemDelegou(def, run?.trail ?? []);
+      run?.trail.push(def.id);
+      const mensagem = de ? cortarFala(lastUserText(messages)) : "";
+      emitRun(run, {
+        type: "agent",
+        agentId: def.id,
+        ...(de ? { de } : {}),
+        ...(mensagem ? { mensagem } : {}),
+      });
+      return messages;
+    },
+  };
+}
+
+/** Avisa que o agente entregou a parte dele (o que o Escritório mostra voltando a quem pediu). */
+function entregaProcessor(def: MaximaAgentDefinition): OutputProcessor {
+  return {
+    id: "maxima-entrega",
+    name: `Entrega (${def.id})`,
+    processOutputResult: ({ messages, requestContext }) => {
+      const run = getRunState(requestContext);
+      const de = quemDelegou(def, run?.trail ?? []);
+      const resposta = de ? cortarFala(assistantText(messages)) : "";
+      if (de)
+        emitRun(run, {
+          type: "agent",
+          agentId: def.id,
+          de,
+          fase: "fim",
+          ...(resposta ? { resposta } : {}),
+        });
       return messages;
     },
   };
@@ -704,7 +746,8 @@ export function buildSpecialist(deps: AgentFactoryDeps, spec: EffectiveAgentSpec
     tools: async ({ requestContext }) => resolveSpecialistTools(deps, def, requestContext),
     skills: createSpecialistSkillsResolver(deps, def, orgSkills),
     ...memoryConfigFor(deps),
-    inputProcessors: [trailProcessor(def.id), rbacGuard(def, { skillMinNivel: skillMinNivel(deps, def) })],
+    inputProcessors: [trailProcessor(def), rbacGuard(def, { skillMinNivel: skillMinNivel(deps, def) })],
+    outputProcessors: [entregaProcessor(def)],
   });
 }
 
@@ -729,7 +772,8 @@ export function buildDirector(
     model: modelFor(deps, spec),
     agents,
     ...memoryConfigFor(deps),
-    inputProcessors: [trailProcessor(def.id), rbacGuard(def)],
+    inputProcessors: [trailProcessor(def), rbacGuard(def)],
+    outputProcessors: [entregaProcessor(def)],
   });
 }
 
@@ -779,7 +823,7 @@ export function buildOrquestrador(
       return visible;
     },
     ...memoryConfigFor(deps),
-    inputProcessors: [trailProcessor(def.id), promptInjectionGuard(def.id), carteiraDisambiguationGuard(def.id)],
+    inputProcessors: [trailProcessor(def), promptInjectionGuard(def.id), carteiraDisambiguationGuard(def.id)],
     outputProcessors: [antiHallucinationOutputGuard(def.id)],
   });
 }
@@ -808,7 +852,7 @@ export function buildAuditor(deps: AgentFactoryDeps, spec: EffectiveAgentSpec): 
       [],
     ),
     model: modelFor(deps, spec),
-    inputProcessors: [trailProcessor(def.id)],
+    inputProcessors: [trailProcessor(def)],
   });
 }
 
@@ -836,7 +880,8 @@ export function buildArquiteto(deps: AgentFactoryDeps, spec: EffectiveAgentSpec)
         ? Object.fromEntries(Object.entries(deps.architectTools ?? {}).map(([id, tool]) => [id, impedirEscrita(tool)]))
         : (deps.architectTools ?? {}),
     ...memoryConfigFor(deps),
-    inputProcessors: [trailProcessor(def.id), rbacGuard(def)],
+    inputProcessors: [trailProcessor(def), rbacGuard(def)],
+    outputProcessors: [entregaProcessor(def)],
   });
 }
 

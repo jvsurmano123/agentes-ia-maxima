@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import {
   Bot,
+  Building,
   Building2,
   CalendarClock,
   Check,
@@ -41,6 +42,7 @@ const NAV_GROUPS: ReadonlyArray<{ label: string; items: readonly NavItem[] }> = 
     label: "Operação",
     items: [
       { href: "/", label: "Visão Geral", icon: LayoutGrid },
+      { href: "/escritorio", label: "Escritório 3D", icon: Building },
       { href: "/conversas", label: "Conversas WhatsApp", icon: MessagesSquare },
       { href: "/liberacoes", label: "Pedidos de liberação", icon: ShieldAlert, contador: "telas" },
       { href: "/envios", label: "Envios", icon: Send },

@@ -50,6 +50,7 @@ import type {
   CreateAgentRequest,
   DeleteAgentResult,
   EffectiveAgent,
+  EscritorioResponse,
   PlaygroundChannel,
   PlaygroundConversaDetalhe,
   PlaygroundConversaResumo,
@@ -178,6 +179,7 @@ import {
   AtualizarPedidoAgenteResponseSchema,
   CentralIaResponseSchema,
   EquipeSchema,
+  EscritorioResponseSchema,
   IaFuncaoEstadoSchema,
   ImpactoModeloSchema,
   PedidoAgenteSchema,
@@ -2941,6 +2943,15 @@ export class AdminApiClient {
     const path = `${this.whatsappConversasPath(orgId)}${qs ? `?${qs}` : ""}`;
     return this.leitura(path, (data) => {
       const parsed = WhatsappConversasListResponseSchema.safeParse(data);
+      return parsed.success ? parsed.data : null;
+    });
+  }
+
+  /** `GET /organizacoes/:orgId/escritorio`: o que os agentes fazem agora e fizeram desde `desde` (padrão: 24 h). */
+  lerEscritorio(orgId: string, desde?: string): Promise<StudioResult<EscritorioResponse>> {
+    const qs = desde ? `?desde=${encodeURIComponent(desde)}` : "";
+    return this.leitura(`${this.orgPath(orgId)}/escritorio${qs}`, (data) => {
+      const parsed = EscritorioResponseSchema.safeParse(data);
       return parsed.success ? parsed.data : null;
     });
   }

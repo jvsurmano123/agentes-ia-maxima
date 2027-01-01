@@ -1,4 +1,5 @@
 export * from "./domain.js";
+export * from "./escritorio.js";
 export * from "./hierarchy.js";
 export * from "./channel.js";
 export * from "./tools.js";

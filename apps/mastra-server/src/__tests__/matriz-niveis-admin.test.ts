@@ -83,6 +83,8 @@ const MATRIZ: readonly Linha[] = [
   // Lista ao vivo todos os grupos do número, também os de outras Organizações.
   { rota: `GET ${O}/sessoes-waha/:sessionName/grupos-disponiveis`, regra: "O4" },
   // Quem atende conversa é o Nível 2, também na Máxima (Consultor e CLC).
+  // O Escritório 3D mostra trechos de conversa: mesmo Nível de quem atende.
+  { rota: `GET ${O}/escritorio`, regra: "O2", naInterna: 2, soNegativas: true },
   { rota: `GET ${O}/whatsapp-conversas`, regra: "O2", naInterna: 2, soNegativas: true },
   { rota: `GET ${O}/whatsapp-conversas/:conversaId`, regra: "O2", naInterna: 2, soNegativas: true },
   { rota: `GET ${O}/whatsapp-conversas/:conversaId/exportar`, regra: "O2", naInterna: 2 },
