@@ -52,7 +52,7 @@ describe.each(skills.map((s) => [s.frontmatter.name, s] as [string, SkillPopDocu
   });
 
   it("tem as seções da metodologia na ordem de trabalho", () => {
-    const secoes = [/^## Gatilho/m, /^## Perguntas Obrigatórias/m, /^## Ferramentas/m, /^## Procedimento/m, /^## Validações/m, /^## Aprovação Humana e Tela Vermelha/m, /^## Exemplos/m];
+    const secoes = [/^## Gatilho/m, /^## Perguntas Obrigatórias/m, /^## Ferramentas/m, /^## Procedimento/m, /^## Validações/m, /^## Aprovação Humana e Pedido de Liberação/m, /^## Exemplos/m];
     const posicoes = secoes.map((re) => texto.search(re));
     expect(posicoes.every((p) => p >= 0), `seções ausentes em ${skill.frontmatter.name}`).toBe(true);
     expect([...posicoes].sort((a, b) => a - b)).toEqual(posicoes);

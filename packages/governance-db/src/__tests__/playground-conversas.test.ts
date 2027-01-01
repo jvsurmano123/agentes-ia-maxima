@@ -178,7 +178,7 @@ describe.skipIf(!PG_URL)("Conversas do Playground — Postgres real", () => {
   afterAll(async () => {
     await pool?.end();
   });
-  suite("PostgresGovernanceStore", async () => new PostgresGovernanceStore({ pool, vaultKey: KEY_HEX }));
+  suite("PostgresGovernanceStore", async () => new PostgresGovernanceStore({ pool, vaultKey: KEY_HEX, cadastroInicial: true }));
 });
 
 describe("migration 0006 — verificação estrutural", () => {

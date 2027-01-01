@@ -9,8 +9,11 @@
  *
  * Regra de ouro: nenhuma resposta, log ou audit log carrega segredo em texto puro.
  */
+import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type { Context, Hono } from "hono";
 import {
+  CHAVES_RESERVADAS_DA_FICHA,
   GovernanceError,
   maxNivelDosPapeis,
   nivelMaximoDosPapeis,
@@ -57,9 +60,13 @@ import {
   type UsuarioResponse,
   mascararContato,
   mascararIdDeMensagem,
+  mascararTexto,
 } from "@maxima/shared-types";
 import { z } from "zod";
 import { textoDoErro } from "../env.js";
+import { destinatariosDaCobranca, listarExcecoes } from "../metodologia/cobranca.js";
+import { avisosDasConcessoes, exigirConfigValido } from "./avisos-concessao.js";
+import { registerEnviosRoutes } from "./envios-routes.js";
 import { registerRotinasRoutes } from "./rotinas-routes.js";
 import {
   completeMcpOAuthCallback,
@@ -68,8 +75,13 @@ import {
   startMcpOAuthFlow,
 } from "./mcp-oauth.js";
 import type { MaximaRuntime } from "../runtime.js";
+import { avisandoCaidos, registerLiberacaoRoutes, type OperacaoDoAdmin } from "./liberacao-routes.js";
+import { registerMudancasRoutes } from "./mudancas-routes.js";
 import { cuidaDoNumero, leituraPermitida, requireLeitura, requireNivel } from "./require-nivel.js";
 import { probeConcessao, type FetchLike, type LookupLike } from "./probes.js";
+import type { PedidoDeEnvio } from "../porteiro/contrato.js";
+import type { ResultadoDoPorteiro } from "../porteiro/porta.js";
+import { temDadoSensivel } from "../porteiro/sensivel.js";
 import { dadosDoNumeroInformados } from "../whatsapp/grupos.js";
 
 export interface ProductAdminOptions {
@@ -78,6 +90,8 @@ export interface ProductAdminOptions {
   /** Resolução DNS do guarda anti-SSRF (injetável nos testes). */
   lookup?: LookupLike;
   now?: () => Date;
+  /** Porteiro, execução e avisos de mentira, só para teste. Padrão: os do runtime. */
+  operacao?: OperacaoDoAdmin;
 }
 
 export type BodyReader = <T extends z.ZodType>(c: Context, schema: T) => Promise<z.infer<T>>;
@@ -220,6 +234,32 @@ function matchesQuery(log: AuditLogRecord, q: string): boolean {
   return hay.includes(q);
 }
 
+/** Por que o envio do operador não saiu. `duvida`: pode ter saído, então ninguém deve repetir sem conferir. */
+function envioNaoSaiu(r: Exclude<ResultadoDoPorteiro, { tipo: "enviado" }>): { status: 409 | 502; mensagem: string; duvida?: true } {
+  switch (r.tipo) {
+    case "falhou":
+      return { status: 502, mensagem: `O WhatsApp não aceitou a mensagem: ${mascararTexto(r.erro).slice(0, 300)}` };
+    case "incerto":
+      return { status: 502, mensagem: "O WhatsApp não confirmou: a mensagem pode ter saído. Confira na conversa antes de mandar de novo.", duvida: true };
+    case "bloqueado":
+      return {
+        status: 409,
+        mensagem:
+          r.motivo === "sensivel_em_grupo"
+            ? "O texto tem dado sensível (senha, documento, conta, e-mail ou telefone) e não pode ir a grupo. Mande no privado. Nada foi enviado."
+            : r.motivo === "destino_invalido" || r.motivo === "destino_inativo"
+              ? "Este destino não pode receber por este número de WhatsApp. Confira o cadastro. Nada foi enviado."
+              : "O envio foi bloqueado. Nada foi enviado.",
+      };
+    case "duplicado":
+      return { status: 409, mensagem: "Este envio já foi pedido. Confira na conversa antes de mandar de novo.", duvida: true };
+    case "adiado":
+    case "registrado":
+    case "cancelado":
+      return { status: 409, mensagem: "A mensagem não saiu agora. Nada foi enviado." };
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Rotas
 // ---------------------------------------------------------------------------
@@ -249,6 +289,30 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
     requireNivel(nivel, { store, manager }, { acao, nivelNaInterna, organizationId: (c) => c.req.param("orgId")! });
 
   const lerPessoas = (acao: string) => requireLeitura({ store, manager }, acao);
+
+  const operacao = options.operacao ?? runtime.operacao;
+  registerLiberacaoRoutes(admin, runtime, body, { now, requireOrg, operacao });
+  registerMudancasRoutes(admin, runtime, body, { now, requireOrg, operacao });
+  /** Mudança que tira acesso de alguém: quem esperava pelos pedidos dele fica sabendo que caíram. */
+  const tirandoAcesso = <T>(organizacoes: string[], mudar: () => Promise<T>): Promise<T> =>
+    avisandoCaidos(store, operacao.avisos, organizacoes, mudar);
+  const organizacoesDaPessoa = async (orgId: string, userId: string): Promise<string[]> => [
+    orgId,
+    ...(await store.listCarteiraDoUsuario(orgId, userId)).map((x) => x.targetOrganizationId),
+  ];
+  const organizacaoDaCarteira = async (orgId: string, carteiraId: string): Promise<string[]> =>
+    (await store.listCarteirasDaOrg(orgId)).filter((x) => x.id === carteiraId).map((x) => x.targetOrganizationId);
+
+  /** Mensagem escrita por um operador: só sai pelo porteiro e só com ele identificado. */
+  async function enviarComoOperador(c: Context, pedido: Omit<PedidoDeEnvio, "classe" | "sensivel" | "nivelMinimo" | "chaveIdempotencia">): Promise<ResultadoDoPorteiro> {
+    return operacao.porteiro.enviarComoOperador(operacao.credencial(c), {
+      ...pedido,
+      classe: "operador_manual",
+      sensivel: temDadoSensivel(pedido.conteudo.texto),
+      nivelMinimo: 0,
+      chaveIdempotencia: pedido.correlationId,
+    });
+  }
 
   // -------------------------------------------------------------------------
   // Organizações (todas as do GovernanceStore) — CRUD completo
@@ -294,7 +358,18 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
   admin.put("/organizacoes/:orgId", exigirInterno(4, "Editar Organização"), async (c) => {
     const orgId = c.req.param("orgId");
     const input = await body(c, UpdateOrganizacaoRequestSchema);
-    await requireOrg(orgId);
+    const { parametrosMetodologia: gravados } = await requireOrg(orgId);
+    // A Ficha volta inteira do formulário: chave reservada igual à gravada passa, diferente é recusada.
+    for (const chave of CHAVES_RESERVADAS_DA_FICHA) {
+      const recebida = input.parametrosMetodologia?.[chave];
+      if (recebida === undefined || isDeepStrictEqual(recebida, gravados?.[chave])) continue;
+      throw new GovernanceError(
+        "CONFLITO",
+        chave === "liberacao"
+          ? "As regras da liberação não mudam por aqui. Peça a mudança em Governança: outro operador de Nível 4 confirma."
+          : "O horário e o modo de envio não mudam por aqui. Use as configurações de envio da Organização.",
+      );
+    }
     // `interna` com `ativa: false` => ORGANIZACAO_INTERNA_PROTEGIDA (422), aplicado pelo store.
     const org = await store.updateOrganizacao(orgId, input);
     // Parâmetros da Metodologia/estado podem alterar o grafo efetivo: reconstrói sob demanda.
@@ -374,13 +449,17 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
     const orgId = c.req.param("orgId");
     const input = await body(c, UpdateUsuarioRequestSchema);
     await requireOrg(orgId);
-    return c.json(toUsuario(await store.updateUsuario(orgId, c.req.param("userId"), input)));
+    const userId = c.req.param("userId");
+    const perdeAcesso = input.ativo === false || input.telefoneWhatsapp !== undefined;
+    const mudar = () => store.updateUsuario(orgId, userId, input);
+    return c.json(toUsuario(perdeAcesso ? await tirandoAcesso(await organizacoesDaPessoa(orgId, userId), mudar) : await mudar()));
   });
   admin.delete("/organizacoes/:orgId/usuarios/:userId", requireNivel(4, { store, manager }, { acao: "Excluir usuário" }), async (c) => {
     const orgId = c.req.param("orgId");
     await requireOrg(orgId);
     // Cascata: `usuario_papeis` e Carteiras do usuário.
-    await store.deleteUsuario(orgId, c.req.param("userId"));
+    const userId = c.req.param("userId");
+    await tirandoAcesso(await organizacoesDaPessoa(orgId, userId), () => store.deleteUsuario(orgId, userId));
     return c.json({ ok: true });
   });
   admin.get("/organizacoes/:orgId/usuarios/:userId/papeis", async (c) =>
@@ -391,7 +470,8 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
     return c.json(await store.atribuirPapel(c.req.param("orgId"), c.req.param("userId"), input.papelId), 201);
   });
   admin.delete("/organizacoes/:orgId/usuarios/:userId/papeis/:papelId", requireNivel(4, { store, manager }, { acao: "Revogar papel do usuário" }), async (c) => {
-    await store.revogarPapel(c.req.param("orgId"), c.req.param("userId"), c.req.param("papelId"));
+    const { orgId, userId, papelId } = c.req.param();
+    await tirandoAcesso([orgId], () => store.revogarPapel(orgId, userId, papelId));
     return c.json({ ok: true });
   });
   admin.get("/organizacoes/:orgId/usuarios/:userId/carteira", async (c) =>
@@ -411,13 +491,13 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
     const orgId = c.req.param("orgId");
     const input = await body(c, UpdatePapelRequestSchema);
     await requireOrg(orgId);
-    return c.json(toPapel(await store.updatePapel(orgId, c.req.param("papelId"), input)));
+    return c.json(toPapel(await tirandoAcesso([orgId], () => store.updatePapel(orgId, c.req.param("papelId"), input))));
   });
   admin.delete("/organizacoes/:orgId/papeis/:papelId", requireNivel(4, { store, manager }, { acao: "Excluir papel" }), async (c) => {
     const orgId = c.req.param("orgId");
     await requireOrg(orgId);
     // Cascata: `usuario_papeis`.
-    await store.deletePapel(orgId, c.req.param("papelId"));
+    await tirandoAcesso([orgId], () => store.deletePapel(orgId, c.req.param("papelId")));
     return c.json({ ok: true });
   });
 
@@ -439,12 +519,14 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
     const orgId = c.req.param("orgId");
     const input = await body(c, UpdateCarteiraRequestSchema);
     await requireOrg(orgId);
-    const carteira = await store.updateCarteira(orgId, c.req.param("carteiraId"), input.nivelPermissao);
+    const carteiraId = c.req.param("carteiraId");
+    const carteira = await tirandoAcesso(await organizacaoDaCarteira(orgId, carteiraId), () => store.updateCarteira(orgId, carteiraId, input.nivelPermissao));
     const detalhada = (await store.listCarteirasDaOrg(orgId)).find((x) => x.id === carteira.id);
     return c.json(detalhada ? toCarteira(detalhada) : toCarteiraBasica(carteira));
   });
   admin.delete("/organizacoes/:orgId/carteiras/:carteiraId", requireNivel(4, { store, manager }, { acao: "Excluir Carteira" }), async (c) => {
-    await store.deleteCarteira(c.req.param("orgId"), c.req.param("carteiraId"));
+    const { orgId, carteiraId } = c.req.param();
+    await tirandoAcesso(await organizacaoDaCarteira(orgId, carteiraId), () => store.deleteCarteira(orgId, carteiraId));
     return c.json({ ok: true });
   });
 
@@ -834,51 +916,28 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
     const texto =
       input.texto?.trim() ||
       `✅ Teste de conexão do Ecossistema Máxima IA pela sessão *${sessionName}* (${new Date().toLocaleTimeString("pt-BR", { timeZone: ADMIN_TZ })}).`;
-    const correlationId = `admin:whatsapp-teste:${sessionName}:${Date.now()}`;
-    try {
-      const sent = await runtime.driver.sendMessage({
-        sessionId: sessionName,
-        chatId,
-        text: texto,
-        correlationId,
-      });
-      await store.appendAuditLog(orgId, {
-        correlationId,
-        eventType: "whatsapp.teste_envio",
-        payload: { sessionName, chatId: mascararContato(chatId), providerMessageId: mascararIdDeMensagem(sent.providerMessageId), ok: true },
-      });
+    const correlationId = `admin:whatsapp-teste:${randomUUID()}`;
+    const r = await enviarComoOperador(c, {
+      organizationId: orgId,
+      destino: { tipo: "teste", sessionName, chatId },
+      conteudo: { texto },
+      origem: "admin:whatsapp-teste",
+      correlationId,
+    });
+    const contato = mascararContato(chatId);
+    if (r.tipo !== "enviado") {
+      const { status, mensagem, duvida } = envioNaoSaiu(r);
       await store
-        .registrarMensagemWhatsapp(orgId, {
-          sessionName,
-          chatId,
-          canal: chatId.endsWith("@g.us") ? "whatsapp_group" : "whatsapp_dm",
-          riskProfile: sessao.riskProfile,
-          direcao: "outbound_operador",
-          providerMessageId: sent.providerMessageId,
-          correlationId,
-          texto,
-          statusEntrega: "enviada",
-          enviadoEm: sent.timestamp,
-        })
+        .appendAuditLog(orgId, { correlationId, eventType: "whatsapp.teste_envio", payload: { sessionName, chatId: contato, ok: false, resultado: r.tipo, erro: mensagem } })
         .catch(() => undefined);
-      return c.json({
-        ok: true,
-        sessionName,
-        chatId,
-        providerMessageId: sent.providerMessageId,
-        enviadoEm: sent.timestamp,
-      });
-    } catch (error) {
-      const detalhe = textoDoErro(error).slice(0, 400);
-      await store
-        .appendAuditLog(orgId, {
-          correlationId,
-          eventType: "whatsapp.teste_envio",
-          payload: { sessionName, chatId: mascararContato(chatId), ok: false, erro: detalhe },
-        })
-        .catch(() => undefined);
-      return c.json({ error: "GATEWAY_WHATSAPP_ERRO", mensagem: `Falha ao enviar mensagem de teste: ${detalhe}` }, 502);
+      return c.json({ error: status === 502 ? "GATEWAY_WHATSAPP_ERRO" : "CONFLITO", mensagem, ...(duvida ? { duvida } : {}) }, status);
     }
+    await store.appendAuditLog(orgId, {
+      correlationId,
+      eventType: "whatsapp.teste_envio",
+      payload: { sessionName, chatId: contato, providerMessageId: mascararIdDeMensagem(r.providerMessageId), ok: true },
+    });
+    return c.json({ ok: true, sessionName, chatId, providerMessageId: r.providerMessageId, enviadoEm: now().toISOString() });
   });
 
   // -------------------------------------------------------------------------
@@ -963,68 +1022,55 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
       runtime.registerWhatsappSession(conversa.sessionName, sessao.riskProfile);
     }
 
-    const correlationId = `admin:whatsapp-responder:${conversaId}:${Date.now()}`;
-    try {
-      const sent = await runtime.driver.sendMessage({
-        sessionId: conversa.sessionName,
-        chatId: conversa.chatId,
-        text: input.texto,
-        correlationId,
-      });
-      const salvo = await store.registrarMensagemWhatsapp(orgId, {
-        sessionName: conversa.sessionName,
-        chatId: conversa.chatId,
-        canal: conversa.canal,
-        titulo: conversa.titulo,
-        contatoTelefone: conversa.contatoTelefone,
-        contatoNome: conversa.contatoNome,
-        usuarioId: conversa.usuarioId,
-        grupoId: conversa.grupoId,
-        riskProfile: conversa.riskProfile,
-        direcao: "outbound_operador",
-        providerMessageId: sent.providerMessageId,
-        correlationId,
-        texto: input.texto,
-        statusEntrega: "enviada",
-        enviadoEm: sent.timestamp,
-      });
-      await store.appendAuditLog(orgId, {
-        correlationId,
-        eventType: "whatsapp_conversa.resposta_operador",
-        payload: {
-          conversaId,
-          sessionName: conversa.sessionName,
-          chatId: mascararContato(conversa.chatId),
-          providerMessageId: mascararIdDeMensagem(sent.providerMessageId),
-          ok: true,
-        },
-      });
-      return c.json({ ok: true, conversa: salvo.conversa, mensagem: salvo.mensagem }, 201);
-    } catch (error) {
-      const detalhe = textoDoErro(error).slice(0, 400);
+    const correlationId = `admin:whatsapp-responder:${randomUUID()}`;
+    const r = await enviarComoOperador(c, {
+      organizationId: orgId,
+      destino: { tipo: "conversa", conversaId },
+      conteudo: { texto: input.texto },
+      origem: "admin:whatsapp-responder",
+      correlationId,
+    });
+    const noHistorico = {
+      sessionName: conversa.sessionName,
+      chatId: conversa.chatId,
+      canal: conversa.canal,
+      titulo: conversa.titulo,
+      riskProfile: conversa.riskProfile,
+      direcao: "outbound_operador",
+      correlationId,
+      texto: input.texto,
+    } as const;
+    const trilha = { conversaId, sessionName: conversa.sessionName, chatId: mascararContato(conversa.chatId) };
+    if (r.tipo !== "enviado") {
+      const { status, mensagem, duvida } = envioNaoSaiu(r);
+      await store.registrarMensagemWhatsapp(orgId, { ...noHistorico, statusEntrega: "falha", erroEntrega: mensagem }).catch(() => undefined);
       await store
-        .registrarMensagemWhatsapp(orgId, {
-          sessionName: conversa.sessionName,
-          chatId: conversa.chatId,
-          canal: conversa.canal,
-          titulo: conversa.titulo,
-          riskProfile: conversa.riskProfile,
-          direcao: "outbound_operador",
-          correlationId,
-          texto: input.texto,
-          statusEntrega: "falha",
-          erroEntrega: detalhe,
-        })
+        .appendAuditLog(orgId, { correlationId, eventType: "whatsapp_conversa.resposta_operador", payload: { ...trilha, ok: false, resultado: r.tipo, erro: mensagem } })
         .catch(() => undefined);
-      await store
-        .appendAuditLog(orgId, {
-          correlationId,
-          eventType: "whatsapp_conversa.resposta_operador",
-          payload: { conversaId, sessionName: conversa.sessionName, chatId: mascararContato(conversa.chatId), ok: false, erro: detalhe },
-        })
-        .catch(() => undefined);
-      return c.json({ error: "GATEWAY_WHATSAPP_ERRO", mensagem: `Falha ao enviar mensagem manual: ${detalhe}` }, 502);
+      return c.json({ error: status === 502 ? "GATEWAY_WHATSAPP_ERRO" : "CONFLITO", mensagem, ...(duvida ? { duvida } : {}) }, status);
     }
+    // O porteiro grava o histórico depois de entregar. Se a gravação dele falhou, a mensagem entra por aqui.
+    const recentes = await store.listMensagensRecentesWhatsapp(orgId, conversa.sessionName, conversa.chatId);
+    const mensagem =
+      recentes.find((m) => m.correlationId === correlationId) ??
+      (
+        await store.registrarMensagemWhatsapp(orgId, {
+          ...noHistorico,
+          contatoTelefone: conversa.contatoTelefone,
+          contatoNome: conversa.contatoNome,
+          usuarioId: conversa.usuarioId,
+          grupoId: conversa.grupoId,
+          providerMessageId: r.providerMessageId,
+          statusEntrega: "enviada",
+          enviadoEm: now().toISOString(),
+        })
+      ).mensagem;
+    await store.appendAuditLog(orgId, {
+      correlationId,
+      eventType: "whatsapp_conversa.resposta_operador",
+      payload: { ...trilha, providerMessageId: mascararIdDeMensagem(r.providerMessageId), ok: true },
+    });
+    return c.json({ ok: true, conversa: await store.getWhatsappConversa(orgId, conversaId, { limit: 1 }), mensagem }, 201);
   });
 
   admin.get("/organizacoes/:orgId/whatsapp-conversas/:conversaId/exportar", exigirAtendimento("Exportar conversa"), async (c) => {
@@ -1116,10 +1162,19 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
   // -------------------------------------------------------------------------
   // Concessões de Ferramenta — edição, exclusão e teste de conexão
   // -------------------------------------------------------------------------
+  admin.get("/organizacoes/:orgId/concessoes/avisos", lerPessoas("Ver avisos das concessões"), async (c) => {
+    const orgId = c.req.param("orgId");
+    await requireOrg(orgId);
+    return c.json({ avisos: await avisosDasConcessoes(store, orgId, now()) });
+  });
   admin.put("/organizacoes/:orgId/concessoes/:concessaoId", requireNivel(4, { store, manager }, { acao: "Editar concessão" }), async (c) => {
     const input = await body(c, UpdateConcessaoRequestSchema);
     // Concessão por agente só para quem atende esta Organização (a equipe dela; numa fazenda, também a Consultoria).
     if (input.agentId) await runtime.agentManager.assertAgenteAtendeOrganizacao(c.req.param("orgId"), input.agentId);
+    if (input.config !== undefined || input.tipo !== undefined) {
+      const atual = (await store.listConcessoes(c.req.param("orgId"))).find((x) => x.id === c.req.param("concessaoId"));
+      if (atual) exigirConfigValido({ tipo: input.tipo ?? atual.tipo, config: input.config ?? atual.config });
+    }
     // O segredo (rotação) é cifrado pelo store e nunca volta na resposta (apenas `hasSecret`).
     return c.json(await store.updateConcessao(c.req.param("orgId"), c.req.param("concessaoId"), input));
   });
@@ -1202,6 +1257,13 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
   });
 
   registerRotinasRoutes(admin, runtime, body, { now, requireOrg });
+  registerEnviosRoutes(admin, runtime, body, {
+    now,
+    requireOrg,
+    excecoesDeCobranca: (orgId) => listarExcecoes({ store }, orgId),
+    destinatariosDaCobranca: (organizationId, { agentId, timezone }) =>
+      destinatariosDaCobranca({ store, porteiro: operacao.porteiro }, { organizationId, agentId, timezone, agora: now() }),
+  });
 
   // -------------------------------------------------------------------------
   // Auditoria
@@ -1289,8 +1351,11 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
       candidatos.sort((a, b) => Number(b.org.tipo === "interna") - Number(a.org.tipo === "interna") || a.u.criadoEm.localeCompare(b.u.criadoEm));
       let alvo = candidatos[0]?.u ?? null;
       if (alvo) vinculo = "email";
-      if (!alvo && runtime.config.bootstrapAdminEmail && runtime.config.bootstrapAdminEmail === email) {
-        for (const org of orgs.filter((o) => o.tipo === "interna")) {
+      const internas = orgs.filter((o) => o.tipo === "interna");
+      // O e-mail de partida só abre o primeiro login da equipe; depois, cada um entra pelo e-mail do próprio cadastro.
+      const semLoginNaEquipe = async () => (await Promise.all(internas.map((o) => store.listUsuarios(o.id)))).flat().every((u) => u.authUserId === null);
+      if (!alvo && runtime.config.bootstrapAdminEmail && runtime.config.bootstrapAdminEmail === email && (await semLoginNaEquipe())) {
+        for (const org of internas) {
           const usuarios = (await store.listUsuarios(org.id))
             .filter((u) => u.ativo && u.authUserId === null)
             .sort((a, b) => a.criadoEm.localeCompare(b.criadoEm));
@@ -1310,7 +1375,7 @@ export function registerProductAdminRoutes(admin: Hono, runtime: MaximaRuntime, 
       const daEquipe = alvo !== null && orgs.some((o) => o.id === alvo?.organizationId && o.tipo === "interna");
       if (alvo && !daEquipe) usuario = alvo;
       if (alvo && daEquipe) {
-        usuario = await store.updateUsuario(alvo.organizationId, alvo.id, { authUserId: query.authUserId });
+        usuario = await store.updateUsuario(alvo.organizationId, alvo.id, { authUserId: query.authUserId }, { primeiroAcesso: true });
         vinculadoAgora = true;
         await store.appendAuditLog(usuario.organizationId, {
           correlationId: `admin:auth-vinculo:${usuario.id}`,

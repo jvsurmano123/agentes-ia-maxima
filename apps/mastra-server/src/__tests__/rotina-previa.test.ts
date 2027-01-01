@@ -7,17 +7,19 @@ import { createTestConfig } from "../config.js";
 import { bootstrapOrganizations } from "../dev-seed.js";
 import { createScriptedModel, type ScriptedCall } from "../models/scripted-model.js";
 import { createMaximaRuntime } from "../runtime.js";
-import { novoStore } from "./autorizacao-harness.js";
+import { criarOperador, novoStore } from "./autorizacao-harness.js";
 
 const TEXTO = "Texto unico da rotina 7f3a. Fale com 65999990000.";
+/** Sem telefone: texto com dado sensível não vai a grupo, e aqui a rotina precisa chegar ao fim. */
+const TEXTO_DO_DIRETOR = "Texto unico da rotina 7f3a.";
 const MOTIVO = "Troca urgente do sal mineral 91cc";
 
 /** Diretor que delega a um Especialista: com memória ligada, o Mastra grava a delegação em uma conversa. */
 const DELEGACAO = { diretor: "dir-negocios-pecuaria", especialista: "fazenda-campo-rotina" };
 
 /** Chama a rotina como a tela: "Executar agora" leva a versão que está na lista. */
-async function chamarRotina(app: ReturnType<typeof createApp>, org: string, id: string, acao: string) {
-  const headers = { authorization: "Bearer test-admin-token", "content-type": "application/json" };
+async function chamarRotina(app: ReturnType<typeof createApp>, login: string, org: string, id: string, acao: string) {
+  const headers = { authorization: "Bearer test-admin-token", "x-operator-id": login, "content-type": "application/json" };
   const base = `/api/admin/organizacoes/${org}/agendamentos`;
   const { agendamentos } = (await (await app.request(base, { headers })).json()) as { agendamentos: Array<{ id: string; versao: string }> };
   const corpo = acao === "executar" ? { versao: agendamentos.find((a) => a.id === id)!.versao } : {};
@@ -35,9 +37,9 @@ async function montar(delegando = false) {
       chamadas.push(call);
       const delegar = `agent-${DELEGACAO.especialista}`;
       if (delegando && call.toolNames.includes(delegar)) {
-        return call.step === 0 ? { toolCalls: [{ toolName: delegar, input: { prompt: MOTIVO } }] } : { text: TEXTO };
+        return call.step === 0 ? { toolCalls: [{ toolName: delegar, input: { prompt: MOTIVO } }] } : { text: TEXTO_DO_DIRETOR };
       }
-      if (delegando) return { text: TEXTO };
+      if (delegando) return { text: TEXTO_DO_DIRETOR };
       return call.step === 0
         ? {
             toolCalls: [
@@ -61,10 +63,12 @@ async function montar(delegando = false) {
   });
   await runtime.initStorage();
   await bootstrapOrganizations(runtime);
-  const org = (await store.listAllOrganizacoes()).find((o) => o.slug === "fazenda-agua-chapada")!.id;
+  const orgs = await store.listAllOrganizacoes();
+  const org = orgs.find((o) => o.slug === "fazenda-agua-chapada")!.id;
+  const { login } = await criarOperador(store, orgs.find((o) => o.tipo === "interna")!.id, 4, { [org]: 4 });
   const rotina = await store.createAgendamento(org, { agentId: delegando ? DELEGACAO.diretor : DELEGACAO.especialista, cronExpr: "0 9 * * *", payload: { nivelPermissao: 3 } });
   const app = createApp(runtime);
-  const chamar = (acao: string) => chamarRotina(app, org, rotina.id, acao);
+  const chamar = (acao: string) => chamarRotina(app, login, org, rotina.id, acao);
   /** Tudo o que o rastreio gravou. */
   const rastreio = async () => {
     await runtime.mastra.observability.getDefaultInstance()?.flush();
@@ -182,6 +186,7 @@ async function montarComFerramentas() {
   const orgs = await store.listAllOrganizacoes();
   const fazenda = orgs.find((o) => o.slug === "fazenda-agua-chapada")!.id;
   const interna = orgs.find((o) => o.tipo === "interna")!.id;
+  const { login } = await criarOperador(store, interna, 4, { [fazenda]: 4 });
   const externa = { agentId: DELEGACAO.especialista, tipo: "rest_api" as const };
   await store.createConcessao(fazenda, {
     ...externa,
@@ -189,7 +194,7 @@ async function montarComFerramentas() {
     nome: "Fonte de tratos",
     modo: "leitura",
     capabilities: ["fonte_tratos"],
-    config: { baseUrl: "https://fonte.test/api", description: "Consulta os tratos", method: "GET", path: "/tratos", params: { curral: { type: "string" } } },
+    config: { baseUrl: "https://fonte.test/api", description: "Consulta os tratos", method: "GET", path: "/tratos", params: { curral: { type: "string" } }, camposDoModelo: ["curral"] },
   });
   await store.createConcessao(fazenda, {
     ...externa,
@@ -214,7 +219,7 @@ async function montarComFerramentas() {
     await store.createUsuario(org, { nome: "Pessoa do destino", telefoneWhatsapp: telefone });
     const payload = { nivelPermissao: 4, sessionId, chatId: `${telefone}@c.us` };
     const rotina = await store.createAgendamento(org, { agentId, cronExpr: "0 9 * * *", payload });
-    return (await (await chamarRotina(app, org, rotina.id, acao)).json()) as unknown;
+    return (await (await chamarRotina(app, login, org, rotina.id, acao)).json()) as unknown;
   };
   const respostaDe = (toolName: string) => chamadas.at(-1)!.toolResults.find((r) => r.toolName === toolName)?.output;
   return { store, runtime, driver, fazenda, interna, pedidos, rodar, respostaDe };

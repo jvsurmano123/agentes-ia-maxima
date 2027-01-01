@@ -186,6 +186,32 @@ export interface WhatsAppGroupsMetadataEvent {
   occurredAt: string;
 }
 
+/** Confirmação do provedor para uma mensagem enviada pelo número, só em conversa privada. */
+export interface MessageReceiptEvent {
+  sessionId: string;
+  /** Mesma forma do `providerMessageId` devolvido no envio. */
+  providerMessageId: string;
+  estado: "entregue" | "lida" | "falhou";
+  em: string;
+}
+
+/** Reação de uma pessoa a uma mensagem. Nunca vira texto. */
+export interface MessageReactionEvent {
+  sessionId: string;
+  chatId: string;
+  isGroup: boolean;
+  /** Mensagem que recebeu a reação, na forma de `providerMessageId`. */
+  messageId: string;
+  /** `null`: a pessoa retirou a reação. */
+  emoji: string | null;
+  senderPhone: string;
+  senderLid?: string;
+  remetenteResolvido: boolean;
+  /** Id da própria reação no provedor, para não tratar duas vezes. */
+  idDoProvedor: string | null;
+  em: string;
+}
+
 export interface DownloadedMedia {
   buffer: Buffer;
   mimeType: string;
@@ -221,6 +247,8 @@ export type ChannelWebhookEvent =
   | { type: "session.status"; status: SessionStatusSnapshot }
   | { type: "group.participants"; event: WhatsAppGroupParticipantsEvent }
   | { type: "group.metadata"; event: WhatsAppGroupsMetadataEvent }
+  | { type: "message.receipt"; event: MessageReceiptEvent }
+  | { type: "message.reaction"; event: MessageReactionEvent }
   | { type: "ignored"; reason: string; sessionId?: string };
 
 /**

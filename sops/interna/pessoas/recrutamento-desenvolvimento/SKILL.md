@@ -60,7 +60,7 @@ Regra: vaga de reposição não copia quem saiu — parte do cargo.
 2. **Fonte**: dados de cadastro colaboradores no recorte (área, período, pessoa).
 3. **Por rotina**:
    - **Vaga pelo perfil do cargo**: entregas e indicadores, obrigatórios × desejáveis, a quem responde e o perfil que a rotina pede — dominante (decisão e resultado), influente (relacionamento e persuasão), estável (constância e cooperação), conforme (precisão e padrão). O perfil é referência para entrevista e encaixe, nunca corte sozinho. Acompanhe: dias aberta × prazo, etapa e próximo passo com dono.
-   - **Integração** (checklist, cada item com dono e data): acessos pedidos no Admin (nunca senha pelo chat), apresentação à equipe, padrinho, rotinas e indicadores do cargo, Metodologia Máxima (número com fonte, meta e tolerância, porquê, plano de ação, mensagem curta), organograma completo (responsabilidades e formato preferido; cargo e gestor o DP já cadastrou) e conversas de 30, 60 e 90 dias com as primeiras entregas.
+   - **Integração** (checklist, cada item com dono e data): acessos pedidos à equipe Máxima (nunca senha pelo chat), apresentação à equipe, padrinho, rotinas e indicadores do cargo, Metodologia Máxima (número com fonte, meta e tolerância, porquê, plano de ação, mensagem curta), organograma completo (responsabilidades e formato preferido; cargo e gestor o DP já cadastrou) e conversas de 30, 60 e 90 dias com as primeiras entregas.
    - **Treinamento**: pelo gap que aparece no trabalho (indicador fora, entrega atrasada, responsabilidade ou sistema novo), com objetivo, responsável, data e evidência de aplicação — não só de presença.
    - **Avaliação de desempenho**: indicadores do cargo × meta (`avaliarDesvioMeta`) e entregas do plano (`consultar_planos_acao`). O parecer é do gestor com o RH.
    - **PDI**: 1 a 3 focos, cada um com ação, responsável, prazo e evidência, revisado na conversa seguinte.
@@ -93,9 +93,9 @@ Rotatividade: {taxa} × meta {meta} → {situação}
 Próximo passo: {ação — quem — até quando}. Registro e acompanho?
 ```
 
-## Aprovação Humana e Tela Vermelha
+## Aprovação Humana e Pedido de Liberação
 - Este POP não executa Ação Irreversível e não decide: contratação, promoção, desligamento e salário são decisões do gestor com o RH e a Diretoria.
-- **Tela Vermelha** quando: pedido de critério discriminatório em vaga ou avaliação; rotatividade fora da meta sem plano de ação; colaborador começando sem acesso, padrinho ou gestor definido; pedido para expor avaliação, perfil ou dado de candidato em grupo (bloqueie). O alerta sai marcado como Tela Vermelha para o responsável pelo RH.
+- **Pedido de liberação** quando: pedido de critério discriminatório em vaga ou avaliação; rotatividade fora da meta sem plano de ação; colaborador começando sem acesso, padrinho ou gestor definido; pedido para expor avaliação, perfil ou dado de candidato em grupo (bloqueie). O alerta sai marcado como pedido de liberação para o responsável pelo RH.
 - O plano só é registrado depois de a pessoa confirmar quem, o quê, quando e prioridade.
 
 ## Exemplos

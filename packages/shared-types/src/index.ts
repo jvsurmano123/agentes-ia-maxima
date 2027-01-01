@@ -13,3 +13,5 @@ export * from "./whatsapp-conversas.js";
 export * from "./whatsapp-grupos.js";
 export * from "./mascara.js";
 export * from "./midia-publica.js";
+export * from "./acoes.js";
+export * from "./operacao.js";

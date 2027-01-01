@@ -71,11 +71,12 @@ export const ROTULOS_MOTIVO_TELA: Record<
   aprovacao_agente_sandbox: "Aprovação de Agente Sandbox",
 };
 
-export const ROTULOS_STATUS_TELA: Record<TelaVermelhaStatus, string> = {
+export const ROTULOS_STATUS_TELA: Record<TelaVermelhaStatus | "substituida", string> = {
   aberta: "Aberta",
   aprovada: "Aprovada",
   rejeitada: "Rejeitada",
   expirada: "Expirada",
+  substituida: "Substituída",
 };
 
 export const ROTULOS_ACAO_IRREVERSIVEL: Record<AcaoIrreversivelTipo, string> = {

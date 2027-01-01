@@ -87,9 +87,9 @@ Pendências: {notas de entrada sem escriturar / obrigação e prazo}
 Próximo passo: {ação — quem — até quando}. Registro e acompanho?
 ```
 
-## Aprovação Humana e Tela Vermelha
-- Este POP não executa Ação Irreversível: não paga guia nem emite nota. Pagar guia é `pagamento_bancario` em Contas a Pagar & Conciliação, com Aprovação Humana na Tela Vermelha; emitir nota é da Expedição (`emissao_fiscal`).
-- **Tela Vermelha** quando: guia vencendo sem provisão de caixa; guia × apuração fora da tolerância; obrigação acessória vencida ou a vencer sem dono; nota de entrada de fornecedor desconhecido (fraude ou CNPJ errado). Vai ao responsável pelo Financeiro e ao contador, com a fonte.
+## Aprovação Humana e Pedido de Liberação
+- Este POP não executa Ação Irreversível: não paga guia nem emite nota. Pagar guia é `pagamento_bancario` em Contas a Pagar & Conciliação, com Aprovação Humana no pedido de liberação; emitir nota é da Expedição (`emissao_fiscal`).
+- **Pedido de liberação** quando: guia vencendo sem provisão de caixa; guia × apuração fora da tolerância; obrigação acessória vencida ou a vencer sem dono; nota de entrada de fornecedor desconhecido (fraude ou CNPJ errado). Vai ao responsável pelo Financeiro e ao contador, com a fonte.
 - O plano só é registrado depois de a pessoa (Nível 3+) confirmar quem, o quê, quando e prioridade.
 
 ## Exemplos

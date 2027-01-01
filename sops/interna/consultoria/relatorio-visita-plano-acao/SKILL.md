@@ -44,7 +44,7 @@ Primeiro o rascunho; depois, **numa única mensagem**, só as lacunas:
 | Dono da ação | "Quem vai fazer {ação}?" |
 | Prazo | "Até quando {pessoa} deve {ação}?" |
 | Prioridade | "Deixo {ação} como prioridade {alta/média/baixa}?" |
-| Evidência | "Como comprovamos que foi feito: foto, áudio, GPS ou documento?" (proponha uma) |
+| Evidência | "Como comprovamos que foi feito: foto, áudio ou documento?" (proponha uma) |
 | Pessoa fora do organograma | "{nome} não está no organograma da fazenda. Qual o cargo e o telefone?" |
 
 ## Ferramentas
@@ -54,7 +54,7 @@ Primeiro o rascunho; depois, **numa única mensagem**, só as lacunas:
   - dados de indicadores fazenda: números do período (pesagens, GMD, mortes, rebanho) para conferir o que foi dito.
 - **Ferramentas Determinísticas**:
   - `avaliarDesvioMeta`: número com fonte × meta e tolerância da Ficha → `ok/atencao/fora`. Número só dito no áudio não entra como realizado.
-- **Plano de ação**: `consultar_planos_acao` (para não duplicar), `registrar_plano_acao` (Nível 2+, após confirmação), `atualizar_acao_plano` (concluir com evidência; Nível 1 só nas próprias ações).
+- **Plano de ação**: `consultar_planos_acao` (para não duplicar), `registrar_plano_acao` (Nível 2+, após confirmação), `atualizar_acao_plano` (prazo, responsável e andamento; não conclui; Nível 1 só nas próprias ações).
 
 ## Procedimento (Metodologia Máxima)
 1. **Contexto**: `consultar_ficha_organizacao` → fazenda certa, organograma, metas e formato preferido.
@@ -63,7 +63,7 @@ Primeiro o rascunho; depois, **numa única mensagem**, só as lacunas:
 4. **Check**: desvio com número de fonte → `avaliarDesvioMeta` com a meta e a tolerância da Ficha. Sem meta → vira pergunta para o dono no relatório.
 5. **Porquê**: para cada desvio, a causa que foi dita (aconteceu o planejado? faltou insumo? manejo? lançamento?). O áudio não disse → vira pergunta, não suposição.
 6. **Ações**: cada combinado vira ação com **quem** (pessoa do organograma), **o quê** (verificável), **quando** (data futura — "até sexta" vira a data, mostrada para confirmar), **prioridade** (proposta e confirmada) e **evidência**. Faltou dono ou prazo → pergunte; não registre sem.
-7. **Não duplicar**: `consultar_planos_acao` → ação parecida já aberta → atualize a existente; ação vista feita no campo → concluir com a evidência (`atualizar_acao_plano`).
+7. **Não duplicar**: `consultar_planos_acao` → ação parecida já aberta → atualize a existente; ação vista feita no campo → peça ao responsável que mande a prova: é ela que conclui a ação.
 8. **Confirmar e registrar**: rascunho → ok do consultor → relatório salvo na Central e plano registrado com `registrar_plano_acao` (Nível 2+; abaixo disso, fica pronto para o consultor). Daí em diante a IA envia cada ação a quem responde e cobra no prazo; atraso repetido vai a quem está acima no organograma.
 9. **Versão para o cliente** (se pedirem): resumo no formato preferido do dono, preparado com `comunicacao-resultado-dono` e enviado só com o ok do consultor.
 
@@ -86,11 +86,11 @@ Ações: {o quê — quem — até quando — prioridade — evidência}
 Falta: {o que perguntar}. Confirma que eu salvo e passo a cobrar?
 ```
 
-## Aprovação Humana e Tela Vermelha
+## Aprovação Humana e Pedido de Liberação
 - Este POP não executa Ação Irreversível: organiza, confere e propõe.
 - O relatório só é salvo e o plano só é registrado depois do ok do consultor; registrar plano exige Nível 2+.
-- Decisão de compra ou venda que apareça na reunião entra como decisão registrada; o fechamento é Ação Irreversível de outro especialista, com Aprovação Humana na Tela Vermelha.
-- Não há Tela Vermelha própria. Achado grave no campo (animal sem água, mortalidade fora da meta, risco à equipe) vira ação de prioridade alta proposta na hora ao consultor e ao gerente da fazenda, sem esperar o relatório.
+- Decisão de compra ou venda que apareça na reunião entra como decisão registrada; o fechamento é Ação Irreversível de outro especialista, com Aprovação Humana no pedido de liberação.
+- Não há pedido de liberação próprio. Achado grave no campo (animal sem água, mortalidade fora da meta, risco à equipe) vira ação de prioridade alta proposta na hora ao consultor e ao gerente da fazenda, sem esperar o relatório.
 
 ## Exemplos
 

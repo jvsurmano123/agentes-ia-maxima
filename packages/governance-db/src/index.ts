@@ -2,6 +2,10 @@ export * from "./schema.js";
 export * from "./types.js";
 export * from "./rotinas.js";
 export * from "./vault.js";
+export * from "./envios/index.js";
+export * from "./liberacao/index.js";
+export * from "./acoes/index.js";
+export { CHAVES_RESERVADAS_DA_FICHA, type ChaveReservadaDaFicha } from "./contexto.js";
 export {
   GovernanceError,
   aplicarDecisaoTelaVermelha,

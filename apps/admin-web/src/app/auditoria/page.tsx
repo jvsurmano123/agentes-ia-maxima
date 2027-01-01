@@ -19,6 +19,8 @@ const ASIDE_STYLE = { "--aside-width": "400px" } as CSSProperties;
 const DOT_CATEGORIA: Record<CategoriaEvento, string> = {
   guardrail: "is-amber",
   tela_vermelha: "is-red",
+  liberacao: "is-red",
+  porteiro: "is-purple",
   erro: "is-red",
   execucao: "is-indigo",
   governanca: "is-blue",
@@ -216,7 +218,7 @@ export default function AuditoriaPage() {
         </div>
         <div className="kpi">
           <span className="kpi-label">
-            <ShieldAlert size={13} /> Telas Vermelhas
+            <ShieldAlert size={13} /> Pedidos de liberação
           </span>
           <span className="kpi-tv">
             <span title="Abertas">

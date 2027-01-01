@@ -82,11 +82,11 @@ NF {número} de {data}: {quantidade}, {situacao} contra o pedido; boleto vence {
 Próximo passo: {ação — quem — até quando}
 ```
 
-## Aprovação Humana e Tela Vermelha
+## Aprovação Humana e Pedido de Liberação
 - Este POP não executa Ação Irreversível: informa, confere e prepara. A provisão é rascunho para conferência, lançada só com confirmação do financeiro; pagar é com a fazenda, com Aprovação Humana. Prorrogação de boleto é Ação Irreversível da Máxima e vai ao CLC da conta.
-- **Tela Vermelha** ao CLC da conta e ao financeiro da fazenda quando: NF × pedido `fora` da tolerância (produto, quantidade ou valor); NF ou boleto com CNPJ diferente do da fazenda; boleto com dados bancários diferentes dos do sistema.
+- **Pedido de liberação** ao CLC da conta e ao financeiro da fazenda quando: NF × pedido `fora` da tolerância (produto, quantidade ou valor); NF ou boleto com CNPJ diferente do da fazenda; boleto com dados bancários diferentes dos do sistema.
 - O plano só é registrado depois que a pessoa (Nível 2+) confirma quem, o quê, quando e prioridade.
-- Nunca peça senha, token ou credencial: credencial se cadastra no Admin.
+- Nunca peça senha, token ou credencial: a equipe Máxima cadastra a credencial.
 
 ## Exemplos
 

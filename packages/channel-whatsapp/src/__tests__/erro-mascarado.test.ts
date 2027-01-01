@@ -1,3 +1,4 @@
+import { inspect } from "node:util";
 import { describe, expect, it } from "vitest";
 import {
   EvolutionApiDriver,
@@ -85,4 +86,35 @@ it("mascararErro mantém o objeto, a classe e o código", () => {
   expect(erro).toBe(original);
   expect(erro).toMatchObject({ name: "TypeError", code: "ECONNRESET", message: "falha em ***0003", correlationId: CORRELACAO });
   expect(mascararErro(`falha em ${GRUPO}`)).toBe("falha em grupo:***0111");
+});
+
+describe("mascararErro alcança tudo que o erro carrega", () => {
+  const tudo = (valor: unknown) => inspect(valor, { depth: 20, showHidden: true });
+
+  it("causa que não é erro, objeto, lista e erros agrupados", () => {
+    const pedido = { url: `/enviar/${FONE}`, para: [{ numero: FONE, bruto: Number(FONE) }], [FONE]: 1 };
+    const erro = Object.assign(new Error("falhou", { cause: { para: FONE, texto: `x ${GRUPO}` } }), { pedido });
+    const grupo = new AggregateError([erro, `sem rota para ${FONE}`, new Error(GRUPO, { cause: FONE })], "todas falharam");
+    expect(mascararErro(grupo, CORRELACAO)).toBe(grupo);
+    expect(tudo(grupo)).not.toContain(FONE);
+    expect(tudo(grupo)).not.toContain(GRUPO);
+    expect(grupo.errors[0]).toBe(erro);
+    expect(pedido.url, "o objeto de quem chamou continua igual").toContain(FONE);
+  });
+
+  it("erro congelado vira cópia da mesma classe, sem esconder o original", () => {
+    const congelado = Object.freeze(Object.assign(new TypeError(`falha em ${FONE}`), { code: "E1", dados: { fone: FONE } }));
+    const limpo = mascararErro(congelado, CORRELACAO);
+    expect(limpo).toBeInstanceOf(TypeError);
+    expect(limpo).toMatchObject({ name: "TypeError", message: "falha em ***0003", code: "E1", correlationId: CORRELACAO, dados: { fone: "***0003" } });
+    expect(tudo(limpo)).not.toContain(FONE);
+    for (const travar of [Object.seal, Object.preventExtensions]) expect(tudo(mascararErro(travar(new Error(FONE))))).not.toContain(FONE);
+  });
+
+  it("referência circular termina e objeto lançado no lugar do erro também é limpo", () => {
+    const ciclo = Object.assign(new Error(FONE), { eu: null as unknown });
+    ciclo.eu = { volta: ciclo };
+    expect(tudo(mascararErro(ciclo))).not.toContain(FONE);
+    expect(mascararErro({ para: FONE })).toEqual({ para: "***0003" });
+  });
 });

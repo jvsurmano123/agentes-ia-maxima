@@ -95,6 +95,7 @@ export function registerWhatsappRoutes(admin: Hono, runtime: MaximaRuntime, body
   const deps: WhatsappAdminDeps = {
     store,
     driver: runtime.driver,
+    porteiro: runtime.operacao.porteiro,
     catalogo: (organizationId) => runtime.agentManager.getCatalog(organizationId),
     now,
     logoUrl: runtime.config.whatsapp.logoUrl ?? null,
@@ -263,7 +264,8 @@ export function registerWhatsappRoutes(admin: Hono, runtime: MaximaRuntime, body
         organizationId: input.organizationId,
       });
       const op = await operadorDe(c);
-      return c.json(await configurarGrupo(deps, param(c, "wahaGroupId"), input, op.ator));
+      const credencial = c.get("operadorResolvido")?.tipo === "equipe" ? runtime.operacao.credencial(c) : null;
+      return c.json(await configurarGrupo(deps, param(c, "wahaGroupId"), input, op.ator, credencial));
     }),
   );
 

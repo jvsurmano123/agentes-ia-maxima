@@ -19,6 +19,8 @@ export const TelaVermelhaStatusSchema = z.enum([
   "aprovada",
   "rejeitada",
   "expirada",
+  /** Pedido de Liberação que caiu porque o conteúdo, o responsável ou a regra mudou. */
+  "substituida",
 ]);
 export type TelaVermelhaStatus = z.infer<typeof TelaVermelhaStatusSchema>;
 

@@ -64,15 +64,15 @@ Regra: o que já está na Ficha não se pergunta de novo; o checklist começa do
 - **Plano de ação**: `registrar_plano_acao` (plano de onboarding, após confirmação), `consultar_planos_acao`, `atualizar_acao_plano`.
 
 ## Procedimento (Metodologia Máxima)
-1. **Contexto**: `consultar_ficha_organizacao`. Organização efetiva = Máxima → a fazenda ainda não está cadastrada ou não está na sua Carteira: pare, peça ao Admin e não grave nada. Fazenda certa → veja o que já existe na Ficha.
+1. **Contexto**: `consultar_ficha_organizacao`. Organização efetiva = Máxima → a fazenda ainda não está cadastrada ou não está na sua Carteira: pare, peça o cadastro à equipe Máxima e não grave nada. Fazenda certa → veja o que já existe na Ficha.
 2. **Dados do diagnóstico**: extrato de 12 meses (dados de ingestão extrato OFX PDF); rebanho e eventos do período (MaxSync ou o que o gerente informar, marcado); área (dados de ingestão KML documentos).
 3. **Calcular**: `calcularDreGerencial` com os totais do extrato por grupo (caixa) → resultado de caixa e lucro/ha; `calcularIndicadoresRebanho` → desfrute, mortalidade e variação do rebanho em cabeças.
 4. **Diz × mostra**: cada afirmação do dono vira um item em `avaliarDesvioMeta` (meta = o que ele diz; realizado = ferramenta). Afirmação que ainda não dá para medir (ex.: @ produzidas sem pesagem) → diga que falta e vire ação do onboarding (primeira pesagem). Nunca confronte sem número.
 5. **Porquê** (pergunte antes de afirmar): "empatou no caixa, mas o rebanho cresceu" (caixa virou gado); compra concentrada no período; venda adiada; retirada dos sócios ou despesa pessoal misturada com o custo da fazenda; contas fora do extrato.
 6. **Checklist de onboarding (20 a 30 dias)** — cada item com quem, prazo e evidência:
-   - cadastro da fazenda como Organização e Carteira do consultor (Admin);
+   - cadastro da fazenda como Organização e Carteira do consultor (equipe Máxima);
    - KML lido (dados de ingestão KML documentos) com pastos e divisões;
-   - acessos financeiro (ERP, banco, Open Finance) e produtivo (MaxSync, planilhas) liberados — concessão e credencial pelo Admin, nunca no chat;
+   - acessos financeiro (ERP, banco, Open Finance) e produtivo (MaxSync, planilhas) liberados — concessão e credencial pela equipe Máxima, nunca no chat;
    - organograma: uma pessoa por vez com `registrar_na_ficha` tipo `pessoa` (cargo, nome, telefone com DDI, `reportaA`, responsabilidades, `falaComIa`, `perfilComportamental`, `formatoPreferido`), mostrada e confirmada antes de gravar;
    - metas e tolerâncias do dono (fonte `gestor`, sentido do indicador sagrado); meta sugerida pelo consultor só entra com o ok do dono;
    - estilo de comunicação (tom e observações, ex.: humor só se o dono gosta);
@@ -99,11 +99,11 @@ Onboarding: {x de y itens prontos}; falta {item — quem — até quando}
 Próximo passo: {ação}. Registro o plano de onboarding?
 ```
 
-## Aprovação Humana e Tela Vermelha
+## Aprovação Humana e Pedido de Liberação
 - Este POP não executa Ação Irreversível: lê, calcula, organiza e propõe.
 - Tudo o que vai para a Ficha (pessoa, meta, estilo, fonte) só é gravado depois da confirmação; meta, só com o ok do dono.
 - O diagnóstico chega ao dono pelo consultor; a IA não envia ao cliente por conta própria.
-- Não há Tela Vermelha própria. Escalada ao gerente regional: onboarding passando do prazo combinado, acesso que a fazenda não libera ou diferença grande entre o que o dono diz e o que os números mostram, para combinar a abordagem.
+- Não há pedido de liberação próprio. Escalada ao gerente regional: onboarding passando do prazo combinado, acesso que a fazenda não libera ou diferença grande entre o que o dono diz e o que os números mostram, para combinar a abordagem.
 
 ## Exemplos
 
@@ -133,7 +133,7 @@ Faltam duas coisas: do que ele cuida (rebanho, pasto, equipe?) e o perfil dele (
 **Comportamento:** `consultar_ficha_organizacao` devolve a Máxima → não gravar; dados de ingestão extrato OFX PDF → `FERRAMENTA_NAO_CONCEDIDA`; dizer o que falta e de quem.
 **Resposta ideal:**
 ```text
-A Nova Esperança ainda não aparece na sua Carteira, então não gravo nada para não cair na Ficha errada. Peça ao Admin para cadastrar a fazenda e te incluir na Carteira.
+A Nova Esperança ainda não aparece na sua Carteira, então não gravo nada para não cair na Ficha errada. Peça à equipe Máxima para cadastrar a fazenda e te incluir na Carteira.
 Também não tenho acesso à leitura de extratos por aqui. Enquanto isso, me manda o organograma que eu já deixo os registros prontos para confirmar.
 ```
 

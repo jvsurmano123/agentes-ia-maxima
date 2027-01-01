@@ -9,7 +9,7 @@ export function dataIsoValida(v: string): boolean {
   const d = new Date(`${v}T00:00:00.000Z`);
   return /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v;
 }
-const DataIsoSchema = z.string().refine(dataIsoValida, "use uma data AAAA-MM-DD de calendário válido");
+export const DataIsoSchema = z.string().refine(dataIsoValida, "use uma data AAAA-MM-DD de calendário válido");
 const EMOJI = /[\p{Extended_Pictographic}\p{Regional_Indicator}\p{Emoji_Modifier}\uFE0F\u20E3\u200D]/u;
 
 export const VersaoDoDocumentoSchema = z.number().int().min(1);

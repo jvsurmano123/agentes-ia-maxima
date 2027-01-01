@@ -1,0 +1,412 @@
+/* Pedidos de liberação, Envios e a seção "Envio e liberação". Use apenas os tokens de globals.css. */
+
+/* Comum às telas de operação */
+.badge.op-selo {
+  height: auto;
+  min-height: 20px;
+  padding: 2px 6px;
+  white-space: normal;
+  text-align: left;
+}
+.op-selo svg {
+  flex: 0 0 auto;
+}
+.op-carregando {
+  display: grid;
+  gap: 8px;
+  padding: 16px;
+}
+.op-carregando .skeleton {
+  height: 56px;
+}
+.op-erro {
+  display: grid;
+  gap: 12px;
+  justify-items: start;
+  padding: 16px;
+}
+.op-erro > .alert {
+  width: 100%;
+}
+.alert.op-aviso {
+  flex-wrap: wrap;
+  margin: 12px 16px;
+}
+.op-aviso .alert-body {
+  flex: 1 1 200px;
+}
+.op-painel .op-aviso,
+.gov .op-aviso {
+  margin: 0 0 12px;
+}
+.op-nota {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0 0 12px;
+  color: var(--text-2);
+}
+.op-nota svg {
+  flex: 0 0 auto;
+  margin-top: 3px;
+}
+.op-lista,
+.lib-lista {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.section > .op-lista {
+  margin-top: 8px;
+}
+.op-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  overflow-wrap: anywhere;
+}
+.op-item + .op-item {
+  border-top: 1px solid var(--hairline);
+}
+.op-item-corpo {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.op-item-lado {
+  flex: 0 0 auto;
+  color: var(--text-2);
+}
+.op-item-acoes {
+  display: grid;
+  gap: 8px;
+  justify-items: end;
+  flex: 0 0 auto;
+}
+.op-link {
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  gap: 4px;
+  color: var(--accent-text);
+}
+.op-vazio {
+  margin: 8px 0 0;
+  color: var(--text-2);
+}
+.op-atualizar {
+  margin-top: 16px;
+}
+
+/* Lista e detalhe */
+.split.lib-split {
+  --aside-width: 420px;
+}
+.lib-filtro-celular {
+  display: none;
+}
+.lib-lista {
+  display: grid;
+  gap: 8px;
+  padding: 0 16px;
+}
+.lib-item {
+  display: grid;
+  gap: 6px;
+  width: 100%;
+  min-height: 44px;
+  padding: 12px;
+  border: 1px solid var(--border-card);
+  border-radius: var(--radius-md);
+  background: var(--bg-canvas);
+  color: var(--text-1);
+  font: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.lib-item:hover {
+  background: var(--bg-subtle);
+}
+.lib-item.is-selected {
+  border-color: var(--accent-text);
+  background: var(--bg-muted);
+}
+.lib-item:focus-visible,
+.lib-titulo:focus-visible {
+  outline: 2px solid var(--accent-text);
+  outline-offset: 2px;
+}
+.lib-item-topo,
+.lib-item-linha,
+.lib-item-selos,
+.lib-botoes,
+.gov-pedir {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+}
+.lib-item-topo {
+  align-items: baseline;
+  justify-content: space-between;
+}
+.lib-item-acao {
+  font-weight: 500;
+}
+.lib-item-valor {
+  font-variant-numeric: tabular-nums;
+}
+.lib-item-linha {
+  color: var(--text-2);
+  font-size: 12.5px;
+}
+.lib-botoes {
+  gap: 8px;
+}
+.lib-rodape {
+  padding: 16px;
+}
+.lib-rodape a {
+  color: var(--accent-text);
+}
+.lib-detalhe {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  padding: 4px;
+  overflow-wrap: anywhere;
+}
+.lib-cabecalho {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+}
+.btn.lib-voltar {
+  display: none;
+}
+.lib-titulo {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+.lib-campos {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+}
+.lib-campo {
+  display: grid;
+  grid-template-columns: 112px minmax(0, 1fr);
+  gap: 12px;
+}
+.lib-campo dt {
+  color: var(--text-2);
+}
+.lib-campo dd {
+  margin: 0;
+}
+.lib-secao {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+.lib-secao h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+.lib-secao p {
+  margin: 0;
+}
+.lib-tempo {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.lib-tempo li {
+  display: grid;
+  gap: 2px;
+}
+.lib-tempo time {
+  color: var(--text-2);
+  font-size: 12.5px;
+}
+
+/* Pessoa que veio do atalho "Abrir cadastro" */
+.gov .is-procurado {
+  outline: 2px solid var(--accent-text);
+  outline-offset: -2px;
+}
+
+/* Governança: uma chave por cartão */
+.gov-chaves {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  align-items: start;
+}
+.gov-chave {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  padding: 16px;
+  overflow-wrap: anywhere;
+}
+.gov-chave p {
+  margin: 0;
+}
+.gov-chave-topo {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.gov-chave-topo h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+.gov-pessoas {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.gov-pessoas svg {
+  vertical-align: -2px;
+}
+.gov-efeitos {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding-left: 18px;
+}
+.gov-fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.gov-fieldset .field-label {
+  margin-bottom: 6px;
+}
+.gov-fieldset .chip {
+  max-width: 100%;
+  height: auto;
+  min-height: 24px;
+  white-space: normal;
+  text-align: left;
+}
+.gov-prazos {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 12px;
+  align-items: end;
+}
+.gov-codigo {
+  display: block;
+  padding: 16px;
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-md);
+  background: var(--bg-muted);
+  color: var(--text-1);
+  font-size: 22px;
+  letter-spacing: 0.08em;
+  text-align: center;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+.ov .list-row.ov-row.ov-pedido {
+  height: auto;
+  min-height: 38px;
+}
+.ov-pedido .op-selo {
+  flex: 0 0 auto;
+}
+
+/* Uma coluna: o detalhe substitui a lista */
+@media (max-width: 1100px) {
+  .split.lib-split {
+    grid-template-rows: minmax(0, 1fr);
+  }
+  .lib-split.tem-detalhe > .split-main,
+  .view-bar.lib-barra.tem-detalhe,
+  .lib-split:not(.tem-detalhe) > .split-aside {
+    display: none;
+  }
+  .lib-split > .split-aside {
+    border-top: 0;
+  }
+  .btn.lib-voltar {
+    display: inline-flex;
+  }
+  .gov-chaves {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 820px), (any-pointer: coarse) {
+  .op-link,
+  .lib-rodape a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
+}
+
+@media (max-width: 820px) {
+  .pill-tabs.lib-filtros {
+    display: none;
+  }
+  .lib-filtro-celular {
+    display: grid;
+    gap: 4px;
+    width: 100%;
+  }
+}
+
+@media (max-width: 640px) {
+  .op-item {
+    flex-direction: column;
+  }
+  .op-item-acoes {
+    justify-items: start;
+  }
+  .lib-secao .lib-botoes .btn {
+    flex: 1 1 120px;
+    justify-content: center;
+  }
+  .lib-campo {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+  .gov .card-row {
+    flex-wrap: wrap;
+  }
+  .gov .card-row-main,
+  .gov .gov-row-select {
+    flex: 1 1 0;
+  }
+  .gov .card-row-title,
+  .gov .card-row-control {
+    flex-wrap: wrap;
+  }
+  .gov .card-row-control:not(.gov-param-value) {
+    flex: 1 1 100%;
+  }
+  .ov .list-row.ov-row.ov-pedido {
+    flex-wrap: wrap;
+    padding-block: 8px;
+  }
+  .list-row.ov-pedido .row-title {
+    flex: 1 1 100%;
+    white-space: normal;
+  }
+}

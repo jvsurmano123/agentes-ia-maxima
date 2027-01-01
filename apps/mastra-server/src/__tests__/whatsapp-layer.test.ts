@@ -11,6 +11,7 @@ import { createTestConfig } from "../config.js";
 import type { ModelResolver } from "../models/model-resolver.js";
 import { createScriptedModel } from "../models/scripted-model.js";
 import { createMaximaRuntime } from "../runtime.js";
+import { operacaoFalsa } from "./operacao-falsa.js";
 
 function jsonResp(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -132,7 +133,7 @@ describe("Camada WhatsApp — Evolution API + áudio Whisper + rotas admin", () 
       enableObservability: false,
     });
     await runtime.channel.start();
-    const app = createApp(runtime);
+    const app = createApp(runtime, { operacao: operacaoFalsa(store, driver, { semOperador: true }) });
     const auth = { Authorization: `Bearer ${config.adminToken}`, "Content-Type": "application/json" };
 
     return { app, runtime, store, org, sentTexts, transcriber, auth };

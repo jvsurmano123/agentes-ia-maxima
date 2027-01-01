@@ -21,7 +21,7 @@ const jetbrainsMono = JetBrains_Mono({
 export const metadata: Metadata = {
   title: "Máxima Agent Studio",
   description:
-    "Studio de agentes e console de governança multi-Organização do Ecossistema Máxima IA: hierarquia de agentes, POPs, Playground, Telas Vermelhas, WhatsApp e Concessões de Ferramenta.",
+    "Studio de agentes e console de governança multi-Organização do Ecossistema Máxima IA: hierarquia de agentes, POPs, Playground, Pedidos de liberação, WhatsApp e Concessões de Ferramenta.",
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {
