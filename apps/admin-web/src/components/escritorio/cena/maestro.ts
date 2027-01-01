@@ -323,15 +323,22 @@ export class Maestro {
       await Promise.all([b.naCadeira ? Promise.resolve() : cena.voltar(b), cena.andar(a, b.lugar.acesso, true)]);
       if (!cena.calmo) {
         // Um de frente para o outro: quem visita fica atrás da cadeira e o dono gira.
-        cena.virar(a, b.pos);
-        cena.virar(b, a.pos);
+        cena.encarar(a, b);
         a.boneco.pose = "falando";
-        b.boneco.pose = "sentado";
+        b.boneco.pose = "ouvindo";
       }
       cena.falar(de, a, this.nome(de), texto ?? acao, texto ? tempoDeLeitura(texto) : 1.6, texto ? "fala" : "acao");
       await pausa(texto ? tempoDeLeitura(texto) * 0.85 : 1.3);
+      if (!cena.calmo) {
+        // O papel muda de mão.
+        a.boneco.levarPapel(false);
+        b.boneco.levarPapel(true);
+        await pausa(0.9);
+        b.boneco.levarPapel(false);
+      }
+      b.boneco.olharPara = null;
+      b.boneco.pose = b.poseSentado;
       b.rumo = b.lugar.rot;
-      a.boneco.levarPapel(false);
     });
     const ator = cena.atores.get(de);
     if (ator && !cena.calmo) void this.com([de], async ([a]) => (a ? cena.voltar(a) : undefined));
@@ -364,7 +371,16 @@ export class Maestro {
       z: destino.z + (Math.random() - 0.5) * 0.3,
     });
     if (a.ocupado || a.naCadeira) return;
-    a.boneco.pose = Math.random() > 0.5 ? "ouvindo" : "parado";
+    // Encontrou alguém parado por perto? Batem um papo.
+    const colega = [...this.cena.atores.values()].find(
+      (c) => c !== a && !c.ocupado && !c.naCadeira && !c.transicao && !c.caminho.length && c.pos.distanceTo(a.pos) < 2.2,
+    );
+    if (colega) {
+      this.cena.encarar(a, colega);
+      a.boneco.pose = "falando";
+      a.falaAte = this.cena.agora + 3;
+      colega.boneco.pose = "cafe";
+    } else a.boneco.pose = Math.random() > 0.35 ? "cafe" : "parado";
     await this.cena.esperar(3 + Math.random() * 5);
     if (!a.ocupado && !a.naCadeira && !a.caminho.length) await this.cena.voltar(a);
   }

@@ -28,10 +28,10 @@ export const PALETAS: Record<Tema, Paleta> = {
   dark: {
     fundo: "#15171b",
     laje: "#1a1c20",
-    piso: "#2b2d32",
-    tapete: "#1f2125",
-    pisoCafe: "#26282d",
-    parede: "#25272c",
+    piso: "#33363d",
+    tapete: "#25272d",
+    pisoCafe: "#2e3138",
+    parede: "#2e3138",
     paredeTopo: "#383b42",
     ripa: "#17181b",
     madeira: "#6d5b4e",
@@ -40,7 +40,7 @@ export const PALETAS: Record<Tema, Paleta> = {
     cadeira: "#1b1d21",
     divisoria: "#3d4047",
     vaso: "#e6e7e9",
-    sol: 2.9,
+    sol: 2.7,
     ceu: 0.8,
     ambiente: 0.5,
     brilhoLed: 1,
@@ -48,10 +48,10 @@ export const PALETAS: Record<Tema, Paleta> = {
   light: {
     fundo: "#dfe3ea",
     laje: "#c8a57c",
-    piso: "#d9b98f",
-    tapete: "#e9dcc8",
-    pisoCafe: "#e4c9a2",
-    parede: "#f4f3ef",
+    piso: "#c99f6c",
+    tapete: "#d9c8ad",
+    pisoCafe: "#d3ae7c",
+    parede: "#e4dfd4",
     paredeTopo: "#ffffff",
     ripa: "#dcd6ca",
     madeira: "#d2a777",
@@ -60,9 +60,9 @@ export const PALETAS: Record<Tema, Paleta> = {
     cadeira: "#3b3f48",
     divisoria: "#5f86b8",
     vaso: "#ffffff",
-    sol: 3,
-    ceu: 1.05,
-    ambiente: 0.6,
+    sol: 2.5,
+    ceu: 0.7,
+    ambiente: 0.45,
     brilhoLed: 0.35,
   },
 };
@@ -300,5 +300,125 @@ export function texturaSombra(): THREE.CanvasTexture {
   grad.addColorStop(1, "rgba(0,0,0,0)");
   g.fillStyle = grad;
   g.fillRect(0, 0, 128, 128);
+  return textura(c);
+}
+
+/** Ponto de luz macio, para poças de luz e brilhos. */
+export function texturaBrilho(): THREE.CanvasTexture {
+  const [c, g] = tela2d(128, 128);
+  const grad = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+  grad.addColorStop(0, "rgba(255,255,255,1)");
+  grad.addColorStop(0.35, "rgba(255,255,255,.55)");
+  grad.addColorStop(0.7, "rgba(255,255,255,.14)");
+  grad.addColorStop(1, "rgba(255,255,255,0)");
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 128, 128);
+  return textura(c);
+}
+
+/** O que se vê da janela: pasto, serra e céu. De noite, com lua e a luz da sede. */
+export function texturaJanela(tema: Tema): THREE.CanvasTexture {
+  const [c, g] = tela2d(1024, 512);
+  const r = sorteio(0.53);
+  const noite = tema === "dark";
+  const ceu = g.createLinearGradient(0, 0, 0, 330);
+  for (const [t, cor] of noite
+    ? ([[0, "#0c1730"], [0.6, "#24406b"], [1, "#6b6f93"]] as const)
+    : ([[0, "#6fb4e6"], [0.7, "#bfe0f2"], [1, "#fdeccb"]] as const))
+    ceu.addColorStop(t, cor);
+  g.fillStyle = ceu;
+  g.fillRect(0, 0, 1024, 512);
+  if (noite) {
+    for (let i = 0; i < 90; i += 1) {
+      g.fillStyle = `rgba(255,255,255,${0.25 + r() * 0.6})`;
+      g.fillRect(r() * 1024, r() * 210, 2, 2);
+    }
+    g.fillStyle = "#f3ecd2";
+    g.beginPath();
+    g.arc(800, 90, 30, 0, 7);
+    g.fill();
+  } else {
+    g.fillStyle = "rgba(255,255,255,.85)";
+    for (const [x, y] of [[170, 90], [560, 130], [860, 70]] as const)
+      for (let k = 0; k < 5; k += 1) {
+        g.beginPath();
+        g.ellipse(x + k * 28, y + Math.sin(k * 2) * 9, 36, 18, 0, 0, 7);
+        g.fill();
+      }
+  }
+  const morro = (base: number, alto: number, cor: string, f: number) => {
+    g.fillStyle = cor;
+    g.beginPath();
+    g.moveTo(0, 512);
+    for (let x = 0; x <= 1024; x += 16) g.lineTo(x, base - Math.sin(x * f + base) * alto - Math.sin(x * f * 2.3) * alto * 0.4);
+    g.lineTo(1024, 512);
+    g.fill();
+  };
+  const cores = noite ? ["#1d2f4d", "#17303a", "#12302b"] : ["#8fb6c4", "#8dbb72", "#5f9a4c"];
+  morro(300, 38, cores[0]!, 0.007);
+  morro(355, 22, cores[1]!, 0.009);
+  morro(415, 14, cores[2]!, 0.006);
+  for (let i = 0; i < 26; i += 1) {
+    const x = r() * 1024;
+    const y = 350 + r() * 50;
+    g.fillStyle = noite ? "#0d2421" : "#3f7c3b";
+    g.beginPath();
+    g.ellipse(x, y, 11 + r() * 10, 13 + r() * 9, 0, 0, 7);
+    g.fill();
+  }
+  g.strokeStyle = noite ? "#3b4a45" : "#a98a62";
+  g.lineWidth = 3;
+  for (const y of [440, 456]) {
+    g.beginPath();
+    g.moveTo(0, y);
+    g.lineTo(1024, y - 14);
+    g.stroke();
+  }
+  for (let x = 20; x < 1024; x += 64) g.fillRect(x, 428 - x * 0.013, 5, 44);
+  g.fillStyle = noite ? "#3a2f2c" : "#c0563f";
+  g.fillRect(470, 322, 90, 46);
+  g.beginPath();
+  g.moveTo(458, 324);
+  g.lineTo(515, 292);
+  g.lineTo(572, 324);
+  g.fill();
+  g.fillStyle = noite ? "#ffd58a" : "#fff3dc";
+  for (const x of [484, 524]) g.fillRect(x, 334, 20, 18);
+  return textura(c);
+}
+
+/** Conversa desenhada na tela do totem: balões sem texto, porque o texto de verdade sai no balão. */
+export function texturaConversa(): THREE.CanvasTexture {
+  const [c, g] = tela2d(370, 750);
+  g.fillStyle = "#0e1f1a";
+  g.fillRect(0, 0, 370, 750);
+  g.fillStyle = "#1c7a55";
+  g.fillRect(0, 0, 370, 96);
+  g.fillStyle = "#e9f7ef";
+  g.beginPath();
+  g.arc(52, 52, 24, 0, 7);
+  g.fill();
+  g.font = "600 28px Inter, system-ui, sans-serif";
+  g.fillText("WhatsApp", 92, 62);
+  const linhas: Array<[boolean, number, number]> = [
+    [true, 230, 2],
+    [false, 250, 3],
+    [true, 180, 1],
+    [false, 210, 2],
+    [true, 240, 2],
+    [false, 160, 1],
+  ];
+  let y = 122;
+  for (const [deles, w, n] of linhas) {
+    const h = 30 + n * 24;
+    const x = deles ? 20 : 350 - w;
+    g.fillStyle = deles ? "#f4faf6" : "#3fc486";
+    g.beginPath();
+    g.roundRect(x, y, w, h, 16);
+    g.fill();
+    g.fillStyle = deles ? "#9fb3a9" : "#1f7d54";
+    for (let l = 0; l < n; l += 1) g.fillRect(x + 18, y + 20 + l * 24, (l === n - 1 ? 0.5 : 0.82) * (w - 24), 8);
+    y += h + 20;
+  }
   return textura(c);
 }

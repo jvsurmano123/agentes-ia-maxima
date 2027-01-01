@@ -85,13 +85,14 @@ export class Pecas {
   }
 }
 
-/** Solta da placa de vídeo tudo o que está abaixo de `raiz`. */
-export function descartar(raiz: THREE.Object3D): void {
+/** Solta da placa de vídeo tudo o que está abaixo de `raiz`, menos o que ainda é usado por outras peças. */
+export function descartar(raiz: THREE.Object3D, manter: readonly unknown[] = []): void {
   raiz.traverse((o) => {
     const m = o as THREE.Mesh;
     m.geometry?.dispose();
     for (const mat of Array.isArray(m.material) ? m.material : m.material ? [m.material] : []) {
-      for (const v of Object.values(mat)) if (v instanceof THREE.Texture) v.dispose();
+      if (manter.includes(mat)) continue;
+      for (const v of Object.values(mat)) if (v instanceof THREE.Texture && !manter.includes(v)) v.dispose();
       mat.dispose();
     }
   });

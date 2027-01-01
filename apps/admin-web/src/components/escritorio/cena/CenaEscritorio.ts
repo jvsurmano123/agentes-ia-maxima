@@ -1,16 +1,38 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
+import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
+import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
+import { SMAAPass } from "three/examples/jsm/postprocessing/SMAAPass.js";
+import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
+import { N8AOPass } from "n8ao";
 import { acharCaminho, criarMalha, type Malha } from "../../../lib/escritorio/caminho";
 import type { Lugar, Planta, Ponto } from "../../../lib/escritorio/planta";
+import type { Acervo } from "./acervo";
 import { ALTURA_PAREDE, type Cenario, montarCenario } from "./cenario";
+import { Fluxo, type Ponta } from "./fluxo";
+import { materialGeral } from "./materiais";
 import { descartar } from "./pecas";
 import { Personagem, type Pose } from "./personagem";
 import { COR_DIRETORIA, PALETAS, type Tema } from "./visual";
 
-const VELOCIDADE = 2.3;
+const VELOCIDADE = 1.9;
 /** Ninguém leva mais que isto para atravessar o escritório: quem está longe aperta o passo. */
-const TEMPO_MAX_CAMINHADA = 5;
+const TEMPO_MAX_CAMINHADA = 6;
+/** Ao lado da cadeira: por onde se levanta e se senta. */
+const AO_LADO = 0.52;
+
+/** Um trecho de sentar ou levantar. */
+interface Trecho {
+  de: THREE.Vector3;
+  para: THREE.Vector3;
+  rumo: number;
+  sentadoDe: number;
+  sentadoPara: number;
+  inicio: number;
+  duracao: number;
+  fim: () => void;
+}
 
 /** Um agente em cena: o boneco, onde está e para onde vai. */
 export class Ator {
@@ -24,6 +46,10 @@ export class Ator {
   /** Cada ator faz uma coisa por vez; quem pede depois espera. */
   fila: Promise<unknown> = Promise.resolve();
   ocupado = 0;
+  trecho: Trecho | null = null;
+  /** Enquanto senta ou levanta, ninguém muda o rumo dele. */
+  transicao: Promise<void> | null = null;
+  falaAte = 0;
 
   constructor(
     readonly lugar: Lugar,
@@ -44,17 +70,9 @@ interface Balao {
   seguir: () => THREE.Vector3;
   ate: number;
 }
-interface Pacote {
-  malha: THREE.Object3D;
-  rotulo: HTMLElement | null;
-  curva: THREE.QuadraticBezierCurve3;
-  inicio: number;
-  duracao: number;
-  fim: () => void;
-}
-
 export interface OpcoesCena {
   planta: Planta;
+  acervo: Acervo;
   tema: Tema;
   calmo: boolean;
   aoEscolher: (agenteId: string | null) => void;
@@ -63,6 +81,7 @@ export interface OpcoesCena {
 }
 
 export type LugarComum = "servidores" | "calculo" | "recepcao";
+const NOME_LUGAR: Record<LugarComum, string> = { servidores: "Dados", calculo: "Cálculo", recepcao: "WhatsApp" };
 
 /** O palco: desenha, anima e sabe andar, falar e mandar dados. O que acontece é o `Maestro` que decide. */
 export class CenaEscritorio {
@@ -79,7 +98,10 @@ export class CenaEscritorio {
   private readonly placas: Array<{ el: HTMLElement; pos: THREE.Vector3 }> = [];
   private readonly etiquetas = new Map<string, HTMLElement>();
   private readonly baloes = new Map<string, Balao>();
-  private readonly pacotes = new Set<Pacote>();
+  private readonly fluxo: Fluxo;
+  private readonly composicao: EffectComposer;
+  private readonly oclusao: N8AOPass;
+  private readonly bloom: UnrealBloomPass;
   private readonly esperas: Array<{ em: number; ok: () => void }> = [];
   private readonly observador: ResizeObserver;
   private readonly alvo = new THREE.Vector3();
@@ -94,7 +116,7 @@ export class CenaEscritorio {
   private irPara: { alvo: THREE.Vector3; distancia: number } | null = null;
   private mexeuEm = -Infinity;
   private medidas: number[] = [];
-  private nivel = 2;
+  private nivel = 3;
   private readonly pulsoAte: Record<LugarComum, number> = {
     servidores: 0,
     calculo: 0,
@@ -112,12 +134,13 @@ export class CenaEscritorio {
       antialias: true,
       powerPreference: "high-performance",
     });
-    this.pixels = Math.min(window.devicePixelRatio || 1, 2);
+    // Tela comum também ganha um pouco de folga: é o que tira o serrilhado das linhas finas.
+    this.pixels = THREE.MathUtils.clamp(window.devicePixelRatio || 1, 1.5, 2);
     this.renderer.setPixelRatio(this.pixels);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = op.tema === "dark" ? 1.12 : 0.92;
+    this.renderer.toneMappingExposure = op.tema === "dark" ? 1.18 : 0.88;
     this.renderer.domElement.className = "esc-canvas";
     this.renderer.domElement.setAttribute("aria-hidden", "true");
     caixa.appendChild(this.renderer.domElement);
@@ -157,30 +180,16 @@ export class CenaEscritorio {
     contra.position.set(-20, 16, 24);
     this.cena.add(contra);
 
-    this.cenario = montarCenario(op.planta, op.tema, paleta);
+    this.cenario = montarCenario(op.planta, op.tema, paleta, op.acervo);
     this.cena.add(this.cenario.raiz);
     this.malha = criarMalha(op.planta);
 
-    const mat = {
-      fosco: new THREE.MeshStandardMaterial({
-        vertexColors: true,
-        roughness: 0.52,
-        metalness: 0,
-      }),
-      brilho: new THREE.MeshPhysicalMaterial({
-        vertexColors: true,
-        roughness: 0.2,
-        metalness: 0.05,
-        clearcoat: 0.7,
-        clearcoatRoughness: 0.15,
-      }),
-      luz: new THREE.MeshBasicMaterial({
-        vertexColors: true,
-        toneMapped: false,
-      }),
-    };
+    this.fluxo = new Fluxo(op.planta, this.malha, op.tema);
+    this.cena.add(this.fluxo.raiz);
+
+    const mat = materialGeral({ borda: op.tema === "dark" ? 0.2 : 0.08 });
     for (const lugar of op.planta.lugares) {
-      const boneco = new Personagem(lugar, mat, this.cenario.sombra);
+      const boneco = new Personagem(lugar, op.acervo, mat, this.cenario.sombra);
       const ator = new Ator(lugar, boneco);
       boneco.raiz.position.set(lugar.x, 0, lugar.z);
       boneco.raiz.rotation.y = lugar.rot;
@@ -201,6 +210,26 @@ export class CenaEscritorio {
     this.destaque.visible = false;
     this.destaque.renderOrder = 4;
     this.cena.add(this.destaque);
+
+    // Oclusão (cantos mais escuros), brilho das luzes e acabamento final, nesta ordem.
+    this.composicao = new EffectComposer(this.renderer);
+    this.oclusao = new N8AOPass(this.cena, this.camera, 1, 1);
+    Object.assign(this.oclusao.configuration, {
+      aoRadius: 0.55,
+      distanceFalloff: 0.6,
+      intensity: op.tema === "dark" ? 3.4 : 2.4,
+      halfRes: true,
+      depthAwareUpsampling: true,
+      gammaCorrection: false,
+    });
+    this.oclusao.setQualityMode("Medium");
+    this.bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.3, 0.5, 1);
+    this.composicao.addPass(this.oclusao);
+    // No tema claro o brilho só lavaria a imagem.
+    this.bloom.enabled = op.tema === "dark";
+    this.composicao.addPass(this.bloom);
+    this.composicao.addPass(new OutputPass());
+    this.composicao.addPass(new SMAAPass());
 
     for (const s of op.planta.salas) {
       const el = document.createElement("div");
@@ -249,6 +278,8 @@ export class CenaEscritorio {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
+    this.composicao.setPixelRatio(this.renderer.getPixelRatio());
+    this.composicao.setSize(w, h);
     const antes = this.distanciaCheia;
     this.distanciaCheia = this.calcularDistancia();
     this.controles.maxDistance = this.distanciaCheia * 1.35;
@@ -333,7 +364,7 @@ export class CenaEscritorio {
     const aberto = Math.max(...achados.map((a) => a.pos.distanceTo(meio)), 0);
     this.irPara = {
       alvo: meio,
-      distancia: Math.min(this.distanciaCheia, 20 + aberto * 3),
+      distancia: Math.min(this.distanciaCheia, 15 + aberto * 3),
     };
   }
 
@@ -389,19 +420,24 @@ export class CenaEscritorio {
     });
   }
 
+  /** Segundos de cena desde a abertura. */
+  get agora(): number {
+    return this.tempo;
+  }
+
   get descanso(): readonly Ponto[] {
     return this.op.planta.pontos.descanso;
   }
 
-  andar(ator: Ator, destino: Ponto, comPapel = false): Promise<void> {
-    if (this.calmo) return Promise.resolve();
+  async andar(ator: Ator, destino: Ponto, comPapel = false): Promise<void> {
+    if (this.calmo) return;
     ator.chegou?.();
-    if (ator.naCadeira) {
-      ator.naCadeira = false;
-      ator.pos.set(ator.lugar.acesso.x, 0, ator.lugar.acesso.z);
-    }
+    if (ator.transicao) await ator.transicao;
+    if (ator.naCadeira) await this.levantar(ator);
+    // Enquanto levantava, outro pedido pode ter chegado primeiro.
+    ator.chegou?.();
     const caminho = acharCaminho(this.malha, { x: ator.pos.x, z: ator.pos.z }, destino);
-    if (!caminho) return Promise.resolve();
+    if (!caminho) return;
     let metros = 0;
     let de: Ponto = { x: ator.pos.x, z: ator.pos.z };
     for (const p of caminho) {
@@ -412,8 +448,9 @@ export class CenaEscritorio {
     ator.rumo = null;
     ator.velocidade = Math.max(VELOCIDADE, metros / TEMPO_MAX_CAMINHADA);
     ator.boneco.levarPapel(comPapel);
+    ator.boneco.olharPara = null;
     ator.boneco.pose = "andando";
-    return new Promise((ok) => {
+    await new Promise<void>((ok) => {
       ator.chegou = () => {
         ator.chegou = null;
         ok();
@@ -422,25 +459,93 @@ export class CenaEscritorio {
   }
 
   async voltar(ator: Ator): Promise<void> {
+    if (ator.transicao) await ator.transicao;
     if (!ator.naCadeira) {
-      await this.andar(ator, ator.lugar.acesso);
+      const lado = this.aoLado(ator);
+      await this.andar(ator, { x: lado.x, z: lado.z });
       // Outro pedido pode ter mudado o rumo no meio do caminho.
-      if (Math.hypot(ator.pos.x - ator.lugar.acesso.x, ator.pos.z - ator.lugar.acesso.z) > 0.3) return;
-      ator.naCadeira = true;
-      ator.pos.set(ator.lugar.x, 0, ator.lugar.z);
+      if (Math.hypot(ator.pos.x - lado.x, ator.pos.z - lado.z) > 0.3 || ator.naCadeira) return;
+      await this.sentar(ator);
     }
     ator.rumo = ator.lugar.rot;
+    ator.boneco.olharPara = null;
     ator.boneco.levarPapel(false);
     ator.boneco.pose = ator.poseSentado;
+  }
+
+  /** Direção para onde a cadeira vira quando alguém levanta: o lado livre da mesa. */
+  private rumoSaida(ator: Ator): number {
+    return ator.lugar.rot + Math.PI * 0.62;
+  }
+  private aoLado(ator: Ator): THREE.Vector3 {
+    const r = this.rumoSaida(ator);
+    return new THREE.Vector3(ator.lugar.x + Math.sin(r) * AO_LADO, 0, ator.lugar.z + Math.cos(r) * AO_LADO);
+  }
+
+  private trecho(ator: Ator, para: THREE.Vector3, rumo: number, sentadoPara: number, duracao: number): Promise<void> {
+    return new Promise((fim) => {
+      ator.trecho = {
+        de: ator.pos.clone(),
+        para,
+        rumo,
+        sentadoDe: ator.boneco.sentado,
+        sentadoPara,
+        inicio: this.tempo,
+        duracao,
+        fim,
+      };
+    });
+  }
+
+  private levantar(ator: Ator): Promise<void> {
+    const rumo = this.rumoSaida(ator);
+    const cadeira = new THREE.Vector3(ator.lugar.x, 0, ator.lugar.z);
+    ator.transicao = (async () => {
+      ator.boneco.pose = "sentado";
+      await this.trecho(ator, cadeira, rumo, 1, 0.35);
+      ator.boneco.pose = "parado";
+      await this.trecho(ator, this.aoLado(ator), rumo, 0, 0.5);
+      ator.naCadeira = false;
+      ator.transicao = null;
+    })();
+    return ator.transicao;
+  }
+
+  private sentar(ator: Ator): Promise<void> {
+    const rumo = this.rumoSaida(ator);
+    const cadeira = new THREE.Vector3(ator.lugar.x, 0, ator.lugar.z);
+    ator.transicao = (async () => {
+      ator.boneco.levarPapel(false);
+      ator.boneco.pose = "parado";
+      await this.trecho(ator, this.aoLado(ator), rumo, 0, 0.3);
+      ator.naCadeira = true;
+      ator.boneco.pose = "sentado";
+      await this.trecho(ator, cadeira, rumo, 1, 0.55);
+      ator.rumo = ator.lugar.rot;
+      ator.transicao = null;
+    })();
+    return ator.transicao;
   }
 
   virar(ator: Ator, para: Ponto): void {
     ator.rumo = Math.atan2(para.x - ator.pos.x, para.z - ator.pos.z);
   }
 
+  /** Os dois se encaram: corpo e cabeça. */
+  encarar(a: Ator, b: Ator): void {
+    for (const [eu, outro] of [
+      [a, b],
+      [b, a],
+    ] as const) {
+      this.virar(eu, outro.pos);
+      eu.boneco.olharPara = outro.pos.clone().setY(outro.boneco.topo * 0.72);
+    }
+  }
+
   trabalhar(ator: Ator, sim: boolean): void {
     ator.poseSentado = sim ? "digitando" : "sentado";
-    if (ator.naCadeira) {
+    if (ator.naCadeira && !ator.transicao) {
+      ator.boneco.olharPara = null;
       ator.boneco.pose = ator.poseSentado;
       ator.rumo = ator.lugar.rot;
     }
@@ -459,6 +564,7 @@ export class CenaEscritorio {
     corpo.textContent = texto;
     el.append(quem, corpo);
     this.camadas.appendChild(el);
+    if (onde instanceof Ator) onde.falaAte = this.tempo + segundos * 0.85;
     const v = new THREE.Vector3();
     const seguir =
       onde instanceof Ator ? () => v.copy(onde.pos).setY(onde.boneco.topo + 0.12) : () => v.copy(this.ponto(onde)).setY(2);
@@ -472,72 +578,29 @@ export class CenaEscritorio {
     return new THREE.Vector3(m.x, 1.2, m.z + m.d / 2);
   }
 
-  /** Manda um dado de um ponto a outro, com o rótulo do que está circulando. */
+  private ponta(l: Ator | LugarComum): Ponta {
+    if (l instanceof Ator) {
+      const alto = l.pos.clone().setY(l.naCadeira ? 1.15 : 1);
+      return { alto, chao: l.naCadeira ? l.lugar.acesso : { x: l.pos.x, z: l.pos.z } };
+    }
+    const alto = this.ponto(l);
+    return { alto, chao: { x: alto.x, z: alto.z + 0.7 } };
+  }
+
+  /** Manda um dado de um ponto a outro: ele corre pela trilha com um cartão que diz o que é. */
   enviar(de: Ator | LugarComum, para: Ator | LugarComum, rotulo: string, cor: string): Promise<void> {
-    const pos = (l: Ator | LugarComum) => (l instanceof Ator ? l.pos.clone().setY(1.05) : this.ponto(l));
-    const a = pos(de);
-    const b = pos(para);
-    const distancia = a.distanceTo(b);
-    const meio = a
-      .clone()
-      .lerp(b, 0.5)
-      .setY(2.2 + Math.min(3.2, distancia * 0.16));
-    const g = new THREE.Group();
-    g.add(
-      new THREE.Mesh(new THREE.OctahedronGeometry(0.13, 0), new THREE.MeshBasicMaterial({ color: "#ffffff", toneMapped: false })),
-    );
-    for (const [r, o] of [
-      [0.22, 0.5],
-      [0.36, 0.2],
-    ] as const) {
-      g.add(
-        new THREE.Mesh(
-          new THREE.SphereGeometry(r, 14, 10),
-          new THREE.MeshBasicMaterial({
-            color: cor,
-            transparent: true,
-            opacity: o,
-            depthWrite: false,
-            toneMapped: false,
-          }),
-        ),
-      );
-    }
-    const curva = new THREE.QuadraticBezierCurve3(a, meio, b);
-    const rastro = new THREE.Mesh(
-      new THREE.TubeGeometry(curva, 36, 0.022, 5),
-      new THREE.MeshBasicMaterial({
-        color: cor,
-        transparent: true,
-        opacity: 0.5,
-        depthWrite: false,
-        toneMapped: false,
-      }),
-    );
-    const malha = new THREE.Group();
-    malha.add(g, rastro);
-    malha.userData.cabeca = g;
-    this.cena.add(malha);
-    let el: HTMLElement | null = null;
-    if (rotulo) {
-      el = document.createElement("div");
-      el.className = "esc-dado";
-      const ponto = document.createElement("i");
-      ponto.style.background = cor;
-      el.append(ponto, rotulo);
-      this.camadas.appendChild(el);
-    }
-    for (const l of [de, para]) if (!(l instanceof Ator)) this.pulsoAte[l] = this.tempo + 2.6;
-    return new Promise((ok) => {
-      this.pacotes.add({
-        malha,
-        rotulo: el,
-        curva,
-        inicio: this.tempo,
-        duracao: 1.1 + Math.min(1.3, distancia * 0.05),
-        fim: ok,
-      });
-    });
+    const nome = (l: Ator | LugarComum) => (l instanceof Ator ? this.op.nomeDe(l.id) : NOME_LUGAR[l]);
+    const el = document.createElement("div");
+    el.className = "esc-dado";
+    el.style.setProperty("--cor-dado", cor);
+    const rota = document.createElement("small");
+    rota.textContent = `${nome(de)} → ${nome(para)}`;
+    const oque = document.createElement("span");
+    oque.textContent = rotulo;
+    el.append(rota, oque);
+    this.camadas.appendChild(el);
+    for (const l of [de, para]) if (!(l instanceof Ator)) this.pulsoAte[l] = this.tempo + 3.2;
+    return this.fluxo.enviar(this.ponta(de), this.ponta(para), cor, this.tempo, el);
   }
 
   /** Marca sobre a cabeça: o estado do agente em ícone e palavra. */
@@ -571,7 +634,6 @@ export class CenaEscritorio {
       if (this.esperas[i]!.em <= this.tempo) this.esperas.splice(i, 1)[0]!.ok();
     }
     for (const a of this.atores.values()) this.moverAtor(a, dt);
-    for (const p of this.pacotes) this.moverPacote(p);
     for (const [k, m] of Object.entries(this.cenario.pulsos)) {
       const ativo = this.pulsoAte[k as LugarComum] > this.tempo;
       const base = k === "recepcao" ? 0.14 : 0.06;
@@ -600,11 +662,26 @@ export class CenaEscritorio {
 
     this.cadeirasComDonos(dt);
     this.posicionarCamadas();
-    this.renderer.render(this.cena, this.camera);
+    if (this.nivel >= 2) this.composicao.render(dt);
+    else this.renderer.render(this.cena, this.camera);
   };
 
   private moverAtor(a: Ator, dt: number): void {
+    const t = a.trecho;
+    if (t) {
+      const u = Math.min(1, (this.tempo - t.inicio) / t.duracao);
+      const suave = u * u * (3 - 2 * u);
+      a.pos.lerpVectors(t.de, t.para, suave);
+      a.boneco.sentado = THREE.MathUtils.lerp(t.sentadoDe, t.sentadoPara, suave);
+      a.rumo = t.rumo;
+      if (u >= 1) {
+        a.trecho = null;
+        t.fim();
+      }
+    }
     let resta = a.velocidade * dt;
+    a.boneco.velocidade = a.caminho.length ? a.velocidade : 0;
+    a.boneco.falando = a.falaAte > this.tempo;
     while (a.caminho.length && resta > 0) {
       const p = a.caminho[0]!;
       const dx = p.x - a.pos.x;
@@ -630,37 +707,24 @@ export class CenaEscritorio {
       let dif = (a.rumo - r.y) % (Math.PI * 2);
       if (dif > Math.PI) dif -= Math.PI * 2;
       if (dif < -Math.PI) dif += Math.PI * 2;
-      r.y += dif * (1 - Math.exp(-dt * 10));
+      r.y += dif * (this.calmo ? 1 : 1 - Math.exp(-dt * 9));
     }
     a.boneco.animar(this.tempo, dt, this.calmo);
   }
 
   private cadeirasComDonos(dt: number): void {
-    for (const [id, c] of this.cenario.cadeiras) {
-      const a = this.atores.get(id)!;
-      if (a.naCadeira) c.rotation.y = a.boneco.raiz.rotation.y;
-      else {
-        const dif = a.lugar.rot + 0.5 - c.rotation.y;
-        c.rotation.y += dif * Math.min(1, dt * 3);
+    for (const [id, a] of this.atores) {
+      const atual = this.rumoCadeira.get(id) ?? a.lugar.rot;
+      let rumo = a.boneco.raiz.rotation.y;
+      if (!a.naCadeira) {
+        // Vazia, a cadeira fica virada para o lado de quem saiu.
+        rumo = atual + Math.atan2(Math.sin(this.rumoSaida(a) - atual), Math.cos(this.rumoSaida(a) - atual)) * Math.min(1, dt * 4);
       }
+      this.rumoCadeira.set(id, rumo);
+      this.cenario.virarCadeira(id, rumo);
     }
   }
-
-  private moverPacote(p: Pacote): void {
-    const t = Math.min(1, (this.tempo - p.inicio) / p.duracao);
-    const suave = t * t * (3 - 2 * t);
-    const cab = p.malha.userData.cabeca as THREE.Group;
-    p.curva.getPoint(suave, cab.position);
-    cab.rotation.y = this.tempo * 5;
-    cab.scale.setScalar(1 + Math.sin(this.tempo * 12) * 0.08);
-    if (t >= 1) {
-      this.cena.remove(p.malha);
-      descartar(p.malha);
-      p.rotulo?.remove();
-      this.pacotes.delete(p);
-      p.fim();
-    }
-  }
+  private readonly rumoCadeira = new Map<string, number>();
 
   private posicionarCamadas(): void {
     const w = this.caixa.clientWidth;
@@ -702,15 +766,7 @@ export class CenaEscritorio {
         this.baloes.delete(k);
       } else por(b.el, b.seguir(), 8);
     }
-    for (const p of this.pacotes)
-      if (p.rotulo)
-        por(
-          p.rotulo,
-          (p.malha.userData.cabeca as THREE.Group).position
-            .clone()
-            .setY((p.malha.userData.cabeca as THREE.Group).position.y + 0.45),
-          4,
-        );
+    this.fluxo.passo(this.tempo, this.calmo, (el, onde) => por(el, onde, 4));
     const nome = this.sobre ?? this.escolhido;
     if (nome && this.atores.has(nome)) {
       this.dica ??= this.criarDica();
@@ -742,9 +798,12 @@ export class CenaEscritorio {
     if (this.medidas.length < 45) return;
     const media = this.medidas.reduce((s, m) => s + m, 0) / this.medidas.length;
     this.medidas = [];
-    if (media > 1 / 32 && this.nivel > 0) {
+    if (media > 1 / 27 && this.nivel > 0) {
       this.nivel -= 1;
-      this.renderer.setPixelRatio(this.nivel === 1 ? Math.min(this.pixels, 1.25) : 0.85);
+      if (this.nivel === 2) {
+        this.oclusao.setQualityMode("Performance");
+        this.renderer.setPixelRatio(Math.min(this.pixels, 1.25));
+      } else this.renderer.setPixelRatio(this.nivel === 1 ? Math.min(this.pixels, 1.25) : 0.85);
       this.medir();
     }
   }
@@ -756,6 +815,8 @@ export class CenaEscritorio {
     this.controles.removeEventListener("start", this.aoMexer);
     this.controles.dispose();
     descartar(this.cena);
+    for (const p of this.composicao.passes) p.dispose();
+    this.composicao.dispose();
     this.cena.environment?.dispose();
     this.renderer.dispose();
     this.renderer.forceContextLoss();

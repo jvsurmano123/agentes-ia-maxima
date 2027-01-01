@@ -1,418 +1,130 @@
 import * as THREE from "three";
+import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type { Lugar } from "../../../lib/escritorio/planta";
 import { hashUnitario } from "../../../lib/mapa-hierarquia";
-import { Pecas } from "./pecas";
-import { sorteio } from "./visual";
+import { vestir, type Vestida } from "./aparencia";
+import type { Acervo } from "./acervo";
 
-export type Pose = "sentado" | "digitando" | "andando" | "falando" | "ouvindo" | "parado";
+export type Pose = "sentado" | "digitando" | "andando" | "falando" | "ouvindo" | "parado" | "cafe";
 
-export interface MateriaisPersonagem {
-  fosco: THREE.Material;
-  brilho: THREE.Material;
-  luz: THREE.Material;
-}
-
-const PELES = ["#f3c9a5", "#e8b48c", "#d19a70", "#a9714b", "#7d4e33", "#f6d5b8"];
-const CABELOS = ["#2a1f1b", "#4b3022", "#7a4a2a", "#b5834a", "#d9b36a", "#8d8f96", "#6d2f22", "#1c1d22"];
-const ROUPAS = ["#3f6fb5", "#c4574d", "#4f9a6c", "#e0a33f", "#7b63b8", "#4aa5b5", "#d3d6db", "#39404d", "#c77c9f", "#8a6a4f"];
-const CALCAS = ["#2c3344", "#3a3f49", "#4b5a78", "#5b4a3c", "#23262d"];
-
-type Cabelo = "curto" | "espetado" | "longo" | "coque" | "cacheado" | "bone" | "chapeu" | "capacete" | "careca";
-interface Aparencia {
-  especie: "pessoa" | "robo" | "urso" | "coelho" | "gato";
-  pele: string;
-  cabelo: string;
-  estilo: Cabelo;
-  roupa: string;
-  calca: string;
-  oculos: boolean;
-  fone: boolean;
-  barba: boolean;
-  terno: boolean;
-}
-
-/** A aparência sai do id do agente: é sempre a mesma pessoa, em qualquer navegador. */
-function aparencia(l: Lugar): Aparencia {
-  const r = sorteio(hashUnitario(`${l.agenteId}:rosto`));
-  for (let i = 0; i < 3; i += 1) r();
-  const um = <T>(lista: readonly T[]): T => lista[Math.floor(r() * lista.length) % lista.length]!;
-  const estilos: Cabelo[] = [
-    "curto",
-    "curto",
-    "espetado",
-    "longo",
-    "longo",
-    "coque",
-    "cacheado",
-    "cacheado",
-    "bone",
-    "chapeu",
-    "careca",
-  ];
-  const a: Aparencia = {
-    especie: "pessoa",
-    pele: um(PELES),
-    cabelo: um(CABELOS),
-    estilo: um(estilos),
-    roupa: um(ROUPAS),
-    calca: um(CALCAS),
-    oculos: r() < 0.34,
-    fone: r() < 0.24,
-    barba: r() < 0.2,
-    terno: l.papel === "diretor",
-  };
-  const bicho = r();
-  if (l.papel === "especialista") {
-    if (bicho < 0.16) a.especie = "robo";
-    else if (bicho < 0.21) a.especie = "urso";
-    else if (bicho < 0.25) a.especie = "coelho";
-    else if (bicho < 0.29) a.especie = "gato";
-  }
-  if (a.estilo === "longo" || a.estilo === "coque") a.barba = false;
-  if (l.papel === "max") return { ...a, especie: "robo", roupa: "#5e6ad2" };
-  if (l.papel === "auditor")
-    return {
-      ...a,
-      estilo: "chapeu",
-      oculos: true,
-      terno: true,
-      roupa: "#4a4f5c",
-      cabelo: "#3a3d46",
-      fone: false,
-    };
-  if (l.papel === "arquiteto") return { ...a, estilo: "capacete", roupa: "#e0a33f", fone: false };
-  return a;
-}
-
-function cabelo(p: Pecas, a: Aparencia): void {
-  const c = a.cabelo;
-  const touca = (escala = 1.06, corte = 1.75) =>
-    p.por(new THREE.SphereGeometry(0.3 * escala, 26, 16, 0, Math.PI * 2, 0, corte), c, {
-      y: 0.285,
-      z: -0.025,
-      rx: -0.38,
-      sx: 1.02,
-    });
-  const franja = () => {
-    for (let i = 0; i < 5; i += 1) {
-      const t = (i - 2) / 2;
-      p.esfera(
-        0.085,
-        c,
-        {
-          x: t * 0.19,
-          y: 0.455 - Math.abs(t) * 0.055,
-          z: 0.215 - Math.abs(t) * 0.07,
-          sx: 1.05,
-          sy: 0.72,
-          sz: 0.62,
-          rz: -t * 0.5,
-        },
-        12,
-      );
-    }
-  };
-  switch (a.estilo) {
-    case "curto":
-      touca();
-      franja();
-      break;
-    case "espetado":
-      touca();
-      for (let i = 0; i < 17; i += 1) {
-        const ang = i * 2.4;
-        const raio = Math.sqrt(i / 17) * 0.24;
-        p.por(new THREE.ConeGeometry(0.075, 0.19, 8), c, {
-          x: Math.cos(ang) * raio,
-          y: 0.58 - raio * 0.42,
-          z: Math.sin(ang) * raio - 0.02,
-          rx: Math.sin(ang) * raio * 3.2,
-          rz: -Math.cos(ang) * raio * 3.2,
-        });
-      }
-      break;
-    case "longo":
-      touca(1.08, 1.85);
-      franja();
-      p.capsula(0.17, 0.24, c, { y: 0.1, z: -0.17, sx: 1.55, sz: 0.72 });
-      for (const s of [-1, 1]) p.capsula(0.065, 0.26, c, { x: s * 0.265, y: 0.14, z: 0.01 });
-      break;
-    case "coque":
-      touca();
-      franja();
-      p.esfera(0.13, c, { y: 0.64, z: -0.08 });
-      break;
-    case "cacheado": {
-      const r = sorteio(0.43);
-      for (let i = 0; i < 34; i += 1) {
-        const y = 1 - (i / 33) * 1.05;
-        const raio = Math.sqrt(Math.max(0, 1 - y * y));
-        const ang = i * 2.4;
-        const z = Math.sin(ang) * raio;
-        if (z > 0.55 && y < 0.55) continue;
-        p.esfera(
-          0.085 + r() * 0.03,
-          c,
-          {
-            x: Math.cos(ang) * raio * 0.285,
-            y: 0.29 + y * 0.28,
-            z: z * 0.27 - 0.03,
-          },
-          10,
-        );
-      }
-      break;
-    }
-    case "bone":
-      touca(1.03, 1.9);
-      p.por(new THREE.SphereGeometry(0.325, 24, 12, 0, Math.PI * 2, 0, 1.35), a.roupa, { y: 0.31, rx: -0.12 });
-      p.cilindro(0.2, 0.025, a.roupa, { y: 0.4, z: 0.3, sz: 0.8, rx: 0.14 });
-      break;
-    case "chapeu":
-      touca(1.03, 1.9);
-      p.cilindro(0.43, 0.03, "#7c6f63", { y: 0.46, rx: -0.07 }, 0.43, 30);
-      p.cilindro(0.27, 0.2, "#7c6f63", { y: 0.56, rx: -0.07 }, 0.22, 26);
-      p.cilindro(0.274, 0.05, "#2b2724", { y: 0.49, rx: -0.07 }, 0.268, 26);
-      break;
-    case "capacete":
-      touca(1.02, 1.9);
-      p.por(new THREE.SphereGeometry(0.345, 26, 14, 0, Math.PI * 2, 0, 1.45), "#ffc83d", { y: 0.3, rx: -0.1 });
-      p.cilindro(0.38, 0.025, "#ffc83d", { y: 0.35, z: 0.03, rx: -0.1 }, 0.38, 28);
-      p.caixa(0.07, 0.06, 0.58, "#f0b41f", { y: 0.625, z: -0.03 }, 0.025);
-      break;
-    case "careca":
-      p.por(new THREE.SphereGeometry(0.308, 24, 10, 0, Math.PI * 2, 1.25, 0.62), c, { y: 0.28, z: -0.03, rx: -0.3 });
-      break;
-  }
-}
-
-function rosto(f: Pecas, b: Pecas, a: Aparencia): void {
-  const bicho = a.especie !== "pessoa";
-  for (const s of [-1, 1]) {
-    b.esfera(0.04, "#15110f", { x: s * 0.108, y: 0.27, z: 0.272, sy: 1.28, sz: 0.5 }, 14);
-    b.esfera(0.013, "#ffffff", { x: s * 0.108 + 0.014, y: 0.293, z: 0.291 }, 8);
-    if (!bicho) {
-      f.capsula(0.011, 0.05, a.cabelo, {
-        x: s * 0.112,
-        y: 0.355,
-        z: 0.276,
-        rz: Math.PI / 2 - s * 0.16,
-      });
-      f.esfera(0.055, a.pele, { x: s * 0.3, y: 0.25, z: -0.01, sx: 0.55 }, 12);
-    }
-    f.esfera(0.035, "#ee9c86", { x: s * 0.175, y: 0.185, z: 0.233, sy: 0.55, sz: 0.3 }, 10);
-  }
-  if (!bicho) {
-    f.esfera(0.026, a.pele, { y: 0.215, z: 0.297 }, 10);
-    f.por(new THREE.TorusGeometry(0.045, 0.008, 6, 12, Math.PI * 0.8), "#8c4a3b", { y: 0.165, z: 0.275, rz: Math.PI * 1.1 });
-    if (a.barba) f.por(new THREE.SphereGeometry(0.3, 22, 12, 0, Math.PI, 1.9, 0.85), a.cabelo, { y: 0.272, z: 0.008 });
-    if (a.oculos) {
-      for (const s of [-1, 1])
-        b.por(new THREE.TorusGeometry(0.073, 0.011, 8, 22), "#1b1b1f", {
-          x: s * 0.108,
-          y: 0.265,
-          z: 0.293,
-        });
-      b.capsula(0.009, 0.05, "#1b1b1f", { y: 0.27, z: 0.308, rz: Math.PI / 2 });
-    }
-  }
-}
-
-function montarCabeca(a: Aparencia, l: Lugar): { f: Pecas; b: Pecas; luz: Pecas } {
-  const f = new Pecas();
-  const b = new Pecas();
-  const luz = new Pecas();
-  if (a.especie === "robo") {
-    const max = l.papel === "max";
-    b.esfera(0.325, "#eef0f4", { y: 0.28, sy: 0.96 }, 30);
-    b.esfera(0.27, "#0b0e16", { y: 0.275, z: 0.095, sx: 0.98, sy: 0.78, sz: 0.94 }, 26);
-    for (const s of [-1, 1]) {
-      luz.capsula(0.025, 0.045, max ? "#aab2ff" : "#6fe9ff", {
-        x: s * 0.09,
-        y: 0.285,
-        z: 0.345,
-      });
-      b.cilindro(0.085, 0.06, max ? "#5e6ad2" : "#9aa3b1", {
-        x: s * 0.325,
-        y: 0.28,
-        rz: Math.PI / 2,
-      });
-    }
-    b.cilindro(0.01, 0.13, "#9aa3b1", { y: 0.64 });
-    luz.esfera(0.035, max ? "#8b93ff" : "#ff8a7a", { y: 0.71 }, 12);
-    return { f, b, luz };
-  }
-  if (a.especie !== "pessoa") {
-    const cor = a.especie === "urso" ? "#9c6f4d" : a.especie === "coelho" ? "#f2b3c8" : "#f0ebe3";
-    f.esfera(0.3, cor, { y: 0.27, sy: 0.95 }, 26);
-    f.esfera(0.12, a.especie === "urso" ? "#d9b894" : "#ffffff", {
-      y: 0.185,
-      z: 0.222,
-      sy: 0.72,
-      sz: 0.72,
-    });
-    b.esfera(0.032, "#2a1d1a", { y: 0.225, z: 0.308, sy: 0.75 }, 10);
-    for (const s of [-1, 1]) {
-      if (a.especie === "coelho") {
-        f.capsula(0.06, 0.24, cor, {
-          x: s * 0.12,
-          y: 0.68,
-          z: -0.02,
-          rz: -s * 0.14,
-        });
-        f.capsula(0.032, 0.2, "#fbdde6", {
-          x: s * 0.122,
-          y: 0.68,
-          z: 0.03,
-          rz: -s * 0.14,
-        });
-      } else if (a.especie === "gato")
-        f.por(new THREE.ConeGeometry(0.1, 0.17, 4), "#8a7568", {
-          x: s * 0.185,
-          y: 0.54,
-          rz: -s * 0.34,
-          ry: Math.PI / 4,
-        });
-      else {
-        f.esfera(0.095, cor, { x: s * 0.22, y: 0.5 }, 14);
-        f.esfera(0.055, "#d9b894", { x: s * 0.222, y: 0.5, z: 0.055 }, 10);
-      }
-    }
-    rosto(f, b, a);
-    return { f, b, luz };
-  }
-  f.esfera(0.3, a.pele, { y: 0.27, sy: 0.97, sz: 0.97 }, 30);
-  cabelo(f, a);
-  rosto(f, b, a);
-  if (a.fone) {
-    const cor = a.cabelo === "#1c1d22" ? "#d8dbe2" : "#2a2d35";
-    b.por(new THREE.TorusGeometry(0.335, 0.024, 8, 28, Math.PI), cor, {
-      y: 0.28,
-    });
-    for (const s of [-1, 1]) b.cilindro(0.09, 0.07, cor, { x: s * 0.325, y: 0.26, rz: Math.PI / 2 });
-  }
-  return { f, b, luz };
-}
-
-const QUADRIL = 0.38;
-const OMBRO = 0.72;
+/** Altura do assento: o quadril do boneco sentado fica aqui. */
+export const ALTURA_ASSENTO = 0.47;
 export const ALTURA_CABECA = 1.5;
-/** Quanto a pessoa sobe ao sentar na cadeira. */
-const ASSENTO = 0.12;
+type Lado = "E" | "D";
+const LADOS: readonly Lado[] = ["E", "D"];
+const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
 
-/** Um agente: corpo articulado, com as poses que a cena pede. */
+const prontas = new Map<string, THREE.BufferGeometry>();
+function juntarPecas(acervo: Acervo, lista: readonly Vestida[]): THREE.BufferGeometry {
+  const partes = lista.flatMap(({ peca, cor, aspereza, luz = 0 }) => {
+    const base = acervo.bonecos.get(peca);
+    if (!base) return [];
+    const g = base.clone();
+    const n = g.getAttribute("position").count;
+    const oc = g.getAttribute("oclusao");
+    const c = new THREE.Color(cor);
+    const cores = new Float32Array(n * 3);
+    const acab = new Float32Array(n * 4);
+    for (let i = 0; i < n; i += 1) {
+      const o = luz ? 1 : 0.3 + 0.7 * oc.getX(i);
+      cores.set([c.r * o, c.g * o, c.b * o], i * 3);
+      acab.set([aspereza, 0, luz, 0], i * 4);
+    }
+    g.deleteAttribute("oclusao");
+    g.setAttribute("color", new THREE.BufferAttribute(cores, 3));
+    g.setAttribute("acabamento", new THREE.BufferAttribute(acab, 4));
+    return [g];
+  });
+  const junto = mergeGeometries(partes);
+  for (const p of partes) p.dispose();
+  return junto;
+}
+
+const suave = (t: number) => t * t * (3 - 2 * t);
+/** Ruído lento entre -1 e 1, diferente para cada semente. */
+const vago = (t: number, s: number) => Math.sin(t * 0.9 + s * 7.3) * 0.5 + Math.sin(t * 0.53 + s * 3.1) * 0.35 + Math.sin(t * 1.7 + s) * 0.15;
+
+/** Um agente: esqueleto, roupa e as poses que a cena pede. */
 export class Personagem {
   readonly raiz = new THREE.Group();
   readonly alvoClique: THREE.Mesh;
   pose: Pose = "sentado";
-  private readonly corpo = new THREE.Group();
-  private readonly cabeca = new THREE.Group();
-  private readonly bracos: [THREE.Group, THREE.Group];
-  private readonly pernas: [THREE.Group, THREE.Group];
-  private readonly papel: THREE.Mesh;
+  /** 1 = na cadeira, 0 = em pé. A cena anima este valor ao sentar e levantar. */
+  sentado = 1;
+  /** Metros por segundo de verdade: o passo acompanha, e o pé não desliza. */
+  velocidade = 0;
+  /** Para onde olhar, em coordenadas do mundo. */
+  olharPara: THREE.Vector3 | null = null;
+  /** Enquanto for verdade, a boca mexe e as mãos gesticulam. */
+  falando = false;
+
+  private readonly osso = new Map<string, THREE.Bone>();
+  private readonly repouso = new Map<string, THREE.Vector3>();
+  private readonly escala: number;
   private readonly fase: number;
-  private sentado = 1;
+  private readonly papel: THREE.Mesh;
+  private readonly caneca: THREE.Group;
+  private passada = 0;
+  private amplitude = 1;
+  private piscada = 0;
+  private proximaPiscada: number;
+  private peso: Record<Pose, number> = { sentado: 1, digitando: 0, andando: 0, falando: 0, ouvindo: 0, parado: 0, cafe: 0 };
+  private voz = 0;
+  private rumoCabeca = new THREE.Vector2();
+  private readonly maos: Record<Lado, THREE.Vector3> = { E: V(0.27, 0.4, 0.05), D: V(-0.27, 0.4, 0.05) };
 
   constructor(
-    readonly lugar: Lugar,
-    mat: MateriaisPersonagem,
+    readonly lugar: Pick<Lugar, "agenteId" | "papel">,
+    acervo: Acervo,
+    material: THREE.Material,
     sombra: THREE.Material,
   ) {
-    const a = aparencia(lugar);
-    this.fase = hashUnitario(lugar.agenteId) * 20;
-    const robo = a.especie === "robo";
-    const pele = robo
-      ? "#dfe3ea"
-      : a.especie === "urso"
-        ? "#9c6f4d"
-        : a.especie === "coelho"
-          ? "#f2b3c8"
-          : a.especie === "gato"
-            ? "#f0ebe3"
-            : a.pele;
-    const pano = robo && lugar.papel !== "max" ? "#e6e9ef" : a.roupa;
-    const calca = robo ? "#aeb6c4" : a.calca;
-    const matCorpo = robo ? mat.brilho : mat.fosco;
+    const chave = `${lugar.agenteId}:${lugar.papel}`;
+    const g = prontas.get(chave) ?? juntarPecas(acervo, vestir(lugar));
+    prontas.set(chave, g);
+    this.fase = hashUnitario(lugar.agenteId) * 40;
+    this.proximaPiscada = 1 + (this.fase % 3);
 
-    const tronco = new Pecas();
-    tronco.capsula(0.17, 0.2, pano, { y: QUADRIL + 0.2, sx: 1.12, sz: 0.86 });
-    tronco.esfera(0.17, calca, {
-      y: QUADRIL + 0.03,
-      sx: 1.1,
-      sy: 0.62,
-      sz: 0.86,
-    });
-    if (robo) {
-      tronco.caixa(0.2, 0.13, 0.05, "#2a3040", { y: QUADRIL + 0.27, z: 0.145 }, 0.03);
-      tronco.caixa(0.26, 0.28, 0.1, "#c5ccd8", { y: QUADRIL + 0.24, z: -0.17 }, 0.04);
-    } else if (a.terno) {
-      tronco.por(new THREE.ConeGeometry(0.075, 0.2, 3), "#f6f6f7", {
-        y: OMBRO - 0.05,
-        z: 0.125,
-        rx: Math.PI - 0.12,
-        sz: 0.4,
-      });
-      tronco.caixa(0.032, 0.17, 0.014, "#b5483f", { y: OMBRO - 0.1, z: 0.157 }, 0.006);
-    } else {
-      tronco.por(new THREE.TorusGeometry(0.085, 0.022, 8, 18), new THREE.Color(pano).multiplyScalar(0.72), {
-        y: OMBRO + 0.035,
-        rx: Math.PI / 2,
-      });
+    const lista: THREE.Bone[] = [];
+    for (const o of acervo.ossos) {
+      const b = new THREE.Bone();
+      b.name = o.nome;
+      const pai = o.pai ? acervo.ossos.find((x) => x.nome === o.pai) : undefined;
+      b.position.copy(pai ? o.em.clone().sub(pai.em) : o.em);
+      if (o.pai) this.osso.get(o.pai)?.add(b);
+      this.osso.set(o.nome, b);
+      this.repouso.set(o.nome, o.em.clone());
+      lista.push(b);
     }
-    this.corpo.add(tronco.malha(matCorpo));
-    if (robo)
-      this.corpo.add(
-        new Pecas()
-          .caixa(0.13, 0.022, 0.02, lugar.papel === "max" ? "#aab2ff" : "#6fe9ff", { y: QUADRIL + 0.28, z: 0.172 }, 0.008)
-          .malha(mat.luz, false),
-      );
+    const corpo = new THREE.SkinnedMesh(g, material);
+    corpo.add(lista[0] as THREE.Bone);
+    corpo.updateMatrixWorld(true);
+    corpo.bind(new THREE.Skeleton(lista));
+    corpo.castShadow = true;
+    corpo.receiveShadow = true;
+    corpo.frustumCulled = false;
 
-    const membro = (lado: number, x: number, y: number, montar: (p: Pecas) => void) => {
-      const g = new THREE.Group();
-      g.position.set(x * lado, y, 0);
-      const p = new Pecas();
-      montar(p);
-      g.add(p.malha(matCorpo));
-      this.corpo.add(g);
-      return g;
-    };
-    const braco = (s: number) =>
-      membro(s, 0.215, OMBRO - 0.03, (p) => {
-        p.capsula(0.054, 0.2, pano, { y: -0.12 });
-        p.esfera(0.06, pele, { y: -0.285 }, 12);
-      });
-    const perna = (s: number) =>
-      membro(s, 0.09, QUADRIL, (p) => {
-        p.capsula(0.072, 0.2, calca, { y: -0.14 });
-        p.caixa(0.13, 0.085, 0.21, robo ? "#8d97a8" : "#2b2624", { y: -0.335, z: 0.035 }, 0.04);
-      });
-    this.bracos = [braco(-1), braco(1)];
-    this.pernas = [perna(-1), perna(1)];
-
-    this.papel = new Pecas().caixa(0.2, 0.26, 0.012, "#fbfbf7", {}, 0.004).malha(mat.fosco);
-    this.papel.position.set(0, -0.3, 0.06);
-    this.papel.rotation.x = 1.2;
+    this.papel = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.012, 0.27), new THREE.MeshStandardMaterial({ color: "#b9b6ad", roughness: 0.9 }));
+    this.papel.castShadow = true;
     this.papel.visible = false;
-    this.bracos[1].add(this.papel);
+    this.osso.get("tronco")?.add(this.papel);
+    this.caneca = new THREE.Group();
+    const copo = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.03, 0.08, 18), new THREE.MeshStandardMaterial({ color: "#c9c6bf", roughness: 0.4 }));
+    copo.castShadow = true;
+    this.caneca.add(copo);
+    this.caneca.visible = false;
+    this.caneca.position.set(0.02, -0.07, 0.045);
+    this.osso.get("maoD")?.add(this.caneca);
 
-    const { f, b, luz } = montarCabeca(a, lugar);
-    this.cabeca.position.y = OMBRO + 0.04;
-    if (!f.vazio) this.cabeca.add(f.malha(mat.fosco));
-    if (!b.vazio) this.cabeca.add(b.malha(mat.brilho));
-    if (!luz.vazio) this.cabeca.add(luz.malha(mat.luz, false));
-    this.corpo.add(this.cabeca);
-
-    const mancha = new THREE.Mesh(new THREE.PlaneGeometry(0.85, 0.85), sombra);
-    mancha.rotation.x = -Math.PI / 2;
-    mancha.position.y = 0.032;
+    const mancha = new THREE.Mesh(new THREE.PlaneGeometry(0.8, 0.8).rotateX(-Math.PI / 2), sombra);
+    mancha.position.y = 0.02;
     mancha.renderOrder = 2;
-
-    this.alvoClique = new THREE.Mesh(new THREE.CapsuleGeometry(0.36, 0.8, 3, 8), new THREE.MeshBasicMaterial({ visible: false }));
+    this.alvoClique = new THREE.Mesh(new THREE.CapsuleGeometry(0.34, 0.8, 3, 8), new THREE.MeshBasicMaterial({ visible: false }));
     this.alvoClique.position.y = 0.75;
     this.alvoClique.userData.agenteId = lugar.agenteId;
-    this.raiz.add(this.corpo, mancha, this.alvoClique);
-    const escala = lugar.papel === "max" ? 1.3 : lugar.papel === "diretor" ? 1.18 : 1.13;
-    this.raiz.scale.setScalar(escala);
+    this.raiz.add(corpo, mancha, this.alvoClique);
+    this.escala = lugar.papel === "max" ? 1.24 : lugar.papel === "diretor" ? 1.14 : 1.1;
+    this.raiz.scale.setScalar(this.escala);
   }
 
   levarPapel(sim: boolean): void {
@@ -421,77 +133,176 @@ export class Personagem {
 
   /** Altura de onde sai o balão. */
   get topo(): number {
-    return ALTURA_CABECA * this.raiz.scale.y + this.corpo.position.y;
+    return ALTURA_CABECA * this.escala + this.sentado * (ALTURA_ASSENTO - 0.43 * this.escala);
+  }
+
+  private b(nome: string): THREE.Bone {
+    return this.osso.get(nome) as THREE.Bone;
+  }
+
+  /** Dobra duas juntas para a ponta chegar em `alvo` (espaço do pai da primeira). `joelho` diz para que lado dobra. */
+  private alcancar(a: string, b: string, c: string, paiEm: THREE.Vector3, alvo: THREE.Vector3, joelho: THREE.Vector3): void {
+    const A = this.repouso.get(a) as THREE.Vector3;
+    const B = this.repouso.get(b) as THREE.Vector3;
+    const C = this.repouso.get(c) as THREE.Vector3;
+    const ini = A.clone().sub(paiEm);
+    const l1 = B.distanceTo(A);
+    const l2 = C.distanceTo(B);
+    const d = alvo.clone().sub(ini);
+    const dist = THREE.MathUtils.clamp(d.length(), Math.abs(l1 - l2) + 0.01, l1 + l2 - 0.004);
+    d.normalize();
+    const cos = (l1 * l1 + dist * dist - l2 * l2) / (2 * l1 * dist);
+    const lado = joelho.clone().addScaledVector(d, -joelho.dot(d)).normalize();
+    const meio = d.clone().multiplyScalar(cos * l1).addScaledVector(lado, Math.sqrt(Math.max(0, 1 - cos * cos)) * l1);
+    const q1 = new THREE.Quaternion().setFromUnitVectors(B.clone().sub(A).normalize(), meio.clone().normalize());
+    this.b(a).quaternion.copy(q1);
+    const resto = d.multiplyScalar(dist).sub(meio).applyQuaternion(q1.clone().invert()).normalize();
+    this.b(b).quaternion.setFromUnitVectors(C.clone().sub(B).normalize(), resto);
   }
 
   animar(tempo: number, dt: number, calmo: boolean): void {
-    const t = tempo + this.fase;
-    const senta = this.pose === "sentado" || this.pose === "digitando" ? 1 : 0;
-    const k = 1 - Math.exp(-dt * 9);
-    this.sentado += (senta - this.sentado) * k;
-    let bracoE = 0.06;
-    let bracoD = 0.06;
-    let pernaE = -1.45 * this.sentado;
-    let pernaD = -1.45 * this.sentado;
-    let pulo = 0;
-    let cabX = 0;
-    let cabY = calmo ? 0 : Math.sin(t * 0.5) * 0.14;
-    let cabZ = 0;
-    let tronco = 0;
-    const s = calmo ? 0 : 1;
-    switch (this.pose) {
-      case "andando": {
-        const c = t * 9.5;
-        pernaE += Math.sin(c) * 0.75;
-        pernaD -= Math.sin(c) * 0.75;
-        bracoE = -Math.sin(c) * 0.6;
-        bracoD = this.papel.visible ? -1.05 : Math.sin(c) * 0.6;
-        pulo = Math.abs(Math.cos(c)) * 0.045;
-        cabY = 0;
-        cabZ = Math.sin(c) * 0.035;
-        tronco = 0.07;
-        break;
-      }
-      case "digitando":
-        bracoE = -1.18 + Math.sin(t * 13) * 0.07 * s;
-        bracoD = -1.18 + Math.cos(t * 15) * 0.07 * s;
-        cabX = 0.1 + Math.sin(t * 1.7) * 0.03 * s;
-        cabY *= 0.5;
-        tronco = 0.09;
-        break;
-      case "sentado":
-        bracoE = bracoD = -0.95;
-        cabX = 0.04 + Math.sin(t * 0.9) * 0.03 * s;
-        break;
-      case "falando":
-        bracoE = -0.55 + Math.sin(t * 4.2) * 0.42 * s;
-        bracoD = -0.75 + Math.cos(t * 3.4) * 0.5 * s;
-        cabX = Math.sin(t * 5) * 0.06 * s;
-        cabY *= 0.4;
-        pulo = Math.abs(Math.sin(t * 4)) * 0.012 * s;
-        break;
-      case "ouvindo":
-        cabX = 0.05 + Math.max(0, Math.sin(t * 3)) * 0.13 * s;
-        cabZ = 0.07;
-        cabY = 0;
-        break;
-      case "parado":
-        pulo = Math.sin(t * 1.8) * 0.006 * s;
-        break;
+    const t = (calmo ? 0 : tempo) + this.fase;
+    const k = calmo ? 1 : 1 - Math.exp(-dt * 8);
+    for (const p of Object.keys(this.peso) as Pose[]) this.peso[p] += ((p === this.pose ? 1 : 0) - this.peso[p]) * k;
+    this.voz += ((this.falando ? 1 : 0) - this.voz) * (calmo ? 1 : 1 - Math.exp(-dt * 6));
+    const w = this.peso;
+    const senta = suave(this.sentado);
+    const pe = 1 - senta;
+
+    // Respiração, balanço do corpo e passo
+    const respira = Math.sin(t * 1.7) * 0.004;
+    // Mais rápido, passo maior: o pé apoiado fica parado no chão em vez de deslizar.
+    this.amplitude = THREE.MathUtils.clamp(this.velocidade / 1.6, 0.8, 1.5);
+    this.passada = (this.passada + (this.velocidade * dt) / (0.571 * this.amplitude * this.escala)) % 1;
+    const ciclo = this.passada * Math.PI * 2;
+    const anda = w.andando * pe;
+    const quadril = this.b("quadril");
+    const altura = THREE.MathUtils.lerp(0.43 - 0.012 * anda, ALTURA_ASSENTO / this.escala, senta);
+    quadril.position.set(Math.sin(ciclo) * 0.016 * anda + vago(t * 0.5, 2) * 0.008 * pe * (1 - anda), altura + respira * 0.5 + Math.abs(Math.cos(ciclo)) * 0.022 * anda, -0.02 * senta);
+    quadril.rotation.set(0, Math.sin(ciclo) * 0.13 * anda, Math.sin(ciclo) * 0.045 * anda);
+    const inclina = 0.1 * w.digitando + 0.075 * anda - 0.06 * w.sentado * senta + 0.05 * w.falando + vago(t * 0.4, 5) * 0.02;
+    const tronco = this.b("tronco");
+    tronco.rotation.set(inclina, -Math.sin(ciclo) * 0.24 * anda + vago(t * 0.6, 1) * (0.05 + 0.09 * this.voz), -Math.sin(ciclo) * 0.03 * anda + vago(t * 0.5, 3) * 0.018);
+    tronco.scale.setScalar(1 + respira);
+
+    this.cabeca(t, dt, calmo, inclina, anda);
+    for (const lado of LADOS) {
+      this.perna(lado, ciclo, anda, senta);
+      this.braco(lado, t, ciclo, anda, senta, k, calmo);
     }
-    const ir = (o: THREE.Object3D, x: number) => {
-      o.rotation.x += (x - o.rotation.x) * (1 - Math.exp(-dt * 16));
-    };
-    ir(this.bracos[0], bracoE);
-    ir(this.bracos[1], bracoD);
-    ir(this.pernas[0], pernaE);
-    ir(this.pernas[1], pernaD);
-    this.bracos[0].rotation.z = -0.13;
-    this.bracos[1].rotation.z = 0.13;
-    this.cabeca.rotation.x += (cabX - this.cabeca.rotation.x) * k;
-    this.cabeca.rotation.y += (cabY - this.cabeca.rotation.y) * k;
-    this.cabeca.rotation.z += (cabZ - this.cabeca.rotation.z) * k;
-    this.corpo.rotation.x += (tronco - this.corpo.rotation.x) * k;
-    this.corpo.position.y = this.sentado * ASSENTO + pulo;
+    if (this.papel.visible) {
+      this.papel.position.set(0.0, 0.03, 0.245);
+      this.papel.rotation.set(0.42, 0, 0);
+    }
+    this.caneca.visible = this.pose === "cafe";
   }
+
+  private cabeca(t: number, dt: number, calmo: boolean, inclina: number, anda: number): void {
+    const w = this.peso;
+    let gira = vago(t * 0.55, 4) * (0.2 + 0.14 * w.parado);
+    let baixa = 0.03 + vago(t * 0.4, 8) * 0.05;
+    // Digitando, o olhar vai de um monitor ao outro em saltos, como gente.
+    const tela = Math.sign(Math.sin(t * 0.7) + 0.35 * Math.sin(t * 1.9)) * 0.2;
+    gira = THREE.MathUtils.lerp(gira, tela, w.digitando);
+    baixa += 0.1 * w.digitando + 0.03 * anda;
+    if (this.olharPara) {
+      const p = this.raiz.worldToLocal(this.olharPara.clone());
+      const a = Math.atan2(p.x, p.z);
+      if (Math.abs(a) < 2.2) {
+        gira = THREE.MathUtils.clamp(a, -1.05, 1.05) + vago(t, 4) * 0.04;
+        baixa = THREE.MathUtils.clamp((1.05 - p.y) * 0.35, -0.3, 0.35);
+      }
+    }
+    // Concordar com a cabeça enquanto ouve; dar ênfase enquanto fala.
+    baixa += Math.max(0, Math.sin(t * 5.4)) * 0.11 * w.ouvindo * (Math.sin(t * 0.8) > 0.1 ? 1 : 0);
+    baixa += Math.sin(t * 6.3) * 0.045 * this.voz;
+    const k = calmo ? 1 : 1 - Math.exp(-dt * 7);
+    this.rumoCabeca.x += (gira - this.rumoCabeca.x) * k;
+    this.rumoCabeca.y += (baixa - this.rumoCabeca.y) * k;
+    this.b("cabeca").rotation.set(this.rumoCabeca.y - inclina * 0.7, this.rumoCabeca.x, vago(t * 0.45, 9) * 0.05 + Math.sin(t * 3.1) * 0.035 * this.voz);
+
+    this.proximaPiscada -= dt;
+    if (this.proximaPiscada < 0) {
+      this.piscada = 1;
+      this.proximaPiscada = 1.8 + ((t * 7919) % 1) * 3.4;
+    }
+    this.piscada = Math.max(0, this.piscada - dt * 7);
+    this.b("olhos").scale.y = calmo ? 1 : 1 - 0.92 * Math.sin(Math.min(1, this.piscada) * Math.PI);
+    const fala = calmo ? 0 : Math.max(0, Math.sin(t * 15) * 0.6 + Math.sin(t * 9.3) * 0.5) * this.voz;
+    this.b("boca").scale.set(1 - fala * 0.25, 1 + fala * 3.2, 1);
+  }
+
+  private perna(lado: Lado, ciclo: number, anda: number, senta: number): void {
+    const s = lado === "E" ? 1 : -1;
+    const quadril = this.b("quadril");
+    const em = this.repouso.get("quadril") as THREE.Vector3;
+    // Pé no chão volta reto; pé no ar faz o arco.
+    const f = (((ciclo / (Math.PI * 2) + (lado === "E" ? 0 : 0.5)) % 1) + 1) % 1;
+    const apoio = f < 0.56;
+    const u = apoio ? f / 0.56 : (f - 0.56) / 0.44;
+    const z = apoio ? THREE.MathUtils.lerp(0.15, -0.17, u) : THREE.MathUtils.lerp(-0.17, 0.15, suave(u));
+    const y = apoio ? 0 : Math.sin(u * Math.PI) * 0.085;
+    const pisa = apoio ? THREE.MathUtils.lerp(-0.28, 0.1, Math.min(1, u * 3)) + Math.max(0, u - 0.7) * 1.5 : THREE.MathUtils.lerp(0.55, -0.28, u);
+    const emPe = V(s * (0.088 - 0.022 * anda), 0.085 + y * anda, -0.004 + z * anda * this.amplitude);
+    const naCadeira = V(s * 0.1, 0.17, 0.22);
+    const alvo = emPe.lerp(naCadeira, senta).sub(V(quadril.position.x, quadril.position.y, quadril.position.z));
+    alvo.applyQuaternion(quadril.quaternion.clone().invert());
+    this.alcancar(`coxa${lado}`, `canela${lado}`, `pe${lado}`, em, alvo, V(s * 0.12, 0.35 * senta, 1));
+    // O pé fica paralelo ao chão, não à canela.
+    const q = quadril.quaternion.clone().multiply(this.b(`coxa${lado}`).quaternion).multiply(this.b(`canela${lado}`).quaternion).invert();
+    this.b(`pe${lado}`).quaternion.copy(q).multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(pisa * anda + 0.12 * senta, s * 0.1, 0)));
+  }
+
+  private braco(lado: Lado, t: number, ciclo: number, anda: number, senta: number, k: number, calmo: boolean): void {
+    const s = lado === "E" ? 1 : -1;
+    const w = this.peso;
+    const voz = this.voz;
+    const fase = lado === "E" ? 0 : Math.PI;
+    // Cada pose diz onde a mão quer estar (a partir do chão, com o tronco reto).
+    const solto = V(s * 0.268, 0.425 + 0.006 * Math.sin(t * 1.7), 0.04);
+    const noColo = V(s * 0.13, 0.545, 0.2);
+    const passo = Math.sin(ciclo + fase);
+    const andando = V(s * 0.235, 0.455 + Math.max(0, -passo) * 0.06, 0.03 - passo * 0.15 * this.amplitude);
+    // Teclado: cada mão bate no seu ritmo; de vez em quando a direita vai ao mouse.
+    const bate = Math.max(0, Math.sin(t * (13 + s * 1.7) + s) * Math.sin(t * 2.1 + s * 2)) * 0.016;
+    const noMouse = lado === "D" ? THREE.MathUtils.smoothstep(Math.sin(t * 0.55), 0.72, 0.86) : 0;
+    const mesa = 0.775 / this.escala;
+    const teclas = V(s * (0.085 + 0.02 * Math.sin(t * 2.7 + s)), mesa + bate, 0.31).lerp(
+      V(-0.27 + Math.sin(t * 1.6) * 0.015, mesa - 0.004, 0.32),
+      noMouse,
+    );
+    // Conversa: as mãos desenham no ar, uma de cada vez.
+    const enfase = Math.max(0, Math.sin(t * 2.2 + fase) + 0.25) / 1.25;
+    const gesto = V(s * (0.2 + 0.07 * Math.sin(t * 3.1 + s)), 0.6 + 0.16 * enfase + 0.025 * Math.sin(t * 5.7 + s), 0.2 + 0.05 * Math.sin(t * 2.6));
+    const falando = solto.clone().lerp(gesto, 0.25 + 0.75 * voz);
+    const pensa = lado === "D" ? V(-0.07, 0.86, 0.235) : V(-0.06, 0.6, 0.17);
+    const ouvindo = solto.clone().lerp(pensa, this.fase % 2 > 1 ? 1 : 0);
+    const gole = THREE.MathUtils.smoothstep(Math.sin(t * 0.8), 0.6, 0.9);
+    const cafe = lado === "D" ? V(-0.17, 0.66, 0.21).lerp(V(-0.06, 0.93, 0.25), gole) : solto.clone();
+
+    const alvo = V(0, 0, 0);
+    const soma = (v: THREE.Vector3, p: number) => alvo.addScaledVector(v, p);
+    soma(noColo.lerp(solto, 1 - senta), w.sentado);
+    soma(teclas, w.digitando);
+    soma(andando.lerp(solto, 1 - Math.max(anda, w.andando)), w.andando);
+    soma(falando, w.falando);
+    soma(ouvindo, w.ouvindo);
+    soma(solto, w.parado);
+    soma(cafe, w.cafe);
+    if (this.papel.visible) alvo.copy(V(s * 0.115, 0.575 + Math.abs(Math.cos(ciclo)) * 0.01 * anda, 0.235));
+    if (senta > 0.01 && (this.pose === "falando" || this.pose === "ouvindo")) alvo.y += 0.05 * senta;
+    this.maos[lado].lerp(alvo, calmo ? 1 : Math.min(1, k * 1.6));
+
+    const em = this.repouso.get("tronco") as THREE.Vector3;
+    const quadril = this.b("quadril");
+    const tronco = this.b("tronco");
+    const p = this.maos[lado].clone().sub(quadril.position).applyQuaternion(quadril.quaternion.clone().invert());
+    p.sub(tronco.position).applyQuaternion(tronco.quaternion.clone().invert());
+    this.alcancar(`braco${lado}`, `antebraco${lado}`, `mao${lado}`, em, p, V(s * 0.55, -0.55, -0.75));
+    const mao = this.b(`mao${lado}`);
+    // Sobre o teclado e segurando papel, a palma acompanha a mesa.
+    const plana = this.papel.visible ? 0.5 : Math.min(1, w.digitando + 0.4 * w.sentado * senta);
+    mao.rotation.set(-0.35 * plana + 0.25 * Math.sin(t * 3.7 + s) * voz, 0, s * 0.25 * voz * enfase);
+  }
+
 }

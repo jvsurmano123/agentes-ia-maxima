@@ -55,6 +55,14 @@ export type TipoMovel =
   | "balcao-recepcao"
   | "totem"
   | "planta"
+  | "estante"
+  | "quadro-pe"
+  | "carrinho"
+  | "caixas"
+  | "impressora"
+  | "maquina"
+  | "sofa"
+  | "mesa-centro"
   | "quadro"
   | "telao"
   | "parede"
@@ -88,6 +96,8 @@ export interface Planta {
 
 const PASSO_MESA = 1.55;
 const FUNDO_MESA = 0.78;
+/** Do centro da mesa até quem senta: as mãos alcançam o teclado. */
+const SENTA_A = 0.62;
 const PROF_SALA = 5.2;
 const CORREDOR = 1.5;
 const BORDA = 0.9;
@@ -288,8 +298,15 @@ function mobiliar(sala: Sala, bloco: Bloco, agentes: readonly EffectiveAgent[], 
       por("mesa-diretor", esquerda + 1.95, z, FUNDO_MESA, 1.9, {
         agenteId: bloco.diretor.id,
       });
-      sentar(bloco.diretor, "diretor", esquerda + 1.18, z, Math.PI / 2);
+      sentar(bloco.diretor, "diretor", esquerda + 1.95 - SENTA_A, z, Math.PI / 2);
       inicio = esquerda + 3.55;
+      por("estante", esquerda + 1.2, z - 2.36, 1.5, 0.34);
+      por("quadro-pe", esquerda + 2.75, z - 2.28, 1.4, 0.5);
+      // Um detalhe diferente na frente de cada setor: o escritório não parece carimbado.
+      const canto = lugares.length % 3;
+      if (canto === 0) por("carrinho", esquerda + 1.9, z + 2.1, 0.95, 0.62, { rot: Math.PI / 2 });
+      else if (canto === 1) por("impressora", esquerda + 1.9, z + 2.1, 0.62, 0.52);
+      else por("caixas", esquerda + 1.9, z + 2.1, 1, 0.45);
     }
     (bloco.equipe ?? []).forEach((agente, i) => {
       const px = inicio + PASSO_MESA * (Math.floor(i / 2) + 0.5);
@@ -298,7 +315,7 @@ function mobiliar(sala: Sala, bloco: Bloco, agentes: readonly EffectiveAgent[], 
         rot: tras ? 0 : Math.PI,
         agenteId: agente.id,
       });
-      sentar(agente, "especialista", px, z + (tras ? -1 : 1) * (FUNDO_MESA + 0.34), tras ? 0 : Math.PI);
+      sentar(agente, "especialista", px, z + (tras ? -1 : 1) * (FUNDO_MESA / 2 + SENTA_A), tras ? 0 : Math.PI);
     });
     por("planta", direita - 0.4, z - sala.d / 2 + 0.45, 0.5, 0.5);
     if (sala.w > 8) por("planta", esquerda + 0.45, z + sala.d / 2 - 0.5, 0.5, 0.5);
@@ -313,27 +330,30 @@ function mobiliar(sala: Sala, bloco: Bloco, agentes: readonly EffectiveAgent[], 
       const arquiteto = estrutural(ID_ARQUITETO);
       por("telao", x, z - 2.2, 3.4, 0.25);
       por("mesa-max", x, z + 0.35, 2.6, 0.95, max ? { agenteId: max.id } : {});
-      if (max) sentar(max, "max", x, z - 0.5, 0);
+      if (max) sentar(max, "max", x, z + 0.35 - SENTA_A, 0);
       if (auditor) {
         por("mesa-diretor", esquerda + 1.35, z + 0.9, 1.9, FUNDO_MESA, {
           agenteId: auditor.id,
         });
-        sentar(auditor, "auditor", esquerda + 1.35, z + 0.14, 0);
+        sentar(auditor, "auditor", esquerda + 1.35, z + 0.9 - SENTA_A, 0);
       }
       if (arquiteto) {
         por("mesa-diretor", direita - 1.35, z + 0.9, 1.9, FUNDO_MESA, {
           agenteId: arquiteto.id,
         });
-        sentar(arquiteto, "arquiteto", direita - 1.35, z + 0.14, 0);
+        sentar(arquiteto, "arquiteto", direita - 1.35, z + 0.9 - SENTA_A, 0);
       }
       por("planta", esquerda + 0.5, z - 2.1, 0.5, 0.5);
       por("planta", direita - 0.5, z - 2.1, 0.5, 0.5);
+      por("estante", x - 2.65, z - 2.3, 1.5, 0.34);
+      por("estante", x + 2.65, z - 2.3, 1.5, 0.34);
       break;
     }
     case "servidores":
       for (let i = 0; i < 6; i += 1) por("rack", esquerda + 0.95 + i * 1.02, z - 1.75, 0.92, 0.95);
       por("vidro", x, z + 2.5, sala.w, 0.06, { atravessavel: true });
       por("console", direita - 0.7, z + 1.1, 0.7, 1.3);
+      por("carrinho", esquerda + 0.75, z + 1.3, 0.62, 0.95);
       break;
     case "calculo":
       por("quadro", x, z - 2.5, 3.4, 0.1, { atravessavel: true });
@@ -350,18 +370,21 @@ function mobiliar(sala: Sala, bloco: Bloco, agentes: readonly EffectiveAgent[], 
     case "cafe":
       por("balcao-cafe", x - 0.9, z - 2.1, 5, 0.75);
       por("bebedouro", x + 2.1, z - 2.15, 0.5, 0.5);
-      por("arcade", x + 2.95, z - 1.95, 0.75, 0.85);
-      por("arcade", x + 3.75, z - 1.95, 0.75, 0.85);
+      por("maquina", x + 2.87, z - 2, 0.95, 0.8);
+      por("arcade", x + 3.77, z - 2, 0.75, 0.8);
       por("mesa-cafe", x - 2.4, z + 0.7, 1.1, 1.1);
       por("mesa-cafe", x + 0.1, z + 0.7, 1.1, 1.1);
       por("puff", x + 2.3, z + 1.2, 0.95, 0.95);
       por("puff", x + 3.5, z + 0.6, 0.95, 0.95);
+      por("mesa-centro", x + 3.05, z + 2.06, 0.7, 0.7);
       por("planta", x + 3.8, z + 2, 0.5, 0.5);
       break;
     case "recepcao":
       por("telao", x, z - 2.2, 3.2, 0.25);
       por("balcao-recepcao", x, z - 0.2, 3.6, 1);
       por("totem", x + 2.6, z + 1.2, 0.8, 0.45);
+      por("sofa", esquerda + 0.75, z + 1.1, 0.85, 2.1, { rot: Math.PI / 2 });
+      por("mesa-centro", esquerda + 1.85, z + 1.2, 0.7, 0.7);
       por("planta", esquerda + 0.5, z - 1.9, 0.6, 0.6);
       por("planta", direita - 0.5, z - 1.9, 0.6, 0.6);
       break;
