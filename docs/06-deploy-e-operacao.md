@@ -19,7 +19,22 @@ Vercel, time `jvsurmanos-projects`:
 
 - Os dois projetos instalam o workspace pnpm inteiro a partir da raiz do monorepo e fazem o build na Vercel.
 - A função da API leva a pasta `sops/**` junto (`apps/mastra-server/vercel.json`): os POPs são lidos do disco em produção.
-- Variáveis de ambiente ficam nos projetos da Vercel (modelo em `.env.example`), nunca no repositório.
+- Variáveis de ambiente ficam nos projetos da Vercel (modelo em `.env.example`), nunca no repositório. O escopo de cada uma está em [Variáveis por ambiente](#variáveis-por-ambiente).
+
+## Variáveis por ambiente
+
+O `Preview` não recebe credencial que alcance dados ou ações de produção. Por isso a API **não sobe** em preview: sem essas variáveis, ela recusa iniciar.
+
+| Variável | Projeto | `Production` | `Preview` |
+|---|---|---|---|
+| `SUPABASE_SERVICE_ROLE_KEY`, `CREDENTIALS_ENCRYPTION_KEY` | API | sim | não existe |
+| `MASTRA_ADMIN_API_TOKEN` | API e Admin | sim | não existe |
+| `DATABASE_URL`, `EVOLUTION_API_KEY`, `WHATSAPP_WEBHOOK_SECRET` | API | entrada própria | entrada separada, com texto inválido |
+
+- Ao criar uma credencial, marque só `Production`. Não marque os dois ambientes na mesma entrada.
+- Para ter um preview que funcione, crie banco, chaves e token só dele. Nunca copie os de produção.
+- Confira pelo painel da Vercel (Settings → Environment Variables), que mostra o escopo sem mostrar o valor.
+- **Voltar atrás:** nas que não existem no `Preview`, devolva o ambiente ao escopo da entrada, sem digitar o valor. Nas de entrada separada, cadastre um valor próprio do preview. Só vale em deploy novo.
 
 ## Chaves e modelos de IA (Central de IA)
 
@@ -135,7 +150,7 @@ O Boss dispara e informa o SHA completo da `main`. A Infra cria um deploy por pr
 - Envie sempre o `projectSettings` completo. Sem o `installCommand`, o build falha.
 - Na API, `api/index.js` é versionado e só reexporta `dist/vercel-entry.mjs`, que o build gera. Toda chave de `functions` em `vercel.json` precisa ser um arquivo versionado, porque a Vercel a confere antes de compilar (`vercel-config.test.ts` cobra isso no CI).
 - Publique **uma vez por projeto** a cada rodada: o rollback do plano atual só alcança o deploy de produção imediatamente anterior.
-- Não use preview para testar a API: o ambiente tem banco e credenciais próprios, e parte das credenciais é a mesma da produção.
+- Não use preview para testar a API: ela não sobe nesse ambiente ([Variáveis por ambiente](#variáveis-por-ambiente)).
 
 ## Conferir
 
