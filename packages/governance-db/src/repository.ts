@@ -509,6 +509,8 @@ export interface GovernanceStore {
   ): Promise<boolean>;
   /** Reservas vencidas (processo caiu) viram `interrompida`, com `rotina.interrompida`. Devolve quantas. */
   interromperExecucoesVencidas(organizationId: string, agora: Date): Promise<number>;
+  /** Escreve e apaga uma linha na mesma transação: uso mínimo para o plano gratuito do Supabase não pausar o banco. Nada fica gravado. */
+  pingBanco(organizationId: string): Promise<void>;
   /** Marca ocorrências que não vão mais sair e grava um único `rotina.perdida`. `false` = já tratadas. */
   registrarOcorrenciasPerdidas(organizationId: string, agendamentoId: string, perdidas: OcorrenciasPerdidas): Promise<boolean>;
 
@@ -4554,6 +4556,10 @@ export class InMemoryGovernanceStore implements GovernanceStore {
     return this.interromperVencidas(organizationId, agora);
   }
 
+  async pingBanco(organizationId: string): Promise<void> {
+    this.ler(organizationId);
+  }
+
   async registrarOcorrenciasPerdidas(organizationId: string, agendamentoId: string, perdidas: OcorrenciasPerdidas): Promise<boolean> {
     assertUuid(agendamentoId, "agendamentoId");
     const rotina = this.escrever(organizationId).agendamentos.get(agendamentoId);
@@ -7962,6 +7968,17 @@ export class PostgresGovernanceStore implements GovernanceStore {
     return this.withTenant(organizationId, async (tx) => {
       await this.travarRotinas(tx, organizationId);
       return this.interromperVencidas(tx, organizationId, agora);
+    });
+  }
+
+  async pingBanco(organizationId: string): Promise<void> {
+    // `whatsapp_inbound_dedup` já aceita INSERT e DELETE de `maxima_app`; a chave aleatória não colide com mensagem real.
+    const messageId = `ping-${randomUUID()}`;
+    await this.withTenant(organizationId, async (tx) => {
+      await tx.insert(whatsappInboundDedup).values({ organizationId, sessionName: "ping-banco", messageId });
+      await tx
+        .delete(whatsappInboundDedup)
+        .where(and(eq(whatsappInboundDedup.organizationId, organizationId), eq(whatsappInboundDedup.messageId, messageId)));
     });
   }
 

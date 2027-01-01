@@ -580,6 +580,27 @@ describe.skipIf(!PG_URL)("Postgres real", () => {
   });
   contrato("PostgresGovernanceStore", () => new PostgresGovernanceStore({ pool, vaultKey: KEY_HEX, now }));
 
+  it("ping do banco: escreve de verdade e não deixa linha", async () => {
+    const store = new PostgresGovernanceStore({ pool, vaultKey: KEY_HEX, now });
+    const org = await store.createOrganizacao({ slug: `ping-${randomBytes(4).toString("hex")}`, nome: "Ping", tipo: "cliente" });
+    await pool.query("create table if not exists public.ping_teste (op text, org uuid)");
+    await pool.query(`create or replace function public.ping_teste_fn() returns trigger language plpgsql security definer as $$
+      begin insert into public.ping_teste values (tg_op, coalesce(new.organization_id, old.organization_id)); return null; end $$`);
+    await pool.query(`create or replace trigger ping_teste_tg after insert or delete on public.whatsapp_inbound_dedup
+      for each row execute function public.ping_teste_fn()`);
+    try {
+      await store.pingBanco(org.id);
+      const { rows } = await pool.query("select op from public.ping_teste where org = $1", [org.id]);
+      expect(rows.map((r) => r.op)).toEqual(["INSERT", "DELETE"]);
+      const resto = await pool.query("select 1 from public.whatsapp_inbound_dedup where organization_id = $1", [org.id]);
+      expect(resto.rowCount).toBe(0);
+    } finally {
+      await pool.query("drop trigger ping_teste_tg on public.whatsapp_inbound_dedup");
+      await pool.query("drop function public.ping_teste_fn()");
+      await pool.query("drop table public.ping_teste");
+    }
+  });
+
   it("0013 é aditiva: rotina liberada antes dela fica sem versão e volta a bloqueada no primeiro disparo", async () => {
     relogio = LIBERADA;
     const store = new PostgresGovernanceStore({ pool, vaultKey: KEY_HEX, now });
