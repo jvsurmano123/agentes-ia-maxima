@@ -54,12 +54,18 @@ export function criarTickHandler(deps: TickDeps): (request: Request) => Promise<
         erros += 1;
         log(`[agendador] ${JSON.stringify({ ...onde, erro: erroSeguro(error) })}`);
       };
+      // Mexe no banco em todo ciclo, com ou sem rotina: sem uso, o plano gratuito do Supabase pausa o projeto.
+      const pingar = async (store: GovernanceStore, organizationId: string | undefined) => {
+        if (organizationId) await store.pingBanco(organizationId).catch((e: unknown) => onError(e, { organizationId }));
+      };
       if (config.rotinasModo === "desligado") {
         // Nada sai, mas "Executar agora" continua valendo: a execução que caiu no meio precisa aparecer.
         // Desligado responde 200 mesmo sem banco: não há mensagem esperando por ele.
         try {
           const store = deps.store(config);
-          for (const { id } of await store.listAllOrganizacoes()) {
+          const organizacoes = await store.listAllOrganizacoes();
+          await pingar(store, organizacoes[0]?.id);
+          for (const { id } of organizacoes) {
             await store.interromperExecucoesVencidas(id, now()).catch((e: unknown) => onError(e, { organizationId: id }));
           }
         } catch (error) {
@@ -70,6 +76,7 @@ export function criarTickHandler(deps: TickDeps): (request: Request) => Promise<
       }
       const store = deps.store(config);
       const organizacoes = await store.listAllOrganizacoes();
+      await pingar(store, organizacoes[0]?.id);
       const devidas = await levantarDevidas(
         // Sem porteiro aqui: basta saber se há algo a fazer. Quem decide o modo de cada envio é o runtime.
         { store, onError, modoEnvio: (a) => modoEfetivo({ geral: config.rotinasModo, rotina: a.modoEnvio, porteiroAplicando: false }) },

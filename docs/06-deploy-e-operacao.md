@@ -158,10 +158,12 @@ O agendamento está em `apps/mastra-server/vercel.json` e **nasce ativo no prime
 
 | Variável (projeto da API) | Para que serve | Sem ela |
 | :--- | :--- | :--- |
-| `CRON_SECRET` | segredo aleatório de 32 caracteres ou mais, só do agendador (`openssl rand -hex 32`) | o tick responde 503 e nada dispara |
+| `CRON_SECRET` | segredo aleatório de 32 caracteres ou mais, só do agendador (`openssl rand -hex 32`) | o tick responde 503, nada dispara e **o banco fica sem o ping** (abaixo) |
 | `MAXIMA_ROTINAS_MODO` | `desligado`, `simulacao` ou `real` | vale `desligado` |
 
 Mudar variável na Vercel só vale depois de um novo deploy.
+
+**Ping do banco:** em todo ciclo autenticado, em qualquer modo (inclusive `desligado`), o tick escreve e apaga uma linha no banco. O plano gratuito do Supabase pausa o projeto com pouca atividade em 7 dias; o ping evita isso sem deixar dado gravado e sem enviar mensagem. Depende do `CRON_SECRET`. A garantia total contra a pausa é o plano pago ([regra do Supabase](https://supabase.com/docs/guides/platform/free-project-pausing)). Ping que falha entra em `falhas` no log.
 
 **Ligar a simulação:** migrations aplicadas, `CRON_SECRET` criado, `MAXIMA_ROTINAS_MODO=simulacao` e deploy. No Admin, veja a prévia de cada rotina e libere para simulação. Nada sai.
 
