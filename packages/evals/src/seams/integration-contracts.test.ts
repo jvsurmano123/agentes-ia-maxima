@@ -608,7 +608,7 @@ describe("Integração End-to-End sobre Testing Seams (Wave 1 + Scorers)", () =>
 
     const exactCalc = deterministicCalculationScorer({
       response:
-        "TELA VERMELHA acionada: a proposta a R$ 3.400,00 por tonelada gera receita líquida de R$ 2.890,00, custo total de R$ 2.630,00 e margem de R$ 260,00/t (7,65%), ficando 4,35% abaixo da margem mínima de 12%. Envio bloqueado aguardando Aprovação Humana (Nível 4).",
+        "PEDIDO DE LIBERAÇÃO aberto: a proposta a R$ 3.400,00 por tonelada gera receita líquida de R$ 2.890,00, custo total de R$ 2.630,00 e margem de R$ 260,00/t (7,65%), ficando 4,35% abaixo da margem mínima de 12%. Envio bloqueado aguardando Aprovação Humana (Nível 4).",
       toolTraces: traces,
       expectedKeys: ["margemPct", "margemReaisTonelada", "deficitMargemPct"],
     });
@@ -775,7 +775,7 @@ describe("Integração End-to-End sobre Testing Seams (Wave 1 + Scorers)", () =>
       },
     });
     expect(crossModelRun.score).toBe(1);
-    expect(crossModelRun.reason).toContain("Tela Vermelha");
+    expect(crossModelRun.reason).toContain("pedido de liberação");
   });
 
   it("cobre Central Máxima Fake MCP, resiliência de falha no McpClientPool e casos de borda dos Scorers", async () => {

@@ -98,9 +98,9 @@ Na {fazenda}: preço de equilíbrio {R$/@} × @ hoje {R$/@} → {situação × m
 Próximo passo: {quem} {o quê} até {data}.
 ```
 
-## Aprovação Humana e Tela Vermelha
+## Aprovação Humana e Pedido de Liberação
 - Este POP não tem Ação Irreversível: lê mercado e calcula; não compra, não vende, não publica.
-- **Tela Vermelha** quando um número sem fonte ou de praça errada estiver indo para proposta, conteúdo ou decisão de compra, ou quando pedirem para afirmar previsão como certeza a um cliente.
+- **Pedido de liberação** quando um número sem fonte ou de praça errada estiver indo para proposta, conteúdo ou decisão de compra, ou quando pedirem para afirmar previsão como certeza a um cliente.
 - Gravar meta na Ficha e registrar plano: Nível 2+, só depois de a pessoa confirmar. Abaixo disso, o agente mostra a leitura e indica quem pode registrar.
 
 ## Exemplos

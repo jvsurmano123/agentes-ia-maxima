@@ -1,15 +1,22 @@
 /**
  * Plano de Ação (ACT do PDCA): quem, o quê, quando e prioridade — com evidências e cobranças.
  *
- * Persistência por eventos no audit log (append-only, ADR-0008: sem tabela de negócio).
+ * O retrato fica em eventos no audit log (append-only); prova, pedido, cobrança e código ficam em `store.acoes`.
  * Cada evento `plano_acao.evento` carrega o delta (`tipo`, `acaoId`, `detalhe`) E o
- * retrato completo do plano após o evento (`plano`, `versao`). A leitura pega o retrato de
- * maior versão por plano — robusta ao limite de leitura do audit log (1000 eventos).
+ * retrato completo do plano após o evento (`plano`, `versao`). Quem lê o último retrato e
+ * grava o próximo, com a Organização travada, é `store.acoes`.
  */
 import { randomUUID } from "node:crypto";
-import type { GovernanceStore } from "@maxima/governance-db";
 import {
-  PlanoAcaoSchema,
+  EVENTO_PLANO_ACAO,
+  MAX_COBRANCAS_NO_RETRATO,
+  acaoAberta,
+  type EdicaoAcoes,
+  type GovernanceStore,
+  type RetratoPlano,
+} from "@maxima/governance-db";
+import {
+  hojeNoFuso,
   situacaoAcao,
   type AcaoPlano,
   type NovoPlanoAcao,
@@ -17,16 +24,14 @@ import {
   type ResponsavelAcao,
   type StatusAcao,
 } from "@maxima/shared-types";
-import { serializarPorOrganizacao } from "./fila.js";
 
-export const PLANO_ACAO_EVENT_TYPE = "plano_acao.evento";
-const LIMITE_LEITURA = 1000;
+export { hojeNoFuso };
+export const PLANO_ACAO_EVENT_TYPE = EVENTO_PLANO_ACAO;
 const MAX_EVIDENCIAS = 20;
-const MAX_COBRANCAS = 10;
 
 export type TipoEventoPlano = "plano_criado" | "acao_atualizada" | "cobranca_registrada" | "cobranca_nao_confirmada";
 
-export type PlanoAcaoVersionado = PlanoAcao & { versao: number };
+export type PlanoAcaoVersionado = RetratoPlano;
 
 export interface AutorEvento {
   correlationId: string;
@@ -47,15 +52,6 @@ export class PlanoAcaoError extends Error {
   }
 }
 
-/** Data local (AAAA-MM-DD) no fuso da Organização. */
-export function hojeNoFuso(agora: Date, timeZone = "America/Sao_Paulo"): string {
-  try {
-    return new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(agora);
-  } catch {
-    return agora.toISOString().slice(0, 10);
-  }
-}
-
 /** Fuso da Organização (`parametrosMetodologia.fusoHorario`) ou Brasília. */
 export function fusoDaOrganizacao(parametros: Record<string, unknown> | undefined): string {
   const tz = parametros?.fusoHorario;
@@ -73,64 +69,33 @@ export function fusoDaOrganizacao(parametros: Record<string, unknown> | undefine
 // ---------------------------------------------------------------------------
 // Leitura
 // ---------------------------------------------------------------------------
-export async function listarPlanos(store: GovernanceStore, organizationId: string): Promise<PlanoAcaoVersionado[]> {
-  const logs = await store.listAuditLogs(organizationId, { eventType: PLANO_ACAO_EVENT_TYPE, limit: LIMITE_LEITURA });
-  const porPlano = new Map<string, PlanoAcaoVersionado>();
-  for (const log of logs) {
-    const versao = typeof log.payload.versao === "number" ? log.payload.versao : null;
-    const parsed = PlanoAcaoSchema.safeParse(log.payload.plano);
-    if (versao === null || !parsed.success) continue;
-    // Defesa em profundidade: nunca aceitar retrato de outra Organização.
-    if (parsed.data.organizationId !== organizationId) continue;
-    const atual = porPlano.get(parsed.data.id);
-    if (!atual || versao > atual.versao) porPlano.set(parsed.data.id, { ...parsed.data, versao });
-  }
-  return [...porPlano.values()].sort((a, b) => b.criadoEm.localeCompare(a.criadoEm));
+export function listarPlanos(store: GovernanceStore, organizationId: string): Promise<PlanoAcaoVersionado[]> {
+  return store.acoes.listarRetratos(organizationId);
+}
+
+function planoNaoEncontrado(planoId: string): PlanoAcaoError {
+  return new PlanoAcaoError("PLANO_NAO_ENCONTRADO", `Plano ${planoId} não encontrado nesta Organização.`);
 }
 
 export async function obterPlano(store: GovernanceStore, organizationId: string, planoId: string): Promise<PlanoAcaoVersionado> {
-  const plano = (await listarPlanos(store, organizationId)).find((p) => p.id === planoId);
-  if (!plano) throw new PlanoAcaoError("PLANO_NAO_ENCONTRADO", `Plano ${planoId} não encontrado nesta Organização.`);
+  const [plano] = await store.acoes.listarRetratos(organizationId, { planoId });
+  if (!plano) throw planoNaoEncontrado(planoId);
   return plano;
 }
 
 // ---------------------------------------------------------------------------
 // Escrita
 // ---------------------------------------------------------------------------
-async function gravarEvento(
-  store: GovernanceStore,
-  organizationId: string,
-  autor: AutorEvento,
-  tipo: TipoEventoPlano,
-  plano: PlanoAcaoVersionado,
-  extra: { acaoId?: string; detalhe?: Record<string, unknown> } = {},
-): Promise<void> {
-  const { versao, ...retrato } = plano;
-  await store.appendAuditLog(organizationId, {
-    correlationId: autor.correlationId,
-    userId: autor.userId,
-    agentId: autor.agentId,
-    eventType: PLANO_ACAO_EVENT_TYPE,
-    payload: {
-      tipo,
-      planoId: plano.id,
-      versao,
-      ...(extra.acaoId ? { acaoId: extra.acaoId } : {}),
-      ...(extra.detalhe ? { detalhe: extra.detalhe } : {}),
-      por: autor.nome,
-      plano: retrato,
-    },
-  });
-}
-
 export async function criarPlano(
   store: GovernanceStore,
   organizationId: string,
   novo: NovoPlanoAcao,
   autor: AutorEvento,
   agora: Date = new Date(),
+  /** Quem criou disse de quem é cada ação: o homônimo que existir ou surgir depois não tira o dono. */
+  { confirmarDonos = false }: { confirmarDonos?: boolean } = {},
 ): Promise<PlanoAcaoVersionado> {
-  const plano: PlanoAcaoVersionado = {
+  const plano: PlanoAcao = {
     id: randomUUID(),
     organizationId,
     titulo: novo.titulo,
@@ -140,11 +105,15 @@ export async function criarPlano(
     criadoPor: autor.nome,
     agentId: autor.agentId,
     criadoEm: agora.toISOString(),
-    acoes: novo.acoes.map((a, i) => ({ ...a, id: `A${i + 1}`, status: "aberta", evidencias: [], cobrancas: [] })),
-    versao: 1,
+    acoes: novo.acoes.map((a, i) => ({ ...a, id: `A${i + 1}`, status: "aberta" as const, evidencias: [], cobrancas: [] })),
   };
-  await serializarPorOrganizacao(organizationId, () => gravarEvento(store, organizationId, autor, "plano_criado", plano));
-  return plano;
+  return store.acoes.mutar(organizationId, { autor, agora, planoIds: [plano.id] }, (e) => {
+    const gravado = e.gravarPlano(plano, { tipo: "plano_criado" });
+    for (const { id: acaoId, quem } of confirmarDonos ? gravado.acoes : []) {
+      if (quem.usuarioId && autor.userId) e.confirmarDono({ planoId: plano.id, acaoId }, quem.usuarioId, autor.userId);
+    }
+    return gravado;
+  });
 }
 
 export interface AtualizacaoAcao {
@@ -153,18 +122,18 @@ export interface AtualizacaoAcao {
   quando?: string;
   /** Novo responsável (férias, saída, mudança de função) — já completado pelo organograma/cadastro. */
   quem?: ResponsavelAcao;
-  /** Evidência entregue (foto, áudio, GPS, documento — descreva o que comprova). */
+  /** Uma linha sobre a prova já conferida em `store.acoes`. Nunca escrita pelo modelo. */
   evidencia?: string;
   observacao?: string;
 }
 
 function mesmaPessoa(a: ResponsavelAcao, b: ResponsavelAcao): boolean {
-  if (a.usuarioId && b.usuarioId) return a.usuarioId === b.usuarioId;
+  if (a.usuarioId || b.usuarioId) return a.usuarioId === b.usuarioId;
   return a.nome.trim().toLowerCase() === b.nome.trim().toLowerCase();
 }
 
 function aplicarAtualizacao(acao: AcaoPlano, patch: AtualizacaoAcao, agoraIso: string): AcaoPlano {
-  const encerrada = acao.status === "concluida" || acao.status === "cancelada";
+  const encerrada = !acaoAberta(acao);
   const reabrindo = patch.status === "aberta" || patch.status === "em_andamento";
   if (encerrada && !reabrindo && (patch.status || patch.quando || patch.quem)) {
     throw new PlanoAcaoError("TRANSICAO_INVALIDA", `A ação ${acao.id} já está ${acao.status}; reabra-a antes de alterar prazo, responsável ou status.`);
@@ -187,27 +156,25 @@ function aplicarAtualizacao(acao: AcaoPlano, patch: AtualizacaoAcao, agoraIso: s
   return next;
 }
 
-async function mutarAcao(
-  store: GovernanceStore,
-  organizationId: string,
+/** Altera a ação dentro de uma edição em curso, junto com prova e pedido. */
+export function atualizarAcaoNaEdicao(
+  edicao: EdicaoAcoes,
   planoId: string,
   acaoId: string,
-  autor: AutorEvento,
-  tipo: TipoEventoPlano,
-  mutacao: (acao: AcaoPlano) => AcaoPlano,
-  detalhe: Record<string, unknown>,
-): Promise<{ plano: PlanoAcaoVersionado; acao: AcaoPlano }> {
-  return serializarPorOrganizacao(organizationId, async () => {
-    const plano = await obterPlano(store, organizationId, planoId);
-    const idx = plano.acoes.findIndex((a) => a.id.toUpperCase() === acaoId.toUpperCase());
-    if (idx < 0) throw new PlanoAcaoError("ACAO_NAO_ENCONTRADA", `Ação ${acaoId} não existe no plano "${plano.titulo}".`);
-    const acao = mutacao(plano.acoes[idx]!);
-    const acoes = [...plano.acoes];
-    acoes[idx] = acao;
-    const proximo: PlanoAcaoVersionado = { ...plano, acoes, versao: plano.versao + 1 };
-    await gravarEvento(store, organizationId, autor, tipo, proximo, { acaoId: acao.id, detalhe });
-    return { plano: proximo, acao };
-  });
+  patch: AtualizacaoAcao,
+): { plano: PlanoAcaoVersionado; acao: AcaoPlano } {
+  const plano = edicao.plano(planoId);
+  if (!plano) throw planoNaoEncontrado(planoId);
+  const atual = plano.acoes.find((a) => a.id.toUpperCase() === acaoId.toUpperCase());
+  if (!atual) throw new PlanoAcaoError("ACAO_NAO_ENCONTRADA", `Ação ${acaoId} não existe no plano "${plano.titulo}".`);
+  const acao = aplicarAtualizacao(atual, patch, edicao.agora.toISOString());
+  const { quem, ...resto } = patch;
+  const detalhe = {
+    ...Object.fromEntries(Object.entries(resto).filter(([, v]) => v !== undefined)),
+    ...(quem ? { quem: quem.nome } : {}),
+  };
+  const acoes = plano.acoes.map((a) => (a === atual ? acao : a));
+  return { plano: edicao.gravarPlano({ ...plano, acoes }, { tipo: "acao_atualizada", acaoId: acao.id, detalhe }), acao };
 }
 
 export function atualizarAcao(
@@ -219,12 +186,7 @@ export function atualizarAcao(
   autor: AutorEvento,
   agora: Date = new Date(),
 ) {
-  const { quem, ...resto } = patch;
-  const detalhe = {
-    ...Object.fromEntries(Object.entries(resto).filter(([, v]) => v !== undefined)),
-    ...(quem ? { quem: quem.nome } : {}),
-  };
-  return mutarAcao(store, organizationId, planoId, acaoId, autor, "acao_atualizada", (a) => aplicarAtualizacao(a, patch, agora.toISOString()), detalhe);
+  return store.acoes.mutar(organizationId, { autor, agora, planoIds: [planoId] }, (e) => atualizarAcaoNaEdicao(e, planoId, acaoId, patch));
 }
 
 export type ResultadoCobranca = "enviada" | "falhou" | "incerta";
@@ -242,11 +204,11 @@ export async function registrarCobrancas(
   agora: Date = new Date(),
 ): Promise<void> {
   const em = agora.toISOString();
-  await serializarPorOrganizacao(organizationId, async () => {
-    const planos = new Map((await listarPlanos(store, organizationId)).map((p) => [p.id, p]));
-    for (const planoId of new Set(itens.map((i) => i.planoId))) {
-      const plano = planos.get(planoId);
-      if (!plano) throw new PlanoAcaoError("PLANO_NAO_ENCONTRADO", `Plano ${planoId} não encontrado nesta Organização.`);
+  const planoIds = [...new Set(itens.map((i) => i.planoId))];
+  await store.acoes.mutar(organizationId, { autor, agora, planoIds }, (e) => {
+    for (const planoId of planoIds) {
+      const plano = e.plano(planoId);
+      if (!plano) throw planoNaoEncontrado(planoId);
       const doPlano = new Map(itens.filter((i) => i.planoId === planoId).map((i) => [i.acaoId, i.escalada]));
       const acoes = plano.acoes.map((a) => {
         const escalada = doPlano.get(a.id);
@@ -254,11 +216,11 @@ export async function registrarCobrancas(
         const cobranca = { em, para, escalada, ...(resultado === "enviada" ? {} : { resultado }) };
         // Da mesma pessoa, só a última falha importa: as antigas tomariam o lugar das cobranças de verdade.
         const anteriores = a.cobrancas.filter((c) => c.para !== para || (c.em !== em && c.resultado !== "falhou"));
-        return { ...a, cobrancas: [...anteriores, cobranca].slice(-MAX_COBRANCAS) };
+        return { ...a, cobrancas: [...anteriores, cobranca].slice(-MAX_COBRANCAS_NO_RETRATO) };
       });
-      const tipo = resultado === "enviada" ? "cobranca_registrada" : "cobranca_nao_confirmada";
+      const tipo: TipoEventoPlano = resultado === "enviada" ? "cobranca_registrada" : "cobranca_nao_confirmada";
       const detalhe = { para, resultado, acoes: [...doPlano].map(([acaoId, escalada]) => ({ acaoId, escalada })) };
-      await gravarEvento(store, organizationId, autor, tipo, { ...plano, acoes, versao: plano.versao + 1 }, { detalhe });
+      e.gravarPlano({ ...plano, acoes }, { tipo, detalhe });
     }
   });
 }

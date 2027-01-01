@@ -7,11 +7,11 @@ import {
 
 const origem = (tipo: string) => ({ tipo, fonte: "MaxSync, pesagem de 12/12/2026" });
 describe("decidirGeracaoPdf", () => {
-  it.each(["RelatorioExecutivo", "TelaVermelha"] as const)("%s sempre gera PDF", (tipo) => {
+  it.each(["RelatorioExecutivo"] as const)("%s sempre gera PDF", (tipo) => {
     expect(decidirGeracaoPdf(tipo)).toMatchObject({ permitido: true, modo: "sempre", motivo: "SEMPRE_PDF" });
     expect(decidirGeracaoPdf(tipo, { solicitadoExplicitamente: false }).permitido).toBe(true);
   });
-  it.each(["ParecerTecnico", "PlanoAcao"] as const)("%s só gera quando pedido", (tipo) => {
+  it.each(["TelaVermelha", "ParecerTecnico", "PlanoAcao"] as const)("%s só gera quando pedido", (tipo) => {
     for (const opts of [undefined, {}, { solicitadoExplicitamente: false }]) {
       const r = decidirGeracaoPdf(tipo, opts);
       expect(r).toMatchObject({ permitido: false, modo: "quando_pedido", motivo: "NAO_SOLICITADO_EXPLICITAMENTE" });
@@ -34,17 +34,19 @@ describe("decidirGeracaoPdf", () => {
   });
 });
 describe("gerarNomeArquivoPdf", () => {
-  it("gera o nome canônico com data ISO ou Date", () => {
+  it("gera o nome canônico com o dia local", () => {
     expect(gerarNomeArquivoPdf({ tipo: "RelatorioExecutivo", organizacao: "Santa Clara", data: "2026-11-05", versao: 1 }))
       .toBe("Max_RelatorioExecutivo_SantaClara_20261105_v1.pdf");
-    expect(gerarNomeArquivoPdf({ tipo: "TelaVermelha", organizacao: "Fazenda São João", data: new Date(Date.UTC(2026, 11, 12)), versao: 2 }))
-      .toBe("Max_TelaVermelha_FazendaSaoJoao_20261212_v2.pdf");
+    expect(gerarNomeArquivoPdf({ tipo: "DetalhesDoPedido", organizacao: "Fazenda São João", data: "2026-12-12", versao: 2 }))
+      .toBe("Max_DetalhesDoPedido_FazendaSaoJoao_20261212_v2.pdf");
     const nome = gerarNomeArquivoPdf({ tipo: "PlanoAcao", organizacao: " Água  Bonita - Ltda. ", data: "2026-01-31", versao: 12 });
     expect(nome).toBe("Max_PlanoAcao_AguaBonitaLtda_20260131_v12.pdf");
     expect(nome).toMatch(NOME_ARQUIVO_PDF_REGEX);
     expect(nome).toMatch(/^[\x20-\x7E]+$/);
   });
   it.each([
+    { tipo: "TelaVermelha", organizacao: "Santa Clara", data: "2026-12-12", versao: 1 },
+    { tipo: "RelatorioExecutivo", organizacao: "Santa Clara", data: new Date(0), versao: 1 },
     { tipo: "Consulta", organizacao: "Santa Clara", data: "2026-12-12", versao: 1 },
     { tipo: "RelatorioExecutivo", organizacao: "Santa Clara", data: "2026-12-12", versao: 0 },
     { tipo: "RelatorioExecutivo", organizacao: "Santa Clara", data: "2026-12-12", versao: 1.5 },

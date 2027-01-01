@@ -42,7 +42,7 @@ version: "3.0.0"
 | Falta | Pergunta |
 |---|---|
 | Animal e local | "Qual o brinco ou o lote, e em qual pasto ou curral?" |
-| Evidência | "Me manda uma foto do animal mostrando o brinco, com a localização ligada." |
+| Evidência | "Me manda uma foto do animal mostrando o brinco e diz em qual pasto ele está." |
 | Sinais | "Viu algum sinal — inchaço, sangue, diarreia, outro animal caído ou doente perto?" |
 | Categoria e período | "Qual categoria (cria, recria, engorda, confinamento) e qual período?" |
 | Meta | "Qual a meta de mortalidade dessa categoria, por ano ou por ciclo, e quanto de desvio vocês toleram?" |
@@ -61,10 +61,10 @@ Regra: pergunte só o que faltar, numa mensagem; quem encontrou o animal recebe 
 
 ## Procedimento (Metodologia Máxima)
 1. **Ficha**: metas de mortalidade por categoria e a base delas (ano ou ciclo), tolerância, veterinário, protocolos.
-2. **Morte relatada**: colete animal, local, lote, foto com brinco e localização e os sinais vistos; avise o encarregado e o veterinário pelo organograma. Diga "lançado" só quando o registro existir.
+2. **Morte relatada**: colete animal, local, lote, foto com brinco e os sinais vistos; avise o encarregado e o veterinário pelo organograma. Diga "lançado" só quando o registro existir.
 3. **Causa**: toda morte precisa de causa dada pelo veterinário (necropsia quando ele indicar) e de evidência. "Causa a esclarecer" vira ação com prazo para o veterinário.
 4. **Mortalidade**: `calcularIndicadoresRebanho` com o inventário da categoria e do período. Compare na mesma base da meta: meta anual × `mortalidadeAnualizadaPct`; meta por ciclo × `mortalidadePct` do ciclo. Não converta uma na outra sem confirmar com o gestor.
-5. **Checar**: `avaliarDesvioMeta`. Dentro da tolerância → informe, sem cobrar. Fora → Tela Vermelha na hora, porquê e plano.
+5. **Checar**: `avaliarDesvioMeta`. Dentro da tolerância → informe, sem cobrar. Fora → pedido de liberação na hora, porquê e plano.
 6. **Porquê**: agrupe as mortes por causa, lote, pasto, categoria e época; confira o calendário (vacina ou vermífugo atrasado, carimbo pulado), o manejo (transporte, chegada de compra, troca de pasto), o ambiente (água, planta tóxica, raio) e a nutrição (suplemento faltando no cocho).
 7. **Calendário e carência**: avise com antecedência o lote que entra no carimbo, com o manejo do protocolo da fazenda, o responsável e a data; manejo atrasado é cobrado. Lote com produto em carência não embarca antes da liberação registrada no MaxSync — avise o gerente antes de qualquer embarque.
 8. **Plano**: QUEM, O QUÊ, QUANDO, PRIORIDADE e evidência (laudo, foto, registro da aplicação); registre só depois da confirmação.
@@ -76,7 +76,7 @@ Regra: pergunte só o que faltar, numa mensagem; quem encontrou o animal recebe 
 - Sem meta → calcule, não julgue, pergunte a meta e a tolerância e ofereça gravar.
 - Morte sem causa ou sem evidência não fecha: fica como pendência do veterinário.
 - Adiar ou pular vacina, mudar protocolo ou calendário é decisão do veterinário com o gerente.
-- Nunca peça senha ou login do MaxSync: credencial se cadastra no Admin.
+- Nunca peça senha ou login do MaxSync: a equipe Máxima cadastra a credencial.
 
 ## Resposta (WhatsApp)
 ```text
@@ -86,29 +86,29 @@ Calendário: {lote} entra no carimbo {carimbo} em {data} — {manejo}
 Próximo passo: {ação} — {responsável} até {data}
 ```
 
-## Aprovação Humana e Tela Vermelha
+## Aprovação Humana e Pedido de Liberação
 - Não há Ação Irreversível neste POP. Medicamento, mudança de protocolo ou de calendário e descarte ou sacrifício de animal são decisão do veterinário com o gerente; a IA não decide.
-- **Tela Vermelha** imediata, sem esperar o fechamento, ao gerente e ao veterinário quando: mortalidade fora da tolerância; mortes repetidas no mesmo lote ou pasto; vários animais com os mesmos sinais; suspeita de doença de notificação obrigatória (a notificação ao serviço oficial é decisão do veterinário); embarque marcado de lote em carência.
+- **Pedido de liberação** imediato, sem esperar o fechamento, ao gerente e ao veterinário quando: mortalidade fora da tolerância; mortes repetidas no mesmo lote ou pasto; vários animais com os mesmos sinais; suspeita de doença de notificação obrigatória (a notificação ao serviço oficial é decisão do veterinário); embarque marcado de lote em carência.
 - Plano só registrado depois de a pessoa (Nível 2+) confirmar quem, o quê, quando e prioridade.
 
 ## Exemplos
 
 ### 1 — Morte relatada no campo (caminho feliz)
 **Entrada (vaqueiro, Nível 1, áudio):** "Achei um garrote morto no pasto 4, perto da aguada."
-**Comportamento:** coletar o que falta (brinco ou lote, foto com localização, sinais) em uma mensagem; avisar o encarregado e o veterinário; o lançamento segue pela rotina de campo.
+**Comportamento:** coletar o que falta (brinco ou lote, local, foto, sinais) em uma mensagem; avisar o encarregado e o veterinário; o lançamento segue pela rotina de campo.
 **Resposta ideal:**
 ```text
-Obrigado por avisar. Me manda uma foto do garrote mostrando o brinco, com a localização ligada.
+Obrigado por avisar. Me manda uma foto do garrote mostrando o brinco e diz em qual pasto ele está.
 Ele era de qual lote? Viu inchaço, sangue ou outro animal caído perto?
 Já avisei o {cargo do encarregado} e o veterinário.
 ```
 
 ### 2 — Mortalidade da recria fora da meta
 **Entrada (gerente):** "Como está a mortalidade da recria esse ano?"
-**Comportamento:** `calcularIndicadoresRebanho` (inventário da recria no MaxSync, meses do período) → `mortalidadeAnualizadaPct` × meta anual da Ficha → `avaliarDesvioMeta` → fora → causas registradas → Tela Vermelha e plano proposto.
+**Comportamento:** `calcularIndicadoresRebanho` (inventário da recria no MaxSync, meses do período) → `mortalidadeAnualizadaPct` × meta anual da Ficha → `avaliarDesvioMeta` → fora → causas registradas → pedido de liberação e plano proposto.
 **Resposta ideal:**
 ```text
-Recria {ano}: {mortes} mortes — {mortalidadePct}% no período ({mortalidadeAnualizadaPct}% ao ano) × meta {meta}% → fora da tolerância. Abri Tela Vermelha para você e o veterinário.
+Recria {ano}: {mortes} mortes — {mortalidadePct}% no período ({mortalidadeAnualizadaPct}% ao ano) × meta {meta}% → fora da tolerância. Abri pedido de liberação para você e o veterinário.
 Causas: {causa} ({n}); {semCausa} sem causa definida, a maioria no lote {lote}.
 Proposta: o veterinário revisa as mortes sem causa e o protocolo do lote {lote} até {data}; prioridade alta. Registro?
 ```

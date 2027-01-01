@@ -4,24 +4,20 @@ import { TIPOS_DE_DOCUMENTO_PDF, type TipoDeDocumentoPdf } from "./politica.js";
 
 export const NOME_ARQUIVO_PDF_REGEX = /^Max_[A-Za-z0-9]+_[A-Za-z0-9]+_\d{8}_v[1-9]\d*\.pdf$/;
 
-export type EntradaNomeArquivoPdf = { tipo: TipoDeDocumentoPdf; organizacao: string; data: Date | string; versao: number };
+export type EntradaNomeArquivoPdf = { tipo: TipoDeDocumentoPdf; organizacao: string; /** Dia no fuso da Organização, AAAA-MM-DD. */ data: string; versao: number };
 
 const EntradaNomeArquivoPdfSchema = z.object({
   tipo: z.enum(TIPOS_DE_DOCUMENTO_PDF),
   organizacao: z.string().trim().min(1)
     .refine((v) => !/[\\/\0]|\.\./.test(v), "organização não pode conter barra, contrabarra, NUL ou '..'"),
-  data: z.union([z.date(), z.string()]),
+  data: z.string(),
   versao: VersaoDoDocumentoSchema,
 });
 
-function formatarData(data: Date | string): string {
-  if (typeof data === "string") {
-    const iso = data.trim();
-    if (!dataIsoValida(iso)) throw new Error(`data inválida: ${data} (use AAAA-MM-DD)`);
-    return iso.replace(/-/g, "");
-  }
-  if (Number.isNaN(data.getTime())) throw new Error("data inválida");
-  return data.toISOString().slice(0, 10).replace(/-/g, "");
+function formatarData(data: string): string {
+  const iso = data.trim();
+  if (!dataIsoValida(iso)) throw new Error(`data inválida: ${data} (use AAAA-MM-DD)`);
+  return iso.replace(/-/g, "");
 }
 
 function organizacaoEmAscii(organizacao: string): string {

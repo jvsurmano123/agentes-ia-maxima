@@ -17,6 +17,7 @@ import {
   Moon,
   Plug,
   ScrollText,
+  Send,
   ShieldAlert,
   Sun,
   Wrench,
@@ -41,7 +42,8 @@ const NAV_GROUPS: ReadonlyArray<{ label: string; items: readonly NavItem[] }> = 
     items: [
       { href: "/", label: "Visão Geral", icon: LayoutGrid },
       { href: "/conversas", label: "Conversas WhatsApp", icon: MessagesSquare },
-      { href: "/telas-vermelhas", label: "Telas Vermelhas", icon: ShieldAlert, contador: "telas" },
+      { href: "/liberacoes", label: "Pedidos de liberação", icon: ShieldAlert, contador: "telas" },
+      { href: "/envios", label: "Envios", icon: Send },
       { href: "/playground", label: "Playground", icon: FlaskConical },
       { href: "/rotinas", label: "Rotinas", icon: CalendarClock },
       { href: "/auditoria", label: "Auditoria & Logs", icon: ScrollText },

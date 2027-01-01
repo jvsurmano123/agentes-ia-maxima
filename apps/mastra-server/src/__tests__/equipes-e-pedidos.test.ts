@@ -137,7 +137,7 @@ async function seed(store: InMemoryGovernanceStore): Promise<Fixture> {
     tipo: "rest_api",
     modo: "leitura",
     capabilities: ["maxsync_confinamento_tratos"],
-    config: { baseUrl: "https://maxsync.test/api", description: "Tratos", method: "GET", path: "/tratos", params: { curral: { type: "string" } } },
+    config: { baseUrl: "https://maxsync.test/api", description: "Tratos", method: "GET", path: "/tratos", params: { curral: { type: "string" } }, camposDoModelo: ["curral"] },
   });
   return { maxima: maxima.id, agua: agua.id, luzia: luzia.id, users: { marcelo, renan, vitor } };
 }
@@ -153,7 +153,7 @@ interface Harness {
 
 async function createHarness(): Promise<Harness> {
   const config = createTestConfig({ cronTickMs: 0 });
-  const store = new InMemoryGovernanceStore({ vaultKey: config.encryptionKey });
+  const store = new InMemoryGovernanceStore({ vaultKey: config.encryptionKey, cadastroInicial: true });
   const fx = await seed(store);
   const toolRegistry = new ToolRegistry({
     fetch: async () => new Response(JSON.stringify({ curral: "C3", consumoKgMs: 1200 }), { status: 200, headers: { "content-type": "application/json" } }),
@@ -496,6 +496,11 @@ describe("Equipes por tipo de Organização + Modelo Fazenda (ADR-0012)", () => 
 
   // -------------------------------------------------------------------------
   describe("Pedidos de Agente", () => {
+    const numeroDaMaxima = async () => {
+      await h.store.registrarSessaoWaha(h.fx.maxima, { sessionName: "maxima", riskProfile: "internal" });
+      h.runtime.registerWhatsappSession("maxima", "internal");
+    };
+
     it("na fazenda, o Max registra o pedido sem LLM; pedido repetido não duplica; Playground não grava", async () => {
       const antes = h.executorCalls.length;
       const r = await h.runtime.handleInboundMessage(dm(PHONES.vitor, "Quero criar um agente novo para controlar a vacinação do rebanho"));
@@ -531,6 +536,7 @@ describe("Equipes por tipo de Organização + Modelo Fazenda (ADR-0012)", () => 
 
     it("aviso do pedido: só pelo número que atende a Organização e no grupo que ainda é dela", async () => {
       await h.store.registrarSessaoWaha(h.fx.luzia, { sessionName: "numero-luzia", riskProfile: "farm" });
+      await numeroDaMaxima();
       const avisar = async (chatId: string) => {
         const p = await h.store.criarPedidoAgente(h.fx.agua, { descricao: "Agente para controle de vacinas", canal: "whatsapp_group", chatId, solicitanteTelefone: PHONES.vitor });
         const r = await call(h, "PUT", orgPath(h.fx.agua, `/pedidos-agente/${p.id}`), { status: "recusado", motivo: "Já existe um agente para isso." }, LOGIN.marcelo);
@@ -567,7 +573,7 @@ describe("Equipes por tipo de Organização + Modelo Fazenda (ADR-0012)", () => 
         (await call(h, "PUT", orgPath(h.fx.agua, `/pedidos-agente/${pedido!.id}`), { status: "atendido", agenteId: "nao-existe" }, LOGIN.marcelo)).status,
       ).toBe(400);
 
-      const enviados = h.driver.getSentMessages("maxima-fazendas").length;
+      await numeroDaMaxima();
       const atendido = await call(
         h,
         "PUT",
@@ -581,15 +587,17 @@ describe("Equipes por tipo de Organização + Modelo Fazenda (ADR-0012)", () => 
         aviso: "enviado",
         pedido: { status: "atendido", agenteId: "fazenda-sanidade-rebanho", agenteEscopo: "modelo_fazenda", avisoStatus: "enviado", atualizadoPor: h.fx.users.marcelo },
       });
-      const aviso = h.driver.getSentMessages("maxima-fazendas").slice(enviados);
+      const aviso = h.driver.getSentMessages("maxima");
       expect(aviso).toEqual([expect.objectContaining({ chatId: `${PHONES.vitor}@c.us` })]);
       expect(aviso[0]!.text).toContain("foi atendido");
 
       // Concluído não volta.
       expect((await call(h, "PUT", orgPath(h.fx.agua, `/pedidos-agente/${pedido!.id}`), { status: "novo" }, LOGIN.marcelo)).status).toBe(409);
+    });
 
-      // Recusar exige motivo; sem sessão de WhatsApp o aviso fica pendente ("avise manualmente").
-      const outro = await h.store.criarPedidoAgente(h.fx.luzia, { descricao: "Agente para escala de vaqueiros", canal: "whatsapp_dm", solicitanteTelefone: "5562988887777" });
+    it("recusar exige motivo; sem o Número da Máxima o aviso fica pendente e sai no \"Avisar de novo\"", async () => {
+      const leo = await h.store.createUsuario(h.fx.luzia, { nome: "Leo", telefoneWhatsapp: "5500000009001" });
+      const outro = await h.store.criarPedidoAgente(h.fx.luzia, { descricao: "Agente para escala de vaqueiros", canal: "whatsapp_dm", solicitanteUsuarioId: leo.id });
       expect((await call(h, "PUT", orgPath(h.fx.luzia, `/pedidos-agente/${outro.id}`), { status: "recusado" }, LOGIN.marcelo)).status).toBe(400);
       const recusado = AtualizarPedidoAgenteResponseSchema.parse(
         (await call(h, "PUT", orgPath(h.fx.luzia, `/pedidos-agente/${outro.id}`), { status: "recusado", motivo: "Já atendido pela área de Pessoas da fazenda." }, LOGIN.marcelo)).body,
@@ -597,8 +605,7 @@ describe("Equipes por tipo de Organização + Modelo Fazenda (ADR-0012)", () => 
       expect(recusado).toMatchObject({ aviso: "pendente", pedido: { status: "recusado", avisoStatus: "pendente" } });
       expect(recusado.avisoMotivo).toContain("sessão");
 
-      // "Avisar de novo" depois de conectar uma sessão.
-      await h.store.registrarSessaoWaha(h.fx.luzia, { sessionName: "maxima-comercial", riskProfile: "commercial" });
+      await numeroDaMaxima();
       const reenvio = AtualizarPedidoAgenteResponseSchema.parse(
         (await call(h, "POST", orgPath(h.fx.luzia, `/pedidos-agente/${outro.id}/avisar`), undefined, LOGIN.marcelo)).body,
       );

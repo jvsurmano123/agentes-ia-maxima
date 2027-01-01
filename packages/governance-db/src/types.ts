@@ -83,6 +83,10 @@ export interface UsuarioRecord {
   /** Vínculo com o usuário do Supabase Auth (`auth.users.id`) — migration 0003. */
   authUserId: string | null;
   criadoEm: string;
+  /** Número que provou posse e desde quando decide pedidos (migration 0015). Ausente = nunca verificado. */
+  telefoneVerificado?: string | null;
+  telefoneVerificadoEm?: string | null;
+  elegivelEm?: string | null;
 }
 
 export interface PapelRecord {
@@ -308,6 +312,7 @@ export interface AprovacaoRecord {
   justificativa?: string;
   nivelPermissaoEfetivo: NivelPermissao;
   decididoEm: string;
+  via?: "whatsapp" | "admin";
 }
 
 /** Estruturalmente compatível com `TelaVermelha` de `@maxima/shared-types`. */
@@ -328,6 +333,8 @@ export interface TelaVermelhaRecord {
   aprovacoes: AprovacaoRecord[];
   criadoEm: string;
   atualizadoEm: string;
+  /** Presente = Pedido de Liberação: só `store.liberacao` decide. */
+  payloadHash?: string | null;
 }
 
 export interface AgendamentoOrgRecord {

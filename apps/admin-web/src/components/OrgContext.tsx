@@ -24,7 +24,9 @@ export interface OrgContextValue {
   /** Motivo do fallback (ex.: HTTP 502 MASTRA_INACESSIVEL). */
   fallbackReason?: string;
   refreshHealth: () => Promise<void>;
-  /** Telas Vermelhas abertas na Organização ativa (badge da sidebar). */
+  /** Nível 4 da Máxima: pode mudar chaves, modo de envio e cadastro sensível. */
+  nivel4Interno: boolean;
+  /** Pedidos de liberação abertos na Organização ativa (contador do menu); `null` quando não deu para ler. */
   telasAbertas: number | null;
   refreshTelas: () => Promise<void>;
 }

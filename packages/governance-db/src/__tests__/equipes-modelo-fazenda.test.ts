@@ -493,7 +493,7 @@ describe.skipIf(!PG_URL)("PostgresGovernanceStore — Equipes (Postgres real)", 
     } finally {
       client.release();
     }
-    store = new PostgresGovernanceStore({ pool, vaultKey: KEY_HEX });
+    store = new PostgresGovernanceStore({ pool, vaultKey: KEY_HEX, cadastroInicial: true });
   });
 
   afterAll(async () => {

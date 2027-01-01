@@ -3,10 +3,13 @@ import type { AuditLogView } from "./types";
 
 const FUSO = "America/Sao_Paulo";
 
-export type CategoriaEvento = "guardrail" | "tela_vermelha" | "erro" | "execucao" | "governanca" | "outro";
+export type CategoriaEvento = "guardrail" | "tela_vermelha" | "erro" | "execucao" | "governanca" | "liberacao" | "porteiro" | "outro";
 
 export function categoriaEvento(eventType: string): CategoriaEvento {
   const tipo = eventType.toLowerCase();
+  // Antes das palavras soltas: `liberacao.negada` é decisão, não bloqueio de guardrail.
+  if (tipo.startsWith("liberacao.")) return "liberacao";
+  if (tipo.startsWith("porteiro.")) return "porteiro";
   if (tipo.includes("tela_vermelha") || tipo.includes("tela-vermelha") || tipo.includes("hitl")) return "tela_vermelha";
   if (tipo.includes("guardrail") || tipo.includes("bloque") || tipo.includes("negad") || tipo.includes("nao_autorizado")) {
     return "guardrail";

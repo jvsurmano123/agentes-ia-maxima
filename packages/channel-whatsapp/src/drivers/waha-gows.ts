@@ -14,6 +14,7 @@ import {
   type ChannelWebhookEvent,
   type DownloadedMedia,
   type EnsureSessionOptions,
+  type MessageReceiptEvent,
   type QrCodeResult,
   type SessionStatus,
   type SessionStatusSnapshot,
@@ -23,7 +24,8 @@ import {
   type WhatsAppPresence,
   type WhatsAppSessionsConfig,
 } from "../types.js";
-import { baixarMidiaParaEnvio, mascararErro, type RedeDeMidia } from "../protecao.js";
+import { baixarMidiaParaEnvio, documentoDaMensagem, mascararErro, type RedeDeMidia } from "../protecao.js";
+import { contextosDe, desembrulhar, horarioInformado, procedenciaDe, tipoDaCitada } from "./conteudo.js";
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -507,23 +509,41 @@ function extractMessageId(payload: Record<string, unknown>): string | undefined 
   return firstString(key?.id, key?._serialized);
 }
 
-function parseInboundMessage(
-  root: Record<string, unknown>,
-  payload: Record<string, unknown>,
-  sessionId: string,
-  riskProfile: SessionRiskProfile,
-  botIds: readonly string[],
-  now: () => number,
-): ChannelWebhookEvent {
-  const fromMe = payload.fromMe === true || root.fromMe === true;
-  if (fromMe) {
-    return { type: "ignored", reason: "message_from_me", sessionId };
-  }
+/**
+ * O WAHA escreve o id como `{fromMe}_{chat}_{id}[_{participante}]` (src/core/utils/ids.ts), e o chat muda
+ * entre `@c.us` e `@lid`. Só o id do meio casa o envio, o recibo e a citação.
+ */
+function idSemChat(id: string): string {
+  return /^(?:true|false)_[^_]+_(.+?)(?:_[^_]*@[^_]*)?$/.exec(id)?.[1] ?? id;
+}
 
+/** `ack` de message.ack (waha.devlike.pro/docs/how-to/events). 0 e 1 não provam entrega. */
+const ESTADO_DO_ACK: Record<string, MessageReceiptEvent["estado"]> = {
+  "-1": "falhou",
+  ERROR: "falhou",
+  "2": "entregue",
+  DEVICE: "entregue",
+  "3": "lida",
+  READ: "lida",
+  "4": "lida",
+  PLAYED: "lida",
+};
+
+const ehTelefone = (jid: string | undefined): jid is string => jid !== undefined && /@(s\.whatsapp\.net|c\.us)$/i.test(jid);
+
+interface OrigemWaha {
+  chatId: string;
+  isGroup: boolean;
+  senderPhone: string;
+  senderLid?: string;
+  remetenteResolvido: boolean;
+}
+
+/** Chat e pessoa. Com `@lid`, o telefone vem de `Info.SenderAlt` do GOWS (whatsmeow types/message.go). */
+function lerOrigem(payload: Record<string, unknown>): OrigemWaha | { ignorar: string } {
   const from = firstString(payload.from, payload.chatId);
-  if (!from) {
-    return { type: "ignored", reason: "missing_chat_id", sessionId };
-  }
+  if (!from) return { ignorar: "missing_chat_id" };
+  if (/@(broadcast|newsletter)$/i.test(from)) return { ignorar: "broadcast_ignored" };
 
   const isGroup =
     from.toLowerCase().endsWith("@g.us") ||
@@ -532,7 +552,7 @@ function parseInboundMessage(
 
   const data = asRecord(payload._data);
   const key = asRecord(data?.key);
-  const senderJid = isGroup
+  const original = isGroup
     ? (firstString(
         payload.participant,
         payload.author,
@@ -541,17 +561,105 @@ function parseInboundMessage(
         key?.participant,
       ) ?? from)
     : from;
+  const senderLid = normalizeJid(original).endsWith("@lid") ? stripDeviceSuffix(original) : undefined;
+  const alternativo = firstString(asRecord(data?.Info)?.SenderAlt);
+  const senderJid = senderLid && ehTelefone(alternativo) ? alternativo : original;
   const senderPhone = jidToPhone(senderJid) || senderJid;
-  if (senderPhone.length < 5) {
-    return { type: "ignored", reason: "invalid_sender", sessionId };
+  if (senderPhone.length < 5) return { ignorar: "invalid_sender" };
+  return {
+    chatId: from,
+    isGroup,
+    senderPhone,
+    ...(senderLid ? { senderLid } : {}),
+    remetenteResolvido: ehTelefone(senderJid),
+  };
+}
+
+/** Citação: `replyTo` (waha.devlike.pro/docs/how-to/receive-messages) ou, sem ele, o `contextInfo` original. */
+function lerCitada(
+  payload: Record<string, unknown>,
+  contextos: readonly Record<string, unknown>[],
+): { quoted?: NonNullable<InboundChannelMessage["quoted"]>; semId: boolean } {
+  const resposta = asRecord(payload.replyTo);
+  const contexto = contextos.find((c) => c.stanzaID || c.quotedMessage);
+  if (!resposta && !contexto && typeof payload.replyTo !== "string") return { semId: false };
+  const id = firstString(resposta?.id, payload.replyTo, contexto?.stanzaID);
+  if (!id) return { semId: true };
+  const participant = firstString(resposta?.participant, contexto?.participant);
+  const original = asRecord(resposta?._data) ?? asRecord(contexto?.quotedMessage);
+  const body = firstString(resposta?.body);
+  return {
+    semId: false,
+    quoted: {
+      messageId: idSemChat(id),
+      ...(participant ? { participant: stripDeviceSuffix(participant) } : {}),
+      ...(original
+        ? tipoDaCitada(original)
+        : { kind: body && resposta?.hasMedia !== true ? ("text" as const) : ("other" as const), ...(body ? { text: body } : {}) }),
+    },
+  };
+}
+
+function parseInboundMessage(
+  root: Record<string, unknown>,
+  payload: Record<string, unknown>,
+  sessionId: string,
+  riskProfile: SessionRiskProfile,
+  botIds: readonly string[],
+  now: () => number,
+  editada: boolean,
+): ChannelWebhookEvent {
+  const data = asRecord(payload._data);
+  const info = asRecord(data?.Info);
+  const idBruto = extractMessageId(payload);
+  if (
+    payload.fromMe === true ||
+    root.fromMe === true ||
+    info?.IsFromMe === true ||
+    idBruto?.startsWith("true_")
+  ) {
+    return { type: "ignored", reason: "message_from_me", sessionId };
   }
 
-  const timestamp = toIsoTimestamp(
-    payload.timestamp ?? root.timestamp,
-    now,
-  );
+  const origem = lerOrigem(payload);
+  if ("ignorar" in origem) return { type: "ignored", reason: origem.ignorar, sessionId };
+  const { chatId, isGroup, senderPhone, senderLid, remetenteResolvido } = origem;
+  const idDoProvedor = idBruto ? idSemChat(idBruto) : null;
+  const horario = horarioInformado(payload.timestamp);
+
+  // message.reaction: payload.reaction = { text, messageId } (waha.devlike.pro/docs/how-to/events).
+  const reacao = asRecord(payload.reaction);
+  if (reacao) {
+    const alvo = firstString(reacao.messageId);
+    if (!alvo) return { type: "ignored", reason: "invalid_reaction", sessionId };
+    return {
+      type: "message.reaction",
+      event: {
+        sessionId,
+        chatId,
+        isGroup,
+        messageId: idSemChat(alvo),
+        emoji: firstString(reacao.text) ?? null,
+        senderPhone,
+        ...(senderLid ? { senderLid } : {}),
+        remetenteResolvido,
+        idDoProvedor,
+        em: horario ?? new Date(now()).toISOString(),
+      },
+    };
+  }
+
+  // Mensagem original do GOWS, versão usada. Os outros motores não têm este campo: procedência desconhecida.
+  const original = asRecord(data?.Message);
+  const conteudo = original ? desembrulhar(original) : undefined;
+  if (conteudo?.reactionMessage || (conteudo?.protocolMessage && !editada)) {
+    return { type: "ignored", reason: "protocol_message", sessionId };
+  }
+
+
+  const timestamp = horario ?? toIsoTimestamp(root.timestamp, now);
   const messageId =
-    extractMessageId(payload) ?? `missing_${Date.parse(timestamp)}_${senderPhone}`;
+    idBruto ?? `missing_${Date.parse(timestamp)}_${senderPhone}`;
   const senderName = firstString(
     payload.pushName,
     payload.senderName,
@@ -567,19 +675,36 @@ function parseInboundMessage(
   const isReplyToBot = extractReplyToBot(payload, botIds);
   const media = extractMedia(payload);
 
+  const contextos = [...(conteudo ? contextosDe(conteudo) : []), ...[payload.contextInfo, data?.contextInfo, data].map(asRecord).filter((c) => c !== undefined)];
+  const { quoted, semId } = lerCitada(payload, contextos);
+  // O GOWS desfaz a edição e marca `IsEdit` ou `Info.Edit` (whatsmeow types/events/events.go).
+  const foiEditada = editada || data?.IsEdit === true || Boolean(info?.Edit);
+  const procedencia = procedenciaDe({
+    conteudo: semId ? undefined : conteudo,
+    contextos,
+    editada: foiEditada,
+    temMidia: media !== undefined || payload.hasMedia === true,
+  });
+
   const parsed = InboundChannelMessageSchema.parse({
     messageId,
     sessionId,
     riskProfile,
-    chatId: from,
+    chatId,
     isGroup,
     senderPhone,
     ...(senderName !== undefined ? { senderName } : {}),
+    ...(senderLid ? { senderLid } : {}),
     text,
     ...(media !== undefined ? { media } : {}),
     mentionsBot,
     isReplyToBot,
+    ...(quoted ? { quoted } : {}),
     timestamp,
+    procedencia,
+    horarioDoProvedor: horario !== null,
+    idDoProvedor,
+    remetenteResolvido,
   });
 
   return { type: "message", message: parsed };
@@ -728,8 +853,27 @@ export class WahaGowsDriver implements ChannelDriver {
       return { type: "session.status", status: snapshot };
     }
 
+    if (eventName === "message.ack") {
+      const estado = ESTADO_DO_ACK[firstString(body.ack, body.ackName)?.toUpperCase() ?? ""];
+      const id = firstString(body.id);
+      if (!estado || !id) return { type: "ignored", reason: `unsupported_event:${eventName}`, sessionId };
+      if (!sessionConfig) return { type: "ignored", reason: "unknown_session", sessionId };
+      if (body.fromMe !== true) return { type: "ignored", reason: "receipt_not_from_me", sessionId };
+      // Num grupo, uma pessoa que leu não quer dizer que o grupo leu.
+      const chat = firstString(body.from) ?? "";
+      if (/@(g\.us|broadcast|newsletter)$/i.test(chat) || /^true_[^_]+@(g\.us|broadcast|newsletter)_/i.test(id)) {
+        return { type: "ignored", reason: "receipt_not_private", sessionId };
+      }
+      return {
+        type: "message.receipt",
+        event: { sessionId, providerMessageId: idSemChat(id), estado, em: toIsoTimestamp(root.timestamp, this.now) },
+      };
+    }
+
     if (
       eventName !== undefined &&
+      eventName !== "message.reaction" &&
+      eventName !== "message.edited" &&
       eventName !== "message" &&
       eventName !== "message.any" &&
       eventName !== "message.create" &&
@@ -754,10 +898,31 @@ export class WahaGowsDriver implements ChannelDriver {
       sessionConfig.riskProfile,
       payloadBotIds,
       this.now,
+      eventName === "message.edited",
     );
   }
 
   async sendMessage(message: OutboundChannelMessage): Promise<ChannelSendResult> {
+    const documento = documentoDaMensagem(message);
+    if (documento) {
+      // POST /api/sendFile com `file.data` em base64 (waha.devlike.pro/docs/how-to/send-messages).
+      return this.sendRequest(
+        "/api/sendFile",
+        {
+          session: message.sessionId,
+          chatId: message.chatId,
+          file: {
+            mimetype: documento.mimeType,
+            filename: documento.nomeArquivo,
+            data: Buffer.from(documento.bytes).toString("base64"),
+          },
+          caption: message.text,
+          ...(message.replyToMessageId ? { reply_to: message.replyToMessageId } : {}),
+        },
+        message,
+      );
+    }
+
     const isMedia = typeof message.mediaUrl === "string" && message.mediaUrl.length > 0;
 
     if (isMedia && message.mediaUrl) {
@@ -775,7 +940,8 @@ export class WahaGowsDriver implements ChannelDriver {
       if (message.replyToMessageId) {
         body.reply_to = message.replyToMessageId;
       }
-      return this.sendRequest("/api/sendImage", body, message, 45_000);
+      // `sendImage` só entende imagem; o resto vai como arquivo.
+      return this.sendRequest(midia.mimeType.startsWith("image/") ? "/api/sendImage" : "/api/sendFile", body, message, 45_000);
     }
 
     const body: Record<string, unknown> = {
@@ -867,7 +1033,7 @@ export class WahaGowsDriver implements ChannelDriver {
       (typeof data === "string" && data.length > 0 ? data : `waha_${randomUUID()}`);
 
     return {
-      providerMessageId,
+      providerMessageId: idSemChat(providerMessageId),
       sessionId: message.sessionId,
       chatId: message.chatId,
       timestamp: new Date(this.now()).toISOString(),
@@ -977,7 +1143,7 @@ export class WahaGowsDriver implements ChannelDriver {
           webhooks: [
             {
               url: webhookUrl,
-              events: ["message", "session.status"],
+              events: ["message", "message.ack", "message.reaction", "session.status"],
               ...(webhookSecret ? { hmac: { key: webhookSecret } } : {}),
             },
           ],

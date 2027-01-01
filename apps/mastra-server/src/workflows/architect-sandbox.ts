@@ -4,16 +4,15 @@
  * 1. `step-1-validar-e-salvar-sandbox` — valida o SKILL.md com `validateSkillPopDocument`
  *    (sinalizando Ferramentas Determinísticas inexistentes em código), valida a
  *    `AgentDefinition` e grava AMBOS no GovernanceStore com `status 'sandbox'`.
- * 2. `step-2-aprovacao-humana` — abre Tela Vermelha `aprovacao_agente_sandbox`
- *    (`minNivelAprovador` 4) e `suspend()`. Só promove para `'ativo'` no `resume()`
- *    cuja Tela Vermelha esteja `aprovada` no store (o próprio store revalida o Nível 4).
+ * 2. `step-2-aprovacao-humana` — abre o Pedido de Liberação `aprovacao_agente_sandbox` (Nível 4) e termina
+ *    em `aguardando`. Quem ativa, depois de liberado, é `liberacao/execucao.ts`.
  *
  * Equipes (ADR-0012): a proposta nasce numa camada (`escopo`) — a equipe da Máxima, o Modelo
  * Fazenda (Organização interna) ou uma fazenda (agente exclusivo) — e a frente e o Diretor pai
  * precisam ser dessa equipe.
  */
 import { ALL_DETERMINISTIC_TOOLS } from "@maxima/deterministic-tools";
-import type { GovernanceStore } from "@maxima/governance-db";
+import type { AberturaPedido, GovernanceStore, NovoPedido } from "@maxima/governance-db";
 import {
   AgentDefinitionSchema,
   agenteNaEquipe,
@@ -29,11 +28,13 @@ import { validateSkillPopDocument } from "@maxima/sop-engine";
 import { createStep, createWorkflow } from "@mastra/core/workflows";
 import { z } from "zod";
 import { getAgentDefinition } from "../hierarchy/catalog.js";
-import { HitlResumeSchema } from "./three-layer-audit.js";
+import { NOME_DA_ACAO } from "../liberacao/textos.js";
+import { FERRAMENTA_ATIVAR_AGENTE, lerProposta, type ConteudoDaAtivacao } from "../liberacao/execucao.js";
+import { responsaveisDoPedido } from "../liberacao/responsaveis.js";
+import { limparCampo } from "../conversa/texto.js";
 
 export const ARCHITECT_SANDBOX_WORKFLOW_ID = "maxima-architect-sandbox";
 export const ARCHITECT_APPROVAL_STEP_ID = "step-2-aprovacao-humana";
-export const NIVEL_APROVACAO_SANDBOX = 4 as const;
 
 const IssueSchema = z.object({ code: z.string(), field: z.string().optional(), message: z.string() });
 
@@ -79,16 +80,8 @@ const SandboxResultSchema = z.object({
   skillDinamicaId: z.string().nullable(),
 });
 
-export const ArchitectSuspendSchema = z.object({
-  telaVermelhaId: z.string().uuid(),
-  organizationId: z.string().uuid(),
-  motivo: z.literal("aprovacao_agente_sandbox"),
-  agentId: z.string(),
-  minNivelAprovador: z.literal(NIVEL_APROVACAO_SANDBOX),
-});
-
 export const ArchitectOutputSchema = z.object({
-  status: z.enum(["invalido", "sandbox_ferramenta_faltante", "ativo", "rejeitado"]),
+  status: z.enum(["invalido", "sandbox_ferramenta_faltante", "aguardando"]),
   agentId: z.string(),
   organizationId: z.string(),
   agenteDinamicoId: z.string().nullable(),
@@ -104,6 +97,34 @@ export type ArchitectOutput = z.infer<typeof ArchitectOutputSchema>;
 export interface ArchitectSandboxDeps {
   store: GovernanceStore;
   knownDeterministicTools?: readonly string[];
+  /** Pedido aberto, em memória: `codigo` não pode ir para o snapshot do run. */
+  aoAbrir?: (correlationId: string, organizationId: string, abertura: AberturaPedido) => void;
+}
+
+async function abrirAtivacao(store: GovernanceStore, proposta: z.infer<typeof SandboxResultSchema>, runId: string): Promise<AberturaPedido> {
+  const { organizationId, agentId, escopo, skillDinamicaId, solicitanteUserId } = proposta;
+  const lida = await lerProposta(store, organizationId, { agentId, escopo, skillDinamicaId });
+  if (!lida) throw new Error("A proposta não foi encontrada depois de gravada.");
+  const payload: ConteudoDaAtivacao = { agentId, escopo, skillDinamicaId, impressao: lida.impressao };
+  const trava = {
+    motivo: "aprovacao_agente_sandbox",
+    acaoIrreversivel: "ativacao_agente_sandbox",
+    ferramenta: FERRAMENTA_ATIVAR_AGENTE,
+    payload,
+    campoValor: null,
+    auditorDivergiu: false,
+  } as const satisfies Partial<NovoPedido>;
+  return store.liberacao.abrirPedido(organizationId, {
+    ...trava,
+    workflowRunId: runId,
+    agentId,
+    resumo: `Ativação do agente dinâmico '${agentId}' (sandbox → ativo) proposto pelo arquiteto-agentes.`,
+    referencia: agentId,
+    apresentacao: { acao: NOME_DA_ACAO.ativacao_agente_sandbox, destino: limparCampo(lida.agente.definition.nome ?? agentId, 50) },
+    solicitante: solicitanteUserId ? { organizationId, usuarioId: solicitanteUserId } : null,
+    origem: "privado",
+    responsaveis: await responsaveisDoPedido(store, organizationId, trava),
+  });
 }
 
 export function createArchitectSandboxWorkflow(deps: ArchitectSandboxDeps) {
@@ -216,12 +237,10 @@ export function createArchitectSandboxWorkflow(deps: ArchitectSandboxDeps) {
 
   const step2 = createStep({
     id: ARCHITECT_APPROVAL_STEP_ID,
-    description: "Tela Vermelha `aprovacao_agente_sandbox` (Nível 4) + suspend; ativa somente no resume aprovado.",
+    description: "Pedido de liberação `aprovacao_agente_sandbox` (Nível 4): a ativação acontece fora deste run.",
     inputSchema: SandboxResultSchema,
     outputSchema: ArchitectOutputSchema,
-    suspendSchema: ArchitectSuspendSchema,
-    resumeSchema: HitlResumeSchema,
-    execute: async ({ inputData, resumeData, suspend, runId }) => {
+    execute: async ({ inputData, runId }) => {
       const base = {
         agentId: inputData.agentId,
         organizationId: inputData.organizationId,
@@ -248,63 +267,13 @@ export function createArchitectSandboxWorkflow(deps: ArchitectSandboxDeps) {
         };
       }
 
-      if (!resumeData) {
-        const tela = await deps.store.abrirTelaVermelha(inputData.organizationId, {
-          workflowRunId: runId,
-          agentId: inputData.agentId,
-          sopId: null,
-          motivo: "aprovacao_agente_sandbox",
-          resumo: `Ativação do agente dinâmico '${inputData.agentId}' (sandbox → ativo) proposto pelo arquiteto-agentes.`,
-          payloadExecutor: {
-            workflowId: ARCHITECT_SANDBOX_WORKFLOW_ID,
-            stepId: ARCHITECT_APPROVAL_STEP_ID,
-            runId,
-            agenteDinamicoId: inputData.agenteDinamicoId,
-            skillDinamicaId: inputData.skillDinamicaId,
-            avisos: inputData.avisos,
-          },
-          minNivelAprovador: NIVEL_APROVACAO_SANDBOX,
-          correlationId: inputData.correlationId,
-        });
-        return await suspend({
-          telaVermelhaId: tela.id,
-          organizationId: inputData.organizationId,
-          motivo: "aprovacao_agente_sandbox" as const,
-          agentId: inputData.agentId,
-          minNivelAprovador: NIVEL_APROVACAO_SANDBOX,
-        });
-      }
-
-      const tela = await deps.store.getTelaVermelha(inputData.organizationId, resumeData.telaVermelhaId);
-      if (!tela || tela.motivo !== "aprovacao_agente_sandbox" || tela.workflowRunId !== runId) {
-        throw new Error("Tela Vermelha de aprovação do sandbox não corresponde a esta execução.");
-      }
-      if (tela.status !== resumeData.decisao) {
-        throw new Error(`Resume recusado: Tela Vermelha está '${tela.status}', não '${resumeData.decisao}'.`);
-      }
-      if (tela.status === "rejeitada") {
-        return {
-          ...base,
-          status: "rejeitado" as const,
-          telaVermelhaId: tela.id,
-          mensagem: `Ativação do agente '${inputData.agentId}' rejeitada. Permanece em sandbox.`,
-        };
-      }
-      const aprovacao = tela.aprovacoes.find((x) => x.decisao === "aprovada" && x.nivelPermissaoEfetivo >= NIVEL_APROVACAO_SANDBOX);
-      if (!aprovacao) throw new Error("Nenhuma aprovação Nível 4 registrada na Tela Vermelha.");
-      const aprovador = { userId: aprovacao.userId, organizationId: aprovacao.organizationId };
-      // O GovernanceStore revalida o Nível efetivo 4 do aprovador antes de promover.
-      await deps.store.definirStatusAgenteDinamico(inputData.organizationId, inputData.agentId, "ativo", aprovador, {
-        escopo: inputData.escopo,
-      });
-      if (inputData.skillDinamicaId) {
-        await deps.store.definirStatusSkillDinamica(inputData.organizationId, inputData.skillDinamicaId, "ativo", aprovador);
-      }
+      const abertura = await abrirAtivacao(deps.store, inputData, runId);
+      deps.aoAbrir?.(inputData.correlationId, inputData.organizationId, abertura);
       return {
         ...base,
-        status: "ativo" as const,
-        telaVermelhaId: tela.id,
-        mensagem: `Agente '${inputData.agentId}' ativado após Aprovação Humana Nível 4.`,
+        status: "aguardando" as const,
+        telaVermelhaId: abertura.pedido.id,
+        mensagem: `Agente '${inputData.agentId}' salvo em sandbox. A ativação espera a liberação da equipe Máxima.`,
       };
     },
   });

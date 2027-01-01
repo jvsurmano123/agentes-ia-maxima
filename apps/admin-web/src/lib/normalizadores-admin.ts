@@ -7,7 +7,9 @@
  * repassa segredo (as chaves da Central de IA chegam apenas como `hasKey`/`keyHint`).
  */
 import {
+  ContagensExecucaoSchema,
   mascararTexto,
+  UltimaOcorrenciaSchema,
   type AgendamentoResponse,
   type AuthMeResponse,
   type CarteiraDetalhada,
@@ -189,6 +191,7 @@ export function normalizarAgendamento(raw: unknown): AgendamentoResponse | null 
   const agentId = str(raw.agentId);
   const cronExpr = str(raw.cronExpr) ?? str(raw.cron);
   if (!id || !agentId || !cronExpr) return null;
+  const ultimaOcorrencia = UltimaOcorrenciaSchema.safeParse(raw.ultimaOcorrencia).data;
   return {
     id,
     organizationId: str(raw.organizationId) ?? "",
@@ -201,6 +204,7 @@ export function normalizarAgendamento(raw: unknown): AgendamentoResponse | null 
     modoEnvio: raw.modoEnvio === "real" || raw.modoEnvio === "simulacao" ? raw.modoEnvio : "bloqueada",
     ultimaExecucaoEm: strOuNull(raw.ultimaExecucaoEm),
     versao: str(raw.versao) ?? "",
+    ...(ultimaOcorrencia ? { ultimaOcorrencia } : {}),
   };
 }
 
@@ -263,8 +267,10 @@ export function normalizarExecucao(
   const agendamento = normalizarAgendamento(raw.agendamento) ?? anterior;
   if (!agendamento || typeof raw.ok !== "boolean") return null;
   const erro = str(raw.erro) ?? str(raw.error);
+  const contagens = ContagensExecucaoSchema.safeParse(raw.contagens).data;
   return {
     ok: raw.ok,
+    ...(contagens ? { contagens } : {}),
     agendamento,
     correlationId: str(raw.correlationId) ?? "—",
     texto: typeof raw.texto === "string" ? raw.texto : typeof raw.text === "string" ? raw.text : "",

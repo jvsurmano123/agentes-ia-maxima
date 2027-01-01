@@ -100,9 +100,9 @@ Plano do mês passado: {x de y concluídas; atrasadas: ...}
 Próximo passo: {ação — quem — até quando}. Registro e acompanho?
 ```
 
-## Aprovação Humana e Tela Vermelha
+## Aprovação Humana e Pedido de Liberação
 - Este POP não executa Ação Irreversível: mede, explica e propõe. Quem reclassifica lançamento no ERP é o Financeiro.
-- **Tela Vermelha** quando: EBITDA ou margem EBITDA fora da tolerância de novo, mesmo com o plano de ação do mês anterior; reclassificação que altera mês já fechado e apresentado à Diretoria; despesa relevante sem centro de custo impedindo o fechamento. Vai à Diretoria de Operações (Nível 4) com o número, a fonte e o plano proposto.
+- **Pedido de liberação** quando: EBITDA ou margem EBITDA fora da tolerância de novo, mesmo com o plano de ação do mês anterior; reclassificação que altera mês já fechado e apresentado à Diretoria; despesa relevante sem centro de custo impedindo o fechamento. Vai à Diretoria de Operações (Nível 4) com o número, a fonte e o plano proposto.
 - O plano só é registrado depois de a pessoa (Nível 2+) confirmar quem, o quê, quando e prioridade.
 
 ## Exemplos

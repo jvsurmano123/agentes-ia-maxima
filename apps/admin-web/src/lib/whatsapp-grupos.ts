@@ -129,6 +129,7 @@ export function normalizarGrupoArea(raw: unknown): GrupoAreaResumo | null {
     naoCadastrados: contagem(raw.naoCadastrados),
     ultimaMensagemEm: textoOuNull(raw.ultimaMensagemEm),
     chamadas7d: contagem(raw.chamadas7d),
+    ...(texto(raw.aviso) ? { aviso: texto(raw.aviso)! } : {}),
   };
 }
 

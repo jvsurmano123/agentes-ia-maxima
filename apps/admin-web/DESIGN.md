@@ -5,7 +5,7 @@
 
 ## 1.1 Identidade e princípios
 
-- **Produto:** console interno do Ecossistema Máxima IA (Visão Geral, Telas Vermelhas, Playground, Rotinas, Auditoria, Studio de Agentes, Ferramentas, Governança, WhatsApp).
+- **Produto:** console interno do Ecossistema Máxima IA (Visão Geral, Pedidos de liberação, Envios, Playground, Rotinas, Auditoria, Studio de Agentes, Ferramentas, Governança, WhatsApp).
 - **Público:** operador interno da Máxima, gestor, CLC e técnico de plataforma; uso principal no PC em sessões longas, consulta eventual em tablet e celular.
 - **Personalidade:** painel técnico calmo, denso e preciso ("Linear web craft").
 1. **Uma cor de ação:** indigo `--accent` (`#5e6ad2` claro, `#6e79d6` escuro), só na ação principal e no foco; verde, âmbar e vermelho são status.
@@ -74,7 +74,7 @@ Piso de 12 px para informação necessária; texto de leitura em 13 px no deskto
 ## 1.7 Ícones e voz
 
 - **Ícones:** `lucide-react`, traço 1,9–2 px; 14–15 px no desktop, 18–20 px no toque; decorativos com `aria-hidden="true"`; botão só de ícone com `aria-label`.
-- **Voz:** pt-BR direto, técnico e sem culpa; termos do `GLOSSARY.md` (Organização, Unidade, Carteira, CLC, POP, Tela Vermelha, Aprovação Humana, Plano de Ação, Cobrança Ativa). Erro diz o que aconteceu e o próximo passo; sucesso diz o efeito concreto.
+- **Voz:** pt-BR direto, técnico e sem culpa; termos do `GLOSSARY.md` (Organização, Unidade, Carteira, CLC, POP, Pedido de liberação, Aprovação Humana, Plano de Ação, Cobrança Ativa). Erro diz o que aconteceu e o próximo passo; sucesso diz o efeito concreto.
 
 ## 1.8 Acessibilidade (piso WCAG 2.1 AA)
 

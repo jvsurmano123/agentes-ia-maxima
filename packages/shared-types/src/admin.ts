@@ -734,6 +734,21 @@ export const AlterarModoEnvioRequestSchema = z
   });
 export type AlterarModoEnvioRequest = z.input<typeof AlterarModoEnvioRequestSchema>;
 
+const Contagem = z.number().int().nonnegative();
+/** Mensagens de uma execução. `excecoes` = ações que não puderam ir ao responsável. */
+export const ContagensExecucaoSchema = z.object({ enviadas: Contagem, falhas: Contagem, incertas: Contagem, adiadas: Contagem, excecoes: Contagem });
+export type ContagensExecucao = z.infer<typeof ContagensExecucaoSchema>;
+
+/** O que houve por último com a rotina. `em` é a hora prevista, quando havia uma. */
+export const UltimaOcorrenciaSchema = z.object({
+  em: IsoDate,
+  origem: z.enum(["automatica", "manual"]),
+  situacao: z.enum(["concluida", "com_falhas", "falhou", "simulada", "nao_executada", "perdida", "interrompida", "bloqueada"]),
+  motivo: z.string().nullable(),
+  contagens: ContagensExecucaoSchema.optional(),
+});
+export type UltimaOcorrencia = z.infer<typeof UltimaOcorrenciaSchema>;
+
 export const AgendamentoResponseSchema = z.object({
   id: Uuid,
   organizationId: Uuid,
@@ -747,6 +762,7 @@ export const AgendamentoResponseSchema = z.object({
   ultimaExecucaoEm: IsoDate.nullable(),
   /** Impressão do conteúdo, do horário e do destino: muda quando qualquer um deles muda. */
   versao: z.string(),
+  ultimaOcorrencia: UltimaOcorrenciaSchema.optional(),
 });
 export type AgendamentoResponse = z.infer<typeof AgendamentoResponseSchema>;
 
@@ -755,7 +771,9 @@ export const ExecutarAgendamentoRequestSchema = z.strictObject({ versao: z.strin
 export type ExecutarAgendamentoRequest = z.input<typeof ExecutarAgendamentoRequestSchema>;
 
 export const ExecutarAgendamentoResponseSchema = z.object({
+  /** `false` também quando só parte das mensagens falhou ou ficou sem confirmação. */
   ok: z.boolean(),
+  contagens: ContagensExecucaoSchema.optional(),
   agendamento: AgendamentoResponseSchema,
   correlationId: z.string(),
   texto: z.string(),

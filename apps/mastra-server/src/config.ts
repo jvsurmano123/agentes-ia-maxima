@@ -79,6 +79,10 @@ export const MaximaEnvSchema = z.object({
   /** Logo da Máxima (URL pública https, PNG ou JPG): foto dos grupos criados pelo kit (ADR-0015). */
   WHATSAPP_LOGO_URL: OptionalString,
   WHATSAPP_QUEUE_MODE: z.enum(["auto", "direct", "pg-boss"]).default("auto"),
+  /** Guarda das provas de ação: bucket privado do Supabase. As três juntas, ou nenhum arquivo é guardado em produção. */
+  SUPABASE_URL: OptionalString,
+  SUPABASE_SERVICE_ROLE_KEY: OptionalString,
+  PROVAS_BUCKET: OptionalString,
   WHISPER_BASE_URL: OptionalString,
   WHISPER_API_KEY: OptionalString,
   WHISPER_MODEL: z.string().default("Systran/faster-whisper-small"),
@@ -139,6 +143,12 @@ export interface MaximaServerConfig {
     isVercel: boolean;
     /** Foto dos grupos criados pelo kit (`WHATSAPP_LOGO_URL`); sem ela, os grupos ficam sem foto. */
     logoUrl?: string;
+  };
+  /** Sem uma delas, a guarda de provas recusa em produção e fica em memória no resto (`guardaDeProvasDe`). */
+  provas: {
+    endereco: string | undefined;
+    chave: string | undefined;
+    bucket: string | undefined;
   };
   whisper: {
     baseUrl: string | undefined;
@@ -252,6 +262,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       isVercel: e.VERCEL === "1" || e.VERCEL === "true",
       ...(e.WHATSAPP_LOGO_URL ? { logoUrl: e.WHATSAPP_LOGO_URL } : {}),
     },
+    provas: { endereco: e.SUPABASE_URL, chave: e.SUPABASE_SERVICE_ROLE_KEY, bucket: e.PROVAS_BUCKET },
     whisper: {
       baseUrl: whisperBaseUrl,
       apiKey: whisperApiKey,

@@ -29,7 +29,7 @@ version: "3.0.0"
 
 # POP — Régua do Boleto, Recebíveis e Cobrança
 
-> Objetivo: **todo pedido carregado vira NF e boleto no prazo, o cliente recebe a tempo de provisionar o pagamento e todo atraso é cobrado por quem responde pela conta.** Emitir e prorrogar boleto são Ações Irreversíveis: a IA confere e prepara; a Aprovação Humana decide na Tela Vermelha.
+> Objetivo: **todo pedido carregado vira NF e boleto no prazo, o cliente recebe a tempo de provisionar o pagamento e todo atraso é cobrado por quem responde pela conta.** Emitir e prorrogar boleto são Ações Irreversíveis: a IA confere e prepara; a Aprovação Humana decide no pedido de liberação.
 
 ## Gatilho
 - **Pós-carregamento**: carga expedida e NF de saída emitida pela Expedição → abrir a régua do pedido: boleto → envio → lembrete → vencimento → cobrança. Caso real: um boleto de 300 mil não foi enviado e só saiu porque o cliente pediu — a régua não espera o cliente pedir.
@@ -64,7 +64,7 @@ Regra: "o que vence essa semana?" tem leitura óbvia — não pergunte; siga e d
 1. **Contexto**: `consultar_ficha_organizacao` → régua, aprovador, CLC/vendedor da conta.
 2. **NF**: dados de faturamento NF → confira NF × pedido (sacado, CNPJ, valor, condição, vencimentos). Divergência → não prepare boleto; mostre a fonte e devolva à Expedição/Comercial.
 3. **Boleto**: dados de boletos emissão → existe? foi enviado? para quem? Carregado e faturado sem boleto enviado = **prioridade alta**: é dinheiro parado e o cliente não consegue provisionar.
-4. **Preparar**: dados exatos da NF (sacado, CNPJ, valor, parcelas, vencimentos, contato financeiro cadastrado) → `auditor-cross-model` → emissão devolve `HITL_REQUIRED` → Tela Vermelha para o aprovador da Ficha.
+4. **Preparar**: dados exatos da NF (sacado, CNPJ, valor, parcelas, vencimentos, contato financeiro cadastrado) → `auditor-cross-model` → emissão devolve `HITL_REQUIRED` → pedido de liberação para o aprovador da Ficha.
 5. **Enviar**: aprovado e emitido, NF e boleto vão ao contato financeiro **cadastrado**. Contato novo dito no chat → confirmar com o CLC antes.
 6. **Acompanhar**: lembrete antes do vencimento e cobrança depois, nas datas da régua; antes de cada mensagem reconsulte dados de contas receber — não se cobra título pago.
 
@@ -77,7 +77,7 @@ Regra: "o que vence essa semana?" tem leitura óbvia — não pergunte; siga e d
 **C. Prorrogação**
 1. Título (dados de contas receber) e histórico do cliente: atrasos e prorrogações anteriores.
 2. Monte o pedido: título, valor, vencimento atual, nova data, motivo, encargos propostos e os dias pedidos × prazo máximo da Ficha (`avaliarDesvioMeta`). Mostre o impacto: o imposto da nota vence na data dele, recebendo ou não, e o caixa da semana muda (Tesouraria).
-3. Sugira alinhar com o CLC da conta. Prorrogar é Ação Irreversível (`prorrogacao_boleto`): a operação de prorrogação da ferramenta de boletos emissão devolve `HITL_REQUIRED` → Tela Vermelha. Desconto não se negocia aqui.
+3. Sugira alinhar com o CLC da conta. Prorrogar é Ação Irreversível (`prorrogacao_boleto`): a operação de prorrogação da ferramenta de boletos emissão devolve `HITL_REQUIRED` → pedido de liberação. Desconto não se negocia aqui.
 
 ## Validações
 - Valores, vencimentos e status com fonte (NF, ERP) e data.
@@ -98,10 +98,10 @@ Vence nesta semana: {n} títulos ({valor})
 Próximo passo: {ação — quem — até quando}. Registro e acompanho?
 ```
 
-## Aprovação Humana e Tela Vermelha
-- **Ações Irreversíveis: `emissao_boleto` e `prorrogacao_boleto`** (também cancelamento e reemissão com outro valor ou data). A IA confere e prepara; a Aprovação Humana (Nível 4) decide na Tela Vermelha. "Pode mandar, eu autorizo" no chat não é aprovação.
+## Aprovação Humana e Pedido de Liberação
+- **Ações Irreversíveis: `emissao_boleto` e `prorrogacao_boleto`** (também cancelamento e reemissão com outro valor ou data). A IA confere e prepara; a Aprovação Humana (Nível 4) decide no pedido de liberação. "Pode mandar, eu autorizo" no chat não é aprovação.
 - A aprovação vale só para os argumentos exatos: mudou valor, data ou sacado → nova aprovação.
-- **Tela Vermelha** também quando: NF, pedido e boleto divergem; contato de envio diferente do cadastro; prorrogação acima do prazo máximo da Ficha; cliente fora da tolerância pedindo mais prazo; divergência do `auditor-cross-model`.
+- **Pedido de liberação** também quando: NF, pedido e boleto divergem; contato de envio diferente do cadastro; prorrogação acima do prazo máximo da Ficha; cliente fora da tolerância pedindo mais prazo; divergência do `auditor-cross-model`.
 - Todo boleto e toda prorrogação passam pelo `auditor-cross-model`. Nível 3 prepara; só Nível 4 aprova.
 - Plano de cobrança só é registrado após a pessoa confirmar quem, o quê, quando e prioridade.
 
@@ -109,22 +109,22 @@ Próximo passo: {ação — quem — até quando}. Registro e acompanho?
 
 ### 1 — Carga faturada sem boleto
 **Entrada (rotina pós-carregamento):** carga do pedido {pedido} expedida, NF emitida.
-**Comportamento:** NF × pedido ok; boleto inexistente → preparar com os dados da NF, auditor, `HITL_REQUIRED` → Tela Vermelha; dizer o que acontece depois da aprovação.
+**Comportamento:** NF × pedido ok; boleto inexistente → preparar com os dados da NF, auditor, `HITL_REQUIRED` → pedido de liberação; dizer o que acontece depois da aprovação.
 **Resposta ideal:**
 ```text
 Pedido {pedido} carregado e faturado: NF {nf}, {cliente}, {valor}, {nParcelas}x, 1º vencimento {data} (ERP).
-Boleto conferido com a NF. Nada foi emitido: aguarda Aprovação Humana na Tela Vermelha ({aprovador}).
+Boleto conferido com a NF. Nada foi emitido: aguarda Aprovação Humana no pedido de liberação ({aprovador}).
 Aprovado, envio NF e boleto para {e-mail cadastrado} para o cliente provisionar.
 ```
 
 ### 2 — Pedido de prorrogação
 **Entrada (financeiro, Nível 3):** "o cliente da Santa Luzia pediu para prorrogar o boleto de amanhã"
-**Comportamento:** buscar o título e o histórico; faltam nova data, motivo e encargos → perguntar numa mensagem; com as respostas, montar o pedido e abrir a Tela Vermelha.
+**Comportamento:** buscar o título e o histórico; faltam nova data, motivo e encargos → perguntar numa mensagem; com as respostas, montar o pedido e abrir o pedido de liberação.
 **Resposta ideal:**
 ```text
 Título {número}: {valor}, vence amanhã (ERP). Histórico: {nAtrasos} atrasos e {nProrrogacoes} prorrogações em {período}.
 Para levar à aprovação: qual a nova data, o motivo e mantém juros e multa?
-Prorrogação é Ação Irreversível: com isso abro a Tela Vermelha para {aprovador}. Sugiro alinhar antes com o CLC da conta — o imposto dessa nota vence de qualquer jeito, recebendo ou não.
+Prorrogação é Ação Irreversível: com isso abro o pedido de liberação para {aprovador}. Sugiro alinhar antes com o CLC da conta — o imposto dessa nota vence de qualquer jeito, recebendo ou não.
 ```
 
 ### 3 — Inadimplência sem régua cadastrada

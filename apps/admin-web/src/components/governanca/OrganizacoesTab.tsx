@@ -23,12 +23,14 @@ import {
   formParametrosDe,
   montarPatchOrganizacao,
   novaOrganizacaoCliente,
+  parametrosEditaveis,
   podeApagarOrganizacao,
   podeDesativarOrganizacao,
   resumoRemocaoOrganizacao,
   type FormParametros,
 } from "@/lib/organizacoes";
 import type { ApiErrorInfo } from "@/lib/types";
+import { EnvioLiberacaoSection } from "./EnvioLiberacaoSection";
 
 const AVISO_OFFLINE = "mastra-server indisponível — criar Organizações fica bloqueado até a conexão voltar.";
 const AVISO_OFFLINE_EDICAO = "mastra-server indisponível — editar e apagar fica bloqueado até a conexão voltar.";
@@ -158,7 +160,7 @@ export function OrganizacoesTab() {
       ativo = false;
     };
   }, [activeOrg.id, recarregarUnidades]);
-  const parametros = Object.entries(activeOrg.parametrosMetodologia ?? {});
+  const parametros = Object.entries(parametrosEditaveis(activeOrg.parametrosMetodologia));
 
   function abrirModal() {
     setForm(FORM_INICIAL);
@@ -403,6 +405,8 @@ export function OrganizacoesTab() {
           </div>
         </section>
 
+        <EnvioLiberacaoSection key={activeOrg.id} orgId={activeOrg.id} orgNome={activeOrg.nome} />
+
       <Modal
         open={modalAberta}
         title="Nova Organização"
@@ -546,7 +550,7 @@ export function OrganizacoesTab() {
         titulo={apagandoOrg ? `Apagar a Organização “${apagandoOrg.nome}”?` : "Apagar Organização"}
         descricao={
           apagandoOrg
-            ? `Remove ${apagandoOrg.nome} (${apagandoOrg.slug}) e, em cascata, todas as Unidades, Usuários, Papéis, Carteiras vinculadas, grupos WhatsApp, sessões WAHA, Concessões, Conexões de IA, Rotinas, Telas Vermelhas, agentes e POPs dinâmicos.`
+            ? `Remove ${apagandoOrg.nome} (${apagandoOrg.slug}) e, em cascata, todas as Unidades, Usuários, Papéis, Carteiras vinculadas, grupos WhatsApp, sessões WAHA, Concessões, Conexões de IA, Rotinas, pedidos de liberação, agentes e POPs dinâmicos.`
             : undefined
         }
         rotuloConfirmar="Apagar Organização"

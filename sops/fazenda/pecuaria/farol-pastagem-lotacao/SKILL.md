@@ -66,7 +66,7 @@ Regra: pergunte só o que faltar, numa mensagem; alturas de manejo e meta de lot
 6. **Rodízio e descanso**: para "pra qual pasto mudo?", rode o farol dos pastos livres do mesmo retiro e proponha o azul ou verde que comporta o lote segundo o suporte do MaxSync, respeitando o descanso combinado para o capim (Ficha) e o histórico de ocupação. A IA sugere; o encarregado e o gerente decidem.
 7. **Porquê** (pasto rapado ou vermelho): entrou gado sem sair outro? Retirada atrasou? Faltou chuva? Invasoras? Área efetiva menor que a cadastrada (mapa)? Aguada ou cocho concentrando o gado num canto?
 8. **Solo**: adubação, calagem ou reforma só com análise de solo e recomendação do agrônomo ou consultor. A IA organiza o caso — área efetiva, histórico do farol, invasoras, laudo — e leva para quem decide.
-9. **Plano**: QUEM, O QUÊ, QUANDO, PRIORIDADE e evidência (foto do pasto com localização, nova medição); registre só depois da confirmação.
+9. **Plano**: QUEM, O QUÊ, QUANDO, PRIORIDADE e evidência (foto do pasto identificado, nova medição); registre só depois da confirmação.
 10. **Resposta** por nível: gerente recebe farol, lotação × meta e proposta; encarregado e vaqueiro recebem a tarefa (qual lote, de onde para onde, até quando, que foto mandar).
 
 ## Validações
@@ -75,7 +75,7 @@ Regra: pergunte só o que faltar, numa mensagem; alturas de manejo e meta de lot
 - Lotação e suporte só da fonte ou informados; não converta cabeças em UA de cabeça.
 - Pasto sem medição recente: diga que falta medir; nunca invente altura.
 - Nunca recomendar dose de adubo, calcário ou herbicida sem análise de solo e sem o agrônomo ou consultor.
-- Nunca peça senha ou login do MaxSync: credencial se cadastra no Admin.
+- Nunca peça senha ou login do MaxSync: a equipe Máxima cadastra a credencial.
 
 ## Resposta (WhatsApp)
 ```text
@@ -86,9 +86,9 @@ Lotação do retiro: {realizado} UA/ha × meta {meta} → {situacao}
 Próximo passo: {ação} — {responsável} até {data}
 ```
 
-## Aprovação Humana e Tela Vermelha
+## Aprovação Humana e Pedido de Liberação
 - Não há Ação Irreversível neste POP. Compra de adubo, calcário ou herbicida, reforma e contratação de serviço são decisão do gerente ou do dono com o consultor: a IA prepara o caso e não executa.
-- **Tela Vermelha** ao gerente quando: pasto vermelho com gado dentro; lotação da fazenda ou do retiro fora da tolerância da meta; o mesmo pasto vermelho de novo na medição seguinte.
+- **Pedido de liberação** ao gerente quando: pasto vermelho com gado dentro; lotação da fazenda ou do retiro fora da tolerância da meta; o mesmo pasto vermelho de novo na medição seguinte.
 - Plano só registrado depois de a pessoa (Nível 2+) confirmar quem, o quê, quando e prioridade.
 
 ## Exemplos
@@ -100,7 +100,7 @@ Próximo passo: {ação} — {responsável} até {data}
 ```text
 Mata 2: vermelho — 18 cm, abaixo da altura de saída de vocês para o {capim} ({alturaSaidaCm} cm); lotação {percentualLotacao}% do suporte (MaxSync). Recomendação: tirar o lote 7.
 No retiro, o {pasto} está {farol} ({alturaAtualCm} cm em {data}) e comporta o lote pelo MaxSync.
-Proposta: {encarregado} leva o lote 7 para o {pasto} amanhã cedo e manda foto do Mata 2 com localização; prioridade alta. Registro?
+Proposta: {encarregado} leva o lote 7 para o {pasto} amanhã cedo e manda foto do Mata 2; prioridade alta. Registro?
 ```
 
 ### 2 — Capim sem alturas na Ficha

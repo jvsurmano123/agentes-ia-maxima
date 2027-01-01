@@ -90,7 +90,7 @@ function nomeSolicitante(pedido: PedidoAgente): string {
   return pedido.solicitanteNome ?? pedido.solicitanteTelefone ?? "Usuário da fazenda";
 }
 
-/** Aviso pendente: o pedido foi concluído, mas o Max não conseguiu avisar quem pediu. */
+/** Aviso pendente: o pedido foi concluído e ainda não há confirmação de que quem pediu foi avisado. */
 function avisoPendente(pedido: PedidoAgente): boolean {
   return !pedidoAberto(pedido.status) && pedido.avisoStatus === "pendente";
 }
@@ -386,7 +386,7 @@ function LinhaPedido({
       </span>
       {avisoPendente(pedido) ? (
         <span className="row-meta">
-          <span className="badge is-amber" title="O Max não conseguiu avisar quem pediu">
+          <span className="badge is-amber" title="Ainda não há confirmação de que quem pediu foi avisado">
             Aviso pendente
           </span>
         </span>
@@ -737,8 +737,8 @@ function DetalhePedido({
               <div className="alert alert-warn">
                 <MessageCircleWarning size={14} />
                 <div className="alert-body">
-                  <strong>Avise manualmente.</strong> O Max não conseguiu mandar a mensagem (sem sessão de WhatsApp ou sem
-                  telefone). Fale com {nomeSolicitante(pedido)}
+                  <strong>Aviso ainda não confirmado.</strong> Use o botão abaixo para ver a situação: o Max não manda o mesmo
+                  aviso duas vezes. Se ele não sair, fale com {nomeSolicitante(pedido)}
                   {pedido.solicitanteTelefone ? (
                     <>
                       {" "}

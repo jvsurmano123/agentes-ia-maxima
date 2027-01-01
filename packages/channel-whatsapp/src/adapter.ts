@@ -5,7 +5,7 @@ import {
   type OutboundChannelMessage,
   type SessionRiskProfile,
 } from "@maxima/shared-types";
-import { mascararErro } from "./protecao.js";
+import { documentoDaMensagem, mascararErro } from "./protecao.js";
 import {
   EXPLICIT_POP_COMMAND_PATTERN,
   PacingPolicy,
@@ -20,6 +20,8 @@ import {
   type ChannelWebhookEvent,
   type EnsureSessionOptions,
   type MessageQueue,
+  type MessageReactionEvent,
+  type MessageReceiptEvent,
   type PairingCodeResult,
   type SessionDisconnectAlert,
   type SessionStatus,
@@ -72,6 +74,10 @@ export interface WhatsAppChannelAdapterOptions {
   onGroupContext?: (message: InboundChannelMessage) => Promise<void> | void;
   /** Participantes que entraram, saíram ou mudaram de papel, e metadados de grupos. */
   onGroupEvent?: (event: WhatsAppGroupWebhookEvent) => Promise<void> | void;
+  /** Entrega, leitura ou falha de uma mensagem enviada. Se lançar, o provedor repete o aviso. */
+  onReceipt?: (event: MessageReceiptEvent) => Promise<void> | void;
+  /** Reação de uma pessoa. Nunca chega como mensagem. */
+  onReaction?: (event: MessageReactionEvent) => Promise<void> | void;
   /**
    * Para uma mensagem de grupo que cita outra: diz se a citada foi enviada pelo número (resposta
    * ao Max). Cobre grupos em que o número aparece por um LID ainda não aprendido.
@@ -92,6 +98,8 @@ export interface WebhookProcessResult {
     | "ignored"
     | "status"
     | "group_event"
+    | "receipt"
+    | "reaction"
     | "invalid_signature"
     | "invalid_payload";
   reason?: string;
@@ -100,6 +108,8 @@ export interface WebhookProcessResult {
   status?: SessionStatusSnapshot;
   alert?: SessionDisconnectAlert;
   groupEvent?: WhatsAppGroupWebhookEvent;
+  receipt?: MessageReceiptEvent;
+  reaction?: MessageReactionEvent;
 }
 
 export interface RawWebhookAuthOptions {
@@ -150,6 +160,8 @@ export class WhatsAppChannelAdapter {
   private readonly onGroupEvent:
     | ((event: WhatsAppGroupWebhookEvent) => Promise<void> | void)
     | undefined;
+  private readonly onReceipt: ((event: MessageReceiptEvent) => Promise<void> | void) | undefined;
+  private readonly onReaction: ((event: MessageReactionEvent) => Promise<void> | void) | undefined;
   private readonly isReplyToOwnMessage:
     | ((message: InboundChannelMessage) => Promise<boolean> | boolean)
     | undefined;
@@ -176,6 +188,8 @@ export class WhatsAppChannelAdapter {
     this.isExplicitPopEvent = options.isExplicitPopEvent;
     this.onGroupContext = options.onGroupContext;
     this.onGroupEvent = options.onGroupEvent;
+    this.onReceipt = options.onReceipt;
+    this.onReaction = options.onReaction;
     this.isReplyToOwnMessage = options.isReplyToOwnMessage;
   }
 
@@ -285,6 +299,14 @@ export class WhatsAppChannelAdapter {
       case "group.participants":
       case "group.metadata":
         return this.handleGroupEvent(event);
+      case "message.receipt":
+        if (!this.sessions.has(event.event.sessionId)) return { outcome: "ignored", reason: "unknown_session" };
+        await this.onReceipt?.(event.event);
+        return { outcome: "receipt", receipt: event.event };
+      case "message.reaction":
+        if (!this.sessions.has(event.event.sessionId)) return { outcome: "ignored", reason: "unknown_session" };
+        await this.onReaction?.(event.event);
+        return { outcome: "reaction", reaction: event.event };
       case "ignored":
         return {
           outcome: "ignored",
@@ -440,6 +462,7 @@ export class WhatsAppChannelAdapter {
     }
     const riskProfile = this.requireRiskProfile(message.sessionId);
     if (message.mediaUrl) exigirUrlDeMidiaPublica(message.mediaUrl);
+    documentoDaMensagem(message);
     const { delayMs } = this.planSend(message, riskProfile);
     if (options.espacar !== false && delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
     await options.antesDeEnviar?.();
@@ -460,6 +483,8 @@ export class WhatsAppChannelAdapter {
     message: OutboundChannelMessage,
   ): Promise<OutboundEnqueueResult> {
     const riskProfile = this.requireRiskProfile(message.sessionId);
+    // A fila grava a mensagem no banco: o conteúdo do arquivo não pode ficar lá.
+    if (message.documento) throw new Error("Documento em bytes não passa pela fila: use sendNow.");
     // Recusa antes da fila: endereço ruim não melhora com nova tentativa.
     if (message.mediaUrl) exigirUrlDeMidiaPublica(message.mediaUrl);
     const plan = this.planSend(message, riskProfile);

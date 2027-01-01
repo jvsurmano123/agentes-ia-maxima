@@ -431,7 +431,7 @@ describe.skipIf(!PG_URL)("PostgresGovernanceStore — Grupos de Área (Postgres 
     } finally {
       client.release();
     }
-    store = new PostgresGovernanceStore({ pool, vaultKey: KEY_HEX });
+    store = new PostgresGovernanceStore({ pool, vaultKey: KEY_HEX, cadastroInicial: true });
   });
 
   afterAll(async () => {

@@ -6,17 +6,20 @@ import { PreviaAgendamentoResponseSchema, ROTINA_COBRANCA_PLANO_ACAO, type Previ
 import { POST } from "../app/api/studio/[...path]/route";
 import { ConteudoPrevia } from "../components/rotinas/ConteudoPrevia";
 import { createApiClient } from "../lib/api";
-import { normalizarAgendamento, normalizarPrevia, normalizarSimulacaoRotina } from "../lib/normalizadores-admin";
+import { normalizarAgendamento, normalizarExecucao, normalizarPrevia, normalizarSimulacaoRotina } from "../lib/normalizadores-admin";
 import {
   ESTADOS_ENVIO,
   avisoEnsaio,
   avisoExecucao,
   avisoModoEnvio,
+  avisoOcorrencia,
   contarMensagens,
   efeitoNoHorario,
   prepararLiberacao,
   quemRecebe,
+  resumoContagens,
   rotuloDestinatario,
+  situacaoExecucao,
   situacaoPrevia,
 } from "../lib/rotinas-envio";
 import type { ApiErrorInfo, FetchLike } from "../lib/types";
@@ -187,6 +190,38 @@ describe("Rotinas · cliente da API", () => {
     const resposta = await client.executarAgendamento("org", { ...normalizarAgendamento(BRUTA)! });
     if (resposta.ok) throw new Error("deveria falhar");
     expect(avisoExecucao(resposta.error)).toEqual({ titulo: "A rotina não foi executada", mensagem });
+  });
+});
+
+describe("Rotinas · resultado das execuções", () => {
+  const CONTAGENS = { enviadas: 8, falhas: 1, incertas: 1, adiadas: 2, excecoes: 0 };
+
+  it("execução com parte das mensagens sem sair não aparece como concluída", () => {
+    expect(situacaoExecucao({ ok: true })).toEqual({ rotulo: "Concluída", tom: "is-green" });
+    expect(situacaoExecucao({ ok: false, contagens: CONTAGENS }).rotulo).toBe("Concluída com falhas");
+    expect(situacaoExecucao({ ok: false, contagens: { ...CONTAGENS, enviadas: 0 } }).rotulo).toBe("Falhou");
+    expect(situacaoExecucao({ ok: false }).rotulo).toBe("Falhou");
+  });
+
+  it("contagens: enviadas sempre; o resto só quando houver", () => {
+    expect(resumoContagens(CONTAGENS)).toBe("8 enviadas · 1 com falha · 1 sem confirmação · 2 adiadas");
+    expect(resumoContagens({ enviadas: 1, falhas: 0, incertas: 0, adiadas: 0, excecoes: 1 })).toBe("1 enviada · 1 exceção");
+  });
+
+  it("a linha avisa a ocorrência recusada com o motivo e não avisa a que deu certo", () => {
+    const ultima = { em: "2099-12-17T12:00:00.000Z", origem: "automatica" as const, motivo: "Confira o destino." };
+    expect(avisoOcorrencia({ ...ultima, situacao: "nao_executada" })).toEqual({ rotulo: "Não saiu", tom: "is-red", detalhe: "Confira o destino." });
+    expect(avisoOcorrencia({ ...ultima, situacao: "com_falhas", motivo: null, contagens: CONTAGENS })?.detalhe).toBe(resumoContagens(CONTAGENS));
+    for (const situacao of ["concluida", "simulada"] as const) expect(avisoOcorrencia({ ...ultima, situacao })).toBeNull();
+    expect(avisoOcorrencia(undefined)).toBeNull();
+  });
+
+  it("servidor antigo ou campo ilegível não derruba a lista nem o resultado", () => {
+    const ultimaOcorrencia = { em: "2099-12-17T12:00:00.000Z", origem: "automatica", situacao: "perdida", motivo: null };
+    expect(normalizarAgendamento({ ...BRUTA, ultimaOcorrencia })?.ultimaOcorrencia).toEqual(ultimaOcorrencia);
+    expect(normalizarAgendamento({ ...BRUTA, ultimaOcorrencia: { situacao: "x" } })).not.toHaveProperty("ultimaOcorrencia");
+    expect(normalizarExecucao({ ok: false, agendamento: BRUTA, contagens: CONTAGENS }, undefined, "")).toMatchObject({ ok: false, contagens: CONTAGENS });
+    expect(normalizarExecucao({ ok: true, agendamento: BRUTA }, undefined, "")).not.toHaveProperty("contagens");
   });
 });
 
