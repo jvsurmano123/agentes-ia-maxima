@@ -2376,6 +2376,7 @@ kbd,
   .card-row.has-acoes { flex-wrap: wrap; }
   .card-row.has-acoes .card-row-main { flex-basis: calc(100% - 46px); }
   .card-row.has-acoes .card-row-title { flex-wrap: wrap; }
+  .card-row.has-acoes .card-row-desc { white-space: normal; overflow-wrap: anywhere; }
   .card-row.has-acoes .card-row-control { flex: 1 1 100%; flex-wrap: wrap; justify-content: flex-end; }
 }
 
