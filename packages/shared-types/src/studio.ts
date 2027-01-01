@@ -522,7 +522,17 @@ export const PlaygroundStreamEventSchema = z.discriminatedUnion("type", [
   }),
   z.object({ type: z.literal("routing"), routing: PlaygroundRoutingSchema }),
   /** Um agente começou a trabalhar (hop de delegação). */
-  z.object({ type: z.literal("agent"), agentId: z.string() }),
+  z.object({
+    type: z.literal("agent"),
+    agentId: z.string(),
+    /** Agente que delegou (ausente quando o pedido veio de fora). */
+    de: z.string().optional(),
+    /** O que o delegante pediu, cortado. */
+    mensagem: z.string().optional(),
+    /** `fim`: o agente entregou a parte dele, com `resposta` cortada. Ausente = começou. */
+    fase: z.literal("fim").optional(),
+    resposta: z.string().optional(),
+  }),
   z.object({ type: z.literal("skills"), agentId: z.string(), skills: z.array(PlaygroundLoadedSkillSchema) }),
   z.object({
     type: z.literal("tool-resolution"),

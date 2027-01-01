@@ -226,6 +226,22 @@ export interface AtividadeGrupoWhatsapp {
   chamadas: number;
 }
 
+/** Um atendimento do WhatsApp visto pelo Escritório 3D: pedido, resposta e o que os agentes fizeram. */
+export interface AtendimentoWhatsappRecord {
+  correlationId: string;
+  canal: PlaygroundChannel;
+  solicitante: string | null;
+  pedido: string;
+  /** `null` enquanto os agentes ainda trabalham. */
+  resposta: string | null;
+  statusExecucao: string | null;
+  agenteId: string | null;
+  latenciaMs: number | null;
+  eventos: PlaygroundEventoGravado[];
+  /** Resposta: quando foi gravada. Em andamento: quando o pedido chegou. */
+  em: string;
+}
+
 /** Concessão sem o envelope cifrado (o segredo só sai via `getConcessaoSecret`). */
 export type ConcessaoFerramentaRecord = ConcessaoFerramenta & { hasSecret: boolean };
 

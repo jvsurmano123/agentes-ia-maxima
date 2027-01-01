@@ -955,8 +955,31 @@ describe("Máxima Agent Studio", () => {
       expect(events[0]).toMatchObject({ type: "start", mode: "orquestrador", targetAgentId: "orquestrador", critico: false });
       const routing = events.find((e): e is Extract<PlaygroundStreamEvent, { type: "routing" }> => e.type === "routing")!.routing;
       expect(routing.specialistId).toBeTruthy();
-      const agentes = events.flatMap((e) => (e.type === "agent" ? [e.agentId] : []));
+      const agentes = events.flatMap((e) => (e.type === "agent" && !e.fase ? [e.agentId] : []));
       expect([...new Set(agentes)]).toEqual(["orquestrador", routing.directorId, routing.specialistId]);
+      // Escritório 3D: cada delegação diz quem pediu, o que pediu e o que voltou.
+      const doTipo = (agentId: string | null, fase?: "fim") =>
+        events.find((e) => e.type === "agent" && e.agentId === agentId && e.fase === fase);
+      expect(doTipo("orquestrador")).toEqual({
+        type: "agent",
+        agentId: "orquestrador",
+      });
+      expect(doTipo(routing.directorId)).toMatchObject({
+        de: "orquestrador",
+        mensagem: expect.stringMatching(/\S/),
+      });
+      expect(doTipo(routing.specialistId)).toMatchObject({
+        de: routing.directorId,
+        mensagem: expect.stringMatching(/\S/),
+      });
+      expect(doTipo(routing.specialistId, "fim")).toMatchObject({
+        de: routing.directorId,
+        resposta: expect.stringMatching(/\S/),
+      });
+      expect(doTipo(routing.directorId, "fim")).toMatchObject({
+        de: "orquestrador",
+        resposta: expect.stringMatching(/\S/),
+      });
       const final = finalOf(events);
       expect(final.status).toBe("respondido");
       expect(final.trail).toEqual(agentes);

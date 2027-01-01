@@ -173,7 +173,7 @@ evento por linha (`PlaygroundStreamEventSchema` em `shared-types/src/studio.ts`)
 | --- | --- |
 | `start` | Sempre o primeiro: `correlationId`, `targetAgentId`, `mode`, `modelUsed` e `critico` |
 | `routing` | Decisão de roteamento (Diretor, especialista, pontuação, motivo) |
-| `agent` | Um agente começou a trabalhar (cada salto de delegação) |
+| `agent` | Um agente começou a trabalhar (cada salto de delegação). Quando outro agente o chamou, traz `de` e `mensagem`; ao entregar, um segundo evento sai com `fase: "fim"` e `resposta` (textos de até 280 caracteres) |
 | `skills` | POPs carregados por um agente |
 | `tool-resolution` | Ferramentas concedidas e capacidades que faltam para o agente |
 | `tool-start` / `tool-end` | Chamada de ferramenta (`kind`: determinística ou externa), com saída ou erro e duração |
@@ -186,6 +186,20 @@ evento por linha (`PlaygroundStreamEventSchema` em `shared-types/src/studio.ts`)
 
 Se o cliente desconectar, a execução é cancelada. O Admin consome o stream pelo proxy
 same-origin `/api/studio/api/chat/simulate/stream`, que repassa NDJSON sem bufferizar.
+
+### Escritório 3D (`/api/admin/organizacoes/:orgId/escritorio`)
+
+| Método | Rota | Corpo | Resposta |
+| --- | --- | --- | --- |
+| GET | `/api/admin/organizacoes/:orgId/escritorio?desde=ISO` | — | `EscritorioResponse`: atendimentos com a conversa entre os agentes, rotinas e Telas Vermelhas abertas |
+
+Alimenta a tela **Escritório 3D** do Admin, que consulta a rota a cada 3 s. Exige leitura da
+Organização (Nível 2 ou acima). Sem `desde`, cobre as últimas 24 h, que também é o limite.
+
+- **WhatsApp**: aparece ao vivo. O andamento é gravado no próprio registro da mensagem recebida,
+  no máximo uma vez a cada 800 ms. Registros anteriores a esta versão não têm as falas entre agentes.
+- **Playground**: só os turnos de quem está consultando, e só depois que o turno termina.
+- Telefones saem mascarados; textos e dados saem cortados. Nada novo é enviado a modelo de IA.
 
 ### Conversas do Playground (`/api/chat/conversas`)
 
