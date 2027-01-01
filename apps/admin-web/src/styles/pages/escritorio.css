@@ -90,7 +90,7 @@
   flex-direction: column;
   align-items: flex-start;
   gap: 1px;
-  max-width: 230px;
+  max-width: 270px;
   padding: 5px 10px 6px;
   border-color: var(--cor-dado);
   border-left-width: 4px;

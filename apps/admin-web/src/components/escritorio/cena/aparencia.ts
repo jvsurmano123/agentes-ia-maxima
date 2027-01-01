@@ -43,9 +43,9 @@ export function vestir(l: Pick<Lugar, "agenteId" | "papel">): Vestida[] {
   const bicho = r();
   const blusa = r();
 
-  if (l.papel === "max") return astronauta("#c3c8d6", "#6f7bea", "#a9b4ff");
+  if (l.papel === "max") return astronauta("#a9afc0", "#6f7bea", "#a9b4ff");
   if (l.papel === "especialista") {
-    if (tipo < 0.1) return astronauta("#babec8", "#8b93a1", "#62e0ff");
+    if (tipo < 0.1) return astronauta("#a8adb8", "#8b93a1", "#62e0ff");
     if (tipo < 0.17) return lata(um(["#8f97a3", "#6d7f95", "#a08c74"]));
     if (tipo < 0.25) {
       const [peca, cor, claro] = bicho < 0.34 ? ["urso", "#8a5f40", "#d6b28c"] : bicho < 0.67 ? ["coelho", "#efb3c6", "#fbe3ea"] : ["gato", "#c9c5be", "#d99aa6"];

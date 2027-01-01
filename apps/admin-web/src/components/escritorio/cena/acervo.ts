@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { type GLTF, GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 
 /**
  * Formas esculpidas em `arte/escritorio` e servidas como arquivo. São baixadas uma vez por visita; se a
@@ -16,8 +16,7 @@ export interface Acervo {
 let pronto: Promise<Acervo> | null = null;
 
 export function carregarAcervo(pasta = "/escritorio"): Promise<Acervo> {
-  const ler = new GLTFLoader();
-  pronto ??= Promise.all([ler.loadAsync(`${pasta}/bonecos.glb`), ler.loadAsync(`${pasta}/moveis.glb`)]).then(
+  pronto ??= Promise.all([ler(`${pasta}/bonecos.glb.gz`), ler(`${pasta}/moveis.glb.gz`)]).then(
     ([b, m]) => {
       const ossos = b.scene.userData.ossos as Array<{ nome: string; pai: string | null; em: [number, number, number] }>;
       return {
@@ -33,6 +32,17 @@ export function carregarAcervo(pasta = "/escritorio"): Promise<Acervo> {
     },
   );
   return pronto;
+}
+
+/** O arquivo vai comprimido (menos da metade do tamanho); se o servidor já abriu no caminho, usa como veio. */
+async function ler(url: string): Promise<GLTF> {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`${url}: ${r.status}`);
+  let dados = await r.arrayBuffer();
+  const [a, b] = new Uint8Array(dados, 0, 2);
+  if (a === 0x1f && b === 0x8b)
+    dados = await new Response(new Blob([dados]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
+  return new GLTFLoader().parseAsync(dados, "");
 }
 
 function formas(cena: THREE.Object3D): Map<string, THREE.BufferGeometry> {
