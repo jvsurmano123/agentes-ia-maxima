@@ -194,7 +194,7 @@ export function prepararNovaTelaVermelha(
     throw new GovernanceError("ENTRADA_INVALIDA", "Dupla aprovação B2B exige ao menos 2 aprovadores.");
   }
   if (input.motivo === "acao_irreversivel_hitl" && !input.acaoIrreversivel) {
-    throw new GovernanceError("ENTRADA_INVALIDA", "Tela Vermelha de ação irreversível exige acaoIrreversivel.");
+    throw new GovernanceError("ENTRADA_INVALIDA", "Pedido de liberação de ação irreversível exige acaoIrreversivel.");
   }
   const minNivelAprovador = input.minNivelAprovador ?? 4;
   assertNivel(minNivelAprovador, "minNivelAprovador");
@@ -245,7 +245,7 @@ export function aplicarDecisaoTelaVermelha(
   if (tela.status !== "aberta") {
     throw new GovernanceError(
       "TELA_VERMELHA_JA_DECIDIDA",
-      `Tela Vermelha ${tela.id} já está ${tela.status}.`,
+      `O pedido de liberação ${tela.id} já está ${tela.status}.`,
     );
   }
   if (decisao.nivelPermissaoEfetivo < tela.minNivelAprovador) {
@@ -255,7 +255,7 @@ export function aplicarDecisaoTelaVermelha(
     );
   }
   if (tela.aprovacoes.some((a) => a.userId === decisao.userId)) {
-    throw new GovernanceError("APROVADOR_DUPLICADO", "Esta pessoa já registrou decisão nesta Tela Vermelha.");
+    throw new GovernanceError("APROVADOR_DUPLICADO", "Esta pessoa já registrou decisão neste pedido de liberação.");
   }
   if (
     tela.motivo === "dupla_aprovacao_b2b" &&

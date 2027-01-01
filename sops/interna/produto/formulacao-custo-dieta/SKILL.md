@@ -91,9 +91,9 @@ Premissas: GMD {gmd}, rendimento {rend}% | meta: {ok/atenção/fora}; mais pesa:
 Próximo passo: {ação — quem — até quando}
 ```
 
-## Aprovação Humana e Tela Vermelha
+## Aprovação Humana e Pedido de Liberação
 - Este POP não executa Ação Irreversível. Mudar a fórmula é decisão técnica do nutricionista responsável, registrada com evidência (fórmula versionada); a IA nunca altera fórmula em produção.
-- **Tela Vermelha** ao nutricionista responsável quando: `avaliarCurvaConsumo` devolve `alertaTelaVermelha` com a meta da Ficha; custo da dieta ou da @ da fase `fora` da tolerância; ingrediente da fórmula vigente sem estoque para o próximo fornecimento.
+- **Pedido de liberação** ao nutricionista responsável quando: `avaliarCurvaConsumo` devolve `alertaTelaVermelha` com a meta da Ficha; custo da dieta ou da @ da fase `fora` da tolerância; ingrediente da fórmula vigente sem estoque para o próximo fornecimento.
 - O plano só é registrado depois que a pessoa (Nível 2+) confirma quem, o quê, quando e prioridade.
 
 ## Exemplos

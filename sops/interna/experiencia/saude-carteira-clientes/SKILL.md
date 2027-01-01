@@ -110,9 +110,9 @@ Regra: se a pessoa é CLC, o recorte padrão é a carteira dela — siga e diga 
 Próximo passo: {quem} {o quê} até {data}. Registro e acompanho?
 ```
 
-## Aprovação Humana e Tela Vermelha
+## Aprovação Humana e Pedido de Liberação
 - Este POP não tem Ação Irreversível: lê, cruza e propõe; não mexe em contrato nem fala em nome do cliente.
-- **Tela Vermelha** quando: cliente com vários sinais fora mesmo depois da ação do CLC (escala à Diretoria de Expansão); reclamação grave sem resposta; pedido para mostrar dado de um cliente a outro.
+- **Pedido de liberação** quando: cliente com vários sinais fora mesmo depois da ação do CLC (escala à Diretoria de Expansão); reclamação grave sem resposta; pedido para mostrar dado de um cliente a outro.
 - Registrar plano, gravar na Ficha e mudar prazo ou cancelar ação: Nível 2+, só depois de a pessoa confirmar. No Nível 1, o agente propõe e leva ao CLC da conta.
 
 ## Exemplos

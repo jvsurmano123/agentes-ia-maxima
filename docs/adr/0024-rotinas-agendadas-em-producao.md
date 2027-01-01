@@ -1,7 +1,7 @@
 # ADR-0024: Rotinas agendadas do Max em produção
 
 - **Status:** Aceita
-- **Data:** 2026-12-21
+- **Data:** 2026-12-21, com a §8 e o envio pelo Porteiro em 2026-12-22
 - **Autor:** Tech Lead (plano) e Responsável Max (implementação, `SAA-264`)
 - **Relação com outros ADRs:** ADR-0009 (agendador por Organização), ADR-0011 (Cobrança Ativa), ADR-0015 (Número da Máxima e Grupos de Área), ADR-0020 (Porteiro de Envio), ADR-0022 (guarda de dados pessoais) e ADR-0023 (níveis no Admin).
 - **Escopo:** construir e provar o caminho do envio automático. **Ligar é outra decisão:** cada etapa com envio real pede novo OK do dono.
@@ -43,6 +43,7 @@ O acompanhamento (follow-up) usa a mesma trava. **"Executar agora" fica fora das
 - `destino: null` vale o mesmo que destino ausente. Banco, servidor e Admin leem o destino por uma função só (`lerDestinoRotina`).
 - A mesma conferência de número e conversa vale para o follow-up, a resposta do operador, o aviso de pedido e as ações do Admin em um grupo. Ver, renomear, pausar e tirar a configuração do grupo não usam o número e continuam permitidos.
 - "Executar agora" também leva a versão que a pessoa tinha na tela: se a rotina ou o destino mudou, o servidor responde 409 e nada sai.
+- No clique, a área do agente também é conferida entre a reserva e o destino: se mudou, nada sai.
 - Com a trava geral desligada, o ciclo só encerra a execução manual que caiu no meio (`rotina.interrompida`). Nada sai.
 - A versão não inclui o texto do POP nem as instruções do agente. Publicar esses textos já exige Nível 4.
 - A versão é conferida outra vez na reserva e logo antes de cada envio, com a rotina e o destino lidos na própria reserva. No clique manual vale a mesma ideia: editar, pausar ou bloquear a rotina no meio para o envio.
@@ -52,7 +53,7 @@ O acompanhamento (follow-up) usa a mesma trava. **"Executar agora" fica fora das
 
 - `execucoes_rotina` guarda uma linha por execução. Índices únicos impedem duas execuções em curso da mesma rotina e duas automáticas da mesma ocorrência.
 - A reserva vale 6 minutos, mais que o limite da função. Vencida, vira `rotina.interrompida`: não repete, e a rotina fica livre.
-- O envio vai direto ao provedor, uma tentativa, com a resposta aguardada. A fila comum repete o envio que falhou, e uma resposta perdida viraria mensagem repetida.
+- Tudo sai pelo Porteiro de Envio (ADR-0020), com uma chave por ocorrência: a mesma ocorrência não sai duas vezes, mesmo que o servidor caia antes de gravar o resultado. Sem confirmação do provedor, a mensagem não se repete.
 - Clique manual usa a mesma reserva. Junto com o automático, ou com outro clique, só um sai; o outro recebe 409. Clique antes da hora marca a ocorrência como `rotina.pulada`, no momento em que a primeira mensagem é autorizada. Vale para a ocorrência do mesmo dia: clicar na quinta não pula a de sexta. Clique depois da janela registra antes o que se perdeu.
 
 ### 5. Horário
@@ -60,6 +61,7 @@ O acompanhamento (follow-up) usa a mesma trava. **"Executar agora" fica fora das
 - Só valem ocorrências posteriores à liberação e à última vez em que a rotina foi religada.
 - Atraso de até 45 minutos sai. Acima disso, `rotina.perdida`, uma vez. Depois de uma parada, sai só a ocorrência mais recente.
 - Mensagem automática sai das 7h às 19h no fuso da Organização. Por isso só dá para liberar horário entre 7h00 e 18h15. O relógio acorda das 7h às 20h45 de Brasília; em fuso adiantado, como o de Fernando de Noronha, o primeiro horário liberável é 7h15.
+- Execução que passa das 19h enquanto escreve deixa a mensagem guardada para a manhã. Ela só sai se a rotina ainda estiver liberada na mesma versão.
 - Preferir minutos 00, 15, 30 ou 45: o atraso normal cai para até 15 minutos.
 
 ### 6. Ver antes de enviar
@@ -76,11 +78,18 @@ O acompanhamento (follow-up) usa a mesma trava. **"Executar agora" fica fora das
 - Só a ação listada na mensagem conta como cobrada.
 - A cobrança é gravada colada ao envio, antes dele. Sem conseguir gravar, não envia. Se o provedor não confirma, a cobrança fica como `incerta`: não se repete no mesmo dia e não conta para escalar. Se o provedor recusou, fica como `falhou` e pode sair de novo.
 - Quem falhou vai para o fim da fila: um número com defeito não segura a vez dos outros.
-- Se o número do grupo de uma pessoa não atende a Organização, só ela fica sem a mensagem, sem desvio para o privado. A prévia e o resultado dizem o nome do grupo; os outros recebem.
+- A cobrança vai sempre no privado, pelo Número da Máxima. Nunca em grupo.
 - Só uma cobrança roda por vez em cada Organização, seja qual for a rotina. A outra espera o próximo ciclo.
 - A lista é relida antes de cada envio: ação concluída, repassada ou já cobrada sai da mensagem. Pessoa desativada no cadastro não recebe, nem pelo telefone anotado na ficha. Dois ativos com o mesmo nome, sem telefone nem cadastro ligado à ação: ninguém recebe, e a ação aparece como sem contato.
 - "Executar agora" não tem limite de pessoas, só de tempo.
-- O corte do Porteiro entra antes do limite de pessoas; o ponto de ligação é `porteiroDasRotinas`, no runtime.
+- O corte do Porteiro entra antes do limite de pessoas.
+- Executada de novo no mesmo dia, sem nada novo a cobrar, a rotina diz quantas mensagens já foram aceitas e quantas ficaram sem confirmação.
+
+### 8. O resultado diz a verdade
+
+- Cada execução guarda e mostra cinco contagens: enviadas, falhas, incertas (sem confirmação), adiadas e exceções (ações que não puderam ir ao responsável).
+- Com alguma falha ou incerta, a execução não é concluída com sucesso: `ok` é `false` na auditoria, na resposta do clique e no tick. O Admin mostra "Concluída com falhas". Adiadas e exceções não contam como falha.
+- A lista de Rotinas mostra a última ocorrência que pede atenção, com o motivo: recusada, perdida, interrompida, com falha ou bloqueada pelo sistema. A próxima que der certo limpa o aviso; nos bloqueios, liberar de novo também limpa.
 
 ## Auditoria: onde cada ocorrência termina
 
@@ -135,7 +144,7 @@ Cada etapa a partir da 2 exige o Porteiro aplicando e novo OK do dono. O passo a
 ## Checklist de seções
 
 - [x] Contexto e problema: seção Contexto.
-- [x] Decisão: §1 a §7.
+- [x] Decisão: §1 a §8.
 - [x] Alternativas consideradas: seção de mesmo nome.
 - [x] Consequências e riscos: seção Consequências.
 - [x] Dados/PII: seção "Dados, acesso e retenção"; auditoria e log só com contagens e ids internos.

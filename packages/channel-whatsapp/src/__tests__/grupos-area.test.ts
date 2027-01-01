@@ -288,6 +288,7 @@ describe("EvolutionApiDriver — operações de grupo e envio", () => {
     const webhook = chamadas[0]!.body!.webhook as { events: string[] };
     expect(webhook.events).toEqual([
       "MESSAGES_UPSERT",
+      "MESSAGES_UPDATE",
       "CONNECTION_UPDATE",
       "QRCODE_UPDATED",
       "GROUPS_UPSERT",

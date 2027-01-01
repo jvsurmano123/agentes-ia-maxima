@@ -14,10 +14,33 @@
  * Regras de negócio (resolução de identidade, nível efetivo, decisão de Tela Vermelha,
  * ativação de sandbox) são implementadas UMA vez e compartilhadas pelos dois stores.
  */
+import { criarAcoesMemoria, criarAcoesPostgres, type AcoesStore } from "./acoes/index.js";
+import {
+  EVENTOS_DE_RETIRADA,
+  ehNivel4Pleno,
+  ehPrimeiroNivel4,
+  ehResponsavel,
+  erroDecisaoDePedido,
+  erroLoginJaVinculado,
+  erroNivel4,
+  erroReativarNivel4,
+  erroTelefoneEmUso,
+  erroTrocaDeLogin,
+  erroTrocaDeNumero,
+  identidadeLiberada,
+  mudaIdentidade,
+  viraNivel4,
+} from "./cadastro.js";
+import { donosDoTelefone } from "./liberacao/postgres.js";
+import { telefoneCanonico } from "./liberacao/regras.js";
+import { preservarChavesReservadas, type ContextoMemoria, type ContextoPostgres, type GovernanceDb, type GovernanceTx } from "./contexto.js";
+import { criarEnviosMemoria, criarEnviosPostgres, type EnviosStore } from "./envios/index.js";
+import { criarLiberacaoMemoria, criarLiberacaoPostgres, type LiberacaoStore, type RefPessoa } from "./liberacao/index.js";
+import { mudancasCadastro } from "./liberacao/schema.js";
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { and, asc, desc, eq, gt, gte, ilike, inArray, isNull, lt, lte, ne, or, sql, type SQL } from "drizzle-orm";
-import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
+import { and, asc, desc, eq, gt, gte, ilike, inArray, isNotNull, isNull, lt, lte, ne, or, sql, type SQL } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/node-postgres";
 import type { PgTable } from "drizzle-orm/pg-core";
 import pg from "pg";
 import {
@@ -254,6 +277,13 @@ import { decryptSecret, encryptSecret, parseVaultKey, type VaultKeyInput } from 
 // ===========================================================================
 export interface GovernanceStore {
   readonly kind: "postgres" | "in-memory";
+
+  /** Porta única de saída e preferências de envio (ADR-0020). */
+  readonly envios: EnviosStore;
+  /** Pedidos de liberação (ADR-0019). */
+  readonly liberacao: LiberacaoStore;
+  /** Ações combinadas, provas, pedidos ao gestor e cobranças. */
+  readonly acoes: AcoesStore;
 
   // Organizações e estrutura
   createOrganizacao(input: CreateOrganizacaoInput): Promise<OrganizacaoRecord>;
@@ -502,7 +532,8 @@ export interface GovernanceStore {
   listAllOrganizacoes(): Promise<OrganizacaoRecord[]>;
   /** Lookup cross-tenant EXATO por `auth_user_id` (Supabase Auth). Postgres: GUC `app.lookup_auth_user_id`. */
   findUsuarioByAuthUserId(authUserId: string): Promise<UsuarioRecord | null>;
-  updateUsuario(organizationId: string, usuarioId: string, patch: UpdateUsuarioPatch): Promise<UsuarioRecord>;
+  /** `primeiroAcesso`: vínculo feito pelo próprio login, com e-mail confirmado. Nunca substitui um login existente. */
+  updateUsuario(organizationId: string, usuarioId: string, patch: UpdateUsuarioPatch, opcoes?: { primeiroAcesso?: boolean }): Promise<UsuarioRecord>;
   listPapeis(organizationId: string): Promise<PapelRecord[]>;
   revogarPapel(organizationId: string, usuarioId: string, papelId: string): Promise<void>;
   deleteCarteira(organizationId: string, carteiraId: string): Promise<void>;
@@ -937,7 +968,7 @@ function validarOrganizacao(input: CreateOrganizacaoInput): OrganizacaoRecord {
     nome: input.nome.trim(),
     tipo: input.tipo,
     ativa: input.ativa ?? true,
-    parametrosMetodologia: input.parametrosMetodologia ?? {},
+    parametrosMetodologia: preservarChavesReservadas(input.parametrosMetodologia ?? {}, null),
     criadoEm: "",
   };
 }
@@ -2827,7 +2858,7 @@ interface ProvedorInterno {
   encryptedApiKey: string;
 }
 
-interface TenantBucket {
+export interface TenantBucket {
   unidades: Map<string, UnidadeRecord>;
   usuarios: Map<string, UsuarioRecord>;
   papeis: Map<string, PapelRecord>;
@@ -2893,6 +2924,8 @@ export interface InMemoryGovernanceStoreOptions {
   /** Limite máximo de conexões no pool criado internamente (padrão: 3, seguro para serverless/Supavisor). */
   poolMax?: number;
   now?: () => Date;
+  /** Só semente e script de implantação: grava número e Nível 4 sem os dois operadores. O servidor nunca liga. */
+  cadastroInicial?: boolean;
 }
 
 interface Ref {
@@ -2904,19 +2937,39 @@ export class InMemoryGovernanceStore implements GovernanceStore {
   readonly kind = "in-memory" as const;
   private readonly vaultKey: Buffer;
   private readonly now: () => Date;
+  private readonly cadastroInicial: boolean;
   private readonly orgs = new Map<string, OrganizacaoRecord>();
   private readonly buckets = new Map<string, TenantBucket>();
   // Índices únicos globais (espelham as UNIQUE constraints e os lookups permitidos pelo RLS).
   private readonly slugIndex = new Map<string, string>();
-  private readonly telefoneIndex = new Map<string, Ref>();
   private readonly wahaGroupIndex = new Map<string, Ref>();
   private readonly sessionIndex = new Map<string, Ref>();
   private readonly authUserIndex = new Map<string, Ref>();
   private readonly inboundDedup = new Map<string, number>();
+  readonly envios: EnviosStore;
+  readonly liberacao: LiberacaoStore;
+  readonly acoes: AcoesStore;
 
   constructor(options: InMemoryGovernanceStoreOptions) {
     this.vaultKey = parseVaultKey(options.vaultKey);
     this.now = options.now ?? (() => new Date());
+    this.cadastroInicial = options.cadastroInicial ?? false;
+    const ctx: ContextoMemoria = {
+      ler: (org) => this.ler(org),
+      escrever: (org) => this.escrever(org),
+      organizacao: (org) => this.orgs.get(org) ?? null,
+      organizacoes: () => [...this.orgs.values()],
+      audit: (org, input) => this.registrarAudit(org, input),
+      gravarChaveDaFicha: (org, chave, valor) => {
+        this.escrever(org);
+        const atual = this.orgs.get(org)!;
+        this.orgs.set(org, clone({ ...atual, parametrosMetodologia: { ...atual.parametrosMetodologia, [chave]: valor } }));
+      },
+      now: () => this.now(),
+    };
+    this.envios = criarEnviosMemoria(ctx);
+    this.liberacao = criarLiberacaoMemoria(ctx);
+    this.acoes = criarAcoesMemoria(ctx);
   }
 
   /** Leitura: Organização inexistente => conjunto vazio (como RLS + WHERE). */
@@ -2986,15 +3039,71 @@ export class InMemoryGovernanceStore implements GovernanceStore {
   }
 
   // ---- Usuários & RBAC ----------------------------------------------------
+  /** Quem usa o número, com ou sem o 9º dígito, em qualquer Organização. */
+  private donosDoTelefone(telefone: string): UsuarioRecord[] {
+    const alvo = telefoneCanonico(telefone);
+    return [...this.buckets.values()].flatMap((b) => [...b.usuarios.values()].filter((u) => telefoneCanonico(u.telefoneWhatsapp) === alvo));
+  }
+
+  /** Quem tem o Papel e o Nível de cada um agora. */
+  private niveisDe(organizationId: string, papelId: string): Map<string, number> {
+    const donos = [...this.ler(organizationId).usuarioPapeis.values()].filter((up) => up.papelId === papelId).map((up) => up.usuarioId);
+    return new Map(donos.map((id) => [id, maxNivelDosPapeis(this.papeisDe(organizationId, id))]));
+  }
+
+  /** Quem perdeu Nível deixa de responder pelos pedidos abertos desta Organização. */
+  private async invalidarRebaixados(organizationId: string, antes: Map<string, number>): Promise<void> {
+    for (const [usuarioId, nivel] of antes) {
+      if (maxNivelDosPapeis(this.papeisDe(organizationId, usuarioId)) >= nivel) continue;
+      await this.liberacao.invalidarPorPessoa({ organizationId, usuarioId }, [organizationId], true);
+    }
+  }
+
+  private papeisDe(organizationId: string, usuarioId: string): PapelRecord[] {
+    const bucket = this.ler(organizationId);
+    return [...bucket.usuarioPapeis.values()].filter((up) => up.usuarioId === usuarioId).map((up) => bucket.papeis.get(up.papelId)!);
+  }
+
+  /** Há quem opere o Admin com Nível 4, por Papel ou Carteira: ver `cadastro.ts`. */
+  private cadastroProtegido(): boolean {
+    if (this.cadastroInicial) return false;
+    return [...this.orgs.values()].some(
+      (o) =>
+        o.tipo === "interna" &&
+        o.ativa &&
+        [...this.ler(o.id).usuarios.values()].some(
+          (u) =>
+            u.ativo &&
+            u.authUserId !== null &&
+            (ehNivel4Pleno(this.papeisDe(o.id, u.id)) ||
+              [...this.ler(o.id).carteiras.values()].some((c) => c.usuarioId === u.id && c.nivelPermissao === 4)),
+        ),
+    );
+  }
+
+  /** O Nível 4 desta pessoa foi pedido e ainda não valeu, ou ela responde por liberações de alguma Organização. */
+  private async decideOuVaiDecidir(ref: RefPessoa): Promise<boolean> {
+    if (ehResponsavel([...this.orgs.values()].map((o) => o.parametrosMetodologia), ref)) return true;
+    const mudancas = await this.liberacao.listarMudancas(ref.organizationId);
+    return mudancas.some((m) => m.tipo === "nivel4" && m.usuarioId === ref.usuarioId && !m.encerradaEm);
+  }
+
+  private primeiroNivel4(organizationId: string, usuario: UsuarioRecord): boolean {
+    const bucket = this.ler(organizationId);
+    return ehPrimeiroNivel4({
+      cliente: this.orgs.get(organizationId)?.tipo === "cliente",
+      jaTemNivel4: [...bucket.usuarioPapeis.values()].some((up) => bucket.papeis.get(up.papelId)?.nivelPermissao === 4),
+      houveRetirada: bucket.audit.some((a) => (EVENTOS_DE_RETIRADA as readonly string[]).includes(a.eventType)),
+      numeroVerificado: Boolean(usuario.telefoneVerificado),
+    });
+  }
+
   async createUsuario(organizationId: string, input: CreateUsuarioInput): Promise<UsuarioRecord> {
     const bucket = this.escrever(organizationId);
     const dados = validarUsuario(input);
-    if (this.telefoneIndex.has(dados.telefoneWhatsapp)) {
-      throw new GovernanceError("CONFLITO", "Telefone WhatsApp já cadastrado.");
-    }
+    if (this.donosDoTelefone(dados.telefoneWhatsapp).length > 0) throw erroTelefoneEmUso();
     const record: UsuarioRecord = { id: randomUUID(), organizationId, ...dados, authUserId: null, criadoEm: this.iso() };
     bucket.usuarios.set(record.id, clone(record));
-    this.telefoneIndex.set(record.telefoneWhatsapp, { organizationId, id: record.id });
     return record;
   }
 
@@ -3009,15 +3118,9 @@ export class InMemoryGovernanceStore implements GovernanceStore {
   }
 
   async findUsuarioByTelefone(telefone: string): Promise<UsuarioRecord | null> {
-    const tel = normalizarTelefone(telefone);
-    for (const candidato of gerarVariantesTelefoneBr(tel)) {
-      const ref = this.telefoneIndex.get(candidato);
-      if (ref) {
-        const u = this.ler(ref.organizationId).usuarios.get(ref.id);
-        if (u) return clone(u);
-      }
-    }
-    return null;
+    // Duas pessoas com o mesmo número: não dá para saber quem é, então não é ninguém (A16).
+    const donos = this.donosDoTelefone(telefone);
+    return donos.length === 1 ? clone(donos[0]!) : null;
   }
 
   async createPapel(organizationId: string, input: CreatePapelInput): Promise<PapelRecord> {
@@ -3026,6 +3129,7 @@ export class InMemoryGovernanceStore implements GovernanceStore {
     if ([...bucket.papeis.values()].some((p) => p.nome === dados.nome)) {
       throw new GovernanceError("CONFLITO", `Papel '${dados.nome}' já existe nesta Organização.`);
     }
+    if (dados.nivelPermissao === 4 && [...bucket.papeis.values()].some((p) => p.nivelPermissao === 4) && this.cadastroProtegido()) throw erroNivel4();
     const record: PapelRecord = { id: randomUUID(), organizationId, ...dados };
     bucket.papeis.set(record.id, clone(record));
     return record;
@@ -3041,6 +3145,13 @@ export class InMemoryGovernanceStore implements GovernanceStore {
     }
     if ([...bucket.usuarioPapeis.values()].some((up) => up.usuarioId === usuarioId && up.papelId === papelId)) {
       throw new GovernanceError("CONFLITO", "Papel já atribuído a este usuário.");
+    }
+    if (
+      bucket.papeis.get(papelId)!.nivelPermissao === 4 &&
+      this.cadastroProtegido() &&
+      !this.primeiroNivel4(organizationId, bucket.usuarios.get(usuarioId)!)
+    ) {
+      throw erroNivel4();
     }
     const record: UsuarioPapelRecord = { id: randomUUID(), organizationId, usuarioId, papelId };
     bucket.usuarioPapeis.set(record.id, clone(record));
@@ -3080,6 +3191,7 @@ export class InMemoryGovernanceStore implements GovernanceStore {
     ) {
       throw new GovernanceError("CONFLITO", "Organização já está na Carteira deste usuário.");
     }
+    if (input.nivelPermissao === 4 && this.cadastroProtegido()) throw erroNivel4();
     const record: CarteiraRecord = { id: randomUUID(), organizationId, ...input };
     bucket.carteiras.set(record.id, clone(record));
     return record;
@@ -4201,12 +4313,13 @@ export class InMemoryGovernanceStore implements GovernanceStore {
   async decidirTelaVermelha(organizationId: string, input: DecidirTelaVermelhaInput): Promise<TelaVermelhaRecord> {
     assertUuid(input.telaId, "telaId");
     if (!this.ler(organizationId).telas.has(input.telaId)) {
-      throw new GovernanceError("NAO_ENCONTRADO", "Tela Vermelha não encontrada.");
+      throw new GovernanceError("NAO_ENCONTRADO", "Pedido de liberação não encontrado.");
     }
     const nivel = await this.resolverNivelEfetivo(input.aprovador, organizationId);
     if (nivel === null) throw new GovernanceError("NAO_AUTORIZADO", "Aprovador sem vínculo com esta Organização.");
     const bucket = this.escrever(organizationId);
     const atual = bucket.telas.get(input.telaId)!;
+    if (atual.payloadHash) throw erroDecisaoDePedido();
     const atualizada = aplicarDecisaoTelaVermelha(
       atual,
       { ...input.aprovador, nivelPermissaoEfetivo: nivel, decisao: input.decisao, justificativa: input.justificativa },
@@ -4795,16 +4908,36 @@ export class InMemoryGovernanceStore implements GovernanceStore {
     return u ? clone(u) : null;
   }
 
-  async updateUsuario(organizationId: string, usuarioId: string, patch: UpdateUsuarioPatch): Promise<UsuarioRecord> {
+  async updateUsuario(
+    organizationId: string,
+    usuarioId: string,
+    patch: UpdateUsuarioPatch,
+    { primeiroAcesso = false }: { primeiroAcesso?: boolean } = {},
+  ): Promise<UsuarioRecord> {
     assertUuid(usuarioId, "usuarioId");
     const dados = validarPatchUsuario(patch);
+    // Lido antes da linha: daqui até gravar nada espera.
+    const decide = (dados.email !== undefined || dados.authUserId !== undefined) && (await this.decideOuVaiDecidir({ organizationId, usuarioId }));
     const bucket = this.escrever(organizationId);
     const atual = bucket.usuarios.get(usuarioId);
     if (!atual) throw new GovernanceError("NAO_ENCONTRADO", "Usuário não encontrado nesta Organização.");
     const record: UsuarioRecord = { ...atual, ...dados };
-    if (record.telefoneWhatsapp !== atual.telefoneWhatsapp) {
-      const dono = this.telefoneIndex.get(record.telefoneWhatsapp);
-      if (dono && dono.id !== usuarioId) throw new GovernanceError("CONFLITO", "Telefone WhatsApp já cadastrado.");
+    const trocaNumero = telefoneCanonico(record.telefoneWhatsapp) !== telefoneCanonico(atual.telefoneWhatsapp);
+    if (trocaNumero && this.donosDoTelefone(record.telefoneWhatsapp).length > 0) throw erroTelefoneEmUso();
+    if (trocaNumero && this.cadastroProtegido()) throw erroTrocaDeNumero();
+    const temNivel4 = () =>
+      this.papeisDe(organizationId, usuarioId).some((p) => p.nivelPermissao === 4) ||
+      [...bucket.carteiras.values()].some((c) => c.usuarioId === usuarioId && c.nivelPermissao === 4);
+    if (record.ativo && !atual.ativo && temNivel4() && this.cadastroProtegido()) throw erroReativarNivel4();
+    if (primeiroAcesso && atual.authUserId !== null) throw erroLoginJaVinculado();
+    const interna = this.orgs.get(organizationId)?.tipo === "interna";
+    if (
+      mudaIdentidade(atual, record) &&
+      !identidadeLiberada(atual, record, { interna, primeiroAcesso }) &&
+      ((interna && temNivel4()) || decide) &&
+      this.cadastroProtegido()
+    ) {
+      throw erroTrocaDeLogin();
     }
     if (record.authUserId !== null && record.authUserId !== atual.authUserId) {
       const dono = this.authUserIndex.get(record.authUserId);
@@ -4812,11 +4945,7 @@ export class InMemoryGovernanceStore implements GovernanceStore {
         throw new GovernanceError("CONFLITO", "Este usuário do Supabase Auth já está vinculado a outro usuário.");
       }
     }
-    // Índices únicos globais acompanham a mudança (mesma semântica das UNIQUE constraints).
-    if (record.telefoneWhatsapp !== atual.telefoneWhatsapp) {
-      this.telefoneIndex.delete(atual.telefoneWhatsapp);
-      this.telefoneIndex.set(record.telefoneWhatsapp, { organizationId, id: usuarioId });
-    }
+    // Índice único global acompanha a mudança (mesma semântica da UNIQUE constraint).
     if (record.authUserId !== atual.authUserId) {
       if (atual.authUserId !== null) this.authUserIndex.delete(atual.authUserId);
       if (record.authUserId !== null) this.authUserIndex.set(record.authUserId, { organizationId, id: usuarioId });
@@ -4831,6 +4960,7 @@ export class InMemoryGovernanceStore implements GovernanceStore {
         payload: { usuarioId, campos },
       });
     }
+    if (trocaNumero || (atual.ativo && !record.ativo)) await this.liberacao.invalidarPorPessoa({ organizationId, usuarioId });
     return clone(record);
   }
 
@@ -4844,12 +4974,14 @@ export class InMemoryGovernanceStore implements GovernanceStore {
     const bucket = this.escrever(organizationId);
     const vinculo = [...bucket.usuarioPapeis.values()].find((up) => up.usuarioId === usuarioId && up.papelId === papelId);
     if (!vinculo) throw new GovernanceError("NAO_ENCONTRADO", "Este Papel não está atribuído a este usuário.");
+    const niveis = this.niveisDe(organizationId, papelId);
     bucket.usuarioPapeis.delete(vinculo.id);
     this.registrarAudit(organizationId, {
       correlationId: `governance:${usuarioId}`,
       eventType: "papel.revogado",
       payload: { usuarioId, papelId },
     });
+    await this.invalidarRebaixados(organizationId, niveis);
   }
 
   async deleteCarteira(organizationId: string, carteiraId: string): Promise<void> {
@@ -4863,6 +4995,7 @@ export class InMemoryGovernanceStore implements GovernanceStore {
       eventType: "carteira.excluida",
       payload: { carteiraId, usuarioId: atual.usuarioId, targetOrganizationId: atual.targetOrganizationId },
     });
+    await this.liberacao.invalidarPorPessoa({ organizationId, usuarioId: atual.usuarioId }, [atual.targetOrganizationId], true);
   }
 
   async listCarteirasDaOrg(organizationId: string): Promise<CarteiraDetalhadaRecord[]> {
@@ -5232,6 +5365,7 @@ export class InMemoryGovernanceStore implements GovernanceStore {
     const atual = this.orgs.get(organizationId);
     if (!atual) throw new GovernanceError("NAO_ENCONTRADO", "Organização não encontrada.");
     assertOrganizacaoEditavel(atual, dados);
+    if (dados.parametrosMetodologia) dados.parametrosMetodologia = preservarChavesReservadas(dados.parametrosMetodologia, atual.parametrosMetodologia);
     const record: OrganizacaoRecord = { ...atual, ...dados };
     this.orgs.set(organizationId, clone(record));
     this.registrarAudit(organizationId, {
@@ -5265,8 +5399,8 @@ export class InMemoryGovernanceStore implements GovernanceStore {
     for (const outro of this.buckets.values()) {
       for (const [id, c] of outro.carteiras) if (c.targetOrganizationId === organizationId) outro.carteiras.delete(id);
     }
-    // Libera imediatamente telefones, grupos, sessões WAHA e authUserIds vinculados à Organização removida.
-    for (const indice of [this.telefoneIndex, this.wahaGroupIndex, this.sessionIndex, this.authUserIndex]) {
+    // Libera imediatamente grupos, sessões WAHA e authUserIds vinculados à Organização removida.
+    for (const indice of [this.wahaGroupIndex, this.sessionIndex, this.authUserIndex]) {
       for (const [chave, ref] of indice) if (ref.organizationId === organizationId) indice.delete(chave);
     }
     this.buckets.delete(organizationId);
@@ -5321,14 +5455,15 @@ export class InMemoryGovernanceStore implements GovernanceStore {
       }
     }
     let carteirasRemovidas = 0;
+    const daCarteira: string[] = [];
     for (const [id, c] of bucket.carteiras) {
       if (c.usuarioId === usuarioId) {
         bucket.carteiras.delete(id);
+        daCarteira.push(c.targetOrganizationId);
         carteirasRemovidas++;
       }
     }
     bucket.usuarios.delete(usuarioId);
-    this.telefoneIndex.delete(atual.telefoneWhatsapp);
     if (atual.authUserId !== null) this.authUserIndex.delete(atual.authUserId);
     // Sem telefone/e-mail no payload (PII).
     this.registrarAudit(organizationId, {
@@ -5337,6 +5472,7 @@ export class InMemoryGovernanceStore implements GovernanceStore {
       payload: { usuarioId, papeisRemovidos, carteirasRemovidas },
     });
     this.rebaixarDesatualizadas(organizationId, { motivo: "pessoa_excluida", usuarioId });
+    await this.liberacao.invalidarPorPessoa({ organizationId, usuarioId }, daCarteira);
   }
 
   async updatePapel(organizationId: string, papelId: string, patch: UpdatePapelPatch): Promise<PapelRecord> {
@@ -5349,12 +5485,18 @@ export class InMemoryGovernanceStore implements GovernanceStore {
       throw erroPapelDuplicado(dados.nome);
     }
     const record: PapelRecord = { ...atual, ...dados };
+    const livre = () =>
+      ![...bucket.papeis.values()].some((p) => p.id !== papelId && p.nivelPermissao === 4) &&
+      ![...bucket.usuarioPapeis.values()].some((up) => up.papelId === papelId);
+    if (viraNivel4(atual, record) && this.cadastroProtegido() && !livre()) throw erroNivel4();
+    const niveis = this.niveisDe(organizationId, papelId);
     bucket.papeis.set(papelId, clone(record));
     this.registrarAudit(organizationId, {
       correlationId: `governance:${papelId}`,
       eventType: "papel.atualizado",
       payload: { papelId, campos, nivelPermissao: record.nivelPermissao },
     });
+    await this.invalidarRebaixados(organizationId, niveis);
     return clone(record);
   }
 
@@ -5363,6 +5505,7 @@ export class InMemoryGovernanceStore implements GovernanceStore {
     const bucket = this.escrever(organizationId);
     const atual = bucket.papeis.get(papelId);
     if (!atual) throw new GovernanceError("NAO_ENCONTRADO", "Papel não encontrado nesta Organização.");
+    const niveis = this.niveisDe(organizationId, papelId);
     let atribuicoesRemovidas = 0;
     for (const [id, up] of bucket.usuarioPapeis) {
       if (up.papelId === papelId) {
@@ -5376,6 +5519,7 @@ export class InMemoryGovernanceStore implements GovernanceStore {
       eventType: "papel.excluido",
       payload: { papelId, nome: atual.nome, atribuicoesRemovidas },
     });
+    await this.invalidarRebaixados(organizationId, niveis);
   }
 
   async updateCarteira(organizationId: string, carteiraId: string, nivelPermissao: NivelPermissao): Promise<CarteiraRecord> {
@@ -5384,6 +5528,7 @@ export class InMemoryGovernanceStore implements GovernanceStore {
     const bucket = this.escrever(organizationId);
     const atual = bucket.carteiras.get(carteiraId);
     if (!atual) throw new GovernanceError("NAO_ENCONTRADO", "Carteira não encontrada.");
+    if (nivelPermissao === 4 && atual.nivelPermissao !== 4 && this.cadastroProtegido()) throw erroNivel4();
     const record: CarteiraRecord = { ...atual, nivelPermissao };
     bucket.carteiras.set(carteiraId, clone(record));
     this.registrarAudit(organizationId, {
@@ -5397,6 +5542,9 @@ export class InMemoryGovernanceStore implements GovernanceStore {
         nivelPermissao,
       },
     });
+    if (nivelPermissao < atual.nivelPermissao) {
+      await this.liberacao.invalidarPorPessoa({ organizationId, usuarioId: atual.usuarioId }, [atual.targetOrganizationId], true);
+    }
     return clone(record);
   }
 
@@ -5473,8 +5621,6 @@ export class InMemoryGovernanceStore implements GovernanceStore {
 // ===========================================================================
 // PostgresGovernanceStore
 // ===========================================================================
-type GovernanceDb = NodePgDatabase<typeof governanceSchema>;
-type GovernanceTx = Parameters<Parameters<GovernanceDb["transaction"]>[0]>[0];
 
 export interface PostgresGovernanceStoreOptions {
   /** Pool existente (recomendado). Se omitido, usa `connectionString`. */
@@ -5489,6 +5635,8 @@ export interface PostgresGovernanceStoreOptions {
   /** Limite máximo de conexões no pool criado internamente (padrão: 3, seguro para serverless/Supavisor). */
   poolMax?: number;
   now?: () => Date;
+  /** Só semente e script de implantação: ver `cadastro.ts`. O servidor nunca liga. */
+  cadastroInicial?: boolean;
 }
 
 type LookupSetting =
@@ -5510,7 +5658,12 @@ const toOrganizacao = (r: OrganizacaoRow): OrganizacaoRecord => ({
   criadoEm: iso(r.criadoEm),
 });
 const toUnidade = (r: UnidadeRow): UnidadeRecord => ({ ...r, criadoEm: iso(r.criadoEm) });
-const toUsuario = (r: UsuarioRow): UsuarioRecord => ({ ...r, criadoEm: iso(r.criadoEm) });
+const toUsuario = (r: UsuarioRow): UsuarioRecord => ({
+  ...r,
+  telefoneVerificadoEm: isoOrNull(r.telefoneVerificadoEm),
+  elegivelEm: isoOrNull(r.elegivelEm),
+  criadoEm: iso(r.criadoEm),
+});
 const toPapel = (r: PapelRow): PapelRecord => ({ ...r, nivelPermissao: r.nivelPermissao as NivelPermissao });
 const toCarteira = (r: CarteiraRow): CarteiraRecord => ({ ...r, nivelPermissao: r.nivelPermissao as NivelPermissao });
 const toSessao = (r: SessaoWahaRow): SessaoWahaRecord => ({
@@ -5583,8 +5736,20 @@ const toPedido = (r: SolicitacaoAgenteRow): PedidoAgenteRecord => ({
   criadoEm: iso(r.criadoEm),
   atualizadoEm: iso(r.atualizadoEm),
 });
+/** Código, responsáveis e apresentação do Pedido de Liberação só saem por `store.liberacao`. */
 const toTela = (r: TelaVermelhaRow): TelaVermelhaRecord => ({
-  ...r,
+  id: r.id,
+  organizationId: r.organizationId,
+  workflowRunId: r.workflowRunId,
+  agentId: r.agentId,
+  sopId: r.sopId,
+  motivo: r.motivo,
+  resumo: r.resumo,
+  payloadExecutor: r.payloadExecutor,
+  parecerAuditor: r.parecerAuditor,
+  status: r.status,
+  requiredApprovers: r.requiredApprovers,
+  payloadHash: r.payloadHash,
   acaoIrreversivel: r.acaoIrreversivel as TelaVermelhaRecord["acaoIrreversivel"],
   minNivelAprovador: r.minNivelAprovador as NivelPermissao,
   aprovacoes: r.aprovacoes as TelaVermelhaRecord["aprovacoes"],
@@ -5741,11 +5906,15 @@ function traduzirErroPg(err: unknown): never {
 export class PostgresGovernanceStore implements GovernanceStore {
   readonly kind = "postgres" as const;
   readonly db: GovernanceDb;
+  readonly envios: EnviosStore;
+  readonly liberacao: LiberacaoStore;
+  readonly acoes: AcoesStore;
   private readonly pool: pg.Pool;
   private readonly ownsPool: boolean;
   private readonly vaultKey: Buffer;
   private readonly runtimeRole: string | null;
   private readonly now: () => Date;
+  private readonly cadastroInicial: boolean;
 
   constructor(options: PostgresGovernanceStoreOptions) {
     if (options.pool) {
@@ -5769,7 +5938,22 @@ export class PostgresGovernanceStore implements GovernanceStore {
     this.runtimeRole = role;
     this.vaultKey = parseVaultKey(options.vaultKey);
     this.now = options.now ?? (() => new Date());
+    this.cadastroInicial = options.cadastroInicial ?? false;
     this.db = drizzle(this.pool, { schema: governanceSchema });
+    const ctx: ContextoPostgres = {
+      withTenant: (org, fn) => this.withTenant(org, fn),
+      audit: (tx, org, input) => this.audit(tx, org, input),
+      gravarChaveDaFicha: async (tx, org, chave, valor) => {
+        const where = eq(organizacoes.id, org);
+        const [atual] = await tx.select({ ficha: organizacoes.parametrosMetodologia }).from(organizacoes).where(where).for("update");
+        if (!atual) throw new GovernanceError("NAO_ENCONTRADO", "Organização não encontrada.");
+        await tx.update(organizacoes).set({ parametrosMetodologia: { ...atual.ficha, [chave]: valor } }).where(where);
+      },
+      now: () => this.now(),
+    };
+    this.envios = criarEnviosPostgres(ctx);
+    this.liberacao = criarLiberacaoPostgres(ctx);
+    this.acoes = criarAcoesPostgres(ctx);
   }
 
   async close(): Promise<void> {
@@ -5868,9 +6052,122 @@ export class PostgresGovernanceStore implements GovernanceStore {
   }
 
   // ---- Usuários & RBAC ----------------------------------------------------
+  /** Há quem opere o Admin com Nível 4, por Papel ou Carteira: ver `cadastro.ts`. Troca a Organização do contexto e volta. */
+  private async cadastroProtegido(tx: GovernanceTx, organizationId: string): Promise<boolean> {
+    if (this.cadastroInicial) return false;
+    const contexto = (org: string) => tx.execute(sql`select set_config('app.current_organization_id', ${org}, true)`);
+    await tx.execute(sql`select set_config('app.admin_list_orgs', 'on', true)`);
+    const internas = await tx.select({ id: organizacoes.id }).from(organizacoes).where(and(eq(organizacoes.tipo, "interna"), eq(organizacoes.ativa, true)));
+    await tx.execute(sql`select set_config('app.admin_list_orgs', 'off', true)`);
+    let protegido = false;
+    for (const { id } of internas) {
+      await contexto(id);
+      const comLogin = and(eq(usuarios.organizationId, id), eq(usuarios.ativo, true), isNotNull(usuarios.authUserId));
+      const linhas = await tx
+        .select({ papel: papeis })
+        .from(usuarioPapeis)
+        .innerJoin(papeis, and(eq(papeis.id, usuarioPapeis.papelId), eq(papeis.organizationId, usuarioPapeis.organizationId)))
+        .innerJoin(usuarios, and(eq(usuarios.id, usuarioPapeis.usuarioId), eq(usuarios.organizationId, usuarioPapeis.organizationId)))
+        .where(and(comLogin, eq(papeis.nivelPermissao, 4)));
+      const daCarteira = await tx
+        .select({ id: carteiras.id })
+        .from(carteiras)
+        .innerJoin(usuarios, and(eq(usuarios.id, carteiras.usuarioId), eq(usuarios.organizationId, carteiras.organizationId)))
+        .where(and(comLogin, eq(carteiras.nivelPermissao, 4)))
+        .limit(1);
+      protegido ||= daCarteira.length > 0 || linhas.some((l) => ehNivel4Pleno([toPapel(l.papel)]));
+    }
+    await contexto(organizationId);
+    return protegido;
+  }
+
+  /** O Nível 4 desta pessoa foi pedido e ainda não valeu, ou ela responde por liberações de alguma Organização. */
+  private async decideOuVaiDecidir(tx: GovernanceTx, ref: RefPessoa): Promise<boolean> {
+    const pendente = and(
+      eq(mudancasCadastro.organizationId, ref.organizationId),
+      eq(mudancasCadastro.usuarioId, ref.usuarioId),
+      eq(mudancasCadastro.tipo, "nivel4"),
+      isNull(mudancasCadastro.encerradaEm),
+    );
+    if ((await contar(tx, mudancasCadastro, pendente!)) > 0) return true;
+    await tx.execute(sql`select set_config('app.admin_list_orgs', 'on', true)`);
+    const fichas = await tx.select({ ficha: organizacoes.parametrosMetodologia }).from(organizacoes);
+    await tx.execute(sql`select set_config('app.admin_list_orgs', 'off', true)`);
+    return ehResponsavel(fichas.map((f) => f.ficha), ref);
+  }
+
+  private async primeiroNivel4(tx: GovernanceTx, organizationId: string, usuarioId: string): Promise<boolean> {
+    // Dois pedidos ao mesmo tempo não dão dois "primeiros".
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`cadastro:${organizationId}`}, 0))`);
+    const [org] = await tx.select({ tipo: organizacoes.tipo }).from(organizacoes).where(eq(organizacoes.id, organizationId));
+    const [usuario] = await tx
+      .select({ verificado: usuarios.telefoneVerificado })
+      .from(usuarios)
+      .where(and(eq(usuarios.organizationId, organizationId), eq(usuarios.id, usuarioId)));
+    const comNivel4 = await tx
+      .select({ id: usuarioPapeis.id })
+      .from(usuarioPapeis)
+      .innerJoin(papeis, and(eq(papeis.id, usuarioPapeis.papelId), eq(papeis.organizationId, usuarioPapeis.organizationId)))
+      .where(and(eq(usuarioPapeis.organizationId, organizationId), eq(papeis.nivelPermissao, 4)))
+      .limit(1);
+    const retiradas = await tx
+      .select({ id: auditLogs.id })
+      .from(auditLogs)
+      .where(and(eq(auditLogs.organizationId, organizationId), inArray(auditLogs.eventType, [...EVENTOS_DE_RETIRADA])))
+      .limit(1);
+    return ehPrimeiroNivel4({
+      cliente: org?.tipo === "cliente",
+      jaTemNivel4: comNivel4.length > 0,
+      houveRetirada: retiradas.length > 0,
+      numeroVerificado: Boolean(usuario?.verificado),
+    });
+  }
+
+  /** Nível de cada pessoa agora, pelos Papéis dela. */
+  private async niveisDe(tx: GovernanceTx, organizationId: string, usuarioIds: string[]): Promise<Map<string, number>> {
+    if (usuarioIds.length === 0) return new Map();
+    const linhas = await tx
+      .select({ usuarioId: usuarioPapeis.usuarioId, papel: papeis })
+      .from(usuarioPapeis)
+      .innerJoin(papeis, and(eq(papeis.id, usuarioPapeis.papelId), eq(papeis.organizationId, usuarioPapeis.organizationId)))
+      .where(and(eq(usuarioPapeis.organizationId, organizationId), inArray(usuarioPapeis.usuarioId, usuarioIds)));
+    return new Map(usuarioIds.map((id) => [id, maxNivelDosPapeis(linhas.filter((l) => l.usuarioId === id).map((l) => toPapel(l.papel)))]));
+  }
+
+  private async donosDoPapel(tx: GovernanceTx, organizationId: string, papelId: string): Promise<string[]> {
+    const linhas = await tx
+      .select({ id: usuarioPapeis.usuarioId })
+      .from(usuarioPapeis)
+      .where(and(eq(usuarioPapeis.organizationId, organizationId), eq(usuarioPapeis.papelId, papelId)));
+    return linhas.map((l) => l.id);
+  }
+
+  /** Roda a mudança e, já gravada, derruba os pedidos abertos de quem perdeu Nível nesta Organização. */
+  private async rebaixando<T>(
+    organizationId: string,
+    alvos: (tx: GovernanceTx) => Promise<string[]>,
+    mudar: (tx: GovernanceTx) => Promise<T>,
+  ): Promise<T> {
+    const { saida, rebaixados } = await this.withTenant(organizationId, async (tx) => {
+      const pessoas = await alvos(tx);
+      const antes = await this.niveisDe(tx, organizationId, pessoas);
+      const saida = await mudar(tx);
+      const depois = await this.niveisDe(tx, organizationId, pessoas);
+      return { saida, rebaixados: pessoas.filter((id) => depois.get(id)! < antes.get(id)!) };
+    });
+    for (const usuarioId of rebaixados) await this.liberacao.invalidarPorPessoa({ organizationId, usuarioId }, [organizationId], true);
+    return saida;
+  }
+
+  private async temPapelNivel4(tx: GovernanceTx, organizationId: string, exceto?: string): Promise<boolean> {
+    const onde = and(eq(papeis.organizationId, organizationId), eq(papeis.nivelPermissao, 4), exceto ? ne(papeis.id, exceto) : undefined);
+    return (await contar(tx, papeis, onde!)) > 0;
+  }
+
   async createUsuario(organizationId: string, input: CreateUsuarioInput): Promise<UsuarioRecord> {
     const dados = validarUsuario(input);
     return this.withTenant(organizationId, async (tx) => {
+      if ((await donosDoTelefone(tx, dados.telefoneWhatsapp)).length > 0) throw erroTelefoneEmUso();
       const [row] = await tx.insert(usuarios).values({ organizationId, ...dados, criadoEm: this.now() }).returning();
       return toUsuario(row!);
     });
@@ -5896,20 +6193,24 @@ export class PostgresGovernanceStore implements GovernanceStore {
   }
 
   async findUsuarioByTelefone(telefone: string): Promise<UsuarioRecord | null> {
-    const tel = normalizarTelefone(telefone);
-    for (const candidato of gerarVariantesTelefoneBr(tel)) {
+    const donos: UsuarioRecord[] = [];
+    for (const candidato of gerarVariantesTelefoneBr(normalizarTelefone(telefone))) {
       const encontrado = await this.withLookup("app.lookup_telefone_whatsapp", candidato, async (tx) => {
         const [row] = await tx.select().from(usuarios).where(eq(usuarios.telefoneWhatsapp, candidato));
         return row ? toUsuario(row) : null;
       });
-      if (encontrado) return encontrado;
+      if (encontrado) donos.push(encontrado);
     }
-    return null;
+    // Duas pessoas com o mesmo número: não dá para saber quem é, então não é ninguém (A16).
+    return donos.length === 1 ? donos[0]! : null;
   }
 
   async createPapel(organizationId: string, input: CreatePapelInput): Promise<PapelRecord> {
     const dados = validarPapel(input);
     return this.withTenant(organizationId, async (tx) => {
+      if (dados.nivelPermissao === 4 && (await this.temPapelNivel4(tx, organizationId)) && (await this.cadastroProtegido(tx, organizationId))) {
+        throw erroNivel4();
+      }
       const [row] = await tx.insert(papeis).values({ organizationId, ...dados }).returning();
       return toPapel(row!);
     });
@@ -5919,6 +6220,14 @@ export class PostgresGovernanceStore implements GovernanceStore {
     assertUuid(usuarioId, "usuarioId");
     assertUuid(papelId, "papelId");
     return this.withTenant(organizationId, async (tx) => {
+      const [papel] = await tx
+        .select({ nivel: papeis.nivelPermissao })
+        .from(papeis)
+        .where(and(eq(papeis.organizationId, organizationId), eq(papeis.id, papelId)))
+        .for("share");
+      if (papel?.nivel === 4 && (await this.cadastroProtegido(tx, organizationId)) && !(await this.primeiroNivel4(tx, organizationId, usuarioId))) {
+        throw erroNivel4();
+      }
       const [row] = await tx.insert(usuarioPapeis).values({ organizationId, usuarioId, papelId }).returning();
       return row!;
     });
@@ -5950,6 +6259,7 @@ export class PostgresGovernanceStore implements GovernanceStore {
       if (org.tipo !== "interna") {
         throw new GovernanceError("ORGANIZACAO_NAO_INTERNA", "Carteiras só existem na Organização interna.");
       }
+      if (input.nivelPermissao === 4 && (await this.cadastroProtegido(tx, organizationId))) throw erroNivel4();
       const [row] = await tx.insert(carteiras).values({ organizationId, ...input }).returning();
       return toCarteira(row!);
     });
@@ -7389,15 +7699,16 @@ export class PostgresGovernanceStore implements GovernanceStore {
   async decidirTelaVermelha(organizationId: string, input: DecidirTelaVermelhaInput): Promise<TelaVermelhaRecord> {
     assertUuid(input.telaId, "telaId");
     const existe = await this.getTelaVermelha(organizationId, input.telaId);
-    if (!existe) throw new GovernanceError("NAO_ENCONTRADO", "Tela Vermelha não encontrada.");
+    if (!existe) throw new GovernanceError("NAO_ENCONTRADO", "Pedido de liberação não encontrado.");
     const nivel = await this.resolverNivelEfetivo(input.aprovador, organizationId);
     if (nivel === null) throw new GovernanceError("NAO_AUTORIZADO", "Aprovador sem vínculo com esta Organização.");
     return this.withTenant(organizationId, async (tx) => {
       const where = and(eq(telasVermelhas.organizationId, organizationId), eq(telasVermelhas.id, input.telaId));
       // FOR UPDATE serializa decisões concorrentes (dupla aprovação B2B).
       const [row] = await tx.select().from(telasVermelhas).where(where).for("update");
-      if (!row) throw new GovernanceError("NAO_ENCONTRADO", "Tela Vermelha não encontrada.");
+      if (!row) throw new GovernanceError("NAO_ENCONTRADO", "Pedido de liberação não encontrado.");
       const atual = toTela(row);
+      if (atual.payloadHash) throw erroDecisaoDePedido();
       const atualizada = aplicarDecisaoTelaVermelha(
         atual,
         { ...input.aprovador, nivelPermissaoEfetivo: nivel, decisao: input.decisao, justificativa: input.justificativa },
@@ -7939,13 +8250,50 @@ export class PostgresGovernanceStore implements GovernanceStore {
     });
   }
 
-  async updateUsuario(organizationId: string, usuarioId: string, patch: UpdateUsuarioPatch): Promise<UsuarioRecord> {
+  async updateUsuario(
+    organizationId: string,
+    usuarioId: string,
+    patch: UpdateUsuarioPatch,
+    { primeiroAcesso = false }: { primeiroAcesso?: boolean } = {},
+  ): Promise<UsuarioRecord> {
     assertUuid(usuarioId, "usuarioId");
     const dados = validarPatchUsuario(patch);
     const campos = camposDoPatch(dados);
-    return this.withTenant(organizationId, async (tx) => {
+    const { usuario, perdeu } = await this.withTenant(organizationId, async (tx) => {
       if (mudaDestinoPrivado(dados)) await this.travarRotinas(tx, organizationId);
       const where = and(eq(usuarios.organizationId, organizationId), eq(usuarios.id, usuarioId));
+      // O número é travado antes da linha: mesma ordem de quem propõe ou prova uma troca.
+      const donos = dados.telefoneWhatsapp !== undefined ? await donosDoTelefone(tx, dados.telefoneWhatsapp) : [];
+      const [atual] = await tx.select().from(usuarios).where(where).for("update");
+      if (!atual) throw new GovernanceError("NAO_ENCONTRADO", "Usuário não encontrado nesta Organização.");
+      const trocaNumero = dados.telefoneWhatsapp !== undefined && telefoneCanonico(dados.telefoneWhatsapp) !== telefoneCanonico(atual.telefoneWhatsapp);
+      if (trocaNumero && donos.length > 0) throw erroTelefoneEmUso();
+      const temNivel4 = async () =>
+        (await contar(tx, carteiras, and(eq(carteiras.organizationId, organizationId), eq(carteiras.usuarioId, usuarioId), eq(carteiras.nivelPermissao, 4))!)) > 0 ||
+        (
+          await tx
+            .select({ id: papeis.id })
+            .from(usuarioPapeis)
+            .innerJoin(papeis, and(eq(papeis.id, usuarioPapeis.papelId), eq(papeis.organizationId, usuarioPapeis.organizationId)))
+            .where(and(eq(usuarioPapeis.organizationId, organizationId), eq(usuarioPapeis.usuarioId, usuarioId), eq(papeis.nivelPermissao, 4)))
+        ).length > 0;
+      const reativaNivel4 = dados.ativo === true && !atual.ativo && (await temNivel4());
+      if ((trocaNumero || reativaNivel4) && (await this.cadastroProtegido(tx, organizationId))) {
+        throw trocaNumero ? erroTrocaDeNumero() : erroReativarNivel4();
+      }
+      if (primeiroAcesso && atual.authUserId !== null) throw erroLoginJaVinculado();
+      const depois = { ...atual, ...dados };
+      if (mudaIdentidade(atual, depois)) {
+        const [org] = await tx.select({ tipo: organizacoes.tipo }).from(organizacoes).where(eq(organizacoes.id, organizationId));
+        const interna = org?.tipo === "interna";
+        if (
+          !identidadeLiberada(atual, depois, { interna, primeiroAcesso }) &&
+          ((interna && (await temNivel4())) || (await this.decideOuVaiDecidir(tx, { organizationId, usuarioId }))) &&
+          (await this.cadastroProtegido(tx, organizationId))
+        ) {
+          throw erroTrocaDeLogin();
+        }
+      }
       const [row] =
         campos.length > 0
           ? await tx.update(usuarios).set(dados).where(where).returning()
@@ -7959,8 +8307,10 @@ export class PostgresGovernanceStore implements GovernanceStore {
         });
       }
       if (mudaDestinoPrivado(dados)) await this.rebaixarDesatualizadas(tx, organizationId, { motivo: "pessoa_alterada", usuarioId });
-      return toUsuario(row);
+      return { usuario: toUsuario(row), perdeu: trocaNumero || (atual.ativo && !row.ativo) };
     });
+    if (perdeu) await this.liberacao.invalidarPorPessoa({ organizationId, usuarioId });
+    return usuario;
   }
 
   async listPapeis(organizationId: string): Promise<PapelRecord[]> {
@@ -7972,7 +8322,7 @@ export class PostgresGovernanceStore implements GovernanceStore {
   async revogarPapel(organizationId: string, usuarioId: string, papelId: string): Promise<void> {
     assertUuid(usuarioId, "usuarioId");
     assertUuid(papelId, "papelId");
-    await this.withTenant(organizationId, async (tx) => {
+    await this.rebaixando(organizationId, async () => [usuarioId], async (tx) => {
       const rows = await tx
         .delete(usuarioPapeis)
         .where(
@@ -7994,7 +8344,7 @@ export class PostgresGovernanceStore implements GovernanceStore {
 
   async deleteCarteira(organizationId: string, carteiraId: string): Promise<void> {
     assertUuid(carteiraId, "carteiraId");
-    await this.withTenant(organizationId, async (tx) => {
+    const removida = await this.withTenant(organizationId, async (tx) => {
       const [row] = await tx
         .delete(carteiras)
         .where(and(eq(carteiras.organizationId, organizationId), eq(carteiras.id, carteiraId)))
@@ -8005,7 +8355,9 @@ export class PostgresGovernanceStore implements GovernanceStore {
         eventType: "carteira.excluida",
         payload: { carteiraId, usuarioId: row.usuarioId, targetOrganizationId: row.targetOrganizationId },
       });
+      return row;
     });
+    await this.liberacao.invalidarPorPessoa({ organizationId, usuarioId: removida.usuarioId }, [removida.targetOrganizationId], true);
   }
 
   async listCarteirasDaOrg(organizationId: string): Promise<CarteiraDetalhadaRecord[]> {
@@ -8481,9 +8833,10 @@ export class PostgresGovernanceStore implements GovernanceStore {
     const { dados, campos } = validarPatchOrganizacao(patch);
     return this.withTenant(organizationId, async (tx) => {
       const where = eq(organizacoes.id, organizationId);
-      const [atual] = await tx.select({ tipo: organizacoes.tipo }).from(organizacoes).where(where).for("update");
+      const [atual] = await tx.select({ tipo: organizacoes.tipo, ficha: organizacoes.parametrosMetodologia }).from(organizacoes).where(where).for("update");
       if (!atual) throw new GovernanceError("NAO_ENCONTRADO", "Organização não encontrada.");
       assertOrganizacaoEditavel(atual, dados);
+      if (dados.parametrosMetodologia) dados.parametrosMetodologia = preservarChavesReservadas(dados.parametrosMetodologia, atual.ficha);
       const [row] = await tx.update(organizacoes).set(dados).where(where).returning();
       if (!row) throw erroCorrida();
       await this.audit(tx, organizationId, {
@@ -8585,7 +8938,7 @@ export class PostgresGovernanceStore implements GovernanceStore {
 
   async deleteUsuario(organizationId: string, usuarioId: string): Promise<void> {
     assertUuid(usuarioId, "usuarioId");
-    await this.withTenant(organizationId, async (tx) => {
+    const daCarteira = await this.withTenant(organizationId, async (tx) => {
       await this.travarRotinas(tx, organizationId);
       const where = and(eq(usuarios.organizationId, organizationId), eq(usuarios.id, usuarioId));
       const [atual] = await tx.select({ id: usuarios.id }).from(usuarios).where(where).for("update");
@@ -8595,29 +8948,35 @@ export class PostgresGovernanceStore implements GovernanceStore {
         usuarioPapeis,
         and(eq(usuarioPapeis.organizationId, organizationId), eq(usuarioPapeis.usuarioId, usuarioId)),
       );
-      const carteirasRemovidas = await contar(
-        tx,
-        carteiras,
-        and(eq(carteiras.organizationId, organizationId), eq(carteiras.usuarioId, usuarioId)),
-      );
+      const removidas = await tx
+        .select({ org: carteiras.targetOrganizationId })
+        .from(carteiras)
+        .where(and(eq(carteiras.organizationId, organizationId), eq(carteiras.usuarioId, usuarioId)));
       // usuario_papeis e carteiras saem pelos FKs compostos ON DELETE CASCADE.
       await tx.delete(usuarios).where(where);
       await this.audit(tx, organizationId, {
         correlationId: `governance:${usuarioId}`,
         eventType: "usuario.excluido",
-        payload: { usuarioId, papeisRemovidos, carteirasRemovidas },
+        payload: { usuarioId, papeisRemovidos, carteirasRemovidas: removidas.length },
       });
       await this.rebaixarDesatualizadas(tx, organizationId, { motivo: "pessoa_excluida", usuarioId });
+      return removidas.map((c) => c.org);
     });
+    await this.liberacao.invalidarPorPessoa({ organizationId, usuarioId }, daCarteira);
   }
 
   async updatePapel(organizationId: string, papelId: string, patch: UpdatePapelPatch): Promise<PapelRecord> {
     assertUuid(papelId, "papelId");
     const { dados, campos } = validarPatchPapel(patch);
-    return this.withTenant(organizationId, async (tx) => {
+    return this.rebaixando(organizationId, (tx) => this.donosDoPapel(tx, organizationId, papelId), async (tx) => {
       const where = and(eq(papeis.organizationId, organizationId), eq(papeis.id, papelId));
-      const [atual] = await tx.select({ id: papeis.id }).from(papeis).where(where).for("update");
+      const [atual] = await tx.select().from(papeis).where(where).for("update");
       if (!atual) throw new GovernanceError("NAO_ENCONTRADO", "Papel não encontrado nesta Organização.");
+      const antes = toPapel(atual);
+      if (viraNivel4(antes, { ...antes, ...dados }) && (await this.cadastroProtegido(tx, organizationId))) {
+        const atribuicoes = await contar(tx, usuarioPapeis, and(eq(usuarioPapeis.organizationId, organizationId), eq(usuarioPapeis.papelId, papelId))!);
+        if (atribuicoes > 0 || (await this.temPapelNivel4(tx, organizationId, papelId))) throw erroNivel4();
+      }
       if (dados.nome !== undefined) {
         const duplicados = await contar(
           tx,
@@ -8641,7 +9000,7 @@ export class PostgresGovernanceStore implements GovernanceStore {
 
   async deletePapel(organizationId: string, papelId: string): Promise<void> {
     assertUuid(papelId, "papelId");
-    await this.withTenant(organizationId, async (tx) => {
+    await this.rebaixando(organizationId, (tx) => this.donosDoPapel(tx, organizationId, papelId), async (tx) => {
       const where = and(eq(papeis.organizationId, organizationId), eq(papeis.id, papelId));
       const [atual] = await tx.select({ nome: papeis.nome }).from(papeis).where(where).for("update");
       if (!atual) throw new GovernanceError("NAO_ENCONTRADO", "Papel não encontrado nesta Organização.");
@@ -8663,10 +9022,11 @@ export class PostgresGovernanceStore implements GovernanceStore {
   async updateCarteira(organizationId: string, carteiraId: string, nivelPermissao: NivelPermissao): Promise<CarteiraRecord> {
     assertUuid(carteiraId, "carteiraId");
     assertNivel(nivelPermissao, "nivelPermissao");
-    return this.withTenant(organizationId, async (tx) => {
+    const { carteira, baixou } = await this.withTenant(organizationId, async (tx) => {
       const where = and(eq(carteiras.organizationId, organizationId), eq(carteiras.id, carteiraId));
       const [atual] = await tx.select({ nivelPermissao: carteiras.nivelPermissao }).from(carteiras).where(where).for("update");
       if (!atual) throw new GovernanceError("NAO_ENCONTRADO", "Carteira não encontrada.");
+      if (nivelPermissao === 4 && atual.nivelPermissao !== 4 && (await this.cadastroProtegido(tx, organizationId))) throw erroNivel4();
       const [row] = await tx.update(carteiras).set({ nivelPermissao }).where(where).returning();
       if (!row) throw erroCorrida();
       await this.audit(tx, organizationId, {
@@ -8680,8 +9040,12 @@ export class PostgresGovernanceStore implements GovernanceStore {
           nivelPermissao,
         },
       });
-      return toCarteira(row);
+      return { carteira: toCarteira(row), baixou: nivelPermissao < atual.nivelPermissao };
     });
+    if (baixou) {
+      await this.liberacao.invalidarPorPessoa({ organizationId, usuarioId: carteira.usuarioId }, [carteira.targetOrganizationId], true);
+    }
+    return carteira;
   }
 
   async updateGrupoWhatsapp(

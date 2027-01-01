@@ -3,6 +3,7 @@ export * from "./hitl.js";
 export * from "./escopo-servidor.js";
 export * from "./mcp-pool.js";
 export * from "./registry.js";
+export * from "./validacao-config.js";
 export * from "./mapa-capacidades-central-maxima.js";
 export * from "./adapters/pluggy.js";
 export * from "./adapters/rest-generic.js";

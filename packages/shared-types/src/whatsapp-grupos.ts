@@ -116,6 +116,8 @@ export const GrupoAreaResumoSchema = z.object({
   ultimaMensagemEm: IsoDate.nullable(),
   /** Respostas do Max nos últimos 7 dias. */
   chamadas7d: z.number().int().nonnegative(),
+  /** Só ao salvar: a configuração foi gravada, mas falta algo para o Max atender no grupo. */
+  aviso: z.string().optional(),
 });
 export type GrupoAreaResumo = z.infer<typeof GrupoAreaResumoSchema>;
 

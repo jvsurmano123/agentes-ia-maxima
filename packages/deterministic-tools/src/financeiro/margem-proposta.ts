@@ -79,7 +79,7 @@ export function calcularMargemProposta(
 export const calcularMargemPropostaTool = createTool({
   id: "calcularMargemProposta",
   description:
-    "Calcula margem líquida por tonelada de uma proposta comercial (impostos, comissão, formulação e frete), aprova automaticamente acima da margem mínima e dispara Tela Vermelha caso contrário. Devolve também o preço mínimo por tonelada que atinge a margem mínima. Função pura, agnóstica à origem dos dados.",
+    "Calcula margem líquida por tonelada de uma proposta comercial (impostos, comissão, formulação e frete), aprova automaticamente acima da margem mínima e dispara pedido de liberação caso contrário. Devolve também o preço mínimo por tonelada que atinge a margem mínima. Função pura, agnóstica à origem dos dados.",
   inputSchema: CalcularMargemPropostaInputSchema,
   outputSchema: CalcularMargemPropostaOutputSchema,
   execute: async (inputData) => calcularMargemProposta(inputData),

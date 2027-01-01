@@ -285,7 +285,7 @@ describe("validarDesvioBalanca", () => {
     expect(resultado.desvioPct).toBe(3);
     expect(resultado.dentroTolerancia).toBe(false);
     expect(resultado.requerTelaVermelha).toBe(true);
-    expect(resultado.motivo).toMatch(/Tela Vermelha/);
+    expect(resultado.motivo).toMatch(/pedido de liberação requer aprovação humana/);
   });
 
   it("exige ambas as tolerâncias: 18kg acima mas 1,8% dentro ainda dispara Tela Vermelha", () => {

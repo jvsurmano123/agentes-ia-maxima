@@ -149,7 +149,7 @@ Produção animal da fazenda: recria e suplementação a pasto, confinamento, pa
 | `fazenda-pastagem-solo` — Pastagem & Solo<br>Farol de pastagem (altura de entrada e saída), lotação, pasto rapado, rotação, adubação e reforma. | `farol-pastagem-lotacao` | 1 | `classificarFarolPasto`, `avaliarDesvioMeta` | `maxsync_pastagens_lotes`, `mapas_kml_areas` | — |
 | `fazenda-sanidade-rebanho` — Sanidade & Mortalidade<br>Plano sanitário por carimbo (faixa de peso), vacinação e vermifugação, mortalidade contra a meta e investigação de causa de morte. | `sanidade-mortalidade` | 1 | `calcularIndicadoresRebanho`, `avaliarDesvioMeta` | `maxsync_manejo_sanitario`, `maxsync_rebanho_inventario` | — |
 | `fazenda-rebanho-evolucao` — Evolução de Rebanho & Pesagens<br>Inventário e conferência de rebanho, desfrute, pesagens contra a curva planejada, plano tático por pasto e lote, rastreabilidade. | `evolucao-rebanho-pesagens` | 1 | `calcularIndicadoresRebanho`, `projetarCurvaPeso`, `calcularGMD`, `avaliarDesvioMeta` | `maxsync_rebanho_inventario`, `maxsync_pesagens` | — |
-| `fazenda-campo-rotina` — Rotina & Lançamentos de Campo<br>Lançamentos de campo pelo WhatsApp (áudio, foto, GPS), checklist do dia, evidências e cobrança da rotina. | `lancamentos-rotina-campo` | 1 | `validarDesvioBalanca`, `avaliarDesvioMeta` | `maxsync_manejo_escrita`, `erp_fazenda_apontamentos` | — |
+| `fazenda-campo-rotina` — Rotina & Lançamentos de Campo<br>Lançamentos de campo pelo WhatsApp (áudio, foto, texto), checklist do dia, evidências e cobrança da rotina. | `lancamentos-rotina-campo` | 1 | `validarDesvioBalanca`, `avaliarDesvioMeta` | `maxsync_manejo_escrita`, `erp_fazenda_apontamentos` | — |
 
 ### `dir-adm-financeiro-fazenda` — Administrativo & Financeiro da Fazenda
 

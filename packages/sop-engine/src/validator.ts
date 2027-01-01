@@ -96,7 +96,8 @@ const RECOMMENDED_SECTION_PATTERNS: ReadonlyArray<{ label: string; pattern: RegE
   { label: "Perguntas Obrigatórias", pattern: /##\s+.*perguntas/i },
   { label: "Ferramentas", pattern: /##\s+.*ferramentas/i },
   { label: "Validações", pattern: /##\s+.*valida/i },
-  { label: "Aprovação Humana / Tela Vermelha", pattern: /##\s+.*(aprova|tela vermelha|governan)/i },
+  // "tela vermelha" é o título antigo: POP personalizado já gravado no banco ainda o usa.
+  { label: "Aprovação Humana / Pedido de Liberação", pattern: /##\s+.*(aprova|pedido de libera|tela vermelha|governan)/i },
 ];
 
 function toToolSet(tools?: ReadonlySet<string> | readonly string[]): ReadonlySet<string> {

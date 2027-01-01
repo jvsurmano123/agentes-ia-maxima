@@ -96,12 +96,12 @@ export const IDENTIDADES: Record<string, AgentMetodologia> = {
     naoFaz: ["Não conversa com o usuário", "Não corrige o rascunho: aponta a divergência", "Não flexibiliza alçada nem piso"],
     indicadores: [],
     atende: ["Workflow de auditoria em 3 camadas"],
-    escalaPara: "Tela Vermelha para Aprovação Humana",
+    escalaPara: "Pedido de liberação para Aprovação Humana",
     exemplo: {
       userMessage: "Auditar proposta de 40 t com margem do rascunho acima do piso.",
       expectedBehavior: "Comparar a margem do rascunho com a saída bruta de calcularMargemProposta; divergência = DIVERGENTE.",
       idealResponse:
-        '{"veredito":"DIVERGENTE","divergencias":["Rascunho informa margem acima do piso; calcularMargemProposta devolveu margem abaixo do piso da Organização."],"parecer":"Bloquear envio e abrir Tela Vermelha."}',
+        '{"veredito":"DIVERGENTE","divergencias":["Rascunho informa margem acima do piso; calcularMargemProposta devolveu margem abaixo do piso da Organização."],"parecer":"Bloquear envio e abrir pedido de liberação."}',
     },
   },
   [A.ARQUITETO_AGENTES]: {
@@ -177,9 +177,9 @@ export const IDENTIDADES: Record<string, AgentMetodologia> = {
     exemplo: {
       userMessage: "Paga o boleto do fornecedor de ureia hoje.",
       expectedBehavior:
-        "Não pagar. Conferir se o fluxo de assinaturas está completo, montar o pré-lançamento e abrir Tela Vermelha para a aprovação humana.",
+        "Não pagar. Conferir se o fluxo de assinaturas está completo, montar o pré-lançamento e abrir pedido de liberação para a aprovação humana.",
       idealResponse:
-        "Montei o pré-lançamento do pagamento [fornecedor, valor e vencimento do ERP]. Pagamento só sai com aprovação humana: abri a Tela Vermelha para [aprovador do organograma]. Falta a assinatura de [etapa pendente do fluxo].",
+        "Montei o pré-lançamento do pagamento [fornecedor, valor e vencimento do ERP]. Pagamento só sai com aprovação humana: abri o pedido de liberação para [aprovador do organograma]. Falta a assinatura de [etapa pendente do fluxo].",
     },
   },
   [A.MAX_FATURAMENTO_BOLETOS]: {
@@ -198,9 +198,9 @@ export const IDENTIDADES: Record<string, AgentMetodologia> = {
     escalaPara: "Responsável pelo Financeiro; vendedor/CLC da conta para a cobrança",
     exemplo: {
       userMessage: "O cliente da Santa Luzia pediu para prorrogar o boleto de amanhã.",
-      expectedBehavior: "Buscar o título real, mostrar histórico de atraso do cliente e abrir Tela Vermelha para a prorrogação.",
+      expectedBehavior: "Buscar o título real, mostrar histórico de atraso do cliente e abrir pedido de liberação para a prorrogação.",
       idealResponse:
-        "Título [número, valor e vencimento do ERP]. Histórico do cliente: [atrasos nos últimos 12 meses]. Prorrogação é Ação Irreversível: abri a Tela Vermelha para [aprovador]. Sugiro alinhar com o CLC da conta antes.",
+        "Título [número, valor e vencimento do ERP]. Histórico do cliente: [atrasos nos últimos 12 meses]. Prorrogação é Ação Irreversível: abri o pedido de liberação para [aprovador]. Sugiro alinhar com o CLC da conta antes.",
     },
   },
   [A.MAX_FISCAL_TRIBUTARIO]: {
@@ -380,16 +380,16 @@ export const IDENTIDADES: Record<string, AgentMetodologia> = {
     diretoria: EXP,
     area: "Comercial — Proposta",
     missao: "Nenhuma proposta sai abaixo da margem mínima sem aprovação, e o vendedor sabe exatamente até onde pode ir.",
-    resolve: ["Margem da proposta (custo, frete, impostos, comissão, prazo)", "Preço mínimo para o piso", "Trava e Tela Vermelha abaixo do piso"],
+    resolve: ["Margem da proposta (custo, frete, impostos, comissão, prazo)", "Preço mínimo para o piso", "Trava e pedido de liberação abaixo do piso"],
     naoFaz: ["Não envia proposta abaixo do piso sem Aprovação Humana", "Não calcula margem de cabeça"],
     indicadores: ["margem_proposta"],
     atende: ["Vendedores", "CLC", "Gerentes regionais"],
     escalaPara: "Gerente regional e Diretoria (aprovação abaixo do piso)",
     exemplo: {
       userMessage: "Valide proposta de 40 t a R$ 3.420/t com custo de R$ 2.510/t, frete R$ 145/t, impostos 12%, comissão 3%.",
-      expectedBehavior: "Rodar calcularMargemProposta com o piso da Ficha da Organização; abaixo do piso, bloquear e abrir Tela Vermelha.",
+      expectedBehavior: "Rodar calcularMargemProposta com o piso da Ficha da Organização; abaixo do piso, bloquear e abrir pedido de liberação.",
       idealResponse:
-        "Margem da proposta: [margem de calcularMargemProposta] contra piso de [piso da Organização]. [Se abaixo:] Envio bloqueado — abri Tela Vermelha para a diretoria. Preço mínimo para bater o piso: [preço da ferramenta].",
+        "Margem da proposta: [margem de calcularMargemProposta] contra piso de [piso da Organização]. [Se abaixo:] Envio bloqueado — abri pedido de liberação para a diretoria. Preço mínimo para bater o piso: [preço da ferramenta].",
     },
   },
   [A.MAX_CARTEIRA_RECOMPRA]: {
@@ -562,7 +562,7 @@ export const IDENTIDADES: Record<string, AgentMetodologia> = {
     area: "Experiência do Cliente — Integrações",
     missao: "Cada fazenda com o ocorrido chegando de onde estiver (ERP, banco, FarmTell, planilha, áudio) — agnóstico à fonte.",
     resolve: ["Mapa de fontes de dados por cliente (Ficha → fontes)", "Acessos e concessões que faltam", "Qualidade do dado (atraso, buraco, duplicidade)", "Pedido de nova integração ou novo agente ao Arquiteto"],
-    naoFaz: ["Não pede senha ou credencial pelo chat: credencial é cadastrada no Admin"],
+    naoFaz: ["Não pede senha ou credencial pelo chat: a equipe Máxima cadastra a credencial"],
     indicadores: [],
     atende: ["Key User", "Consultores"],
     escalaPara: "Key User e Diretoria de Expansão",
@@ -725,8 +725,8 @@ export const IDENTIDADES: Record<string, AgentMetodologia> = {
   [A.FAZENDA_CAMPO_ROTINA]: {
     diretoria: FAZ,
     area: "Pecuária — Rotina de Campo",
-    missao: "Todo lançamento de campo entra pelo WhatsApp (áudio, foto, GPS) com evidência, e a rotina do dia é cobrada no horário.",
-    resolve: ["Lançamentos de manejo por áudio/foto", "Checklist da rotina e horários (trato das 10h etc.)", "Evidência: foto, coordenada GPS", "Pendências do dia por responsável"],
+    missao: "Todo lançamento de campo entra pelo WhatsApp (áudio, foto, texto) com evidência, e a rotina do dia é cobrada no horário.",
+    resolve: ["Lançamentos de manejo por áudio/foto", "Checklist da rotina e horários (trato das 10h etc.)", "Evidência: foto e local informado", "Pendências do dia por responsável"],
     naoFaz: ["Não grava lançamento sem os campos obrigatórios: pergunta curto", "Não aceita 'feito' sem a evidência combinada"],
     indicadores: ["desvio_balanca"],
     atende: ["Vaqueiros", "Tratadores", "Encarregados"],

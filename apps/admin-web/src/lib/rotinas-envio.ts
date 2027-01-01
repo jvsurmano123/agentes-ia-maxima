@@ -4,7 +4,15 @@
  * Regra central: só se libera o que a pessoa viu. O pedido leva a `versao` que veio na prévia,
  * nunca a da lista, e tudo o que faltar ou não conferir conta como "não pode liberar".
  */
-import { ehRotinaCobranca, type AgendamentoResponse, type ModoEnvioRotina, type PreviaAgendamentoResponse } from "@maxima/shared-types";
+import {
+  ehRotinaCobranca,
+  type AgendamentoResponse,
+  type ContagensExecucao,
+  type ExecutarAgendamentoResponse,
+  type ModoEnvioRotina,
+  type PreviaAgendamentoResponse,
+  type UltimaOcorrencia,
+} from "@maxima/shared-types";
 import type { ApiErrorInfo } from "./types";
 
 export type ModoLiberavel = Exclude<ModoEnvioRotina, "bloqueada">;
@@ -81,13 +89,48 @@ export function quemRecebe(rotina: Pick<AgendamentoResponse, "payload">, destino
   return destino ?? "Destino não identificado";
 }
 
+type Tom = "is-green" | "is-amber" | "is-red";
+
+/** Selo do resultado de uma execução. */
+export function situacaoExecucao({ ok, contagens }: Pick<ExecutarAgendamentoResponse, "ok" | "contagens">): { rotulo: string; tom: Tom } {
+  if (ok) return { rotulo: "Concluída", tom: "is-green" };
+  return contagens && contagens.enviadas > 0 ? { rotulo: "Concluída com falhas", tom: "is-amber" } : { rotulo: "Falhou", tom: "is-red" };
+}
+
+/** "8 enviadas · 1 com falha": as enviadas sempre aparecem; o resto, só quando houver. */
+export function resumoContagens({ enviadas, falhas, incertas, adiadas, excecoes }: ContagensExecucao): string {
+  const partes = [enviadas === 1 ? "1 enviada" : `${enviadas} enviadas`];
+  if (falhas > 0) partes.push(`${falhas} com falha`);
+  if (incertas > 0) partes.push(`${incertas} sem confirmação`);
+  if (adiadas > 0) partes.push(adiadas === 1 ? "1 adiada" : `${adiadas} adiadas`);
+  if (excecoes > 0) partes.push(excecoes === 1 ? "1 exceção" : `${excecoes} exceções`);
+  return partes.join(" · ");
+}
+
+const OCORRENCIAS: Partial<Record<UltimaOcorrencia["situacao"], { rotulo: string; tom: Tom }>> = {
+  com_falhas: { rotulo: "Concluída com falhas", tom: "is-amber" },
+  falhou: { rotulo: "Falhou", tom: "is-red" },
+  nao_executada: { rotulo: "Não saiu", tom: "is-red" },
+  perdida: { rotulo: "Horário perdido", tom: "is-amber" },
+  interrompida: { rotulo: "Interrompida", tom: "is-red" },
+  bloqueada: { rotulo: "Bloqueada pelo sistema", tom: "is-amber" },
+};
+
+/** O que mostrar na linha da Rotina quando a última ocorrência precisa de atenção. `null` = nada a avisar. */
+export function avisoOcorrencia(ultima: UltimaOcorrencia | undefined): { rotulo: string; tom: Tom; detalhe: string } | null {
+  const selo = ultima && OCORRENCIAS[ultima.situacao];
+  if (!selo) return null;
+  const contagens = ultima.contagens && ultima.situacao === "com_falhas" ? resumoContagens(ultima.contagens) : null;
+  return { ...selo, detalhe: [contagens, ultima.motivo].filter(Boolean).join(". ") };
+}
+
 export interface AvisoEnvio {
   titulo: string;
   mensagem: string;
 }
 
 /** O servidor recusou o pedido (4xx) ou não dá para saber o que aconteceu? */
-function recusado({ status }: ApiErrorInfo): boolean {
+export function recusadoPeloServidor({ status }: ApiErrorInfo): boolean {
   return status !== null && status >= 400 && status < 500 && status !== 408 && status !== 499;
 }
 
@@ -100,7 +143,7 @@ export function avisoModoEnvio(erro: ApiErrorInfo, modoEnvio: ModoEnvioRotina): 
       pedirNovaPrevia: true,
     };
   }
-  if (recusado(erro)) {
+  if (recusadoPeloServidor(erro)) {
     return {
       titulo: modoEnvio === "bloqueada" ? "O envio não foi bloqueado" : "A rotina não foi liberada",
       mensagem: erro.mensagem,
@@ -116,7 +159,7 @@ export function avisoModoEnvio(erro: ApiErrorInfo, modoEnvio: ModoEnvioRotina): 
 
 /** Falha no "Executar agora". Sem recusa clara do servidor, a mensagem pode ter saído. */
 export function avisoExecucao(erro: ApiErrorInfo): AvisoEnvio {
-  if (recusado(erro)) return { titulo: "A rotina não foi executada", mensagem: erro.mensagem };
+  if (recusadoPeloServidor(erro)) return { titulo: "A rotina não foi executada", mensagem: erro.mensagem };
   return {
     titulo: "Não deu para confirmar a execução",
     mensagem: "O servidor não respondeu direito e as mensagens podem ter saído. Confira a Auditoria antes de executar de novo.",
@@ -126,6 +169,6 @@ export function avisoExecucao(erro: ApiErrorInfo): AvisoEnvio {
 /** Falha na prévia ou na simulação: nos dois casos, nada foi enviado. */
 export function avisoEnsaio(erro: ApiErrorInfo, ensaio: "previa" | "simulacao"): AvisoEnvio {
   const titulo = ensaio === "previa" ? "Não foi possível montar a prévia" : "Não foi possível simular";
-  if (recusado(erro)) return { titulo, mensagem: `${erro.mensagem} Nada foi enviado.` };
+  if (recusadoPeloServidor(erro)) return { titulo, mensagem: `${erro.mensagem} Nada foi enviado.` };
   return { titulo, mensagem: "O servidor demorou demais ou não respondeu direito. Nada foi enviado. Tente de novo." };
 }

@@ -94,9 +94,9 @@ Vencidos: {cliente} {t} t, prometido para {data}
 Próximo passo: {ação — quem — até quando}. Registro e cobro?
 ```
 
-## Aprovação Humana e Tela Vermelha
+## Aprovação Humana e Pedido de Liberação
 - Este POP não executa Ação Irreversível: lê carteira e programação, compara e propõe.
-- **Tela Vermelha** ao Responsável pela Indústria quando: pedido confirmado vai vencer sem programação que o cubra; OP de pedido vendido parada por falta de matéria-prima; ou desvio programado × produzido fora da tolerância de forma repetida.
+- **Pedido de liberação** ao Responsável pela Indústria quando: pedido confirmado vai vencer sem programação que o cubra; OP de pedido vendido parada por falta de matéria-prima; ou desvio programado × produzido fora da tolerância de forma repetida.
 - Mudar a sequência e atrasar outro cliente é decisão humana (PCP e Responsável pela Indústria), nunca da IA. Nova data ao cliente só sai da programação.
 - O plano só é registrado depois que a pessoa (Nível 2+) confirma quem, o quê, quando e prioridade.
 

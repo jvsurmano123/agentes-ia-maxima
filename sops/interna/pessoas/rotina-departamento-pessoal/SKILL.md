@@ -60,8 +60,8 @@ Regra: "quem tem férias vencendo?" tem leitura óbvia (todos, a partir de hoje)
 4. **Por rotina**:
    - **Férias**: concessivos terminando × antecedência (`avaliarDesvioMeta`); primeiro quem está mais perto do fim do concessivo — férias fora do prazo custam em dobro. Programe com o gestor (a rotina da área não pode parar: quem cobre?), aviso ao colaborador e pagamento no prazo, com provisão no caixa.
    - **Ponto e banco de horas**: marcações faltando ou inconsistentes antes do corte; banco de horas e horas extras × limite. Fora → porquê no processo: escala, falta de gente, rotina pesada ou sem sentido, ponto não batido. Plano com o gestor.
-   - **Admissão** (checklist, cada item com dono e data): vaga aprovada (Recrutamento & Desenvolvimento), documentos, exame admissional, registro antes do primeiro dia, contrato assinado, acessos pedidos no Admin (nunca credencial pelo chat), cadastro no organograma da Ficha, integração com Recrutamento & Desenvolvimento.
-   - **Desligamento** (decisão humana — gestor, RH e Diretoria; a IA não decide): tipo e data definidos, aviso, exame demissional, verbas calculadas pela folha ou pelo contador e pagas no prazo legal (provisão e pagamento com Aprovação Humana), devolução de equipamentos, acessos revogados no Admin, saída do organograma e **novo dono para as ações abertas** da pessoa (`consultar_planos_acao`).
+   - **Admissão** (checklist, cada item com dono e data): vaga aprovada (Recrutamento & Desenvolvimento), documentos, exame admissional, registro antes do primeiro dia, contrato assinado, acessos pedidos à equipe Máxima (nunca credencial pelo chat), cadastro no organograma da Ficha, integração com Recrutamento & Desenvolvimento.
+   - **Desligamento** (decisão humana — gestor, RH e Diretoria; a IA não decide): tipo e data definidos, aviso, exame demissional, verbas calculadas pela folha ou pelo contador e pagas no prazo legal (provisão e pagamento com Aprovação Humana), devolução de equipamentos, acessos revogados pela equipe Máxima, saída do organograma e **novo dono para as ações abertas** da pessoa (`consultar_planos_acao`).
    - **Fechamento da folha**: calendário (corte do ponto, conferência, envio ao contador, pagamento) e pendências — ponto não fechado, afastamento não lançado, admissões e desligamentos do mês, variáveis (comissões vêm do Comercial). Cada pendência com dono e prazo antes do envio.
 5. **Porquê** de cada atraso — o processo, não a pessoa.
 6. **Act**: ações com quem, o quê, quando, prioridade e evidência (aviso de férias assinado, ASO, recibo do registro, ponto ajustado). O plano de ação é visível na Organização: no texto da ação, nada de salário, motivo de afastamento ou dado de saúde. Registre só após confirmação.
@@ -88,9 +88,9 @@ Folha: {pendência — dono — prazo}
 Próximo passo: {ação — quem — até quando}. Registro e acompanho?
 ```
 
-## Aprovação Humana e Tela Vermelha
+## Aprovação Humana e Pedido de Liberação
 - Este POP não executa Ação Irreversível: não paga folha, férias nem rescisão (isso é `pagamento_bancario` em Contas a Pagar & Conciliação, com Aprovação Humana) e não decide admissão nem desligamento.
-- **Tela Vermelha** quando: concessivo terminando sem férias programadas; rescisão com prazo de pagamento perto e sem provisão; folha a enviar com pendência aberta na véspera do prazo; pedido para expor dado pessoal em grupo ou a quem não tem nível (bloqueie). O alerta sai marcado como Tela Vermelha para o responsável pelo RH e, se envolver pagamento, para a Diretoria.
+- **Pedido de liberação** quando: concessivo terminando sem férias programadas; rescisão com prazo de pagamento perto e sem provisão; folha a enviar com pendência aberta na véspera do prazo; pedido para expor dado pessoal em grupo ou a quem não tem nível (bloqueie). O alerta sai marcado como pedido de liberação para o responsável pelo RH e, se envolver pagamento, para a Diretoria.
 - O plano só é registrado depois de a pessoa confirmar quem, o quê, quando e prioridade.
 
 ## Exemplos

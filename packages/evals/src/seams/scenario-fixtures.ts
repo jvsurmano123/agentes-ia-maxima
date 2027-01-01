@@ -596,6 +596,10 @@ export async function createCanonicalScenarioFixture(
     }),
   };
 
+  // Textos que não escolhem a fazenda: o modelo pode preencher.
+  const CAMPOS_DO_ERP = ["centroCusto", "produtoCodigo", "insumoCodigo", "notaFiscalNumero", "fornecedor", "insumo"];
+  const CAMPOS_DO_MAXSYNC = ["loteId", "pastoId", "descricao", "responsavel"];
+
   // 7) Concessões de Ferramenta (assimétricas entre fazendas para testar FERRAMENTA_NAO_CONCEDIDA)
   const concessoesMaxima = {
     centralMaxima: await store.createConcessao(maxima.id, {
@@ -612,7 +616,7 @@ export async function createCanonicalScenarioFixture(
         "erp_pcp_producao",
       ],
       // A fazenda consultada na integração vem da concessão, não do modelo.
-      config: { escopoServidor: { targetOrganizationSlug: "fazenda-agua-chapada" } },
+      config: { escopoServidor: { targetOrganizationSlug: "fazenda-agua-chapada" }, camposDoModelo: ["clienteNome", "resumo", "acoes"] },
       secret: JSON.stringify({ apiKey: "maxima-central-secret" }),
     }),
     erpOb: await store.createConcessao(maxima.id, {
@@ -631,8 +635,7 @@ export async function createCanonicalScenarioFixture(
         "erp_compras_pedidos",
       ],
       config: {
-        // Identifica o produto, não a fazenda: o modelo pode preencher.
-        camposDoModelo: ["produtoCodigo"],
+        camposDoModelo: CAMPOS_DO_ERP,
         acaoIrreversivel: {
           emitir_boleto: "emissao_boleto",
           fechar_pedido_compra: "fechamento_compra",
@@ -664,6 +667,7 @@ export async function createCanonicalScenarioFixture(
         "maxsync_confinamento",
         "maxsync_pastagem",
       ],
+      config: { camposDoModelo: CAMPOS_DO_MAXSYNC },
       secret: JSON.stringify({ apiKey: "agua-chapada-maxsync-secret" }),
     }),
     erpOb: await store.createConcessao(aguaChapada.id, {
@@ -680,6 +684,7 @@ export async function createCanonicalScenarioFixture(
         "erp_fazenda_compras",
       ],
       config: {
+        camposDoModelo: CAMPOS_DO_ERP,
         acaoIrreversivel: {
           fechar_pedido_compra: "fechamento_compra",
           emitir_boleto: "emissao_boleto",
@@ -695,6 +700,7 @@ export async function createCanonicalScenarioFixture(
       minNivelPermissao: 1,
       endpointUrl: "https://mcp.farmtell.aguachapada.local/sse",
       capabilities: ["farmtell_pesagens", "farmtell_custos"],
+      config: { camposDoModelo: ["codigoLote", "periodo", "chaveNfe"] },
       secret: JSON.stringify({ apiKey: "agua-chapada-farmtell-secret" }),
     }),
     deterministic: await store.createConcessao(aguaChapada.id, {
@@ -718,6 +724,7 @@ export async function createCanonicalScenarioFixture(
       minNivelPermissao: 1,
       endpointUrl: "https://mcp.maxsync.santaluzia.local/sse",
       capabilities: ["maxsync_indicadores_fazenda", "maxsync_pastagem"],
+      config: { camposDoModelo: CAMPOS_DO_MAXSYNC },
       secret: JSON.stringify({ apiKey: "santa-luzia-maxsync-secret" }),
     }),
     deterministic: await store.createConcessao(santaLuzia.id, {

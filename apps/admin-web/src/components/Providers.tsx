@@ -3,9 +3,10 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { usePathname } from "next/navigation";
 import type { Organizacao } from "@maxima/shared-types";
-import { api, contarTelasAbertas } from "@/lib/api";
+import { api } from "@/lib/api";
 import { carregarOperador } from "@/lib/auth/browser";
-import { acessoDoOperador, organizacoesDoOperador, type AcessoAdmin } from "@/lib/equipes";
+import { acessoDoOperador, ehNivel4Interno, organizacoesDoOperador, type AcessoAdmin } from "@/lib/equipes";
+import { contarAbertas } from "@/lib/liberacoes";
 import { getPreviewHealth } from "@/lib/preview-data";
 import type { ApiSource, HealthStatus } from "@/lib/types";
 import { AcessoRestrito } from "./AcessoRestrito";
@@ -26,6 +27,7 @@ interface EstadoInicial {
   healthSource: ApiSource;
   /** O Admin é só da equipe Máxima (ADR-0012). */
   acesso: AcessoAdmin;
+  nivel4Interno: boolean;
 }
 
 /** `?org=<id>` abre o console já numa Organização (links da prévia de impacto e dos Pedidos). */
@@ -110,6 +112,7 @@ function AppProviders({ children }: { children: ReactNode }) {
       health: healthRes.data,
       healthSource: healthRes.source,
       acesso: acessoDoOperador(operador),
+      nivel4Interno: ehNivel4Interno(operador?.perfil),
     });
   }, []);
 
@@ -178,8 +181,8 @@ function AppProviders({ children }: { children: ReactNode }) {
 
   const refreshTelas = useCallback(async () => {
     if (!activeOrgId) return;
-    const resposta = await api.listTelasVermelhas(activeOrgId);
-    setTelasAbertas(contarTelasAbertas(resposta));
+    const resposta = await api.listLiberacoes(activeOrgId);
+    setTelasAbertas(resposta.ok ? contarAbertas(resposta.data) : null);
   }, [activeOrgId]);
 
   useEffect(() => {
@@ -203,6 +206,7 @@ function AppProviders({ children }: { children: ReactNode }) {
       healthSource: estado.healthSource,
       ...(estado.fallbackReason ? { fallbackReason: estado.fallbackReason } : {}),
       refreshHealth,
+      nivel4Interno: estado.nivel4Interno,
       telasAbertas,
       refreshTelas,
     };

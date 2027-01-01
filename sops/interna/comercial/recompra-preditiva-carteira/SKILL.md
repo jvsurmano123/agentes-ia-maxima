@@ -89,10 +89,10 @@ Sem comprar: {cliente}, última compra em {data} — {pergunta do porquê}
 Próximo passo: ligar para {cliente} até {data}. Crio as tarefas no CRM?
 ```
 
-## Aprovação Humana e Tela Vermelha
+## Aprovação Humana e Pedido de Liberação
 - Este POP não executa Ação Irreversível: calcula, avisa e propõe.
-- Preço, desconto e proposta saem daqui para `validacao-proposta-margem` (abaixo do piso, só com Aprovação Humana na Tela Vermelha). Pedido B2B é lançado pelo comercial no ERP, nunca pela IA.
-- Não há Tela Vermelha própria. Escalada ao gerente regional quando: cliente com urgência crítica sem pedido e sem contato marcado; pedido em aberto sem data do PCP com cobertura crítica; meta fora da tolerância por dois períodos seguidos.
+- Preço, desconto e proposta saem daqui para `validacao-proposta-margem` (abaixo do piso, só com Aprovação Humana no pedido de liberação). Pedido B2B é lançado pelo comercial no ERP, nunca pela IA.
+- Não há pedido de liberação próprio. Escalada ao gerente regional quando: cliente com urgência crítica sem pedido e sem contato marcado; pedido em aberto sem data do PCP com cobertura crítica; meta fora da tolerância por dois períodos seguidos.
 - Tarefas e planos só são gravados depois de a pessoa confirmar; plano de ação exige Nível 2+.
 
 ## Exemplos

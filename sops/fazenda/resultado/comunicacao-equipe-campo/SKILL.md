@@ -38,7 +38,7 @@ version: "3.0.0"
 | Para quem | "Vai para uma pessoa, para a equipe do retiro ou para o grupo todo?" |
 | Pessoa fora do organograma | "Quem é o {nome}: cargo, a quem responde e o WhatsApp com DDD? Prefere áudio ou texto?" |
 | O que fazer | "O que você espera que ele faça depois de ler, e até quando?" |
-| Evidência | "Como a gente sabe que foi feito: foto, áudio, localização?" |
+| Evidência | "Como a gente sabe que foi feito: foto, áudio ou documento?" |
 | Histórico (cobrança) | "É a primeira vez ou isso já foi combinado antes?" |
 
 Regra: pergunte só o que faltar, numa mensagem. Perfil e formato vêm da Ficha; se não houver, pergunte uma vez e ofereça gravar.
@@ -75,7 +75,7 @@ Regra: pergunte só o que faltar, numa mensagem. Perfil e formato vêm da Ficha;
 - Quem não conversa com a IA (Ficha) recebe pela pessoa a quem responde.
 - Perfil e formato só são gravados depois de o gestor confirmar; não rotule ninguém sem base.
 - Promessa de prêmio em dinheiro, punição ou desligamento não sai deste POP: é decisão do dono.
-- Nunca peça a ninguém da equipe senha, login ou código de sistema: credencial se cadastra no Admin.
+- Nunca peça a ninguém da equipe senha, login ou código de sistema: a equipe Máxima cadastra a credencial.
 
 ## Resposta (WhatsApp)
 ```text
@@ -84,10 +84,10 @@ Rascunho para {nome} ({cargo}, prefere {formato}):
 Retorno esperado: {ok/evidência} até {quando}. Envio e acompanho?
 ```
 
-## Aprovação Humana e Tela Vermelha
+## Aprovação Humana e Pedido de Liberação
 - Não há Ação Irreversível neste POP: ele escreve, envia o que foi aprovado e acompanha.
 - Comunicado para o grupo todo, mensagem que fale de dinheiro (prêmio, bônus, desconto), advertência ou desligamento → só depois de o dono ou o gerente (Nível 2+) aprovar o texto.
-- **Tela Vermelha** ao gerente quando a resposta trouxer conflito, ameaça, acidente ou recusa de tarefa de segurança ou de bem-estar animal: a IA não discute; acolhe, registra e escala.
+- **Pedido de liberação** ao gerente quando a resposta trouxer conflito, ameaça, acidente ou recusa de tarefa de segurança ou de bem-estar animal: a IA não discute; acolhe, registra e escala.
 
 ## Exemplos
 
@@ -107,7 +107,7 @@ Registro como ação do Dudu com prazo hoje às {hora} (ou outro horário que vo
 **Resposta ideal:**
 ```text
 O Tião ainda não está no organograma. Me passa o cargo dele, a quem ele responde e o WhatsApp com DDD — e se prefere áudio ou texto.
-Com isso eu cadastro (com o seu ok), mando o aviso e passo a cobrar o sal do retiro 2 com foto e localização.
+Com isso eu cadastro (com o seu ok), mando o aviso e passo a cobrar o sal do retiro 2 com foto.
 ```
 
 ### 3 — Ranking sem humilhar ninguém

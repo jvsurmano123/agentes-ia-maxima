@@ -1,11 +1,11 @@
 /**
  * Pedidos de Agente (ADR-0012): a fazenda pede ao Max um agente novo; o Max registra o pedido
  * (sem LLM) e a equipe Máxima atende ou recusa na fila "Pedidos das fazendas" do Admin. Ao
- * concluir, o Max avisa quem pediu pelo Número da Máxima (ADR-0015): no grupo de origem,
- * marcando a pessoa; se o pedido veio do privado, no privado. Sem número ou sem telefone, o
- * aviso fica pendente e o Admin mostra "avise manualmente".
+ * concluir, o Max avisa quem pediu pelo porteiro (ADR-0020): no grupo de origem, marcando a
+ * pessoa; se o pedido veio do privado, no privado. O destino vem do cadastro. O que não saiu
+ * fica pendente, com o motivo.
  */
-import { GovernanceError, type GovernanceStore, type PedidoAgenteRecord } from "@maxima/governance-db";
+import { GovernanceError, type EnvioRecord, type GovernanceStore, type PedidoAgenteRecord, type UsuarioRecord } from "@maxima/governance-db";
 import {
   AtualizarPedidoAgenteResponseSchema,
   PedidoAgenteSchema,
@@ -15,26 +15,18 @@ import {
   type PedidoAgente,
   type PedidoAgenteStatus,
 } from "@maxima/shared-types";
-import { textoDoErro } from "../env.js";
-import { escolherSessao } from "../metodologia/cobranca.js";
+import { marcar } from "../porteiro/contexto.js";
+import type { PedidoDeEnvio } from "../porteiro/contrato.js";
+import { MOTIVO_DO_ENVIO } from "../porteiro/motivos.js";
+import type { Porteiro, ResultadoDoPorteiro } from "../porteiro/porta.js";
+import { temDadoSensivel } from "../porteiro/sensivel.js";
 import { grupoAtendido, numeroDaMaxima, recusaDoNumeroDoGrupo } from "../whatsapp/grupos.js";
 import type { DynamicAgentManager } from "./dynamic-manager.js";
-
-/** Envio de mensagem pelo canal WhatsApp (mesmo contrato da Cobrança Ativa). */
-export type EnviarMensagem = (msg: {
-  sessionId: string;
-  chatId: string;
-  text: string;
-  correlationId: string;
-  mentions?: string[];
-}) => Promise<unknown>;
 
 export interface PedidosDeps {
   store: GovernanceStore;
   manager: DynamicAgentManager;
-  send: EnviarMensagem;
-  /** Chat privado de um telefone no formato do provedor (padrão `<dígitos>@c.us`). */
-  chatPrivado?: (telefone: string) => string;
+  porteiro: Pick<Porteiro, "enviar">;
   now?: () => Date;
 }
 
@@ -213,7 +205,7 @@ async function resolverAgenteDoPedido(
 export function mensagemConclusao(
   pedido: Pick<PedidoAgenteRecord, "id" | "descricao" | "status" | "motivo" | "solicitanteNome">,
   agenteNome: string | null,
-  /** No grupo, a marcação `@<dígitos>` de quem pediu no lugar do nome. */
+  /** No grupo, a marcação de quem pediu (`marcar`) no lugar do nome. */
   marcacao?: string,
 ): string {
   const nome = marcacao ?? primeiroNome(pedido.solicitanteNome);
@@ -235,52 +227,100 @@ export function mensagemConclusao(
 
 type ResultadoAviso = Pick<AtualizarPedidoAgenteResponse, "aviso" | "avisoMotivo">;
 
-/**
- * Envia o aviso de conclusão: no grupo de origem marcando quem pediu (ADR-0015); do privado (ou
- * com o grupo pausado), no privado; sem telefone, no chat de origem.
- */
-async function enviarAviso(deps: PedidosDeps, pedido: PedidoAgenteRecord, agenteNome: string | null): Promise<ResultadoAviso> {
-  if (pedido.canal === "admin_web") return { aviso: "nao_aplicavel", avisoMotivo: null };
-  const telefone = pedido.solicitanteTelefone?.replace(/\D/g, "") ?? "";
-  const noGrupo = pedido.canal === "whatsapp_group" && pedido.chatId ? pedido.chatId : null;
-  const dono = noGrupo ? await deps.store.findGrupoByWahaGroupId(noGrupo).catch(() => null) : null;
-  // O grupo pode ter passado para outra Organização depois do pedido: aí o aviso não vai mais para ele.
-  const deOutra = dono !== null && dono.organizationId !== pedido.organizationId;
-  const grupo = noGrupo && !deOutra ? await grupoAtendido(deps.store, noGrupo) : null;
-  const destino: { sessionId: string | null; chatId: string; text: string; mentions?: string[] } | null = grupo
-    ? {
-        sessionId: grupo.sessionId,
-        chatId: grupo.wahaGroupId,
-        text: mensagemConclusao(pedido, agenteNome, telefone ? `@${telefone}` : undefined),
-        ...(telefone ? { mentions: [telefone] } : {}),
-      }
-    : telefone
-      ? { sessionId: null, chatId: deps.chatPrivado?.(telefone) ?? `${telefone}@c.us`, text: mensagemConclusao(pedido, agenteNome) }
-      : noGrupo && !deOutra
-        ? { sessionId: null, chatId: noGrupo, text: mensagemConclusao(pedido, agenteNome) }
-        : null;
-  if (!destino) return { aviso: "pendente", avisoMotivo: "O pedido não tem o telefone de quem pediu." };
-  const sessionId =
-    destino.sessionId ??
-    (await numeroDaMaxima(deps.store))?.sessionName ??
-    pedido.sessionId ??
-    escolherSessao(await deps.store.listSessoesWaha(pedido.organizationId), "cliente");
-  if (!sessionId) return { aviso: "pendente", avisoMotivo: "Nenhuma sessão de WhatsApp conectada: conecte o Número da Máxima." };
-  if (!(await deps.store.sessaoAtendeOrganizacao(pedido.organizationId, sessionId))) {
-    return { aviso: "pendente", avisoMotivo: grupo ? recusaDoNumeroDoGrupo(grupo.nome) : "O número de WhatsApp do pedido não atende esta Organização." };
+type Destino = { tipo: "grupo"; grupoId: string; nome: string } | { tipo: "pessoa"; usuario: UsuarioRecord };
+
+/** Quem pediu, pelo cadastro. Quem é da Máxima e pede por uma fazenda mora em outra Organização. */
+async function quemPediu(store: GovernanceStore, pedido: PedidoAgenteRecord): Promise<UsuarioRecord | null> {
+  const { solicitanteUsuarioId: id, solicitanteTelefone: telefone } = pedido;
+  const daFazenda = id ? await store.getUsuario(pedido.organizationId, id) : null;
+  if (daFazenda || !telefone) return daFazenda;
+  const donoDoNumero = await store.findUsuarioByTelefone(telefone);
+  // O número pode ter mudado de dono depois do pedido.
+  return donoDoNumero && (!id || donoDoNumero.id === id) ? donoDoNumero : null;
+}
+
+/** Não saiu, com certeza, e não vai sair sozinho: só assim cabe uma tentativa nova. */
+function encerradoSemSair(envio: EnvioRecord, agora: Date): boolean {
+  if (envio.decisao === "bloquear" || envio.entrega === "cancelada") return true;
+  return envio.entrega === "falhou" && (envio.proximaTentativaEm === null || envio.valeAte <= agora);
+}
+
+function motivoDaPendencia(resultado: Exclude<ResultadoDoPorteiro, { tipo: "enviado" }>, linha: EnvioRecord | null, voltaSozinho: boolean): string {
+  switch (resultado.tipo === "duplicado" ? linha?.entrega : resultado.tipo) {
+    case "adiado":
+      return "O aviso vai sair no horário permitido.";
+    case "incerto":
+    case "incerta":
+      return "O WhatsApp não confirmou: o aviso pode ter saído. Confira na conversa antes de falar com a pessoa.";
+    case "falhou":
+      return voltaSozinho ? "O WhatsApp não aceitou o aviso agora. O Max tenta de novo em alguns minutos." : "O WhatsApp não aceitou o aviso.";
+    case "bloqueado":
+    case "cancelado":
+      return `O aviso não saiu. ${MOTIVO_DO_ENVIO[(resultado as { motivo: string }).motivo] ?? "O envio foi bloqueado"}.`;
+    default:
+      return "O aviso ainda não foi confirmado. Confira de novo em instantes.";
   }
-  try {
-    await deps.send({
-      sessionId,
-      chatId: destino.chatId,
-      text: destino.text,
-      correlationId: `pedido-agente:${pedido.id}`,
-      ...(destino.mentions ? { mentions: destino.mentions } : {}),
-    });
-    return { aviso: "enviado", avisoMotivo: null };
-  } catch (error) {
-    const detalhe = textoDoErro(error).slice(0, 200);
-    return { aviso: "pendente", avisoMotivo: `O envio pelo WhatsApp falhou (${detalhe}).` };
+}
+
+/** Avisa quem pediu: no grupo de origem, marcando a pessoa (ADR-0015); do privado ou sem o grupo, no privado. */
+async function enviarAviso(
+  deps: PedidosDeps,
+  pedido: PedidoAgenteRecord,
+  agenteNome: string | null,
+): Promise<ResultadoAviso & { enviadoEm?: Date }> {
+  if (pedido.canal === "admin_web") return { aviso: "nao_aplicavel", avisoMotivo: null };
+  const { store } = deps;
+  const { organizationId } = pedido;
+  const agora = deps.now ?? (() => new Date());
+  const pendente = (avisoMotivo: string) => ({ aviso: "pendente" as const, avisoMotivo });
+
+  const texto = mensagemConclusao(pedido, agenteNome);
+  const sensivel = temDadoSensivel(texto);
+  const usuario = await quemPediu(store, pedido);
+  const grupo = pedido.canal === "whatsapp_group" && pedido.chatId && !sensivel ? await grupoAtendido(store, pedido.chatId) : null;
+  // O grupo pode ter passado para outra Organização depois do pedido: aí o aviso não vai mais para ele.
+  const destino: Destino | null =
+    grupo?.organizationId === organizationId ? { tipo: "grupo", grupoId: grupo.id, nome: grupo.nome } : usuario && { tipo: "pessoa", usuario };
+  if (!destino) return pendente("Quem pediu não tem cadastro com este número de WhatsApp.");
+
+  const marcado = destino.tipo === "grupo" && usuario?.organizationId === organizationId ? usuario : null;
+  const origem = `pedido-agente:${pedido.id}`;
+  const envio: Omit<PedidoDeEnvio, "chaveIdempotencia"> = {
+    organizationId,
+    classe: "aviso_sistema",
+    destino:
+      destino.tipo === "grupo"
+        ? { tipo: "grupo", grupoId: destino.grupoId }
+        : { tipo: "pessoa", usuarioId: destino.usuario.id, organizacaoDaPessoa: destino.usuario.organizationId },
+    conteudo: {
+      texto: marcado ? mensagemConclusao(pedido, agenteNome, marcar(marcado.id)) : texto,
+      assunto: `Seu pedido de agente "${trecho(pedido.descricao, 60)}" foi ${pedido.status} (protocolo ${protocoloDe(pedido.id)})`,
+    },
+    ...(marcado ? { mencionados: [marcado.id] } : {}),
+    referencia: { pedidoAgenteId: pedido.id },
+    sensivel,
+    nivelMinimo: 0,
+    origem,
+    correlationId: origem,
+  };
+
+  for (let tentativa = 1; ; tentativa += 1) {
+    const resultado = await deps.porteiro.enviar({ ...envio, chaveIdempotencia: `${origem}:${tentativa}` });
+    if (resultado.tipo === "enviado") return { aviso: "enviado", avisoMotivo: null, enviadoEm: agora() };
+    const propria = resultado.envioId ? await store.envios.obterEnvio(organizationId, resultado.envioId) : null;
+    // Esperou o horário e saiu dentro de outra mensagem: vale o que aconteceu com ela.
+    const linha = propria?.agrupadaEm ? await store.envios.obterEnvio(organizationId, propria.agrupadaEm) : propria;
+    const encerrado = linha !== null && encerradoSemSair(linha, agora());
+    if (resultado.tipo === "duplicado") {
+      // Saiu depois da última consulta (esperou o horário ou foi repetido).
+      if (linha?.entrega === "aceita") return { aviso: "enviado", avisoMotivo: null, enviadoEm: linha.enviadoEm ?? agora() };
+      if (encerrado) continue;
+    }
+    if (resultado.tipo === "bloqueado" && resultado.motivo === "destino_invalido") {
+      if (destino.tipo === "grupo") return pendente(recusaDoNumeroDoGrupo(destino.nome));
+      if (!(await numeroDaMaxima(store))) return pendente("Nenhuma sessão de WhatsApp conectada: conecte o Número da Máxima.");
+    }
+    return pendente(motivoDaPendencia(resultado, linha, !encerrado));
   }
 }
 
@@ -290,12 +330,11 @@ async function gravarAviso(
   agenteNome: string | null,
   atorUserId: string | null,
 ): Promise<{ pedido: PedidoAgenteRecord } & ResultadoAviso> {
-  const resultado = await enviarAviso(deps, pedido, agenteNome);
+  const { enviadoEm, ...resultado } = await enviarAviso(deps, pedido, agenteNome);
   if (resultado.aviso === "nao_aplicavel") return { pedido, ...resultado };
-  const now = deps.now ?? (() => new Date());
   const atualizado = await deps.store.atualizarPedidoAgente(pedido.organizationId, pedido.id, {
     avisoStatus: resultado.aviso,
-    avisoEm: resultado.aviso === "enviado" ? now().toISOString() : null,
+    avisoEm: enviadoEm?.toISOString() ?? null,
     atorUserId,
   });
   return { pedido: atualizado, ...resultado };

@@ -11,8 +11,9 @@
  * - `pareceCampoDeEscopo`: tem palavra de escopo em qualquer posição. Só recebe valor se a concessão
  *   declarar o nome exato em `escopoServidor`; só vem do modelo se estiver em `camposDoModelo`.
  *
- * Nenhuma lista cobre todos os nomes. Por isso, na chamada em que nenhum campo recebe valor do servidor,
- * qualquer identificador escrito pelo modelo (`lote_id`, `codigo`, `cnpj`) precisa estar em `camposDoModelo`.
+ * Nenhuma lista cobre todos os nomes. Por isso, todo campo de texto ou de caminho escrito pelo modelo precisa estar
+ * em `camposDoModelo`. Na chamada em que nenhum campo recebe valor do servidor, também os identificadores numéricos
+ * e os citados numa consulta (`lote_id = 22`).
  * `credencialRestrita` dispensa essa declaração: a credencial já limita o que a integração responde.
  */
 import { standardSchemaToJSONSchema, toStandardSchema } from "@mastra/core/schema";
@@ -29,8 +30,9 @@ export const EscopoDaConcessaoSchema = z.object({
   /** A credencial só enxerga esta fazenda. Sem isso, ferramenta de SQL ou GraphQL livre não roda. */
   credencialRestrita: z.boolean().default(false),
   /**
-   * O que o modelo pode preencher por decisão do administrador: nomes que parecem de escopo e não são
-   * (`area_da_fazenda`) e identificadores de outra coisa (`lote_id`). `consultar_lote.id` libera só nessa ferramenta.
+   * O que o modelo pode preencher por decisão do administrador: campos de texto e de caminho (`produto`), nomes que
+   * parecem de escopo e não são (`area_da_fazenda`) e identificadores de outra coisa (`lote_id`).
+   * `consultar_lote.id` libera só nessa ferramenta.
    */
   camposDoModelo: z
     .array(z.string().min(1).refine((nome) => !escolheTenantSempre(nome.slice(nome.lastIndexOf(".") + 1)), "Este campo escolhe a fazenda ou a Organização: defina o valor em escopoServidor."))
@@ -197,9 +199,6 @@ const citaTenant = (nome: string) => palavras(nome).some((p) => Object.hasOwn(FA
 
 /** Família do recurso: `consultar_fazenda`, `/filiais`. */
 const palavraDoRecurso = (recurso: string) => palavras(recurso).find((p) => Object.hasOwn(FAMILIAS, p)) ?? palavras(recurso).find((p) => Object.hasOwn(COM_ID, p));
-
-/** A ferramenta existe para achar ou abrir fazendas ou Organizações: nela, até um termo de busca escolhe. */
-const recursoDeTenant = (recurso: string) => citaTenant(recurso) || COM_ID[palavraDoRecurso(recurso) ?? ""] === "fazenda";
 
 /** Nomes que só dizem de quem é o id pelo contexto: `id` dentro de uma ferramenta de fazenda. */
 const GENERICO_ID = new Set(["id", "ids", "uuid", "uuids", "slug", "codigo", "cod", "code"]);
@@ -512,10 +511,15 @@ export interface OpcoesDeEscopo {
   nomes?: readonly string[];
   /** Cabeçalhos ou variáveis que a concessão já envia (`X-Tenant-Id` do cofre): valem como valor do servidor. */
   nomesFixos?: readonly string[];
+  /** Avisa quem administra. Uma falha aqui não muda a resposta. */
+  aoRecusar?: (code: CodigoDeRecusa) => void | Promise<void>;
 }
 
+export const CODIGOS_DE_RECUSA = ["ESCOPO_NAO_RESOLVIDO", "ESCOPO_DO_SERVIDOR", "CREDENCIAL_NAO_RESTRITA", "CAMPO_NAO_DECLARADO", "TEXTO_LONGO_DEMAIS"] as const;
+export type CodigoDeRecusa = (typeof CODIGOS_DE_RECUSA)[number];
+
 class EscopoRecusado extends Error {
-  constructor(readonly code: string, message: string) {
+  constructor(readonly code: CodigoDeRecusa, message: string) {
     super(message);
   }
 }
@@ -553,8 +557,11 @@ export function comEscopoDoServidor(tool: AnyTool, opcoes: OpcoesDeEscopo): AnyT
   const nomesDaFerramenta = new Set([tool.id, recurso, ...(opcoes.nomes ?? [])].filter(Boolean).map(plano));
   const liberados = new Set(
     opcoes.escopo.camposDoModelo.flatMap((nome) => {
-      const ponto = nome.lastIndexOf(".");
-      const soAqui = ponto > 0 && nomesDaFerramenta.has(plano(nome.slice(0, ponto))) ? [plano(nome.slice(ponto + 1))] : [];
+      // O campo também pode ter ponto no nome: em `consultar.documento.tipo`, é `documento.tipo`.
+      const soAqui = [...nome.matchAll(/\./g)]
+        .map(({ index }) => [nome.slice(0, index), nome.slice(index + 1)] as const)
+        .filter(([ferramenta, campo]) => nomesDaFerramenta.has(plano(ferramenta)) && !escolheTenantSempre(campo))
+        .map(([, campo]) => plano(campo));
       return escolheTenantSempre(nome) ? soAqui : [plano(nome), ...soAqui];
     }),
   );
@@ -651,17 +658,26 @@ export function comEscopoDoServidor(tool: AnyTool, opcoes: OpcoesDeEscopo): AnyT
       "ESCOPO_NAO_RESOLVIDO",
       `"${nome}" parece escolher a fazenda, a empresa ou a Organização, o que só o servidor define, e a concessão ainda não tem esse valor. Nada foi enviado; avise o administrador: declare o nome exato em config.escopoServidor${soDoServidor ? "" : " ou, se o campo for de outra coisa, em config.camposDoModelo"}.`,
     );
-  const semDeclaracao = (nomes: readonly string[]) =>
-    new EscopoRecusado(
+  const nomeNaDeclaracao = recurso && !/\s/.test(recurso) ? recurso : tool.id;
+  const semDeclaracao = (nomes: readonly string[]) => {
+    const unicos = [...new Set(nomes)];
+    return new EscopoRecusado(
       "ESCOPO_NAO_RESOLVIDO",
-      `Esta ferramenta não recebe a fazenda nem a Organização do servidor, e ${[...new Set(nomes)].map((nome) => `"${nome}"`).join(", ")} pode escolher uma. Nada foi enviado; avise o administrador: declare o campo em config.camposDoModelo (só nesta ferramenta: "${recurso && !/\s/.test(recurso) ? recurso : tool.id}.${nomes.find((nome) => nome !== "") ?? "campo"}") ou, se a credencial já é restrita à fazenda, em config.credencialRestrita.`,
+      `A concessão não declara ${unicos.map((nome) => `"${nome}"`).join(", ")}. Nada foi enviado; avise o administrador: se o campo não escolhe a fazenda nem a Organização, acrescente ${unicos.map((nome) => `"${nomeNaDeclaracao}.${nome}"`).join(", ")} em config.camposDoModelo; se escolhe, fixe o valor em config.escopoServidor; se a credencial já é restrita à fazenda, use config.credencialRestrita.`,
     );
-  /** Data, número e sim ou não não escolhem uma fazenda pelo nome. */
+  };
+  /** Data não escolhe uma fazenda. */
   const ehTextoAberto = (valor: string) => valor.trim() !== "" && !/^\d{4}-\d{2}(?:-\d{2}(?:T[\d:.Z+-]+)?)?$/.test(valor.trim());
-  const buscaTenant = recursoDeTenant(recurso);
+  /** O campo aceita texto, ou o schema não diz o tipo. */
+  const aceitaTexto = (nos: Json[]) => {
+    const tipos = nos.flatMap((no) => no.type ?? []);
+    return tipos.length === 0 || tipos.includes("string");
+  };
 
   interface Chamada {
     naoDeclarados: string[];
+    /** Campos de texto ou de caminho fora de `camposDoModelo`: recusam sempre. */
+    semDeclaracao: string[];
     /** Campos do modelo que só valem se a chamada também levar um valor do servidor. */
     aDeclarar: string[];
     recebeuValor: boolean;
@@ -679,8 +695,9 @@ export function comEscopoDoServidor(tool: AnyTool, opcoes: OpcoesDeEscopo): AnyT
     if (credencialRestrita) return valor;
     if (ehInstrucaoLivre(valor)) throw semCredencial();
     if (ctx.caminho && ehNomeDeEscopo(textoAberto(valor).replace(/\.(?:json|xml)$/i, ""))) throw recusa("O caminho pedido");
-    if (liberado) return valor;
-    if (buscaTenant && ehTextoAberto(valor)) chamada.aDeclarar.push(ctx.campo);
+    if (!liberado && (ctx.caminho || (ehTextoAberto(valor) && !ehMedida(ctx.campo, valor)))) chamada.semDeclaracao.push(ctx.campo);
+    // Num campo de consulta, o identificador citado tem a própria declaração.
+    if (liberado && ctx.consulta === TEXTO) return valor;
     // `imovel_id=22` num texto escolhe tanto quanto o campo. O endereço de uma página (`https://...?id=3`) não.
     const citado = camposNoTexto(textoAberto(valor), exigeDeclaracao);
     const inicio = valor.trimStart()[0];
@@ -720,7 +737,10 @@ export function comEscopoDoServidor(tool: AnyTool, opcoes: OpcoesDeEscopo): AnyT
       const itens = partes(nos.flatMap((no) => [no.items, ...(Array.isArray(no.prefixItems) ? no.prefixItems : [])]));
       return valor.map((item) => aplicar(item, itens, { ...ctx, topo: false }, chamada));
     }
-    if (!ehObjeto(valor)) return valor;
+    if (!ehObjeto(valor)) {
+      if (typeof valor === "number" && !credencialRestrita && !liberados.has(plano(ctx.campo)) && (ctx.caminho || aceitaTexto(nos))) chamada.semDeclaracao.push(ctx.campo);
+      return valor;
+    }
     if (filtroEscolheTenant(valor, ehEscopo) || (!credencialRestrita && objetoApontaEscopo(valor))) throw recusa("O filtro enviado");
 
     /** Nome completo do campo: o `id` de `/fazendas/{id}` ou de `consultar_fazenda` vira `fazenda_id`. */
@@ -744,7 +764,7 @@ export function comEscopoDoServidor(tool: AnyTool, opcoes: OpcoesDeEscopo): AnyT
         // Em ferramenta com escopo, o modelo só preenche o que o schema declara; no conteúdo livre, nem o nome vago.
         const estranho = comEscopo && proprios.length === 0 && !liberados.has(plano(nome));
         if (estranho && (ctx.topo || !objetoLivre(nos))) {
-          aplicar(v, [], { topo: false, consulta: leituraDoCampo(nome, ctx.consulta), generico: ctx.generico, recurso: ctx.recurso, campo: nome }, { naoDeclarados: [], aDeclarar: [], recebeuValor: false });
+          aplicar(v, [], { topo: false, consulta: leituraDoCampo(nome, ctx.consulta), generico: ctx.generico, recurso: ctx.recurso, campo: nome }, { naoDeclarados: [], semDeclaracao: [], aDeclarar: [], recebeuValor: false });
           // Só com campo do servidor dentro, o bloco inteiro fica de fora, sem recusa: o valor certo já segue no campo declarado.
           if (!temCampoDoServidor(v)) chamada.naoDeclarados.push(nome);
           continue;
@@ -786,16 +806,22 @@ export function comEscopoDoServidor(tool: AnyTool, opcoes: OpcoesDeEscopo): AnyT
               if (tamanhoDoTexto(input) > LIMITE_DO_TEXTO) {
                 throw new EscopoRecusado("TEXTO_LONGO_DEMAIS", `A chamada passa de ${LIMITE_DO_TEXTO} caracteres. Nada foi enviado; refaça em partes menores.`);
               }
-              const chamada: Chamada = { naoDeclarados: [], aDeclarar: [], recebeuValor: fixoNaConcessao };
+              const chamada: Chamada = { naoDeclarados: [], semDeclaracao: [], aDeclarar: [], recebeuValor: fixoNaConcessao };
               entrada = aplicar(input ?? {}, partesDoSchema(schema, schema), { topo: true, consulta: TEXTO, generico: genericoNoTopo, recurso, campo: "" }, chamada);
               const { naoDeclarados } = chamada;
               if (naoDeclarados.length > 0) {
                 throw new EscopoRecusado("CAMPO_NAO_DECLARADO", `Esta ferramenta não tem o campo ${naoDeclarados.map((nome) => `"${nome}"`).join(", ")}. Nada foi enviado; refaça a chamada só com os campos do schema.`);
               }
-              if (!chamada.recebeuValor && !credencialRestrita && chamada.aDeclarar.length > 0) throw semDeclaracao(chamada.aDeclarar);
+              const faltam = credencialRestrita ? [] : [...chamada.semDeclaracao, ...(chamada.recebeuValor ? [] : chamada.aDeclarar)];
+              if (faltam.length > 0) throw semDeclaracao(faltam);
             } catch (error) {
-              if (error instanceof EscopoRecusado) return toolError(error.code, error.message);
-              throw error;
+              if (!(error instanceof EscopoRecusado)) throw error;
+              try {
+                await opcoes.aoRecusar?.(error.code);
+              } catch {
+                // O aviso é um extra: a chamada já está recusada.
+              }
+              return toolError(error.code, error.message);
             }
             return executar.call(tool, entrada as never, context as never);
           },

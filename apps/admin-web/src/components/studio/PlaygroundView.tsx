@@ -113,7 +113,7 @@ const ROTULO_CURTO_CENARIO: Record<CenarioRapidoId, string> = {
   "calcular-gmd": "Calcular GMD",
   desambiguacao: "Desambiguação de fazenda",
   "bloqueio-rbac": "Bloqueio RBAC no grupo",
-  "tela-vermelha": "Tela Vermelha",
+  "tela-vermelha": "Pedido de liberação",
 };
 
 const ROTULO_CANAL_CURTO: Record<PlaygroundChannel, string> = {
@@ -1275,7 +1275,7 @@ function MensagemTurno({
             <ChipStatus status={resposta.status} />
             {resposta.telaVermelhaId ? (
               <span className="chip is-red">
-                <ShieldAlert size={11} /> Tela Vermelha
+                <ShieldAlert size={11} /> Pedido de liberação
               </span>
             ) : null}
             <span className="spacer" />

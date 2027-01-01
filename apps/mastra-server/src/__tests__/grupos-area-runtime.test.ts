@@ -607,12 +607,7 @@ describe("Grupos de Área — o Max no grupo (Evolution, fila direta)", () => {
     expect(pedidos[0]).toMatchObject({ canal: "whatsapp_group", chatId: G.bvPec, sessionId: "maxima" });
 
     // Pedido atendido: o aviso volta ao grupo de origem, marcando quem pediu.
-    const deps = {
-      store: h.store,
-      manager: h.runtime.agentManager,
-      send: (m: Parameters<typeof h.runtime.driver.sendMessage>[0]) => h.runtime.driver.sendMessage(m),
-      chatPrivado: (telefone: string) => chatPrivadoDe(h.runtime.driver.driverKind, telefone),
-    };
+    const deps = { store: h.store, manager: h.runtime.agentManager, porteiro: h.runtime.operacao.porteiro };
     const out = await atualizarPedido(deps, h.orgs.boaVista, pedidos[0]!.id, { status: "atendido", agenteId: "fazenda-sanidade-rebanho" }, null);
     expect(out.aviso).toBe("enviado");
     const aviso = paraOGrupo(h, G.bvPec).at(-1)!;

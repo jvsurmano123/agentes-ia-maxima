@@ -12,11 +12,12 @@ import { api } from "@/lib/api";
 import { DESCRICOES_NIVEL, NIVEIS_PERMISSAO, ROTULOS_NIVEL_CURTO } from "@/lib/labels";
 import type { ApiErrorInfo, NivelPermissao } from "@/lib/types";
 import { LinhasCarregando, OrgAvatar } from "./OrganizacoesTab";
+import { PedirMudancaModal, type PedidoMudanca } from "./PedirMudancaModal";
 
 const MOTIVO_OFFLINE = "mastra-server indisponível — editar Carteiras fica bloqueado.";
 
 export function CarteirasTab() {
-  const { activeOrg, organizacoes, setActiveOrgId, source } = useOrg();
+  const { activeOrg, organizacoes, setActiveOrgId, source, nivel4Interno } = useOrg();
   const toast = useToast();
   const orgId = activeOrg.id;
   const offline = source !== "live";
@@ -28,6 +29,7 @@ export function CarteirasTab() {
   const [erro, setErro] = useState<ApiErrorInfo | null>(null);
   const [novaAberta, setNovaAberta] = useState(false);
   const [removendo, setRemovendo] = useState<CarteiraDetalhada | null>(null);
+  const [pedido, setPedido] = useState<PedidoMudanca | null>(null);
   const [salvandoNivel, setSalvandoNivel] = useState<Set<string>>(() => new Set());
 
   const carregar = useCallback(async () => {
@@ -56,9 +58,17 @@ export function CarteirasTab() {
     };
   }, [orgId, ehInterna]);
 
+  function pedirNivel4(pessoa: { id: string; nome: string }, cliente: { id: string; nome: string }) {
+    setPedido({ tipo: "carteira4", pessoa, carteiraDe: cliente.id, organizacao: cliente.nome });
+  }
+
   /** Troca o Nível na hora (otimista) e desfaz visualmente se o servidor recusar. */
   async function alterarNivel(carteira: CarteiraDetalhada, nivel: NivelPermissao) {
     if (offline || nivel === carteira.nivelPermissao || salvandoNivel.has(carteira.id)) return;
+    if (nivel === 4) {
+      pedirNivel4({ id: carteira.usuarioId, nome: carteira.usuarioNome }, { id: carteira.targetOrganizationId, nome: carteira.targetOrganizationNome });
+      return;
+    }
     const anterior = carteira.nivelPermissao;
     const aplicar = (valor: NivelPermissao) =>
       setCarteiras((atual) =>
@@ -206,8 +216,8 @@ export function CarteirasTab() {
                         title={offline ? MOTIVO_OFFLINE : DESCRICOES_NIVEL[carteira.nivelPermissao]}
                       >
                         {NIVEIS_PERMISSAO.map((item) => (
-                          <option key={item} value={item}>
-                            Nível {ROTULOS_NIVEL_CURTO[item]}
+                          <option key={item} value={item} disabled={item === 4 && carteira.nivelPermissao !== 4 && !nivel4Interno}>
+                            {item === 4 && carteira.nivelPermissao !== 4 ? "Pedir Nível 4" : `Nível ${ROTULOS_NIVEL_CURTO[item]}`}
                           </option>
                         ))}
                       </select>
@@ -237,11 +247,26 @@ export function CarteirasTab() {
         clientes={organizacoes.filter((org) => org.tipo === "cliente")}
         existentes={carteiras ?? []}
         offline={offline}
+        podePedir={nivel4Interno}
+        onPedirNivel4={(pessoa, cliente) => {
+          setNovaAberta(false);
+          pedirNivel4(pessoa, cliente);
+        }}
         onClose={() => setNovaAberta(false)}
         onCriada={(descricao) => {
           setNovaAberta(false);
           toast.success("Carteira criada", descricao);
           void carregar();
+        }}
+      />
+      <PedirMudancaModal
+        pedido={pedido}
+        orgId={orgId}
+        offline={offline}
+        onClose={() => setPedido(null)}
+        onPedida={() => {
+          setPedido(null);
+          toast.success("Mudança pedida", "Outro operador confirma em Usuários.");
         }}
       />
       <ConfirmDialog
@@ -277,6 +302,8 @@ function NovaCarteiraModal({
   clientes,
   existentes,
   offline,
+  podePedir,
+  onPedirNivel4,
   onClose,
   onCriada,
 }: {
@@ -286,6 +313,8 @@ function NovaCarteiraModal({
   clientes: Array<{ id: string; nome: string; slug: string }>;
   existentes: CarteiraDetalhada[];
   offline: boolean;
+  podePedir: boolean;
+  onPedirNivel4: (pessoa: { id: string; nome: string }, cliente: { id: string; nome: string }) => void;
   onClose: () => void;
   onCriada: (descricao: string) => void;
 }) {
@@ -314,6 +343,12 @@ function NovaCarteiraModal({
     if (!targetOrganizationId) return setErroLocal("Escolha a Organização cliente.");
     if (existentes.some((item) => item.usuarioId === usuarioId && item.targetOrganizationId === targetOrganizationId)) {
       return setErroLocal("Este consultor já tem esta Organização na Carteira.");
+    }
+    if (nivel === 4) {
+      const pessoa = usuarios.find((item) => item.id === usuarioId);
+      const alvo = clientes.find((item) => item.id === targetOrganizationId);
+      if (pessoa && alvo) onPedirNivel4(pessoa, alvo);
+      return;
     }
     setErroLocal(null);
     setErroApi(null);
@@ -349,7 +384,7 @@ function NovaCarteiraModal({
             title={offline ? MOTIVO_OFFLINE : undefined}
           >
             {enviando ? <Loader2 size={14} className="spin" /> : null}
-            Criar Carteira
+            {nivel === 4 ? "Pedir Nível 4" : "Criar Carteira"}
           </button>
         </>
       }
@@ -408,12 +443,12 @@ function NovaCarteiraModal({
             disabled={enviando}
           >
             {NIVEIS_PERMISSAO.map((item) => (
-              <option key={item} value={item}>
+              <option key={item} value={item} disabled={item === 4 && !podePedir}>
                 {ROTULOS_NIVEL_CURTO[item]}
               </option>
             ))}
           </select>
-          <p className="field-hint">{DESCRICOES_NIVEL[nivel]}</p>
+          <p className="field-hint">{nivel === 4 ? "Nível 4 pede dois operadores." : DESCRICOES_NIVEL[nivel]}</p>
         </div>
         {erroLocal ? <p className="field-error">{erroLocal}</p> : null}
       </form>

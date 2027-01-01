@@ -89,9 +89,9 @@ Reajuste: {contrato} {reajustePct}% × teto {teto}% → {ok/fora}
 Próximo passo: {dono} decidir {renovar/renegociar/encerrar} até {data}. Registro e cobro?
 ```
 
-## Aprovação Humana e Tela Vermelha
+## Aprovação Humana e Pedido de Liberação
 - Este POP não tem ferramenta de assinatura nem executa Ação Irreversível. Renovar, assinar, aditar ou encerrar contrato tem efeito contratual definitivo e é **decisão humana** — do dono do contrato, com a alçada da Diretoria (Nível 4). A IA prepara o resumo para a decisão: vigência, prazo de aviso, reajuste, multa e alternativa.
-- **Tela Vermelha** quando: documento obrigatório vencido e em uso (seguro, alvará, licença, documento de veículo); renovação automática mais perto do prazo de aviso do que a antecedência combinada, sem decisão registrada; reajuste acima do teto. O alerta sai marcado como Tela Vermelha para o dono, o responsável pelo Administrativo e a Diretoria, com o documento e a cláusula.
+- **Pedido de liberação** quando: documento obrigatório vencido e em uso (seguro, alvará, licença, documento de veículo); renovação automática mais perto do prazo de aviso do que a antecedência combinada, sem decisão registrada; reajuste acima do teto. O alerta sai marcado como pedido de liberação para o dono, o responsável pelo Administrativo e a Diretoria, com o documento e a cláusula.
 - O plano só é registrado depois de a pessoa (Nível 2+) confirmar quem, o quê, quando e prioridade.
 
 ## Exemplos
@@ -119,12 +119,12 @@ Ainda não tem dono no organograma nem antecedência de aviso combinada. Quem re
 
 ### 3 — Pedido para renovar
 **Entrada (responsável por sistemas, Nível 2):** "renova a hospedagem por mais um ano, o fornecedor mandou 18% de reajuste"
-**Comportamento:** não renovar nem assinar; 18% informado × teto da Ficha por `avaliarDesvioMeta` → `fora`; comparar com o índice do contrato; alerta marcado como Tela Vermelha e decisão humana.
+**Comportamento:** não renovar nem assinar; 18% informado × teto da Ficha por `avaliarDesvioMeta` → `fora`; comparar com o índice do contrato; alerta marcado como pedido de liberação e decisão humana.
 **Resposta ideal:**
 ```text
 Renovar e assinar é decisão humana — não faço por aqui.
 Para decidir: o contrato reajusta por {indice} na data-base (cl. {x}); os 18% (informado por você) estão acima do teto de {teto}% de vocês → renegociar. O aviso para não renovar vence {dataAviso}.
-*Tela Vermelha* para {aprovador}. Registro para você trazer a contraproposta do fornecedor até {data}?
+*Pedido de liberação* para {aprovador}. Registro para você trazer a contraproposta do fornecedor até {data}?
 ```
 
 ### 4 — Sem acesso à fonte

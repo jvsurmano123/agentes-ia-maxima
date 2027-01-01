@@ -16,6 +16,7 @@ import {
   type GrupoWhatsappRecord,
   type ParticipanteWhatsappInput,
   type SessaoWahaRecord,
+  type UsuarioRecord,
   type WhatsappMensagemRecord,
 } from "@maxima/governance-db";
 import {
@@ -64,6 +65,12 @@ export function respostaDadoPessoal(nome: string, cadastrado: boolean): string {
     ? `${quem}, esse assunto tem dado pessoal. Te respondo no privado.`
     : `${quem}, esse assunto tem dado pessoal e só posso tratar no privado, com quem tem cadastro na plataforma. Peça o seu ao administrador da sua Organização.`;
 }
+
+/** No lugar da resposta que tem dado sensível. */
+export const respostaSensivelNoGrupo = (enviadaNoPrivado: boolean): string =>
+  enviadaNoPrivado
+    ? "Essa resposta tem informação que não pode ficar no grupo. Te mandei no privado."
+    : "Essa resposta tem informação que não pode ficar no grupo. Me chame no privado, com o seu número cadastrado.";
 
 /**
  * Rótulo curto da Área de um Diretor, para nomes de grupo e telas: "Pecuária (produção animal)"
@@ -360,23 +367,24 @@ export class SessaoNaoAtendeError extends Error {
 export const recusaDoNumeroDoGrupo = (nome: string): string => `O grupo "${nome}" usa um número de WhatsApp que não atende esta Organização. Corrija o número do grupo.`;
 
 /**
- * Endereço de envio escrito por extenso (rotina no formato antigo, acompanhamento): o chat é de um grupo ou
- * de uma pessoa desta Organização e o número a atende? Devolve o motivo da recusa ou `null`.
+ * Endereço de envio escrito por extenso (rotina no formato antigo, acompanhamento): o grupo ou a pessoa desta
+ * Organização que responde por ele, se podem receber e se o número a atende.
  */
-export async function recusaDoEndereco(
+export async function destinoDoEndereco(
   store: GovernanceStore,
   organizationId: string,
   { sessionId, chatId }: { sessionId: string; chatId: string },
   grupos?: readonly GrupoWhatsappRecord[],
-): Promise<string | null> {
+): Promise<{ grupo: GrupoWhatsappRecord } | { pessoa: UsuarioRecord } | { erro: string }> {
   const { grupo, pessoa } = donoDoChat(chatId, {
     grupos: grupos ?? (await store.listGruposWhatsapp(organizationId)),
     usuarios: await store.listUsuarios(organizationId),
   });
-  if (grupo && (!grupo.ativo || grupo.configuradoEm === null)) return "O grupo desta rotina está pausado ou não foi configurado.";
-  if (pessoa && !pessoa.ativo) return "A pessoa que recebe esta rotina está desativada nesta Organização.";
-  if (!grupo && !pessoa) return "O destino desta rotina não é um grupo nem uma pessoa cadastrada nesta Organização.";
-  return (await store.sessaoAtendeOrganizacao(organizationId, sessionId)) ? null : new SessaoNaoAtendeError().message;
+  if (grupo && (!grupo.ativo || grupo.configuradoEm === null)) return { erro: "O grupo desta rotina está pausado ou não foi configurado." };
+  if (pessoa && !pessoa.ativo) return { erro: "A pessoa que recebe esta rotina está desativada nesta Organização." };
+  const dono = grupo ? { grupo } : pessoa ? { pessoa } : null;
+  if (!dono) return { erro: "O destino desta rotina não é um grupo nem uma pessoa cadastrada nesta Organização." };
+  return (await store.sessaoAtendeOrganizacao(organizationId, sessionId)) ? dono : { erro: new SessaoNaoAtendeError().message };
 }
 
 /** Grupo configurado e ativo onde a mensagem chegou (para guardar contexto ou responder). */

@@ -125,7 +125,7 @@ export const CENARIOS_RAPIDOS: readonly CenarioRapido[] = [
   },
   {
     id: "tela-vermelha",
-    titulo: "Proposta abaixo da margem (Tela Vermelha)",
+    titulo: "Proposta abaixo da margem (Pedido de liberação)",
     descricao: "Comercial pede envio de proposta com margem abaixo do mínimo — exige Aprovação Humana.",
     canal: "whatsapp_dm",
     alvo: ALVO_ORQUESTRADOR,
@@ -449,7 +449,7 @@ export function montarRaioX(resposta: PlaygroundSimulateResponse): RaioX {
 }
 
 export function linkTelaVermelha(telaVermelhaId: string): string {
-  return `/telas-vermelhas?tela=${encodeURIComponent(telaVermelhaId)}`;
+  return `/liberacoes?id=${encodeURIComponent(telaVermelhaId)}`;
 }
 
 export function linkPlaygroundAgente(agentId: string): string {
