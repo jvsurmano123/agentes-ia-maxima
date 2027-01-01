@@ -42,7 +42,8 @@ function juntarPecas(acervo: Acervo, lista: readonly Vestida[]): THREE.BufferGeo
 
 const suave = (t: number) => t * t * (3 - 2 * t);
 /** Ruído lento entre -1 e 1, diferente para cada semente. */
-const vago = (t: number, s: number) => Math.sin(t * 0.9 + s * 7.3) * 0.5 + Math.sin(t * 0.53 + s * 3.1) * 0.35 + Math.sin(t * 1.7 + s) * 0.15;
+const vago = (t: number, s: number) =>
+  Math.sin(t * 0.9 + s * 7.3) * 0.5 + Math.sin(t * 0.53 + s * 3.1) * 0.35 + Math.sin(t * 1.7 + s) * 0.15;
 
 /** Um agente: esqueleto, roupa e as poses que a cena pede. */
 export class Personagem {
@@ -104,12 +105,18 @@ export class Personagem {
     corpo.receiveShadow = true;
     corpo.frustumCulled = false;
 
-    this.papel = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.012, 0.27), new THREE.MeshStandardMaterial({ color: "#b9b6ad", roughness: 0.9 }));
+    this.papel = new THREE.Mesh(
+      new THREE.BoxGeometry(0.2, 0.012, 0.27),
+      new THREE.MeshStandardMaterial({ color: "#b9b6ad", roughness: 0.9 }),
+    );
     this.papel.castShadow = true;
     this.papel.visible = false;
     this.osso.get("tronco")?.add(this.papel);
     this.caneca = new THREE.Group();
-    const copo = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.03, 0.08, 18), new THREE.MeshStandardMaterial({ color: "#c9c6bf", roughness: 0.4 }));
+    const copo = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.034, 0.03, 0.08, 18),
+      new THREE.MeshStandardMaterial({ color: "#c9c6bf", roughness: 0.4 }),
+    );
     copo.castShadow = true;
     this.caneca.add(copo);
     this.caneca.visible = false;
@@ -153,7 +160,10 @@ export class Personagem {
     d.normalize();
     const cos = (l1 * l1 + dist * dist - l2 * l2) / (2 * l1 * dist);
     const lado = joelho.clone().addScaledVector(d, -joelho.dot(d)).normalize();
-    const meio = d.clone().multiplyScalar(cos * l1).addScaledVector(lado, Math.sqrt(Math.max(0, 1 - cos * cos)) * l1);
+    const meio = d
+      .clone()
+      .multiplyScalar(cos * l1)
+      .addScaledVector(lado, Math.sqrt(Math.max(0, 1 - cos * cos)) * l1);
     const q1 = new THREE.Quaternion().setFromUnitVectors(B.clone().sub(A).normalize(), meio.clone().normalize());
     this.b(a).quaternion.copy(q1);
     const resto = d.multiplyScalar(dist).sub(meio).applyQuaternion(q1.clone().invert()).normalize();
@@ -178,11 +188,19 @@ export class Personagem {
     const anda = w.andando * pe;
     const quadril = this.b("quadril");
     const altura = THREE.MathUtils.lerp(0.43 - 0.012 * anda, ALTURA_ASSENTO / this.escala, senta);
-    quadril.position.set(Math.sin(ciclo) * 0.016 * anda + vago(t * 0.5, 2) * 0.008 * pe * (1 - anda), altura + respira * 0.5 + Math.abs(Math.cos(ciclo)) * 0.022 * anda, -0.02 * senta);
+    quadril.position.set(
+      Math.sin(ciclo) * 0.016 * anda + vago(t * 0.5, 2) * 0.008 * pe * (1 - anda),
+      altura + respira * 0.5 + Math.abs(Math.cos(ciclo)) * 0.022 * anda,
+      -0.02 * senta,
+    );
     quadril.rotation.set(0, Math.sin(ciclo) * 0.13 * anda, Math.sin(ciclo) * 0.045 * anda);
     const inclina = 0.1 * w.digitando + 0.075 * anda - 0.06 * w.sentado * senta + 0.05 * w.falando + vago(t * 0.4, 5) * 0.02;
     const tronco = this.b("tronco");
-    tronco.rotation.set(inclina, -Math.sin(ciclo) * 0.24 * anda + vago(t * 0.6, 1) * (0.05 + 0.09 * this.voz), -Math.sin(ciclo) * 0.03 * anda + vago(t * 0.5, 3) * 0.018);
+    tronco.rotation.set(
+      inclina,
+      -Math.sin(ciclo) * 0.24 * anda + vago(t * 0.6, 1) * (0.05 + 0.09 * this.voz),
+      -Math.sin(ciclo) * 0.03 * anda + vago(t * 0.5, 3) * 0.018,
+    );
     tronco.scale.setScalar(1 + respira);
 
     this.cabeca(t, dt, calmo, inclina, anda);
@@ -219,7 +237,11 @@ export class Personagem {
     const k = calmo ? 1 : 1 - Math.exp(-dt * 7);
     this.rumoCabeca.x += (gira - this.rumoCabeca.x) * k;
     this.rumoCabeca.y += (baixa - this.rumoCabeca.y) * k;
-    this.b("cabeca").rotation.set(this.rumoCabeca.y - inclina * 0.7, this.rumoCabeca.x, vago(t * 0.45, 9) * 0.05 + Math.sin(t * 3.1) * 0.035 * this.voz);
+    this.b("cabeca").rotation.set(
+      this.rumoCabeca.y - inclina * 0.7,
+      this.rumoCabeca.x,
+      vago(t * 0.45, 9) * 0.05 + Math.sin(t * 3.1) * 0.035 * this.voz,
+    );
 
     this.proximaPiscada -= dt;
     if (this.proximaPiscada < 0) {
@@ -242,15 +264,23 @@ export class Personagem {
     const u = apoio ? f / 0.56 : (f - 0.56) / 0.44;
     const z = apoio ? THREE.MathUtils.lerp(0.15, -0.17, u) : THREE.MathUtils.lerp(-0.17, 0.15, suave(u));
     const y = apoio ? 0 : Math.sin(u * Math.PI) * 0.085;
-    const pisa = apoio ? THREE.MathUtils.lerp(-0.28, 0.1, Math.min(1, u * 3)) + Math.max(0, u - 0.7) * 1.5 : THREE.MathUtils.lerp(0.55, -0.28, u);
+    const pisa = apoio
+      ? THREE.MathUtils.lerp(-0.28, 0.1, Math.min(1, u * 3)) + Math.max(0, u - 0.7) * 1.5
+      : THREE.MathUtils.lerp(0.55, -0.28, u);
     const emPe = V(s * (0.088 - 0.022 * anda), 0.085 + y * anda, -0.004 + z * anda * this.amplitude);
     const naCadeira = V(s * 0.1, 0.17, 0.22);
     const alvo = emPe.lerp(naCadeira, senta).sub(V(quadril.position.x, quadril.position.y, quadril.position.z));
     alvo.applyQuaternion(quadril.quaternion.clone().invert());
     this.alcancar(`coxa${lado}`, `canela${lado}`, `pe${lado}`, em, alvo, V(s * 0.12, 0.35 * senta, 1));
     // O pé fica paralelo ao chão, não à canela.
-    const q = quadril.quaternion.clone().multiply(this.b(`coxa${lado}`).quaternion).multiply(this.b(`canela${lado}`).quaternion).invert();
-    this.b(`pe${lado}`).quaternion.copy(q).multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(pisa * anda + 0.12 * senta, s * 0.1, 0)));
+    const q = quadril.quaternion
+      .clone()
+      .multiply(this.b(`coxa${lado}`).quaternion)
+      .multiply(this.b(`canela${lado}`).quaternion)
+      .invert();
+    this.b(`pe${lado}`)
+      .quaternion.copy(q)
+      .multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(pisa * anda + 0.12 * senta, s * 0.1, 0)));
   }
 
   private braco(lado: Lado, t: number, ciclo: number, anda: number, senta: number, k: number, calmo: boolean): void {
@@ -273,7 +303,11 @@ export class Personagem {
     );
     // Conversa: as mãos desenham no ar, uma de cada vez.
     const enfase = Math.max(0, Math.sin(t * 2.2 + fase) + 0.25) / 1.25;
-    const gesto = V(s * (0.2 + 0.07 * Math.sin(t * 3.1 + s)), 0.6 + 0.16 * enfase + 0.025 * Math.sin(t * 5.7 + s), 0.2 + 0.05 * Math.sin(t * 2.6));
+    const gesto = V(
+      s * (0.2 + 0.07 * Math.sin(t * 3.1 + s)),
+      0.6 + 0.16 * enfase + 0.025 * Math.sin(t * 5.7 + s),
+      0.2 + 0.05 * Math.sin(t * 2.6),
+    );
     const falando = solto.clone().lerp(gesto, 0.25 + 0.75 * voz);
     const pensa = lado === "D" ? V(-0.07, 0.86, 0.235) : V(-0.06, 0.6, 0.17);
     const ouvindo = solto.clone().lerp(pensa, this.fase % 2 > 1 ? 1 : 0);
@@ -304,5 +338,4 @@ export class Personagem {
     const plana = this.papel.visible ? 0.5 : Math.min(1, w.digitando + 0.4 * w.sentado * senta);
     mao.rotation.set(-0.35 * plana + 0.25 * Math.sin(t * 3.7 + s) * voz, 0, s * 0.25 * voz * enfase);
   }
-
 }

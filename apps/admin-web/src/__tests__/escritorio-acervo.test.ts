@@ -19,17 +19,25 @@ describe("Modelos do escritório", () => {
       { agenteId: ID_MAX, papel: "max" as const },
       { agenteId: ID_AUDITOR, papel: "auditor" as const },
       { agenteId: ID_ARQUITETO, papel: "arquiteto" as const },
-      ...Array.from({ length: 600 }, (_, i) => ({ agenteId: `agente-${i}`, papel: i % 6 ? ("especialista" as const) : ("diretor" as const) })),
+      ...Array.from({ length: 600 }, (_, i) => ({
+        agenteId: `agente-${i}`,
+        papel: i % 6 ? ("especialista" as const) : ("diretor" as const),
+      })),
     ];
     const faltando = new Set(pessoas.flatMap((p) => vestir(p).map((v) => v.peca)).filter((p) => !pecas.has(p)));
     expect([...faltando]).toEqual([]);
-    expect(extras.ossos.map((o: { nome: string }) => o.nome)).toEqual(expect.arrayContaining(["quadril", "cabeca", "maoE", "peD", "olhos", "boca"]));
+    expect(extras.ossos.map((o: { nome: string }) => o.nome)).toEqual(
+      expect.arrayContaining(["quadril", "cabeca", "maoE", "peD", "olhos", "boca"]),
+    );
   });
 
   it("todo móvel que o cenário usa existe no arquivo", () => {
     const { pecas } = indice("moveis");
     const fonte = readFileSync(fileURLToPath(new URL("../components/escritorio/cena/cenario.ts", import.meta.url)), "utf8");
-    const usados = [...fonte.matchAll(/\.(?:por|porMatriz)\(\s*"([a-z_]+)"/g), ...fonte.matchAll(/moveis\.get\("([a-z_]+)"\)/g)].map((m) => m[1]!);
+    const usados = [
+      ...fonte.matchAll(/\.(?:por|porMatriz)\(\s*"([a-z_]+)"/g),
+      ...fonte.matchAll(/moveis\.get\("([a-z_]+)"\)/g),
+    ].map((m) => m[1]!);
     expect(usados.length).toBeGreaterThan(30);
     expect([...new Set(usados)].filter((u) => !pecas.has(u))).toEqual([]);
   });

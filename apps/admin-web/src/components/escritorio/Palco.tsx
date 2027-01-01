@@ -124,7 +124,7 @@ export function Palco({ agentes, atendimentos, tema, calmo, seguir, escolhido, n
       ) : null}
       {situacao === "sem-3d" ? (
         <div className="esc-aviso" role="alert">
-          Este navegador não conseguiu abrir o 3D. As conversas, os dados e as tarefas continuam no painel.
+          Não foi possível abrir o 3D neste navegador. Atualize a página para tentar de novo. As conversas, os dados e as tarefas continuam no painel.
         </div>
       ) : null}
     </>

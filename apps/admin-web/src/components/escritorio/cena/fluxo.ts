@@ -23,7 +23,13 @@ function arredondar(pontos: readonly THREE.Vector3[], raio: number): THREE.Vecto
     const k = Math.min(raio, antes.length() / 2, depois.length() / 2);
     const a = q.clone().addScaledVector(antes.normalize(), k);
     const b = q.clone().addScaledVector(depois.normalize(), k);
-    for (let u = 0; u <= 6; u += 1) r.push(a.clone().lerp(q, u / 6).lerp(q.clone().lerp(b, u / 6), u / 6));
+    for (let u = 0; u <= 6; u += 1)
+      r.push(
+        a
+          .clone()
+          .lerp(q, u / 6)
+          .lerp(q.clone().lerp(b, u / 6), u / 6),
+      );
   }
   r.push(pontos.at(-1)!);
   return r;
@@ -237,11 +243,19 @@ export class Fluxo {
       p.caixa(0.19, 0.26, 0.045, "#f3eeff", {}, 0.02);
       p.caixa(0.14, 0.06, 0.01, "#2b2145", { y: 0.075, z: 0.022 }, 0.004);
       for (let i = 0; i < 9; i += 1)
-        p.caixa(0.034, 0.03, 0.014, i === 8 ? "#e0a33f" : cor, { x: ((i % 3) - 1) * 0.049, y: 0.012 - Math.floor(i / 3) * 0.045, z: 0.022 }, 0.005);
+        p.caixa(
+          0.034,
+          0.03,
+          0.014,
+          i === 8 ? "#e0a33f" : cor,
+          { x: ((i % 3) - 1) * 0.049, y: 0.012 - Math.floor(i / 3) * 0.045, z: 0.022 },
+          0.005,
+        );
     } else if (cor === COR_ERRO || cor === COR_ESPERA) {
       // Documento para conferir ou aviso
       p.caixa(0.19, 0.25, 0.02, "#fffaf0", {}, 0.006);
-      for (let i = 0; i < 4; i += 1) p.caixa(0.13 - (i % 2) * 0.03, 0.014, 0.006, "#b9ac93", { x: -(i % 2) * 0.015, y: 0.03 - i * 0.034, z: 0.011 }, 0);
+      for (let i = 0; i < 4; i += 1)
+        p.caixa(0.13 - (i % 2) * 0.03, 0.014, 0.006, "#b9ac93", { x: -(i % 2) * 0.015, y: 0.03 - i * 0.034, z: 0.011 }, 0);
       p.caixa(0.1, 0.035, 0.012, cor, { y: 0.08, z: 0.01 }, 0.006);
     } else {
       // Banco de dados
