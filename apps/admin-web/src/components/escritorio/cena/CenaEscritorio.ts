@@ -115,8 +115,10 @@ export class CenaEscritorio {
   private distanciaCheia = 60;
   private irPara: { alvo: THREE.Vector3; distancia: number } | null = null;
   private mexeuEm = -Infinity;
+  private seguindoAte = 0;
   private medidas: number[] = [];
   private nivel = 3;
+  private contagem = 0;
   private readonly pulsoAte: Record<LugarComum, number> = {
     servidores: 0,
     calculo: 0,
@@ -223,7 +225,7 @@ export class CenaEscritorio {
       gammaCorrection: false,
     });
     this.oclusao.setQualityMode("Medium");
-    this.bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.3, 0.5, 1);
+    this.bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.3, 0.5, 1.1);
     this.composicao.addPass(this.oclusao);
     // No tema claro o brilho só lavaria a imagem.
     this.bloom.enabled = op.tema === "dark";
@@ -264,6 +266,8 @@ export class CenaEscritorio {
     tela.addEventListener("pointerup", this.aoSoltar);
     tela.addEventListener("pointermove", this.aoPassar);
     tela.addEventListener("pointerleave", this.aoSair);
+    // Celular começa no nível do meio: oclusão mais leve e resolução menor.
+    if (window.matchMedia("(pointer: coarse)").matches) this.baixarNivel();
     this.observador = new ResizeObserver(() => this.medir());
     this.observador.observe(caixa);
     this.medir();
@@ -355,13 +359,15 @@ export class CenaEscritorio {
 
   /** Modo "seguir": leva a câmera até onde a conversa está, se a pessoa não estiver mexendo nela. */
   olharPara(...ids: string[]): void {
-    if (!this.seguir || this.tempo - this.mexeuEm < 6) return;
+    // Duas conversas ao mesmo tempo: fica um pouco em cada uma em vez de pular.
+    if (!this.seguir || this.tempo - this.mexeuEm < 6 || this.tempo < this.seguindoAte) return;
     const meio = new THREE.Vector3();
     const achados = ids.flatMap((id) => this.atores.get(id) ?? []);
     if (!achados.length) return;
     for (const a of achados) meio.add(a.pos);
     meio.divideScalar(achados.length).setY(0.9);
     const aberto = Math.max(...achados.map((a) => a.pos.distanceTo(meio)), 0);
+    this.seguindoAte = this.tempo + 4.5;
     this.irPara = {
       alvo: meio,
       distancia: Math.min(this.distanciaCheia, 15 + aberto * 3),
@@ -662,6 +668,9 @@ export class CenaEscritorio {
 
     this.cadeirasComDonos(dt);
     this.posicionarCamadas();
+    // Máquina apertada redesenha a sombra em quadros alternados.
+    this.contagem += 1;
+    this.renderer.shadowMap.autoUpdate = this.nivel === 3 || this.contagem % (this.nivel ? 2 : 4) === 0;
     if (this.nivel >= 2) this.composicao.render(dt);
     else this.renderer.render(this.cena, this.camera);
   };
@@ -799,13 +808,14 @@ export class CenaEscritorio {
     const media = this.medidas.reduce((s, m) => s + m, 0) / this.medidas.length;
     this.medidas = [];
     if (media > 1 / 27 && this.nivel > 0) {
-      this.nivel -= 1;
-      if (this.nivel === 2) {
-        this.oclusao.setQualityMode("Performance");
-        this.renderer.setPixelRatio(Math.min(this.pixels, 1.25));
-      } else this.renderer.setPixelRatio(this.nivel === 1 ? Math.min(this.pixels, 1.25) : 0.85);
+      this.baixarNivel();
       this.medir();
     }
+  }
+  private baixarNivel(): void {
+    this.nivel -= 1;
+    if (this.nivel === 2) this.oclusao.setQualityMode("Performance");
+    this.renderer.setPixelRatio(this.nivel > 0 ? Math.min(this.pixels, this.nivel === 2 ? 1.5 : 1.25) : 0.85);
   }
 
   destruir(): void {

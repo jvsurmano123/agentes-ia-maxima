@@ -3,6 +3,7 @@
 As peças dos bonecos nascem aqui porque a união suave de formas dá o acabamento de boneco de vinil
 (mechas de cabelo, dobras de roupa) que primitivas soltas não dão.
 """
+import gzip
 import json
 import struct
 
@@ -234,7 +235,8 @@ def gravar_glb(caminho, pecas, extras):
     j = json.dumps(doc, separators=(",", ":")).encode()
     j += b" " * (-len(j) % 4)
     bin_ += b"\0" * (-len(bin_) % 4)
-    with open(caminho, "wb") as s:
+    abrir = (lambda: gzip.GzipFile(caminho, "wb", 9, mtime=0)) if caminho.endswith(".gz") else (lambda: open(caminho, "wb"))
+    with abrir() as s:
         s.write(struct.pack("<4sII", b"glTF", 2, 28 + len(j) + len(bin_)))
         s.write(struct.pack("<I4s", len(j), b"JSON") + j)
         s.write(struct.pack("<I4s", len(bin_), b"BIN\0") + bytes(bin_))
